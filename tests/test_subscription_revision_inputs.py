@@ -6,7 +6,7 @@ import hashlib
 import zipfile
 from copy import deepcopy
 from pathlib import Path
-from types import SimpleNamespace
+from types import FunctionType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -265,24 +265,43 @@ async def test_snapshot_survives_source_invalidation_and_uses_real_bridge(select
 
 
 @pytest.mark.asyncio
-async def test_subscription_revision_hydrates_selected_app_archive_and_theme(selected, monkeypatch):
-    from factory_app.workflows._shared import revision_app_source
+@pytest.mark.parametrize("retained_reader", [False, True], ids=["current-module", "retained-before-reload"])
+async def test_subscription_revision_hydrates_selected_app_archive_and_theme(selected, monkeypatch, retained_reader):
     from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
         hydrate_revision_files,
     )
+
+    reader = hydrate_revision_files.__globals__["read_revision_source"]
+    if retained_reader:
+        # A reloaded workflow can leave its consumer holding the prior function
+        # while the importable source module has a new globals dictionary.
+        def reject_process_store():
+            raise AssertionError("A retained reader must use the fixture's selected store")
+
+        retained_globals = {**reader.__globals__, "get_artifact_store": reject_process_store}
+        retained = FunctionType(reader.__code__, retained_globals, reader.__name__, reader.__defaults__, reader.__closure__)
+        retained.__kwdefaults__ = reader.__kwdefaults__
+        monkeypatch.setitem(hydrate_revision_files.__globals__, "read_revision_source", retained)
 
     payload = await capture(selected)
     context = context_for(payload)
     context.set("captured_theme_config", {"theme": {"primary": "GLOBAL NEWER THEME"}})
     selected.records["bundle-newer"] = selected.bundle.model_copy(update={"id": "bundle-newer", "version_number": 99})
     selected.bundle.lifecycle_status = "stale"
-    monkeypatch.setattr(revision_app_source, "get_artifact_store", lambda: selected.store)
-    monkeypatch.setattr(revision_app_source, "require_accepted_genesis_baseline", AsyncMock())
+    # Patch the dependency used by the actual consumer, including a reader
+    # retained across another workflow's shared-module reload.
+    reader = hydrate_revision_files.__globals__["read_revision_source"]
+    genesis_guard = AsyncMock()
+    monkeypatch.setitem(reader.__globals__, "get_artifact_store", lambda: selected.store)
+    monkeypatch.setitem(reader.__globals__, "require_accepted_genesis_baseline", genesis_guard)
     result = await hydrate_revision_files(context, initialize_theme=True)
     assert result["artifact_version_id"] == selected.bundle.id
     assert context.get("artifact_version_id") == selected.contract.id
     assert context.get("captured_theme_config") == {"theme": {"primary": "selected-cyan"}}
     assert context.get("generated_files")["ui/selected.txt"] == "Selected app bytes"
+    genesis_guard.assert_awaited_once_with(
+        selected.bundle, owner_user_id="owner", execution_app_id="factory", build_registry_id="notes-reg",
+    )
     assert all(call.kwargs["build_record_id"] != "bundle-newer" for call in selected.store.get_build_record.await_args_list)
     context.set("revision_source_artifact_version_id", "bundle-newer")
     with pytest.raises(ValueError, match="selection_mismatch"):
