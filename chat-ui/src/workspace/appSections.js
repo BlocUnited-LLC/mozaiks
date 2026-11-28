@@ -17,6 +17,11 @@ export function withAppSections(workspaceGroups, appGroups) {
   return { groups: workspaceGroups, sections }
 }
 
-export function activeWorkspacePath(location) {
-  return location.pathname === '/apps/' ? '/apps' : location.pathname
+export function activeWorkspacePath(location, navGroups = []) {
+  const pathname = location.pathname === '/apps/' ? '/apps' : location.pathname
+  // Match only sections already admitted by the navigation filters.
+  const parents = navGroups.flatMap(group => group.items).map(item => item.path)
+    .filter(path => path !== '/' && (pathname === path || pathname.startsWith(`${path}/`)))
+    .sort((left, right) => right.length - left.length)
+  return parents[0] || pathname
 }

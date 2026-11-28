@@ -15,6 +15,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Workspace detail routes keep their nearest visible section selected in the
+  sidebar and mobile navigation. Route targets and authorization stay unchanged.
 - Saved workflow interviews retain the automatic tool's displayed question on
   reload. Public text is stored once through the existing run transcript;
   structured model output and interactive review cards keep their own paths.

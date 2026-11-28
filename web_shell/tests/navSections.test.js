@@ -19,7 +19,7 @@ test('global navigation stays separate while existing pickers preserve selected-
     { key: 'settings/adapters', label: 'Adapters', route: '/apps/:appId/settings/adapters' },
   ]);
   assert.equal(navigation.groups, workspace);
-  const active = (pathname, search) => activeWorkspacePath({ pathname, search }, navigation.sections);
+  const active = (pathname, search) => activeWorkspacePath({ pathname, search });
   assert.equal(active('/apps', '?sort=date&section=settings%2Fadapters'), '/apps');
   assert.equal(active('/apps', '?section=foreign'), '/apps');
   assert.equal(active('/apps', '?section=revenue&section=settings%2Fadapters'), '/apps');
@@ -98,4 +98,33 @@ test('a section label declared with stray whitespace groups with its trimmed twi
   assert.equal(groups.length, 1);
   assert.equal(groups[0].label, 'Build');
   assert.equal(groups[0].items.length, 2);
+});
+
+
+test('hidden selected-app details keep the longest visible parent active', () => {
+  const groups = [{ items: [
+    { path: '/apps/one/community' },
+    { path: '/apps/one/community/proposals' },
+    { path: '/apps/one/overview' },
+  ] }];
+  const location = { pathname: '/apps/one/community/proposals/proposal-1', search: '?returnTo=room-1' };
+  assert.equal(activeWorkspacePath(location, groups), '/apps/one/community/proposals');
+  assert.equal(activeWorkspacePath({ pathname: '/apps/one/community/proposals' }, groups), '/apps/one/community/proposals');
+  assert.equal(activeWorkspacePath(location, [{ items: [{ path: '/apps/one/community' }] }]), '/apps/one/community');
+  assert.deepEqual(location, { pathname: '/apps/one/community/proposals/proposal-1', search: '?returnTo=room-1' });
+});
+
+test('active parent matching uses only visible paths and whole path segments', () => {
+  const groups = [{ items: [{ path: '/' }, { path: '/apps/one/community' }] }];
+  for (const pathname of ['/apps/two/community/proposals/one', '/apps/one/community-copy/one', '/apps/one/private/one']) {
+    assert.equal(activeWorkspacePath({ pathname }, groups), pathname);
+  }
+  const path = '/apps/one/community/proposals/one';
+  assert.equal(activeWorkspacePath({ pathname: path }), path);
+  assert.equal(activeWorkspacePath({ pathname: path }, []), path);
+  const global = [{ items: [{ path: '/apps' }, { path: '/performance' }] }];
+  const before = JSON.stringify(global);
+  assert.equal(activeWorkspacePath({ pathname: '/apps/' }, global), '/apps');
+  assert.equal(activeWorkspacePath({ pathname: '/performance' }, global), '/performance');
+  assert.equal(JSON.stringify(global), before);
 });

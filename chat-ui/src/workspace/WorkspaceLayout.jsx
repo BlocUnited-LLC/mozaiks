@@ -285,7 +285,7 @@ export function WorkspaceLayout({ children }) {
   const shellLabel = surface === 'studio' && !appId ? 'Studio' : resolveShellLabel(appName, appId)
   const shellSubtext = resolveShellSubtext(appId)
   const { groups: navGroups } = useWorkspaceNavigation(appId)
-  const activePath = activeWorkspacePath(location)
+  const activePath = activeWorkspacePath(location, navGroups)
   const activeNav = getActiveNavItem(navGroups, activePath)
   const activeLabel = activeNav.item?.label || activeNav.group?.label || 'Studio'
 

@@ -24,6 +24,8 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
         const sections = useWorkspaceAppSections();
         return <main className="pt-24"><Link to="/apps/first/overview">First Dashboard</Link>
           <Link to="/apps/second/overview">Second Dashboard</Link>
+          <Link to="/apps/first/revenue/entries/one">First Revenue Detail</Link>
+          <Link to="/apps/second/revenue/entries/one">Second Revenue Detail</Link>
           <output data-testid="sections">{sections.map(item => item.route).join(',')}</output></main>;
       }
       createRoot(document.getElementById('root')).render(<BrowserRouter><WorkspaceLayout><Body /></WorkspaceLayout></BrowserRouter>);
@@ -81,6 +83,16 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
             await expect(selected.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
             await expect(selected.getByRole('link', { name: 'Revenue', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/revenue');
             await expect(selected.getByRole('link', { name: 'Project', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/building');
+            if (width < 1024) await page.getByRole('button', { name: 'Close Studio navigation' }).last().click();
+            await page.getByRole('link', { name: app + ' Revenue Detail', exact: true }).click();
+            if (width < 1024) {
+              await expect(page.getByRole('button', { name: 'Open Studio navigation' })).toContainText('Revenue');
+              await page.getByRole('button', { name: 'Open Studio navigation' }).click();
+            }
+            await expect(workspace).toHaveCount(0);
+            await expect(selected.getByRole('link', { name: 'Revenue', exact: true })).toHaveAttribute('aria-current', 'page');
+            await expect(selected.getByRole('link', { name: 'Overview', exact: true })).not.toHaveAttribute('aria-current', 'page');
+            assert.equal(new URL(page.url()).pathname, '/apps/' + app.toLowerCase() + '/revenue/entries/one');
             if (width < 1024) await page.getByRole('button', { name: 'Close Studio navigation' }).last().click();
           }
         } finally { await page.close(); }
