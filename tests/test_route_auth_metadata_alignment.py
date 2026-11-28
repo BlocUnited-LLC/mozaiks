@@ -310,7 +310,12 @@ def test_neutral_generated_app_shell_composes_scoped_settings_and_admin_routes(
     assert settings_page["meta"]["requiresRole"] == "project_admin"
     assert settings_page["meta"]["routeAuth"]["action"] == "authorize_project_route"
     assert pages["/admin"]["component"] == "AdminPortal"
-    assert pages["/admin/settings"]["meta"]["requiresRole"] == "admin"
+    admin_settings = pages["/admin/settings"]
+    assert admin_settings["component"] == "AdminPortal"
+    assert admin_settings["meta"]["requiresAuth"] is True
+    assert admin_settings["meta"]["adminPage"] == "settings"
+    # The app's server config owns panel admission for permission-scoped staff.
+    assert "requiresRole" not in admin_settings["meta"]
 
     nav_items = {item["id"]: item for item in shell["navigation"]["items"]}
     assert nav_items["project-settings"]["path"] == "/projects/:projectId/settings"
