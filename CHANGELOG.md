@@ -15,6 +15,7 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Route authorization keeps a page mounted when only undeclared query values change; declared inputs and authenticated scope still require a fresh check before rendering.
 - Workspace detail routes keep their nearest visible section selected in the
   sidebar and mobile navigation. Route targets and authorization stay unchanged.
 - Saved workflow interviews retain the automatic tool's displayed question on
