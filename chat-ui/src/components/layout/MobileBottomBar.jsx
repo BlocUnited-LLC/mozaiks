@@ -114,43 +114,6 @@ const MobileBottomBar = ({ route = null, shellMode = null }) => {
     [location.pathname, location.search, route, shellMode, user]
   );
 
-  React.useEffect(() => {
-    if (notifications?.show === false) return undefined;
-    const controller = new AbortController();
-    let mounted = true;
-
-    const loadNotificationCount = () => {
-      fetchNotificationCount({ signal: controller.signal })
-        .then((payload) => {
-          if (!mounted || !payload) return;
-          const count = Number(payload.unread_count ?? payload.count ?? 0);
-          if (Number.isFinite(count)) setNotificationCount(Math.max(0, count));
-        })
-        .catch(() => {
-          if (mounted) setNotificationCount(0);
-        });
-    };
-
-    loadNotificationCount();
-    const intervalId = window.setInterval(loadNotificationCount, 15000);
-    return () => {
-      mounted = false;
-      window.clearInterval(intervalId);
-      controller.abort();
-    };
-  }, [notifications?.show]);
-
-  useAppEventBus('notification.count_changed', () => {
-    if (notifications?.show === false) return;
-    fetchNotificationCount()
-      .then((payload) => {
-        if (!payload) return;
-        const count = Number(payload?.unread_count ?? payload?.count ?? 0);
-        if (Number.isFinite(count)) setNotificationCount(Math.max(0, count));
-      })
-      .catch(() => {});
-  });
-
   const bottomBar = mobile?.bottomBar || {};
   const configuredItems = filterPersonalAccountItems(
     Array.isArray(bottomBar.items)
@@ -164,6 +127,42 @@ const MobileBottomBar = ({ route = null, shellMode = null }) => {
       : buildAutoItems({ headerPages, header, notifications, profile, shellAuth, actionContext }),
     [actionContext, configuredItems, header, headerPages, notifications, profile, shellAuth]
   );
+  const hasNotificationBadge = bottomBar.visible !== false && notifications?.show !== false
+    && items.some((item) => item.id === "notifications");
+  const refreshNotifications = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!hasNotificationBadge) return undefined;
+    const controller = new AbortController();
+    let mounted = true;
+
+    const loadNotificationCount = (resetOnError = true) => {
+      fetchNotificationCount({ signal: controller.signal })
+        .then((payload) => {
+          if (!mounted || !payload) return;
+          const count = Number(payload.unread_count ?? payload.count ?? 0);
+          if (Number.isFinite(count)) setNotificationCount(Math.max(0, count));
+        })
+        .catch(() => {
+          if (mounted && resetOnError) setNotificationCount(0);
+        });
+    };
+
+    refreshNotifications.current = loadNotificationCount;
+    loadNotificationCount();
+    const intervalId = window.setInterval(loadNotificationCount, 15000);
+    return () => {
+      mounted = false;
+      refreshNotifications.current = null;
+      window.clearInterval(intervalId);
+      controller.abort();
+    };
+  }, [hasNotificationBadge]);
+
+  useAppEventBus('notification.count_changed', () => {
+    if (!hasNotificationBadge) return;
+    refreshNotifications.current?.(false);
+  });
 
   if (bottomBar.visible === false || items.length === 0) return null;
 

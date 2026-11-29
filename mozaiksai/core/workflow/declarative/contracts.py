@@ -332,6 +332,13 @@ class ContextDataSortSpec(DeclarativeModel):
     direction: Literal["asc", "desc"]
 
 
+class ContextSnapshotReferenceSpec(DeclarativeModel):
+    """A projection from persisted state written exclusively by the trusted router."""
+
+    context_key: str = Field(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+    path: str = Field(strict=True, max_length=512, pattern=r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
 class ContextVariableSourceSpec(DeclarativeModel):
     type: Literal["config", "data_reference", "data_entity", "computed", "state", "external", "file", "build_context", "runtime"]
     env_var: str | None = None
@@ -343,6 +350,7 @@ class ContextVariableSourceSpec(DeclarativeModel):
     fields: list[str] | None = None
     sort: list[ContextDataSortSpec] | None = Field(default=None, min_length=1)
     refresh_strategy: Literal["once", "per_phase", "on_demand"] | None = None
+    snapshot: ContextSnapshotReferenceSpec | None = None
     entity_schema: dict[str, Any] | None = Field(default=None, alias="schema", serialization_alias="schema")
     indexes: list[dict[str, Any]] | None = None
     write_strategy: Literal["immediate", "on_phase_transition", "on_workflow_end"] | None = None
@@ -362,6 +370,12 @@ class ContextVariableSourceSpec(DeclarativeModel):
     path: str | None = None
     format: Literal["json", "yaml", "text"] | None = None
     encoding: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_snapshot_source(self) -> ContextVariableSourceSpec:
+        if self.snapshot is not None and self.type != "data_reference":
+            raise ValueError("snapshot is available only for data_reference sources")
+        return self
 
     @field_validator(
         "env_var",
@@ -770,6 +784,26 @@ class LifecycleToolSpec(DeclarativeModel):
 class ToolsConfig(DeclarativeModel):
     tools: list[ToolSpec] = Field(default_factory=list)
     lifecycle_tools: list[LifecycleToolSpec] = Field(default_factory=list)
+
+
+RESULT_TOOL_FUNCTION = "save_workflow_result"
+RESULT_TOOL_FILE = f"tools/{RESULT_TOOL_FUNCTION}.py"
+
+
+def workflow_result_binding(tools: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Resolve the unique result operation in a validated tools declaration."""
+    matches = [tool for tool in tools if tool.get("function") == RESULT_TOOL_FUNCTION or tool.get("file") == RESULT_TOOL_FILE]
+    if len(matches) != 1:
+        return None
+    tool = matches[0]
+    outcome = tool.get("outcome") or {}
+    if (tool.get("function") == RESULT_TOOL_FUNCTION and tool.get("file") == RESULT_TOOL_FILE
+            and tool.get("tool_type") == "Agent_Tool" and tool.get("auto_tool_call") is True
+            and tool.get("bind_to_agent") is False and isinstance(tool.get("agent"), str)
+            and outcome.get("result_field", "status") == "status" and outcome.get("error_value") == "failed"
+            and set(outcome.get("values", ())) == {"applied", "already_applied", "failed"}):
+        return tool
+    return None
 
 
 class PromptMiddlewareSpec(DeclarativeModel):

@@ -14,6 +14,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -32,6 +33,7 @@ from mozaiksai.core.workflow.context.structured_output_overlay import (
     StructuredOutputOverlay,
 )
 from mozaiksai.core.workflow.declarative import parse_tools_config
+from mozaiksai.core.workflow.declarative.contracts import RESULT_TOOL_FILE, workflow_result_binding
 from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
@@ -66,6 +68,7 @@ class AutoToolBinding:
     ui_config: dict[str, Any]
     model_cls: Any
     self_emits_ui: bool = False
+    is_result_writer: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,7 @@ class AutoToolBindingDescriptor:
     ui_config: dict[str, Any]
     model_cls: Any
     self_emits_ui: bool = False
+    is_result_writer: bool = False
 
 
 #: Per-binding execution checkpoint states. "PENDING" is the absence of a
@@ -285,7 +289,14 @@ class AutoToolEventHandler:
                     "agent_name": agent_name,
                 }, pattern_context_ref)
                 logger.debug("[AUTO_TOOL] Prepared kwargs for %s: %s", binding.tool_name, {k: v for k, v in kwargs.items() if k != 'context_variables'})
-                await self._emit_tool_call(binding, agent_name, chat_id, kwargs, turn_key)
+                if (isinstance(kwargs.get("agent_message"), str) and not binding.self_emits_ui
+                        and not binding.ui_config.get("component")):
+                    await self._emit_tool_call(
+                        binding, agent_name, chat_id, kwargs, turn_key,
+                        app_id=context.get("app_id"), persist_agent_message=True,
+                    )
+                else:
+                    await self._emit_tool_call(binding, agent_name, chat_id, kwargs, turn_key)
                 result_payload, status = await self._invoke_tool(binding, kwargs)
                 # TOOL_TERMINAL: recorded SYNCHRONOUSLY before the next
                 # cancellable await, with detached facts only. A truthful tool
@@ -414,6 +425,11 @@ class AutoToolEventHandler:
                     descriptor.agent_name,
                 )
                 continue
+            if descriptor.is_result_writer:
+                workflow_path = workflow_manager.resolve_workflow_path(workflow_name)
+                code = getattr(inspect.unwrap(func), "__code__", None)
+                if workflow_path is None or code is None or Path(code.co_filename).resolve() != (workflow_path / RESULT_TOOL_FILE).resolve():
+                    raise PermissionError("Registered result operation resolved to a different implementation")
             sig = inspect.signature(func)
             param_names = tuple(
                 name
@@ -435,6 +451,7 @@ class AutoToolEventHandler:
                     ui_config=descriptor.ui_config,
                     model_cls=descriptor.model_cls,
                     self_emits_ui=descriptor.self_emits_ui,
+                    is_result_writer=descriptor.is_result_writer,
                 )
             )
         return bindings
@@ -552,6 +569,7 @@ class AutoToolEventHandler:
         entries = tools_data.get("tools") or []
         if not isinstance(entries, list):
             entries = []
+        result_binding = workflow_result_binding(entries)
         
         logger.debug("[AUTO_TOOL] Processing %d tool entries for workflow=%s", len(entries), workflow_name)
 
@@ -598,6 +616,7 @@ class AutoToolEventHandler:
                     ui_config=ui_cfg,
                     model_cls=model_cls,
                     self_emits_ui=tool_type in {"UI_TOOL", "UI_SURFACE"},
+                    is_result_writer=entry is result_binding,
                 )
                 mapping.setdefault(model_name, []).append(descriptor)
                 logger.debug("AUTO_TOOL_BINDING_CREATED model=%s agent=%s tool=%s", model_name, agent_name, descriptor.tool_name)
@@ -698,7 +717,13 @@ class AutoToolEventHandler:
 
         context = kwargs.get("context_variables")
         base = context._base if isinstance(context, StructuredOutputOverlay) else context
-        scope = _workflow_tool_invocation(base) if isinstance(base, ContextVariablesBridge) else nullcontext()
+        scope = (
+            _workflow_tool_invocation(
+                base, result_agent=binding.agent_name if binding.is_result_writer else None,
+                validated_output=context if binding.is_result_writer and isinstance(context, StructuredOutputOverlay) else None,
+            )
+            if isinstance(base, ContextVariablesBridge) else nullcontext()
+        )
         try:
             with scope:
                 result = binding.function(**kwargs)
@@ -762,6 +787,9 @@ class AutoToolEventHandler:
         chat_id: str | None,
         kwargs: dict[str, Any],
         turn_key: str,
+        *,
+        app_id: str | None = None,
+        persist_agent_message: bool = False,
     ) -> None:
         if not chat_id:
             return
@@ -772,6 +800,20 @@ class AutoToolEventHandler:
             return
         if not transport:
             return
+        agent_message = kwargs.get("agent_message")
+        if (persist_agent_message and not binding.self_emits_ui and not binding.ui_config.get("component")
+                and isinstance(agent_message, str) and agent_message.strip()):
+            if not app_id:
+                raise ValueError("A visible auto-tool message requires its execution app")
+            # Raw structured output stays hidden. Save only the validated text
+            # this tool displays, before emitting it, so reconnect can replay it.
+            await AG2PersistenceManager().append_run_assistant_message(
+                chat_id=chat_id, app_id=app_id, content=agent_message.strip(), agent_name=agent_name,
+                metadata={"source": "auto_tool_agent_message", "presentation_only": True,
+                          "type": "tool_call_agent_message",
+                          "tool_call_id": turn_key},
+                idempotency_key=f"auto_tool_agent_message:{turn_key}",
+            )
         arg_payload = {k: serialize_event_content(v) for k, v in kwargs.items() if k != "context_variables"}
         try:
             await transport.send_event_to_ui(
@@ -811,7 +853,6 @@ class AutoToolEventHandler:
                 "mode": display_mode,
             },
         }
-        agent_message = kwargs.get("agent_message")
         if isinstance(agent_message, str) and agent_message.strip():
             event_payload["payload"]["agent_message"] = agent_message.strip()
         try:
