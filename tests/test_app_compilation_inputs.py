@@ -819,12 +819,14 @@ async def test_coding_worker_passes_bound_inputs_and_persists_replayable_child(s
 
 
 @pytest.mark.asyncio
-async def test_media_child_carries_exact_input_lineage(saved, monkeypatch):
+async def test_media_child_carries_exact_input_lineage(saved, monkeypatch, tmp_path):
     from factory_app.workflows._shared import media_draft
     from mozaiksai.core.session.build_binding import RunBuildBinding
 
     store, _, parent = saved
     approval = await resolve(saved)
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    parent.commit_metadata.metadata.pop("workspace_dir")
     monkeypatch.setattr(media_draft, "get_artifact_store", lambda: store)
     child, _ = await media_draft.register_media_draft(
         parent=parent, files={"app.json": '{"appId":"target"}', "ui/assets/new.svg": "<svg/>"},

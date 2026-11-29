@@ -126,6 +126,12 @@ generated/
 
 An explicit promotion step copies validated artifacts into the active root.
 
+Theme, logo, and media revisions read the verified saved app archive; the
+original build's local workspace is optional. Each validated child is staged
+in a fresh `apps/{app_id}/{build_id}/media_{nonce}/app/` directory under that
+same configured output root. The app and build come from the authorized run
+binding. Review assignment and promotion remain separate from staging.
+
 ## Framework-Owned vs Generator-Owned
 
 ### Framework owns:
