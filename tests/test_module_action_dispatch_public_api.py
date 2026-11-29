@@ -33,14 +33,14 @@ def _fast_audit_logger(monkeypatch):
     )
 
     class _AuditLogger:
-        async def log_module_action(self, **kwargs):  # noqa: ANN003
+        async def log_module_action(self, **kwargs):
             return None
 
     monkeypatch.setattr(module_executor_mod, "get_audit_logger", lambda: _AuditLogger())
 
 
 class _OrdersModule:
-    async def restricted(self, ctx, **params):  # noqa: ANN001, ANN003
+    async def restricted(self, ctx, **params):
         return {
             "params": params,
             "app_id": ctx.app_id,

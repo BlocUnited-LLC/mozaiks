@@ -76,7 +76,7 @@ def test_envelope_accepts_grandfathered_error_type():
 @pytest.mark.asyncio
 async def test_direct_websocket_boundary_rejects_missing_schema_version():
     class _WebSocket:
-        async def send_json(self, _payload):  # noqa: ANN001
+        async def send_json(self, _payload):
             raise AssertionError("invalid envelope reached socket")
 
     with pytest.raises(ValueError, match="schema_version"):

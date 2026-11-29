@@ -484,11 +484,11 @@ class JourneyOrchestrator:
                 return
             for msg in buffered:
                 try:
-                    await transport._queue_message_with_backpressure(chat_id, msg)  # noqa: SLF001
+                    await transport._queue_message_with_backpressure(chat_id, msg)
                 except Exception:
                     continue
             try:
-                await transport._flush_message_queue(chat_id)  # noqa: SLF001
+                await transport._flush_message_queue(chat_id)
             except Exception:
                 return
         except Exception:

@@ -496,7 +496,7 @@ async def test_stale_token_cannot_complete() -> None:
     item = _item()
     await q.enqueue(item)
 
-    _c = await q.claim_next("w-1")  # noqa: F841
+    _c = await q.claim_next("w-1")
     result = await q.complete(item.item_id, claim_token="wrong-token")
     assert result is False
     assert q.item_status(item.item_id) == "claimed"
@@ -1029,7 +1029,7 @@ async def test_active_count_and_queue_depth() -> None:
     assert await q.queue_depth() == 2
     assert await q.active_count() == 1
 
-    _c2 = await q.claim_next("w-2")  # noqa: F841
+    _c2 = await q.claim_next("w-2")
     assert await q.queue_depth() == 1
     assert await q.active_count() == 2
 
@@ -1388,7 +1388,7 @@ async def test_replacement_worker_completes_after_reclaim() -> None:
     item = _item()
     await q.enqueue(item)
 
-    _c1 = await q.claim_next("w-old", lease_seconds=30)  # noqa: F841
+    _c1 = await q.claim_next("w-old", lease_seconds=30)
     clock.advance(31)
 
     c2 = await q.claim_next("w-new", lease_seconds=300)

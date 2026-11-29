@@ -127,7 +127,7 @@ class _FakeArtifactStore:
             },
         )
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         return []
 
     async def list_change_requests(self, *, app_id: str, build_record_id: str | None = None, artifact_version_id: str | None = None, limit: int):
@@ -291,7 +291,7 @@ class _RevisionArtifactStore(_FakeArtifactStore):
             )
         return None
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         build_family = kwargs.get("build_family")
         if build_family == "business_plan_bundle":
             artifact = await self.get_build_record(app_id=kwargs["app_id"], build_record_id="av_bp_2")

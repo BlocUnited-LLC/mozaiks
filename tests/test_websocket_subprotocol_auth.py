@@ -591,7 +591,7 @@ class TestRealAsgiHandshake:
         from starlette.websockets import WebSocketDisconnect
 
         client = TestClient(self._app())
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with client.websocket_connect("/ws/app-1/chat-1/user-1") as websocket:
                 websocket.receive_json()
         assert excinfo.value.code == WS_CLOSE_POLICY_VIOLATION
@@ -602,7 +602,7 @@ class TestRealAsgiHandshake:
         from starlette.websockets import WebSocketDisconnect
 
         client = TestClient(self._app())
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with client.websocket_connect(
                 "/ws/app-1/chat-1/user-1",
                 subprotocols=[WS_BEARER_SUBPROTOCOL, encode_credential("forged")],
@@ -616,7 +616,7 @@ class TestRealAsgiHandshake:
         from starlette.websockets import WebSocketDisconnect
 
         client = TestClient(self._app())
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with client.websocket_connect(
                 "/ws/app-1/chat-1/user-1",
                 subprotocols=[WS_BEARER_SUBPROTOCOL, encode_credential(OTHER_APP_TOKEN)],
@@ -630,7 +630,7 @@ class TestRealAsgiHandshake:
         from starlette.websockets import WebSocketDisconnect
 
         client = TestClient(self._app())
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with client.websocket_connect(
                 f"/ws/app-1/chat-1/user-1?access_token={VALID_TOKEN}"
             ) as websocket:
@@ -793,7 +793,7 @@ class TestStrictEncodingOverRealHandshake:
 
         seen: list[str] = []
         mangled = encode_credential(VALID_TOKEN) + "!!!!"
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with self._connect([WS_BEARER_SUBPROTOCOL, mangled], seen) as ws:
                 ws.receive_json()
 
@@ -810,7 +810,7 @@ class TestStrictEncodingOverRealHandshake:
 
         seen: list[str] = []
         mangled = mangle(encode_credential(VALID_TOKEN))
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with self._connect([WS_BEARER_SUBPROTOCOL, mangled], seen) as ws:
                 ws.receive_json()
 
@@ -822,7 +822,7 @@ class TestStrictEncodingOverRealHandshake:
 
         seen: list[str] = []
         undecodable = base64.urlsafe_b64encode(b"\xff\xfe\xfd").decode("ascii").rstrip("=")
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with self._connect([WS_BEARER_SUBPROTOCOL, undecodable], seen) as ws:
                 ws.receive_json()
 
@@ -867,7 +867,7 @@ class TestStrictEncodingOverRealHandshake:
         client = TestClient(self._app(seen))
         url = "/ws/app-1/chat-1/user-1?access_token=" + VALID_TOKEN
 
-        with pytest.raises(WebSocketDisconnect) as excinfo:  # noqa: PT012
+        with pytest.raises(WebSocketDisconnect) as excinfo:
             with client.websocket_connect(url) as ws:
                 ws.receive_json()
         assert excinfo.value.reason == "Missing access_token"

@@ -815,7 +815,7 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
                     )
                     # stream_end replaces chat.text for this message; skip
                     # the plain broadcast below.
-                    return  # noqa: RET504
+                    return
             # ----------------------------------------------------------------
 
             logger.debug("TRANSPORT_ENVELOPE_SEND type=%s chat=%s", envelope.get('type'), chat_id)

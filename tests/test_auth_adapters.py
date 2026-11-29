@@ -2739,7 +2739,7 @@ class TestConstructorSignatureBinding:
         import mozaiksai.core.auth.adapters.registry as reg
 
         namespace: dict = {}
-        exec(f"def _probe{signature_text}: pass", namespace)  # noqa: S102
+        exec(f"def _probe{signature_text}: pass", namespace)
         signature = inspect.signature(namespace["_probe"])
         ok, _ = reg._bind_invocation(signature, mode)
         assert ok is expected

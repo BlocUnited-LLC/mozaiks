@@ -280,7 +280,7 @@ def test_studio_trigger_endpoint_accepts_refinement_trigger_payload(monkeypatch,
             ),
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         order.append("launch")
         return SimpleNamespace(
             chat_id="chat_refine_1",
@@ -605,7 +605,7 @@ def test_studio_trigger_failed_workflow_launch_leaves_the_selected_build_valid(m
             ),
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         raise RuntimeError("chat session could not be created")
 
     class _ArtifactStore(_BaselineStore):
@@ -1209,10 +1209,10 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
 
     persisted_changes: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -1226,7 +1226,7 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
         async def create_refinement_session(self, **kwargs):
             return SimpleNamespace(id="rs_code_auto_1")
 
-    async def _fake_propose(**kwargs):  # noqa: ANN003
+    async def _fake_propose(**kwargs):
         return ScopeProposal.model_validate(
             {
                 "resolution": "scoped_files",
@@ -1238,10 +1238,10 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
             }
         )
 
-    async def _fake_materialize(**kwargs):  # noqa: ANN003
+    async def _fake_materialize(**kwargs):
         return {"app/ui/pages/Dashboard.jsx": "export default function Dashboard() {}"}
 
-    async def _fake_execute(request):  # noqa: ANN001
+    async def _fake_execute(request):
         assert request.files == {"app/ui/pages/Dashboard.jsx": "export default function Dashboard() {}"}
         assert request.usage_context.app_id == "factory"
         assert request.usage_context.user_id == "demo-user"
@@ -1367,10 +1367,10 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
     select_model = AsyncMock(return_value="openai")
     monkeypatch.setattr(studio_app, "select_studio_model", select_model)
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -1385,7 +1385,7 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
         async def create_refinement_session(self, **kwargs):
             return SimpleNamespace(id="rs_scope_1")
 
-    async def _fake_propose(**kwargs):  # noqa: ANN003
+    async def _fake_propose(**kwargs):
         nonlocal proposal_count
         proposal_count += 1
         assert proposal_count == 1, "Approval must not authorize a freshly proposed scope"
@@ -1403,13 +1403,13 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
             }
         )
 
-    async def _fake_materialize(**kwargs):  # noqa: ANN003
+    async def _fake_materialize(**kwargs):
         return {
             "app/ui/pages/Dashboard.jsx": 'export default function Dashboard() { return "old"; }',
             "app/ui/components/ExportPanel.jsx": 'export function ExportPanel() { return "old"; }',
         }
 
-    async def _fake_execute(request):  # noqa: ANN001
+    async def _fake_execute(request):
         nonlocal execution_count
         execution_count += 1
         assert request.run_build_binding.refinement_model == "openai"
@@ -1707,10 +1707,10 @@ def test_studio_trigger_endpoint_returns_core_harness_decision_before_launch(mon
     reset_auth_adapter()
     from mozaiksai.hosts import studio as studio_app
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run before a core confirmation")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run before a core confirmation")
 
     persisted_invalidations: list[dict] = []
@@ -1827,7 +1827,7 @@ def test_a_core_restart_proposed_for_an_already_stale_build_is_confirmed(monkeyp
     })
     launched: list[str] = []
 
-    async def fake_prepare(**kwargs):  # noqa: ANN003
+    async def fake_prepare(**kwargs):
         return SimpleNamespace(
             workflow_id="ValueEngine",
             routing_decision=SimpleNamespace(
@@ -1837,7 +1837,7 @@ def test_a_core_restart_proposed_for_an_already_stale_build_is_confirmed(monkeyp
             journey_id=None,
         )
 
-    async def fake_launch(launch):  # noqa: ANN001
+    async def fake_launch(launch):
         launched.append(launch.workflow_id)
         return SimpleNamespace(
             chat_id="chat_value_1", workflow_id=launch.workflow_id, requested_workflow_id="ValueEngine",
@@ -1925,7 +1925,7 @@ def test_studio_trigger_endpoint_reuses_prelaunch_revision_intent_on_confirm(mon
             journey_id=None,
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         return SimpleNamespace(
             chat_id="chat_value_1",
             workflow_id=launch.workflow_id,
@@ -2062,13 +2062,13 @@ def test_app_review_revision_trigger_preserves_staged_bundle_context(monkeypatch
     captured_pending: dict = {}
     create_calls: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run before AppReview core confirmation")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run before AppReview core confirmation")
 
-    async def fake_persist_revision_intent(*, trigger, decision, pending_harness_decision=None):  # noqa: ANN001
+    async def fake_persist_revision_intent(*, trigger, decision, pending_harness_decision=None):
         captured_pending.update(
             {
                 "trigger_source": trigger.trigger_source,
@@ -2182,7 +2182,7 @@ class _ReviewArtifactStore:
         self.session = session
         self.update_calls: list[dict] = []
 
-    async def get_build_record(self, **kwargs):  # noqa: ANN003
+    async def get_build_record(self, **kwargs):
         build_record_id = kwargs.get("build_record_id")
         if build_record_id == self.child_version.id:
             return self.child_version
@@ -2190,20 +2190,20 @@ class _ReviewArtifactStore:
             return self.parent_version
         return None
 
-    async def list_refinement_sessions(self, **kwargs):  # noqa: ANN003
+    async def list_refinement_sessions(self, **kwargs):
         if kwargs.get("result_build_record_id") == self.child_version.id:
             return [self.session]
         return []
 
-    async def get_current_build_record_refs(self, *, app_id):  # noqa: ANN001
+    async def get_current_build_record_refs(self, *, app_id):
         """The accepted current record per build family, as the artifact store reports it."""
         return {
             version.build_family: version.id for version in (self.parent_version, self.child_version)
             if version.app_id == app_id and version.lifecycle_status == ArtifactLifecycleStatus.CURRENT
         }
 
-    async def list_build_records(  # noqa: ANN201
-        self, *, app_id, build_family=None, build_key=None, lifecycle_status=None, updated_since=None, limit=50, **_,  # noqa: ANN001
+    async def list_build_records(
+        self, *, app_id, build_family=None, build_key=None, lifecycle_status=None, updated_since=None, limit=50, **_,
     ):
         """The store's family, key, status and last-write filters, newest version first."""
         return sorted((
@@ -2692,7 +2692,7 @@ async def test_studio_index_failure_is_persisted_without_logging_failure(monkeyp
 def _async_classifier(
     *, change_class: str, rationale: str, confidence: float, signals: list[str], requires_workflow_revision: bool = False,
 ):
-    async def _run(**kwargs):  # noqa: ANN003
+    async def _run(**kwargs):
         return SimpleNamespace(
             change_class=change_class,
             rationale=rationale,
@@ -2774,7 +2774,7 @@ def test_app_chat_brand_workflow_uses_selected_build_theme(
 
 
 def _async_coding_worker(result: dict):
-    async def _run(request):  # noqa: ANN001
+    async def _run(request):
         result_id = result["metadata"]["build_record_id"]
         source = _BaselineStore.versions[request.build_record_id]
         # The worker's stored child: a draft of the selected build under the run's build id.

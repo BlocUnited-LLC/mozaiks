@@ -36,7 +36,7 @@ class _FakeChangeClassifier:
             signals=["test_signal"],
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         return self._result
 
 
@@ -1395,7 +1395,7 @@ class _CountingClassifier:
     def __init__(self) -> None:
         self.call_count = 0
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         self.call_count += 1
         return SimpleNamespace(change_class="patch", rationale="patch", confidence=0.9, signals=[])
 
@@ -1616,7 +1616,7 @@ async def test_stale_route_falls_through_to_llm_when_no_stale_families(monkeypat
         def __init__(self) -> None:
             self.call_count = 0
 
-        async def classify(self, **kwargs):  # noqa: ANN003
+        async def classify(self, **kwargs):
             self.call_count += 1
             return SimpleNamespace(change_class="patch", rationale="scoped patch", confidence=0.9, signals=[])
 

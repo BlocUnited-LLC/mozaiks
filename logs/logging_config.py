@@ -301,7 +301,7 @@ class KeywordFilter(logging.Filter):
         self.ex = tuple(k.lower() for k in exclude_keywords)
         self.min = min_level
 
-    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401
+    def filter(self, record: logging.LogRecord) -> bool:
         if self.min and record.levelno < self.min:
             return False
         msg = record.getMessage().lower()

@@ -164,7 +164,7 @@ class _E2EArtifactStore:
             return None
         return version
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
         version = ArtifactVersionDoc.model_validate(
             {
@@ -188,7 +188,7 @@ class _E2EArtifactStore:
         self.versions[version.id] = version
         return version
 
-    async def set_validation_status(self, **kwargs):  # noqa: ANN003
+    async def set_validation_status(self, **kwargs):
         self.validation_calls.append(dict(kwargs))
         version = self.versions.get(kwargs["artifact_version_id"])
         if version is None:
@@ -206,7 +206,7 @@ class _E2EArtifactStore:
         self.versions[version.id] = updated
         return True
 
-    async def accept_build_record(self, **kwargs):  # noqa: ANN003
+    async def accept_build_record(self, **kwargs):
         self.accept_calls.append(dict(kwargs))
         version = self.versions.get(kwargs["build_record_id"])
         if version is None:
@@ -242,7 +242,7 @@ class _E2EArtifactStore:
         ]
         return matches[:limit]
 
-    async def update_refinement_session(self, *, app_id: str, session_id: str, **kwargs):  # noqa: ANN003
+    async def update_refinement_session(self, *, app_id: str, session_id: str, **kwargs):
         self.updated_sessions.append({"app_id": app_id, "session_id": session_id, **kwargs})
         for index, session in enumerate(self.sessions):
             if session.id != session_id:
@@ -252,10 +252,10 @@ class _E2EArtifactStore:
             break
         return True
 
-    async def get_change_request(self, **kwargs):  # noqa: ANN003
+    async def get_change_request(self, **kwargs):
         return None
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         return []
 
 

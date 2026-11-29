@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
-from tests.test_generated_messaging_scope_http import runtime as runtime  # noqa: F401
+from tests.test_generated_messaging_scope_http import runtime as runtime
 
 SUPPORT = Path(__file__).resolve().parents[1] / "factory_app/build_context/support/templates"
 

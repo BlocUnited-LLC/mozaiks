@@ -6,7 +6,7 @@ import pytest
 
 
 class _FakeCollection:
-    async def find_one(self, query, projection=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None):
         _ = query
         _ = projection
         return {

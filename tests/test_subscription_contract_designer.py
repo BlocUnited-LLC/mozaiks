@@ -1068,13 +1068,13 @@ def _live_designer_context(*, blueprint: dict | None, monetization_enabled: bool
     return StructuredOutputOverlay(ContextVariablesBridge(data), output)
 
 
-def _live_designer_context_with(extra: dict, **kwargs):  # noqa: ANN001, ANN003
+def _live_designer_context_with(extra: dict, **kwargs):
     """Same as _live_designer_context, with extra declared state seeded."""
     from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
 
     context = _live_designer_context(**kwargs)
-    base = ContextVariablesBridge({**context._base.snapshot(), **extra})  # noqa: SLF001
+    base = ContextVariablesBridge({**context._base.snapshot(), **extra})
     return StructuredOutputOverlay(base, kwargs["output"])
 
 
@@ -1104,7 +1104,7 @@ async def test_a_brownfield_path_is_not_forced_to_a_contract(monkeypatch: pytest
     assert result["contract_required"] is False
 
 
-def _refuse_review_and_persistence(monkeypatch: pytest.MonkeyPatch, module) -> None:  # noqa: ANN001
+def _refuse_review_and_persistence(monkeypatch: pytest.MonkeyPatch, module) -> None:
     async def _no_review(*args, **kwargs):
         raise AssertionError("the guard must fire before the review UI is shown")
 

@@ -70,7 +70,7 @@ class IntegrationDeclarationsRepo:
         self._pm = pm or AG2PersistenceManager()
 
     async def _collection(self):
-        await self._pm.persistence._ensure_client()  # noqa: SLF001
+        await self._pm.persistence._ensure_client()
         client = self._pm.persistence.client
         if client is None:
             raise RuntimeError("Mongo client not initialized")

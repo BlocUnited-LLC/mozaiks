@@ -12,17 +12,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from mozaiksai.control_plane import (  # noqa: E402
+from mozaiksai.control_plane import (
     LLMChangeClassifier,
     RefinementTriggerRouteResolver,
     load_refinement_harness,
     load_refinement_policy_config,
 )
-from mozaiksai.core.workflow.pack.config import (  # noqa: E402
+from mozaiksai.core.workflow.pack.config import (
     get_workflow_sequence,
     load_global_pack_graph,
 )
-from scripts import run_live_workflow_smoke, smoke_refinement_classifier  # noqa: E402
+from scripts import run_live_workflow_smoke, smoke_refinement_classifier
 
 APP_ROOT = REPO_ROOT / "factory_app" / "app"
 WORKFLOWS_ROOT = REPO_ROOT / "factory_app" / "workflows"

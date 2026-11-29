@@ -29,7 +29,7 @@ class _MemoryCollection:
     def __init__(self, docs: list[dict] | None = None) -> None:
         self._docs = {doc["_id"]: dict(doc) for doc in docs or []}
 
-    async def find_one(self, query, projection=None, sort=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None, sort=None):
         _ = projection
         _ = sort
         for doc in self._docs.values():
@@ -37,7 +37,7 @@ class _MemoryCollection:
                 return dict(doc)
         return None
 
-    async def update_one(self, filter_query, update, upsert=False):  # noqa: ANN001
+    async def update_one(self, filter_query, update, upsert=False):
         _ = upsert
         for doc_id, doc in self._docs.items():
             if all(doc.get(key) == value for key, value in filter_query.items()):
@@ -66,10 +66,10 @@ class _FakeTransport(WorkflowBridgeMixin):
     async def send_error(self, **kwargs):
         self.errors.append(kwargs)
 
-    async def handle_websocket(self, **kwargs) -> None:  # noqa: ANN003
+    async def handle_websocket(self, **kwargs) -> None:
         self.handle_websocket_calls.append(kwargs)
 
-    async def handle_user_input_from_api(self, **kwargs) -> None:  # noqa: ANN003
+    async def handle_user_input_from_api(self, **kwargs) -> None:
         self.api_calls.append(kwargs)
 
     async def send_event_to_ui(self, payload: dict, chat_id: str) -> None:
@@ -87,14 +87,14 @@ class _FakeSessionRouter:
     def for_target(self, target_app_id):
         return self
 
-    async def resolve_resume(self, **kwargs):  # noqa: ANN003
+    async def resolve_resume(self, **kwargs):
         self.resolve_calls.append(kwargs)
         return dict(self.resume_resolution)
 
-    async def bind_workflow_session(self, **kwargs) -> None:  # noqa: ANN003
+    async def bind_workflow_session(self, **kwargs) -> None:
         self.bind_calls.append(kwargs)
 
-    async def get_session_snapshot(self, **kwargs):  # noqa: ANN003
+    async def get_session_snapshot(self, **kwargs):
         self.snapshot_calls.append(kwargs)
         return dict(self.snapshot)
 
@@ -136,7 +136,7 @@ def _patch_runtime_websocket_harness(
 
     session_router._persistence = SimpleNamespace(_coll=fake_chat_coll)
 
-    async def fake_auth(websocket, path_user_id: str, path_app_id: str, path_chat_id: str):  # noqa: ANN001
+    async def fake_auth(websocket, path_user_id: str, path_app_id: str, path_chat_id: str):
         _ = websocket
         _ = path_app_id
         _ = path_chat_id
@@ -177,10 +177,10 @@ def _patch_runtime_websocket_harness(
         doc = collection._docs.get(chat_id) or {}
         return list(doc.get("messages") or [])
 
-    async def fake_chat_prereqs(**kwargs):  # noqa: ANN003
+    async def fake_chat_prereqs(**kwargs):
         return True, None
 
-    def fake_create_task(coro):  # noqa: ANN001
+    def fake_create_task(coro):
         scheduled_coroutines.append(coro)
         return SimpleNamespace(cancel=lambda: None, add_done_callback=lambda cb: None)
 
@@ -423,7 +423,7 @@ async def test_runtime_websocket_endpoint_emits_chat_error_when_prereqs_fail(mon
     )
     websocket = _FakeWebSocket()
 
-    async def fail_chat_prereqs(**kwargs):  # noqa: ANN003
+    async def fail_chat_prereqs(**kwargs):
         return False, "Studio setup is incomplete."
 
     monkeypatch.setattr(harness.hooks, "call_chat_prereqs", fail_chat_prereqs)
@@ -484,7 +484,7 @@ async def test_runtime_websocket_endpoint_emits_validation_error_when_prereq_che
     )
     websocket = _FakeWebSocket()
 
-    async def raise_chat_prereqs(**kwargs):  # noqa: ANN003
+    async def raise_chat_prereqs(**kwargs):
         raise RuntimeError("persistence unavailable")
 
     monkeypatch.setattr(harness.hooks, "call_chat_prereqs", raise_chat_prereqs)

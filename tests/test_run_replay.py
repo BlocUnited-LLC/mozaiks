@@ -102,10 +102,10 @@ async def test_handle_resume_request_emits_session_snapshot(monkeypatch):
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "AgentGenerator",
@@ -116,7 +116,7 @@ async def test_handle_resume_request_emits_session_snapshot(monkeypatch):
             ],
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return {
             "lifecycle_state": "active",
             "current_workflow_id": "AgentGenerator",
@@ -125,13 +125,13 @@ async def test_handle_resume_request_emits_session_snapshot(monkeypatch):
         }
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {"role": "user", "name": "user", "content": "hello"},
                 {"role": "assistant", "name": "BuilderAgent", "content": "hi"},
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return None
 
     monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)
@@ -159,10 +159,10 @@ async def test_handle_resume_request_uses_app_scope_for_pending_input_lookup(mon
     emitted = []
     captured: dict[str, object] = {}
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "AppGenerator",
@@ -172,16 +172,16 @@ async def test_handle_resume_request_uses_app_scope_for_pending_input_lookup(mon
             ],
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {"role": "assistant", "name": "AppPlanAgent", "content": "Please review the plan."},
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             captured.update(kwargs)
             return None
 
@@ -206,10 +206,10 @@ async def test_handle_resume_request_re_emits_awaiting_reply_for_generic_feedbac
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "AppGenerator",
@@ -219,16 +219,16 @@ async def test_handle_resume_request_re_emits_awaiting_reply_for_generic_feedbac
             ],
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {"role": "assistant", "name": "InterviewAgent", "content": "Tell me about the app."},
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return {
                 "request_id": "req-1",
                 "agent": "InterviewAgent",
@@ -275,10 +275,10 @@ async def test_handle_resume_request_skips_marked_agentdriven_seed_message(monke
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "ValueEngine",
@@ -294,11 +294,11 @@ async def test_handle_resume_request_skips_marked_agentdriven_seed_message(monke
             ],
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {
                     "role": "user",
@@ -309,7 +309,7 @@ async def test_handle_resume_request_skips_marked_agentdriven_seed_message(monke
                 {"role": "assistant", "agent_name": "InterviewAgent", "content": "Visible question"},
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return None
 
     monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)
@@ -334,21 +334,21 @@ async def test_handle_resume_request_skips_ui_hidden_messages(monkeypatch):
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "ValueEngine",
             "user_id": "user_1",
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {
                     "role": "assistant",
@@ -366,7 +366,7 @@ async def test_handle_resume_request_skips_ui_hidden_messages(monkeypatch):
                 },
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return None
 
     monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)
@@ -390,10 +390,10 @@ async def test_handle_resume_request_skips_unmarked_agentdriven_primer_match(mon
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "ValueEngine",
@@ -408,11 +408,11 @@ async def test_handle_resume_request_skips_unmarked_agentdriven_primer_match(mon
             ],
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {
                     "role": "user",
@@ -422,7 +422,7 @@ async def test_handle_resume_request_skips_unmarked_agentdriven_primer_match(mon
                 {"role": "assistant", "agent_name": "InterviewAgent", "content": "Visible follow-up"},
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return None
 
     monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)
@@ -452,21 +452,21 @@ async def test_handle_resume_request_restores_tool_call_state_from_workflow_ui_s
     replayer = WorkflowRunReplayer()
     emitted = []
 
-    async def _fake_send(event, chat_id):  # noqa: ANN001
+    async def _fake_send(event, chat_id):
         emitted.append((chat_id, event))
 
-    async def _fake_fetch(chat_id, app_id, projection=None):  # noqa: ANN001
+    async def _fake_fetch(chat_id, app_id, projection=None):
         return {
             "status": 0,
             "workflow_name": "AgentGenerator",
             "user_id": "user_1",
         }
 
-    async def _fake_resume_state(app_id, user_id):  # noqa: ANN001
+    async def _fake_resume_state(app_id, user_id):
         return None
 
     class _FakePM:
-        async def load_run_history(self, **kwargs):  # noqa: ANN003
+        async def load_run_history(self, **kwargs):
             return [
                 {
                     "role": "assistant",
@@ -475,7 +475,7 @@ async def test_handle_resume_request_restores_tool_call_state_from_workflow_ui_s
                 },
             ]
 
-        async def get_workflow_tool_call_states(self, **kwargs):  # noqa: ANN003
+        async def get_workflow_tool_call_states(self, **kwargs):
             return [
                 {
                     "tool_name": "PlanReview",
@@ -491,7 +491,7 @@ async def test_handle_resume_request_restores_tool_call_state_from_workflow_ui_s
                 },
             ]
 
-        async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+        async def get_pending_input_request(self, **kwargs):
             return None
 
     monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)

@@ -110,8 +110,8 @@ def test_layout_values_aligned_across_structured_output_and_renderer():
 
 def _get_platform_shell_mode_values() -> frozenset[str]:
     """Import _SHELL_MODE_VALUES from the shell-config module that owns it."""
-    import mozaiksai.hosts.shell_config as shell  # noqa: PLC0415
-    return frozenset(shell._SHELL_MODE_VALUES)  # noqa: SLF001
+    import mozaiksai.hosts.shell_config as shell
+    return frozenset(shell._SHELL_MODE_VALUES)
 
 
 def test_shell_mode_values_aligned_across_structured_output_and_platform():
@@ -133,7 +133,7 @@ def test_shell_mode_values_aligned_across_structured_output_and_platform():
 # ---------------------------------------------------------------------------
 
 def _get_python_display_mode_values() -> frozenset[str]:
-    from mozaiksai.core.transport.ui_events import UIDisplayMode  # noqa: PLC0415
+    from mozaiksai.core.transport.ui_events import UIDisplayMode
     return frozenset(v.value for v in UIDisplayMode)
 
 
@@ -209,7 +209,7 @@ def _primitive_names_from_structured_outputs() -> frozenset[str]:
 
 
 def _primitive_names_from_python() -> frozenset[str]:
-    from mozaiksai.core.workflow.ui_primitives import get_page_ui_primitive_names  # noqa: PLC0415
+    from mozaiksai.core.workflow.ui_primitives import get_page_ui_primitive_names
     return frozenset(get_page_ui_primitive_names())
 
 
@@ -252,7 +252,7 @@ def test_primitive_names_aligned_across_all_sources():
 
 def _get_valid_page_types() -> frozenset[str]:
     from factory_app.workflows._shared.generated_ui_contract import (
-        VALID_PAGE_TYPES,  # noqa: PLC0415
+        VALID_PAGE_TYPES,
     )
     return frozenset(VALID_PAGE_TYPES)
 
@@ -439,7 +439,7 @@ def test_generator_prompts_no_longer_promise_slot_extensions():
 
 def test_bundle_scanner_rejects_pages_declaring_extensions():
     """Acceptance fails closed for any page that still declares 'extensions'."""
-    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (  # noqa: PLC0415
+    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (
         scan_generated_bundle,
     )
 
@@ -465,7 +465,7 @@ def test_bundle_scanner_rejects_pages_declaring_extensions():
 
 def test_generated_ui_audit_flags_extensions_presence():
     """The quality audit flags the removed field regardless of its value."""
-    from factory_app.workflows._shared.generated_ui_contract import (  # noqa: PLC0415
+    from factory_app.workflows._shared.generated_ui_contract import (
         audit_page_schemas,
     )
 
@@ -490,7 +490,7 @@ def test_generated_ui_audit_flags_extensions_presence():
 
 def test_ui_tool_contract_spec_surface_kind_is_locked():
     """UIToolContractSpec.surface_kind must be Literal['agent_tool'] with no override."""
-    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec  # noqa: PLC0415
+    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec
 
     spec = UIToolContractSpec()
     assert spec.surface_kind == "agent_tool", (
@@ -500,9 +500,9 @@ def test_ui_tool_contract_spec_surface_kind_is_locked():
 
 def test_ui_tool_contract_spec_rejects_wrong_surface_kind():
     """UIToolContractSpec must reject surface_kind values other than 'agent_tool'."""
-    import pydantic  # noqa: PLC0415
+    import pydantic
 
-    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec  # noqa: PLC0415
+    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec
 
     with pytest.raises((pydantic.ValidationError, ValueError)):
         UIToolContractSpec(surface_kind="declarative_page")  # type: ignore[arg-type]
@@ -510,7 +510,7 @@ def test_ui_tool_contract_spec_rejects_wrong_surface_kind():
 
 def test_ui_tool_contract_spec_accepts_raw_dict_payload():
     """UIToolContractSpec must accept a raw dict for payload_schema (generator output)."""
-    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec  # noqa: PLC0415
+    from mozaiksai.core.workflow.declarative.contracts import UIToolContractSpec
 
     spec = UIToolContractSpec(payload_schema={"type": "object", "properties": {}})
     assert isinstance(spec.payload_schema, dict)

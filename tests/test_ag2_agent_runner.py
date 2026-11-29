@@ -455,7 +455,7 @@ async def test_retry_middleware_and_content_retries_are_configured_separately() 
     assert len(middleware_list) == 2
     retry_mw = middleware_list[1]
     assert isinstance(retry_mw, RetryMiddleware)
-    assert retry_mw._max_retries == 3  # noqa: SLF001
+    assert retry_mw._max_retries == 3
 
     # Verify content() received schema_validation_retries=5
     assert reply.retries_received == 5
@@ -478,7 +478,7 @@ async def test_schema_validation_retries_passed_correctly_with_default_retry_cou
     )
 
     retry_mw = created[0].middleware[1]
-    assert retry_mw._max_retries == 2  # default retry_count  # noqa: SLF001
+    assert retry_mw._max_retries == 2  # default retry_count
     assert reply.retries_received == 4  # schema_validation_retries is independent
 
 

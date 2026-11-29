@@ -130,7 +130,7 @@ async def test_emit_build_telemetry_noops_when_endpoint_is_unset(monkeypatch) ->
     monkeypatch.delenv("MOZAIKS_TELEMETRY_ENDPOINT", raising=False)
     monkeypatch.setenv("MOZAIKS_TELEMETRY_ENABLED", "true")
 
-    def fail_if_called(*args, **kwargs):  # noqa: ANN002, ANN003
+    def fail_if_called(*args, **kwargs):
         raise AssertionError("httpx.AsyncClient should not be constructed when telemetry endpoint is unset")
 
     monkeypatch.setattr(httpx, "AsyncClient", fail_if_called)
@@ -151,7 +151,7 @@ async def test_emit_build_telemetry_posts_hmac_signed_payload(monkeypatch) -> No
         async def __aenter__(self) -> FakeAsyncClient:
             return self
 
-        async def __aexit__(self, exc_type, exc, tb) -> None:  # noqa: ANN001
+        async def __aexit__(self, exc_type, exc, tb) -> None:
             return None
 
         async def post(self, url: str, *, content: bytes, headers: dict[str, str]) -> None:

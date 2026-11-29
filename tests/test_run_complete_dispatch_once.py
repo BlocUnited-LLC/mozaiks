@@ -43,46 +43,46 @@ class _FakePersistence:
     async def _coll(self):
         return self
 
-    async def find_one(self, query, projection):  # noqa: ANN001
+    async def find_one(self, query, projection):
         assert query["_id"] == CHAT_ID
         assert query["user_id"] == USER_ID
         assert query["workflow_name"] == WORKFLOW
         return {"status": self.status, "workflow_ui_state": {"schema_version": 1}}
 
-    async def load_run_events(self, *, chat_id, app_id):  # noqa: ANN001
+    async def load_run_events(self, *, chat_id, app_id):
         assert (chat_id, app_id) == (CHAT_ID, APP_ID)
         return []
 
-    async def chat_has_resumable_run(self, chat_id, app_id, workflow_name=None):  # noqa: ANN001
+    async def chat_has_resumable_run(self, chat_id, app_id, workflow_name=None):
         return False
 
-    async def assert_chat_resumable(self, chat_id, app_id) -> None:  # noqa: ANN001
+    async def assert_chat_resumable(self, chat_id, app_id) -> None:
         from mozaiksai.core.data.models import WorkflowStatus
         from mozaiksai.core.data.persistence.persistence_manager import ChatSessionTerminalError
 
         if self.status:
             raise ChatSessionTerminalError(WorkflowStatus(self.status))
 
-    async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def get_pending_input_request(self, **kwargs):
         return None
 
-    async def clear_pending_input_request(self, **kwargs) -> None:  # noqa: ANN003
+    async def clear_pending_input_request(self, **kwargs) -> None:
         return None
 
-    async def append_run_user_message(self, **kwargs) -> None:  # noqa: ANN003
+    async def append_run_user_message(self, **kwargs) -> None:
         return None
 
-    async def append_run_assistant_message(self, **kwargs) -> None:  # noqa: ANN003
+    async def append_run_assistant_message(self, **kwargs) -> None:
         return None
 
-    async def persist_context_variables(self, **kwargs) -> None:  # noqa: ANN003
+    async def persist_context_variables(self, **kwargs) -> None:
         return None
 
-    async def mark_chat_completed(self, chat_id, app_id=None) -> bool:  # noqa: ANN001
+    async def mark_chat_completed(self, chat_id, app_id=None) -> bool:
         self.completed.append(chat_id)
         return True
 
-    async def mark_chat_failed(self, chat_id, app_id=None) -> bool:  # noqa: ANN001
+    async def mark_chat_failed(self, chat_id, app_id=None) -> bool:
         self.failed.append(chat_id)
         self.status = 2
         return True
@@ -102,7 +102,7 @@ class _FakeAdapter:
         self.transport = None
         self.announce = False
 
-    async def has_persisted_execution(self, *, app_id, chat_id):  # noqa: ANN001
+    async def has_persisted_execution(self, *, app_id, chat_id):
         assert (chat_id, app_id) == (CHAT_ID, APP_ID)
         return False
 
@@ -122,13 +122,13 @@ class _FakeAdapter:
             CHAT_ID,
         )
 
-    async def run(self, request):  # noqa: ANN001
+    async def run(self, request):
         self.runs += 1
         if self.announce and self.transport is not None:
             await self._announce()
         return SimpleNamespace(status=self.status, error=None)
 
-    async def resume(self, request):  # noqa: ANN001
+    async def resume(self, request):
         self.runs += 1
         if self.announce and self.transport is not None:
             await self._announce()
@@ -147,14 +147,14 @@ def live_send_path(monkeypatch):
 
     broadcast: list[dict] = []
 
-    async def _record_broadcast(envelope, chat_id=None):  # noqa: ANN001
+    async def _record_broadcast(envelope, chat_id=None):
         broadcast.append({"chat_id": chat_id, "envelope": envelope})
 
     emitted: list[tuple[str, dict]] = []
     dispatcher = _dispatcher_mod.get_event_dispatcher()
 
     # Patched on the class, so the recorder takes the dispatcher as ``self``.
-    async def _record_emit(_self, event_name, payload=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+    async def _record_emit(_self, event_name, payload=None, *args, **kwargs):
         emitted.append((event_name, payload))
 
     # The journey handoff aliases the source connection onto the new chat before
@@ -175,7 +175,7 @@ def live_send_path(monkeypatch):
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _name: {})
     monkeypatch.setattr(_bridge_mod.session_registry, "complete_workflow", lambda *a, **k: None)
 
-    async def _owned_session_router(*, app_id, user_id, chat_id):  # noqa: ANN001
+    async def _owned_session_router(*, app_id, user_id, chat_id):
         assert (app_id, user_id, chat_id) == (APP_ID, USER_ID, CHAT_ID)
         return None
 
@@ -186,7 +186,7 @@ def live_send_path(monkeypatch):
     )
     monkeypatch.setattr(ag2_mod, "get_ag2_adapter", lambda: adapter)
 
-    async def run(initial_message=None) -> None:  # noqa: ANN001
+    async def run(initial_message=None) -> None:
         await transport._run_workflow_background(
             chat_id=CHAT_ID,
             workflow_name=WORKFLOW,

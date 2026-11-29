@@ -145,7 +145,7 @@ async def test_transition_resolve_workflow_response_includes_context_variables(m
         "brownfield_build_path": "light_integration",
     }
 
-    async def fake_launch_transition(**kwargs):  # noqa: ANN003
+    async def fake_launch_transition(**kwargs):
         assert kwargs["context_variables"] == {"app_type": "brownfield_app"}
         return SimpleNamespace(
             resolution_type="transition",

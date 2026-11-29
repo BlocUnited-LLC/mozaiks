@@ -37,7 +37,7 @@ class _Collection:
                 self.doc = deepcopy(update["$setOnInsert"])
             return deepcopy(self.doc)
 
-    async def find_one(self, query):  # noqa: ANN001
+    async def find_one(self, query):
         return deepcopy(self.doc) if self.doc and self.doc["app_id"] == query["app_id"] else None
 
 
@@ -87,7 +87,7 @@ async def test_insert_once_keeps_lifecycle_and_current_build_unchanged(monkeypat
 
 
 class _RegistrationHandler:
-    def __init__(self, aliases=()):  # noqa: ANN001
+    def __init__(self, aliases=()):
         self.aliases = aliases
 
     async def register(self, ctx):  # noqa: ANN001

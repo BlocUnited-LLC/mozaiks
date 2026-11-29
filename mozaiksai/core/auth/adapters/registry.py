@@ -286,7 +286,7 @@ class _AdapterRegistration:
                 produced = self.config_identity()
             except AuthError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - reported as AuthError
+            except Exception as exc:
                 raise AuthError(
                     f"Auth adapter config_identity callable raised {type(exc).__name__}: "
                     f"{exc}. The identity must be produced deterministically.",
@@ -976,7 +976,7 @@ def _build_adapter(
             adapter = registration.adapter_class(settings=settings)  # type: ignore[call-arg]
         else:
             adapter = registration.adapter_class()
-    except Exception as e:  # noqa: BLE001 - reported as AuthError below
+    except Exception as e:
         logger.error("Failed to instantiate %s adapter: %s", provider, e, exc_info=True)
         raise AuthError(f"Failed to configure {provider} auth: {e}", 500, provider) from e
 

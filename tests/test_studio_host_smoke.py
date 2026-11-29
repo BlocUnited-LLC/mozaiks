@@ -121,7 +121,7 @@ def test_studio_endpoints_work_without_auth_user_id(monkeypatch):
         def __init__(self) -> None:
             self._app = None
 
-        async def create_app_record(self, **kwargs):  # noqa: ANN003
+        async def create_app_record(self, **kwargs):
             self._app = {
                 "app_id": kwargs.get("app_id") or "smoke-app",
                 "chat_app_id": kwargs.get("chat_app_id"),
@@ -142,7 +142,7 @@ def test_studio_endpoints_work_without_auth_user_id(monkeypatch):
         async def get_app_record(self, **_kwargs):
             return {"app": self._app}
 
-        async def update_build_status(self, **kwargs):  # noqa: ANN003
+        async def update_build_status(self, **kwargs):
             self._app = {
                 **(self._app or {}),
                 "build_registry_id": kwargs.get("build_registry_id"),

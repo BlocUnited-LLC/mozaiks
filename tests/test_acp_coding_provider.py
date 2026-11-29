@@ -16,15 +16,15 @@ import pytest
 
 pytest.importorskip("acp", reason="ag2[acp] extra not installed")
 
-from acp import schema  # noqa: E402
-from ag2.acp.testing import ACPTurn, fake_acp_config  # noqa: E402
+from acp import schema
+from ag2.acp.testing import ACPTurn, fake_acp_config
 
-from mozaiksai.control_plane import (  # noqa: E402
+from mozaiksai.control_plane import (
     ControlPlaneCodingCapabilityConfig,
     ControlPlaneConfig,
 )
 from mozaiksai.control_plane.context_graph.assessment import DependencyGraphContext
-from mozaiksai.control_plane.implementations.acp_coding_provider import (  # noqa: E402
+from mozaiksai.control_plane.implementations.acp_coding_provider import (
     ACPCodingProvider,
     build_acp_agent_config,
     build_provider_prompt,

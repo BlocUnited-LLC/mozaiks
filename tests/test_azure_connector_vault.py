@@ -80,7 +80,7 @@ def azure_errors(monkeypatch):
 def _backend() -> tuple[AzureKeyVaultConnectorVaultBackend, _FakeSecretClient]:
     backend = AzureKeyVaultConnectorVaultBackend()
     client = _FakeSecretClient()
-    backend._client = client  # noqa: SLF001 - no Azure network in this test
+    backend._client = client
     return backend, client
 
 

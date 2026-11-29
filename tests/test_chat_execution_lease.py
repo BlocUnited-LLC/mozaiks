@@ -161,7 +161,7 @@ async def test_required_mode_fails_closed_when_authority_unavailable(monkeypatch
 class _IndexlessCollection:
     """The unique index cannot be created — exclusion is unprovable."""
 
-    async def create_index(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def create_index(self, *args, **kwargs):
         raise RuntimeError("index creation refused")
 
     async def index_information(self):
@@ -180,7 +180,7 @@ async def test_required_mode_fails_closed_without_unique_index(monkeypatch) -> N
 
 
 class _UnavailableAcquireCollection:
-    async def find_one_and_update(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def find_one_and_update(self, *args, **kwargs):
         raise RuntimeError("lock authority disconnected during acquire")
 
 
@@ -189,7 +189,7 @@ async def test_required_mode_distinguishes_authority_failure_from_contention(mon
     monkeypatch.setenv("DISTRIBUTED_LOCK_MAX_RETRIES", "0")
     monkeypatch.setattr(dl, "_get_lock_collection", lambda: _UnavailableAcquireCollection())
 
-    async def _verified(_collection) -> None:  # noqa: ANN001
+    async def _verified(_collection) -> None:
         return None
 
     monkeypatch.setattr(dl, "_verify_acquisition_indexes", _verified)
@@ -240,7 +240,7 @@ class _FakeRenewCollection:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def find_one_and_update(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def find_one_and_update(self, *args, **kwargs):
         self.calls += 1
         return None
 
@@ -284,7 +284,7 @@ async def test_same_process_successor_cannot_hide_existing_holder(monkeypatch) -
     incumbent = _register_lease(resource, lost=False)
     monkeypatch.setattr(dl, "_get_lock_collection", lambda: object())
 
-    async def _verified(_collection) -> None:  # noqa: ANN001
+    async def _verified(_collection) -> None:
         return None
 
     monkeypatch.setattr(dl, "_verify_acquisition_indexes", _verified)
@@ -340,14 +340,14 @@ class _FakePersistenceManager:
         self.pending_clears: list[dict[str, str]] = []
         self.run_user_messages: list[dict[str, object]] = []
 
-    async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def get_pending_input_request(self, **kwargs):
         self.pending_lookups.append(kwargs)
         return None
 
-    async def clear_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def clear_pending_input_request(self, **kwargs):
         self.pending_clears.append(kwargs)
 
-    async def append_run_user_message(self, **kwargs):  # noqa: ANN003
+    async def append_run_user_message(self, **kwargs):
         self.run_user_messages.append(kwargs)
 
 
@@ -357,13 +357,13 @@ class _FakeAdapter:
         self.run_requests: list[object] = []
         self.resume_requests: list[object] = []
 
-    async def run(self, request):  # noqa: ANN001
+    async def run(self, request):
         self.run_requests.append(request)
         if self.delay:
             await asyncio.sleep(self.delay)
         return SimpleNamespace(status=SimpleNamespace(value="completed"))
 
-    async def resume(self, request):  # noqa: ANN001
+    async def resume(self, request):
         self.resume_requests.append(request)
         return SimpleNamespace(status=SimpleNamespace(value="completed"))
 
@@ -383,7 +383,7 @@ class _DummyTransport(WorkflowBridgeMixin):
     def _get_or_create_persistence_manager(self):
         return self._persistence_manager
 
-    async def process_incoming_user_message(self, **kwargs) -> None:  # noqa: ANN003
+    async def process_incoming_user_message(self, **kwargs) -> None:
         self.persisted_messages.append(kwargs)
 
     async def send_error(
@@ -395,10 +395,10 @@ class _DummyTransport(WorkflowBridgeMixin):
     ) -> None:
         self.errors.append({"error_code": error_code, "chat_id": chat_id})
 
-    async def send_event_to_ui(self, event, chat_id=None) -> None:  # noqa: ANN001
+    async def send_event_to_ui(self, event, chat_id=None) -> None:
         pass
 
-    async def _apply_user_text_context_updates(self, **kwargs):  # noqa: ANN003
+    async def _apply_user_text_context_updates(self, **kwargs):
         return {}
 
     def get_live_ag2_workflow_run(self, chat_id: str):
@@ -471,7 +471,7 @@ async def test_bridge_reports_confirmed_lease_loss_as_aborted_run(monkeypatch) -
     resource = dl.chat_lock_resource("app-1", "chat-1")
 
     @asynccontextmanager
-    async def _lost_after_execution(**_kwargs):  # noqa: ANN003
+    async def _lost_after_execution(**_kwargs):
         yield SimpleNamespace(lost=False)
         raise dl.ChatLeaseLostError(resource)
 
@@ -503,13 +503,13 @@ async def test_bridge_reports_confirmed_lease_loss_as_aborted_run(monkeypatch) -
 class _FakeAuthorityCollection:
     """Acquisition succeeds by clean insert; every renewal finds the lease gone."""
 
-    async def find_one_and_update(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def find_one_and_update(self, *args, **kwargs):
         return None
 
-    async def insert_one(self, document):  # noqa: ANN001
+    async def insert_one(self, document):
         return object()
 
-    async def delete_one(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def delete_one(self, *args, **kwargs):
         return object()
 
 

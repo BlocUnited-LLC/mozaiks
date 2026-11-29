@@ -25,10 +25,10 @@ class _FakePersistence:
     async def create_general_chat_session(self, *, app_id: str, user_id: str) -> dict[str, Any]:
         return {"chat_id": f"generalchat-{app_id}-{user_id}-0001", "label": "Chat 1", "sequence": 1}
 
-    async def fetch_general_chat_transcript(self, **kwargs) -> None:  # noqa: ANN003
+    async def fetch_general_chat_transcript(self, **kwargs) -> None:
         return None
 
-    async def append_general_message(self, **kwargs) -> dict[str, Any]:  # noqa: ANN003
+    async def append_general_message(self, **kwargs) -> dict[str, Any]:
         self.appended.append(kwargs)
         return {"event_id": f"general_saved_{len(self.appended)}", **kwargs}
 
@@ -37,7 +37,7 @@ class _CapturingService:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    async def generate_response(self, **kwargs) -> dict[str, Any]:  # noqa: ANN003
+    async def generate_response(self, **kwargs) -> dict[str, Any]:
         self.calls.append(kwargs)
         return {"content": "grounded answer", "usage": {}}
 
@@ -57,7 +57,7 @@ class _StubTransport(GeneralModeMixin):
     async def send_event_to_ui(self, payload: dict[str, Any], chat_id: str) -> None:
         self.sent_events.append((payload, chat_id))
 
-    async def send_chat_message(self, content: str, *, agent_name: str, chat_id: str, metadata=None) -> None:  # noqa: ANN001
+    async def send_chat_message(self, content: str, *, agent_name: str, chat_id: str, metadata=None) -> None:
         self.sent_messages.append(
             {"content": content, "agent_name": agent_name, "chat_id": chat_id, "metadata": metadata}
         )
@@ -103,7 +103,7 @@ async def test_general_exchange_uses_session_snapshot_and_ask_context_hook(monke
     monkeypatch.setattr(hooks_module, "get_platform_hooks", lambda: _FakeHooks())
     monkeypatch.setattr(general_mode_module, "_load_general_agent_service", lambda: service)
 
-    async def _no_usage(**kwargs) -> None:  # noqa: ANN003
+    async def _no_usage(**kwargs) -> None:
         return None
 
     monkeypatch.setattr(TokenManager, "emit_usage_delta", _no_usage)
@@ -218,7 +218,7 @@ async def test_general_exchange_omits_finished_sessions_from_active_workflows(
             }
 
     class _EmptyHooks:
-        async def call_ask_context(self, **kwargs) -> dict[str, Any]:  # noqa: ANN003
+        async def call_ask_context(self, **kwargs) -> dict[str, Any]:
             return {}
 
     service = _CapturingService()
@@ -226,7 +226,7 @@ async def test_general_exchange_omits_finished_sessions_from_active_workflows(
     monkeypatch.setattr(hooks_module, "get_platform_hooks", lambda: _EmptyHooks())
     monkeypatch.setattr(general_mode_module, "_load_general_agent_service", lambda: service)
 
-    async def _no_usage(**kwargs) -> None:  # noqa: ANN003
+    async def _no_usage(**kwargs) -> None:
         return None
 
     monkeypatch.setattr(TokenManager, "emit_usage_delta", _no_usage)
@@ -249,7 +249,7 @@ async def test_general_exchange_survives_snapshot_and_hook_failures(monkeypatch)
         raise RuntimeError("session store offline")
 
     class _BrokenHooks:
-        async def call_ask_context(self, **kwargs):  # noqa: ANN003
+        async def call_ask_context(self, **kwargs):
             raise RuntimeError("hook registry offline")
 
     service = _CapturingService()
@@ -257,7 +257,7 @@ async def test_general_exchange_survives_snapshot_and_hook_failures(monkeypatch)
     monkeypatch.setattr(hooks_module, "get_platform_hooks", lambda: _BrokenHooks())
     monkeypatch.setattr(general_mode_module, "_load_general_agent_service", lambda: service)
 
-    async def _no_usage(**kwargs) -> None:  # noqa: ANN003
+    async def _no_usage(**kwargs) -> None:
         return None
 
     monkeypatch.setattr(TokenManager, "emit_usage_delta", _no_usage)

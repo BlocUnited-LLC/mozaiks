@@ -39,7 +39,7 @@ class _FakeChangeClassifier:
             signals=list(signals or []),
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         return self._result
 
 
@@ -65,13 +65,13 @@ class _MemoryCollection:
                 return False
         return True
 
-    async def find_one(self, query, projection=None, sort=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None, sort=None):
         for doc in self._docs.values():
             if self._matches(doc, query):
                 return deepcopy(doc)
         return None
 
-    async def update_one(self, filter_query, update, upsert=False):  # noqa: ANN001
+    async def update_one(self, filter_query, update, upsert=False):
         doc_id = filter_query.get("_id")
         if doc_id and not self._matches(self._docs.get(doc_id, {}), filter_query) and not upsert:
             return SimpleNamespace(matched_count=0, modified_count=0)
@@ -97,7 +97,7 @@ class _FakePersistence:
         self._default = _MemoryCollection()
         self._named = {}
 
-    async def _coll(self, name=None):  # noqa: ANN001
+    async def _coll(self, name=None):
         if not name:
             return self._default
         if name not in self._named:

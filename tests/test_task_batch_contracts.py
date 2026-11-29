@@ -746,7 +746,7 @@ async def test_execute_task_batches_rejects_cyclic_dependencies_before_worker_ex
     )
 
     class _UnexpectedAgent:
-        async def ask(self, message, **kwargs):  # noqa: ARG002
+        async def ask(self, message, **kwargs):
             raise AssertionError("cyclic dependencies must fail before worker execution")
 
     with pytest.raises(ValueError, match="unresolved or cyclic dependencies"):

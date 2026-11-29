@@ -32,7 +32,7 @@ from mozaiksai.core.media.types import (
 from mozaiksai.core.workflow.declarative.contracts import AgentSpec
 
 
-def _set_dotted(doc: dict, path: str, value) -> None:  # noqa: ANN001
+def _set_dotted(doc: dict, path: str, value) -> None:
     parts = path.split(".")
     target = doc
     for part in parts[:-1]:
@@ -48,7 +48,7 @@ class _Collection:
     def __init__(self) -> None:
         self.docs: list[dict] = []
 
-    async def create_index(self, *args, **kwargs):  # noqa: ANN002, ANN003
+    async def create_index(self, *args, **kwargs):
         return None
 
     async def insert_one(self, doc: dict):
@@ -348,7 +348,7 @@ async def test_harvest_generated_media_response_persists_context_and_emits_ui(tm
         def __init__(self) -> None:
             self.events: list[dict] = []
 
-        async def send_tool_call_event(self, event_id, chat_id, tool_name, component_name, display_type, payload, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        async def send_tool_call_event(self, event_id, chat_id, tool_name, component_name, display_type, payload, **kwargs):
             self.events.append({
                 "event_id": event_id,
                 "chat_id": chat_id,

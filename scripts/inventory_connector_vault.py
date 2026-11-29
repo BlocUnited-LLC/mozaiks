@@ -17,14 +17,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from mozaiksai.core.data.persistence.connector_store import (  # noqa: E402
+from mozaiksai.core.data.persistence.connector_store import (
     normalize_connector_service,
 )
-from mozaiksai.core.data.persistence.namespaces import (  # noqa: E402
+from mozaiksai.core.data.persistence.namespaces import (
     SYSTEM_DATABASE,
     PlatformCollections,
 )
-from mozaiksai.core.secrets.connector_vault import _secret_name, _slug  # noqa: E402
+from mozaiksai.core.secrets.connector_vault import _secret_name, _slug
 
 Provider = Literal["mongo", "azure_key_vault"]
 MAX_RECORDS = 10_000

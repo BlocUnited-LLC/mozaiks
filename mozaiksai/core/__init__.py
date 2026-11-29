@@ -44,7 +44,7 @@ _LAZY_MODULE_EXPORTS: dict[str, str] = {
 }
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN001
+def __getattr__(name: str) -> Any:
     module_rel = _LAZY_MODULE_EXPORTS.get(name)
     if module_rel is not None:
         mod = importlib.import_module(module_rel, package=__name__)

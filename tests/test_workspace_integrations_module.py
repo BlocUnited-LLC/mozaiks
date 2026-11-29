@@ -295,16 +295,16 @@ class _FakeRepo:
         self._notes: list[dict[str, Any]] = notes or []
         self.upserted: dict[str, Any] | None = None
 
-    async def get_all_notes(self, ctx: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_all_notes(self, ctx: Any) -> list[dict[str, Any]]:
         return self._notes
 
-    async def get_note(self, ctx: Any, integration_id: str) -> dict[str, Any] | None:  # noqa: ANN401
+    async def get_note(self, ctx: Any, integration_id: str) -> dict[str, Any] | None:
         for n in self._notes:
             if n.get("integration_id") == integration_id:
                 return n
         return None
 
-    async def upsert_note(self, ctx: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    async def upsert_note(self, ctx: Any, **kwargs: Any) -> None:
         self.upserted = kwargs
 
 

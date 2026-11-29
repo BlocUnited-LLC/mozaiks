@@ -149,7 +149,7 @@ async def emit_build_telemetry(payload: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "X-Mozaiks-Signature": _sign(payload_bytes)}
         async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
             await client.post(_endpoint(), content=payload_bytes, headers=headers)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("Telemetry emit failed (non-blocking): %s", exc)
 
 
@@ -164,7 +164,7 @@ def emit_build_telemetry_sync(payload: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "X-Mozaiks-Signature": _sign(payload_bytes)}
         with httpx.Client(timeout=_TIMEOUT_S) as client:
             client.post(_endpoint(), content=payload_bytes, headers=headers)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("Telemetry emit failed (non-blocking): %s", exc)
 
 

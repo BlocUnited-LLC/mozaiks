@@ -250,7 +250,7 @@ def identity_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespa
     payload = json.dumps({"keys": [jwk]}).encode("utf-8")
 
     class _JWKS(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - http.server API
+        def do_GET(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

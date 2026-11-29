@@ -156,7 +156,7 @@ class _FakeLiveRun:
         self.result = result
         self.continued: list[dict[str, object]] = []
 
-    async def continue_with_user_message(self, message: str, **kwargs):  # noqa: ANN003
+    async def continue_with_user_message(self, message: str, **kwargs):
         self.continued.append({"message": message, **kwargs})
         return self.result
 
@@ -223,11 +223,11 @@ class _FakeAdapter:
         self.run_requests: list[object] = []
         self.resume_requests: list[object] = []
 
-    async def run(self, request):  # noqa: ANN001
+    async def run(self, request):
         self.run_requests.append(request)
         return SimpleNamespace(status=SimpleNamespace(value="completed"))
 
-    async def resume(self, request):  # noqa: ANN001
+    async def resume(self, request):
         self.resume_requests.append(request)
         return SimpleNamespace(status=SimpleNamespace(value="completed"))
 
@@ -310,7 +310,7 @@ async def test_handle_user_input_from_api_clears_persisted_pending_input_before_
     adapter = _FakeAdapter()
     transport = _DummyTransport(persistence_manager)
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -367,7 +367,7 @@ async def test_handle_user_input_from_api_resumes_persisted_session_after_restar
         previous = SimpleNamespace(workflow_model="openai:previous", can_rebind_model=AsyncMock(return_value=True))
         transport.register_live_ag2_workflow_run("chat-1", previous)
 
-    async def _restore_channel(request):  # noqa: ANN001
+    async def _restore_channel(request):
         adapter.resume_requests.append(request)
         assert persistence_manager.run_user_messages == []
         assert transport.persisted_messages == []
@@ -574,7 +574,7 @@ async def test_handle_user_input_from_api_prefers_live_ag2_network_channel(monke
     live_run = _FakeLiveRun(result=_LiveRunResult(status=RunStatus.PAUSED))
     transport.register_live_ag2_workflow_run("chat-1", live_run)
 
-    async def _context_updates(**_kwargs):  # noqa: ANN003
+    async def _context_updates(**_kwargs):
         return {"target_user": "founders"}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -640,7 +640,7 @@ async def test_live_ag2_context_persistence_failure_propagates(monkeypatch) -> N
     transport = _DummyTransport(persistence_manager)
     live_run = _FakeLiveRun(result=_LiveRunResult(status=RunStatus.PAUSED))
 
-    async def _context_updates(**_kwargs):  # noqa: ANN003
+    async def _context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(transport, "_apply_user_text_context_updates", _context_updates)
@@ -668,7 +668,7 @@ async def test_live_ag2_context_persistence_failure_propagates(monkeypatch) -> N
 @pytest.mark.asyncio
 async def test_user_text_context_fetch_failure_propagates() -> None:
     class _FailingFetchPersistenceManager(_FakePersistenceManager):
-        async def fetch_chat_session_extra_context(self, **_kwargs):  # noqa: ANN003
+        async def fetch_chat_session_extra_context(self, **_kwargs):
             raise RuntimeError("context fetch failed")
 
     transport = _DummyTransport(_FailingFetchPersistenceManager())
@@ -685,7 +685,7 @@ async def test_user_text_context_fetch_failure_propagates() -> None:
 @pytest.mark.asyncio
 async def test_user_text_context_update_failure_propagates() -> None:
     class _FailingUpdatePersistenceManager(_FakePersistenceManager):
-        async def persist_context_variables(self, **kwargs):  # noqa: ANN003
+        async def persist_context_variables(self, **kwargs):
             self.persisted_context.append(kwargs)
             raise RuntimeError("context update failed")
 
@@ -722,7 +722,7 @@ async def test_handle_user_input_from_api_emits_synthetic_run_complete_for_compl
     transport = _DummyTransport(persistence_manager)
     transport.connections["chat-1"] = {}
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -761,7 +761,7 @@ async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_alre
     transport = _DummyTransport(persistence_manager)
     transport.connections["chat-1"] = {"ui_run_complete_sent": True}
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -789,7 +789,7 @@ async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_pend
     transport.connections["chat-1"] = {"app_id": "app-1"}
     transport._input_request_registries["chat-1"] = {"req-pending": object()}
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -816,7 +816,7 @@ async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_pers
     transport = _DummyTransport(persistence_manager)
     transport.connections["chat-1"] = {"app_id": "app-1"}
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
@@ -842,7 +842,7 @@ async def test_handle_user_input_from_api_surfaces_token_denial_with_structured_
     transport = _DummyTransport(persistence_manager)
 
     class _DenyingAdapter:
-        async def run(self, request):  # noqa: ANN001
+        async def run(self, request):
             raise TokenUsageDenied(
                 TokenUsageDecision(
                     allowed=False,
@@ -856,10 +856,10 @@ async def test_handle_user_input_from_api_surfaces_token_denial_with_structured_
                 )
             )
 
-        async def resume(self, request):  # noqa: ANN001
+        async def resume(self, request):
             return SimpleNamespace(status=SimpleNamespace(value="completed"))
 
-    async def _noop_apply_context_updates(**_kwargs):  # noqa: ANN003
+    async def _noop_apply_context_updates(**_kwargs):
         return {}
 
     monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})

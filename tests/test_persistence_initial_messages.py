@@ -37,7 +37,7 @@ class _FakeInsertResult:
         self.acknowledged = acknowledged
 
 
-def _apply_set(target: dict, dotted_path: str, value) -> None:  # noqa: ANN001
+def _apply_set(target: dict, dotted_path: str, value) -> None:
     cursor = target
     parts = dotted_path.split(".")
     for part in parts[:-1]:
@@ -65,7 +65,7 @@ class _FakeCollection:
         self.find_filters: list[dict] = []
         self.update_filters: list[dict] = []
 
-    async def find_one(self, filter_doc, projection=None):  # noqa: ANN001
+    async def find_one(self, filter_doc, projection=None):
         self.find_filters.append(deepcopy(filter_doc))
         if self.find_error is not None:
             raise self.find_error
@@ -79,7 +79,7 @@ class _FakeCollection:
             return None
         return deepcopy(self.doc)
 
-    async def update_one(self, filter_doc, update_doc, array_filters=None):  # noqa: ANN001
+    async def update_one(self, filter_doc, update_doc, array_filters=None):
         self.update_filters.append(deepcopy(filter_doc))
         if self.update_error is not None:
             raise self.update_error
@@ -96,7 +96,7 @@ class _FakeCollection:
             _apply_set(self.doc, dotted_path, value)
         return self.update_result or _FakeUpdateResult(1, matched_count=1)
 
-    async def insert_one(self, document):  # noqa: ANN001
+    async def insert_one(self, document):
         if self.insert_error is not None:
             raise self.insert_error
         self.doc = deepcopy(document)
@@ -729,7 +729,7 @@ async def test_append_run_assistant_message_persists_model_response_to_ag2_strea
         def __init__(self, *, app_id: str):
             captured["app_id"] = app_id
 
-        async def save_event(self, event, context):  # noqa: ANN001
+        async def save_event(self, event, context):
             captured["event"] = event
             captured["stream_id"] = context.stream.id
 
@@ -761,7 +761,7 @@ async def test_append_run_user_message_persists_text_input_to_ag2_stream(monkeyp
         def __init__(self, *, app_id: str):
             captured["app_id"] = app_id
 
-        async def save_event(self, event, context):  # noqa: ANN001
+        async def save_event(self, event, context):
             captured["event"] = event
             captured["stream_id"] = context.stream.id
 

@@ -89,7 +89,7 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[Any] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         self.calls.append(call)
         return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id})
 

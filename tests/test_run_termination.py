@@ -92,35 +92,35 @@ class _Persistence:
         self.user_messages: list[str] = []
         self.assistant_messages: list[str] = []
 
-    async def chat_has_resumable_run(self, chat_id, app_id, workflow_name=None):  # noqa: ANN001
+    async def chat_has_resumable_run(self, chat_id, app_id, workflow_name=None):
         return False
 
-    async def assert_chat_resumable(self, chat_id, app_id) -> None:  # noqa: ANN001
+    async def assert_chat_resumable(self, chat_id, app_id) -> None:
         from mozaiksai.core.data.models import WorkflowStatus
         from mozaiksai.core.data.persistence.persistence_manager import ChatSessionTerminalError
 
         if self.status:
             raise ChatSessionTerminalError(WorkflowStatus(self.status))
 
-    async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def get_pending_input_request(self, **kwargs):
         return None
 
-    async def clear_pending_input_request(self, **kwargs) -> None:  # noqa: ANN003
+    async def clear_pending_input_request(self, **kwargs) -> None:
         return None
 
-    async def append_run_user_message(self, **kwargs) -> None:  # noqa: ANN003
+    async def append_run_user_message(self, **kwargs) -> None:
         self.user_messages.append(kwargs["content"])
 
-    async def append_run_assistant_message(self, **kwargs) -> None:  # noqa: ANN003
+    async def append_run_assistant_message(self, **kwargs) -> None:
         self.assistant_messages.append(kwargs["content"])
 
-    async def persist_context_variables(self, **kwargs) -> None:  # noqa: ANN003
+    async def persist_context_variables(self, **kwargs) -> None:
         return None
 
-    async def mark_chat_completed(self, chat_id, app_id=None) -> bool:  # noqa: ANN001
+    async def mark_chat_completed(self, chat_id, app_id=None) -> bool:
         raise AssertionError("a run that ended early was marked completed")
 
-    async def mark_chat_failed(self, chat_id, app_id=None) -> bool:  # noqa: ANN001
+    async def mark_chat_failed(self, chat_id, app_id=None) -> bool:
         self.failed.append(chat_id)
         self.status = 2
         return True
@@ -136,19 +136,19 @@ def transport_path(monkeypatch):
     on_fail: list[dict[str, Any]] = []
     revisions_failed: list[str] = []
 
-    async def _record_broadcast(envelope, chat_id=None):  # noqa: ANN001
+    async def _record_broadcast(envelope, chat_id=None):
         broadcast.append(envelope)
 
-    async def _record_emit(_self, event_name, payload=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+    async def _record_emit(_self, event_name, payload=None, *args, **kwargs):
         if event_name == "runtime.process_completed":
             dispatched.append(payload)
 
     class _Lifecycle:
-        async def execute_trigger(self, trigger, **kwargs):  # noqa: ANN001, ANN003
+        async def execute_trigger(self, trigger, **kwargs):
             on_fail.append({"trigger": trigger, **kwargs})
 
-    async def _router_for_chat(**kwargs):  # noqa: ANN003
-        async def fail_active_revision(**kw):  # noqa: ANN003
+    async def _router_for_chat(**kwargs):
+        async def fail_active_revision(**kw):
             revisions_failed.append(kw["workflow_id"])
         return SimpleNamespace(fail_active_revision=fail_active_revision)
 
@@ -180,7 +180,7 @@ def transport_path(monkeypatch):
     )
 
 
-async def _no_user_text_updates(**kwargs) -> dict[str, Any]:  # noqa: ANN003
+async def _no_user_text_updates(**kwargs) -> dict[str, Any]:
     return {}
 
 

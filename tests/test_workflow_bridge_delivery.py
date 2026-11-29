@@ -209,7 +209,7 @@ async def test_waiting_live_message_refuses_after_prior_message_completes(delive
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.PAUSED])
-async def test_recovery_announces_once_before_refusing_undeliverable_input(live_send_path, status):  # noqa: F811 - imported pytest fixture
+async def test_recovery_announces_once_before_refusing_undeliverable_input(live_send_path, status):
     """Input refusal must not emit another outcome after recovery announced it."""
     path = live_send_path
     path.persistence.chat_has_resumable_run = AsyncMock(return_value=True)
@@ -244,7 +244,7 @@ async def test_recovery_announces_once_before_refusing_undeliverable_input(live_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ready_type", ["chat.awaiting_reply", "chat.run_complete"])
-async def test_immediate_socket_reply_is_admitted_after_each_persisted_pause(live_send_path, monkeypatch, ready_type):  # noqa: F811
+async def test_immediate_socket_reply_is_admitted_after_each_persisted_pause(live_send_path, monkeypatch, ready_type):
     """The user can reply from the first ready frame, even before the prior socket task returns."""
     p = live_send_path
     transport, chat_id = p.transport, dispatch_tests.CHAT_ID

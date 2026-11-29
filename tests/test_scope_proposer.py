@@ -38,7 +38,7 @@ class _FakeAgentRunner:
         }
         self.calls: list[dict] = []
 
-    async def run(self, **kwargs):  # noqa: ANN003
+    async def run(self, **kwargs):
         self.calls.append(kwargs)
         return kwargs["response_schema"].model_validate(self._proposal)
 
@@ -47,7 +47,7 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         self.calls.append({"call": call, "context": context})
         if call.tool_id == "get_bundle_workspace_catalog":
             return ControlPlaneToolResult(

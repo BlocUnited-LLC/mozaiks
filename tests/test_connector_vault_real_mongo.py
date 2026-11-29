@@ -95,7 +95,7 @@ def test_real_mongo_legacy_record_is_unreadable_and_inventory_is_metadata_only()
             ])
             await collection.insert_one({
                 "scope_id": "same", "service": "foo-bar", "secret_name": "old",
-                "encrypted_value": backend._encrypt("credential-value"),  # noqa: SLF001
+                "encrypted_value": backend._encrypt("credential-value"),
             })
             assert (await backend.get_secret(scope="app", scope_id="same", service="foo_bar"))["success"] is False
             assert (await backend.get_secret(scope="workspace", scope_id="same", service="foo_bar"))["success"] is False

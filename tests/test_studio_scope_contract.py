@@ -7,7 +7,7 @@ from mozaiksai.core.auth import UserPrincipal
 from mozaiksai.core.studio import StudioScope, resolve_studio_scope
 
 
-def _principal(**overrides) -> UserPrincipal:  # noqa: ANN001
+def _principal(**overrides) -> UserPrincipal:
     values = {
         "user_id": "user-1",
         "email": None,

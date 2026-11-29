@@ -210,12 +210,12 @@ async def _attach_human_client(
     agent_id = hub.find_agent_id(name)
     if agent_id is None:
         raise RuntimeError(f"AG2 human identity {name!r} was not hydrated")
-    client_link = await hub_client._ensure_connected_async()  # noqa: SLF001
+    client_link = await hub_client._ensure_connected_async()
     passport = await hub.get_agent(agent_id)
     resume = await hub.get_resume(agent_id)
     rule = await hub.get_rule(agent_id)
     hub.bind_endpoint(client_link.endpoint_id, agent_id)
-    hub_client._cache_passport(passport)  # noqa: SLF001
+    hub_client._cache_passport(passport)
     human = HumanClient(
         passport=passport,
         resume=resume,
@@ -223,7 +223,7 @@ async def _attach_human_client(
         hub=hub,
         hub_client=hub_client,
     )
-    hub_client._clients[agent_id] = human  # type: ignore[assignment]  # noqa: SLF001
+    hub_client._clients[agent_id] = human  # type: ignore[assignment]
     return human
 
 
@@ -1656,7 +1656,7 @@ class _ChannelProgressListener:
     def __init__(self) -> None:
         self._latest: dict[str, _ChannelProgress] = {}
 
-    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:  # noqa: ARG002
+    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:
         event_type = str(getattr(envelope, "event_type", "") or "")
         if event_type in _PROGRESS_EVENT_TYPES:
             self._latest[str(envelope.channel_id)] = _ChannelProgress(

@@ -32,11 +32,11 @@ class _FakeArtifactStore:
         self.calls: list[dict] = []
         self.family_calls: list[dict] = []
 
-    async def invalidate_artifact_version_refs(self, **kwargs):  # noqa: ANN003
+    async def invalidate_artifact_version_refs(self, **kwargs):
         self.calls.append(dict(kwargs))
         return ["av_design_1", "av_app_1"]
 
-    async def invalidate_artifact_family(self, **kwargs):  # noqa: ANN003
+    async def invalidate_artifact_family(self, **kwargs):
         self.family_calls.append(dict(kwargs))
         return 1  # simulate one version staled
 
