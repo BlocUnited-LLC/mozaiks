@@ -2873,7 +2873,7 @@ def test_studio_trigger_endpoint_invokes_surface_regeneration_for_feature_change
     _plan = ContractSurfacePlan(
         summary="Add export action to product module",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         confidence=0.92,
         surfaces=[
             ContractSurfaceUpdate(
@@ -3066,7 +3066,7 @@ def test_a_surface_plan_that_would_edit_only_template_owned_pack_files_is_refuse
     template_path = "app/modules/product/backend/handler.py"
     editable_path = "app/ui/pages/product_export.yaml"
     plan = ContractSurfacePlan(
-        summary="Add export action to product module", change_class="feature", artifact_kind="app_bundle",
+        summary="Add export action to product module", change_class="feature", build_family="app_bundle",
         confidence=0.92,
         surfaces=[ContractSurfaceUpdate(
             kind="module_action", target_id="product", target_kind="module",
@@ -3231,7 +3231,7 @@ def test_a_surface_plan_on_a_parent_whose_pack_ownership_cannot_be_verified_is_r
     from mozaiksai.hosts import studio as studio_app
 
     plan = ContractSurfacePlan(
-        summary="Add export action to product module", change_class="feature", artifact_kind="app_bundle",
+        summary="Add export action to product module", change_class="feature", build_family="app_bundle",
         confidence=0.92,
         surfaces=[ContractSurfaceUpdate(
             kind="module_action", target_id="product", target_kind="module",

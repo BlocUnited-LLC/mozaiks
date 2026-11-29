@@ -45,7 +45,6 @@ Covers:
     - websocketAuth.js encodes the credential the server decodes
     - api.js builds a WebSocket URL with no bearer token and passes the credential
       as a subprotocol instead
-    - runtimeBridge.js emits a credential-free URL
 """
 from __future__ import annotations
 
@@ -522,16 +521,10 @@ assert.equal(currentCloses, 1);
         result = run_node(script)
         assert result.returncode == 0, result.stdout + result.stderr
 
-    def test_runtime_bridge_url_carries_no_credential(self):
-        source = (ROOT / "chat-ui/src/runtimeBridge.js").read_text(encoding="utf-8")
-        assert "access_token" not in source
-        assert "searchParams.set('access_token'" not in source
-
     def test_no_shared_browser_surface_puts_a_token_in_a_websocket_url(self):
         """Regression fence: the URL-token transport must not come back."""
         surfaces = [
             "chat-ui/src/adapters/api.js",
-            "chat-ui/src/runtimeBridge.js",
             "chat-ui/src/adapters/websocketAuth.js",
             "factory_app/workflows/_shared/ui/app_preview/useSandbox.js",
         ]

@@ -15,7 +15,6 @@ collision points where an LLM or contributor will most likely confuse them.
 | **Build key** | The variant namespace within a build family, e.g. `"primary"`. Defaults to the family name when omitted. | `BuildRecord.build_key` |
 | **Build record ID** | The stable identifier for one build record instance (`av_…`). Used for lineage, direct invalidation, and re-entry seeding. | `BuildRecord.build_record_id` (stored as `_id` in MongoDB) |
 | **Build record store** | The MongoDB-backed store for build records. Methods: `create_build_record`, `get_build_record`, `list_build_records`, `invalidate_artifact_version_refs`, etc. | `mozaiksai/core/artifacts/store.py` — `BuildRecordStore` |
-| **Blob / object storage port** | Protocol for storing and retrieving large binary blobs (bundle ZIPs, generated files) on disk or cloud. Methods: `write`, `read`, `delete`, `exists`, `url_for`. Completely separate from build records. | `mozaiksai/core/ports/artifact_store.py` — `ArtifactStore` Protocol |
 | **Bundle content store** | Protocol for storing and retrieving generated app bundle ZIPs specifically. Returns a `content_ref` (opaque backend handle). | `mozaiksai/core/artifacts/content_store.py` — `ArtifactContentStore` |
 | **Builder metadata store** | MongoDB store for factory pipeline intermediate artifacts: concepts, build plans, design docs, theme captures. NOT versioned build output. | `mozaiksai/core/data/persistence/artifact_store.py` — `BuilderArtifactStore` |
 | **UI artifact** | A transient display surface emitted by a workflow tool during a chat session. Rendered in the right-side panel (`display="artifact"`) or inline in chat (`display="inline"`). No persistent identity in MongoDB; lifecycle is session-scoped. | `chat-ui/src/pages/hooks/useArtifacts.js`; `ArtifactPanel.jsx` |
@@ -27,26 +26,22 @@ collision points where an LLM or contributor will most likely confuse them.
 
 ## Three Collision Points
 
-### 1. Build record store vs. blob storage port — same class name
+### 1. Build record store vs. bundle content store
 
-**`ArtifactStore` appears twice with completely different semantics:**
-
-| Location | What it is | Methods |
-|---|---|---|
-| `mozaiksai/core/ports/artifact_store.py` | Protocol for binary blob I/O (disk/S3) | `write`, `read`, `delete`, `exists`, `url_for` |
-| `mozaiksai/core/artifacts/store.py:1167` | Retained alias for `BuildRecordStore` | `create_build_record`, `get_build_record`, `list_build_records`, … |
-
-These have no overlapping methods. Importing `ArtifactStore` without the full
-module path produces code that calls the wrong object.
+**`ArtifactStore` is only a retained alias for `BuildRecordStore`** in
+`mozaiksai/core/artifacts/store.py`. It is not a blob storage port. Bundle ZIP
+bytes go through `ArtifactContentStore` in
+`mozaiksai/core/artifacts/content_store.py`, which returns an opaque
+`content_ref`.
 
 **Rules:**
 - Use `BuildRecordStore` for build record operations. Do not use the `ArtifactStore` alias.
-- Use the `ArtifactStore` Protocol from `core/ports/artifact_store.py` for blob/object storage injection only.
+- Use `ArtifactContentStore` for bundle content bytes only.
 - When reading existing code, always resolve the import before assuming what the object does.
 
 ---
 
-### 2. Build family (routing key) vs. storage `artifact_kind` (blob path component)
+### 2. Build family (routing key) vs. routing config entry
 
 The string values are often identical (`"app_bundle"`, `"workflow_bundle"`) but
 they serve entirely different purposes:
@@ -54,13 +49,11 @@ they serve entirely different purposes:
 | Usage | What it means |
 |---|---|
 | `BuildRecord.build_family` | Semantic category of a version record. Used by the dependency graph, staleness propagation, and routing table dispatch. |
-| `ArtifactStore.write(..., artifact_kind=…)` | Directory or path prefix used to organize blobs in local filesystem or S3. An implementation detail of the blob backend, not a semantic routing key. |
 | `ControlPlaneArtifactRoutingManifest.build_family` | Configuration entry in `harness.yaml` declaring which workflow_sequences handle this family. Read-only routing config; not a runtime state property. |
 
 Changing which workflow handles `"app_bundle"` is a routing config change.
 Looking up stale `"app_bundle"` records is a build record store query.
-Storing a bundle ZIP under `app_bundle/` in S3 is a blob storage path.
-These are three operations on three separate systems that happen to share a
+These are two operations on two separate systems that happen to share a
 string value.
 
 ---
@@ -128,7 +121,6 @@ These uses of "artifact" are intentional and must not be changed:
 | Name | Why it stays |
 |---|---|
 | `display="artifact"` (UI display mode) | Protocol value in the chat tool event system. Changing it breaks the frontend rendering pipeline. |
-| `ArtifactStore` Protocol (`core/ports/artifact_store.py`) | This is the blob storage port name. The collision is with the `BuildRecordStore` alias, not with this Protocol. |
 | `artifact_type: "core.media.generated_asset"` | Typed event discriminator in the media system. Changing it is a media event contract break. |
 | `workflow_review_artifacts` (MongoDB collection name) | Stored collection name. Changing it is a data migration. |
 | `artifact_dependency_graph` in `extension_registry.json` | Declared graph field name loaded by `GlobalPackGraph`. Changing it is a breaking schema change. |

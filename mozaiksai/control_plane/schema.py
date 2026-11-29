@@ -255,12 +255,6 @@ class LoadedControlPlanePack(BaseModel):
                 return tool
         return None
 
-    def checkpoint_by_id(self, checkpoint_id: str) -> ControlPlaneCheckpointManifest | None:
-        for checkpoint in self.manifest.checkpoints:
-            if checkpoint.id == checkpoint_id:
-                return checkpoint
-        return None
-
     def checkpoint_by_event(self, event_name: str) -> ControlPlaneCheckpointManifest | None:
         for checkpoint in self.manifest.checkpoints:
             if checkpoint.event == event_name:

@@ -311,59 +311,6 @@ def build_fallback_config_list(
     return config_list
 
 
-def build_fallback_llm_config(
-    *,
-    primary_model: str | None = None,
-    primary_api_key: str | None = None,
-    primary_api_type: str | None = None,
-    primary_base_url: str | None = None,
-    fallback_models: list[str] | None = None,
-    fallback_api_keys: list[str] | None = None,
-    fallback_base_urls: list[str] | None = None,
-    temperature: float | None = None,
-    timeout: int | None = None,
-    seed: int | None = None,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build a complete AG2 ``llm_config`` dict with fallback config_list.
-
-    Build an AG2 ``llm_config`` with ordered provider entries via env-driven
-    config_list construction.
-
-    Usage in workflow tool code::
-
-        from mozaiksai.core.adapters.llm_fallback import build_fallback_llm_config
-
-        llm_config = build_fallback_llm_config(
-            primary_model="gpt-4o",
-            primary_api_type="openai",
-            fallback_models=["gpt-4o-mini"],
-        )
-    """
-    raw_temperature = _env("LLM_TEMPERATURE")
-    resolved_temp = temperature if temperature is not None else (float(raw_temperature) if raw_temperature else None)
-    resolved_timeout = timeout if timeout is not None else int(_env("LLM_TIMEOUT_SECONDS", "120"))
-
-    config: dict[str, Any] = {
-        "config_list": build_fallback_config_list(
-            primary_model=primary_model,
-            primary_api_key=primary_api_key,
-            primary_api_type=primary_api_type,
-            primary_base_url=primary_base_url,
-            fallback_models=fallback_models,
-            fallback_api_keys=fallback_api_keys,
-            fallback_base_urls=fallback_base_urls,
-        ),
-        "temperature": resolved_temp,
-        "timeout": resolved_timeout,
-    }
-    if seed is not None:
-        config["seed"] = seed
-    if extra:
-        config.update(extra)
-    return config
-
-
 # ---------------------------------------------------------------------------
 # AG2 typed config factory
 # ---------------------------------------------------------------------------
@@ -572,7 +519,6 @@ __all__ = [
     "MODEL_API_KEY_ENV_NAMES",
     "resolve_model_api_key",
     "build_fallback_config_list",
-    "build_fallback_llm_config",
     "get_healthy_config_list",
     "llm_config_to_ag2_config",
     "resolve_structured_output_mode",

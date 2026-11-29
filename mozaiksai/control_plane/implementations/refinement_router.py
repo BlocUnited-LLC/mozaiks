@@ -2043,21 +2043,3 @@ class RefinementTriggerRouteResolver:
             lifecycle_state=SessionLifecycle.STALE if decision.is_full_restart else SessionLifecycle.ACTIVE,
         )
 
-    def supported_artifact_kinds(self) -> list[str]:
-        pack = self._load_pack()
-        configured = [artifact.build_family for artifact in pack.manifest.routing.artifacts]
-        return sorted(configured or [ArtifactKind.APP_BUNDLE.value])
-
-    def supported_change_classes(self) -> list[str]:
-        return sorted(change_class.value for change_class in ChangeClass)
-
-
-_resolver: RefinementTriggerRouteResolver | None = None
-
-
-def get_refinement_trigger_route_resolver() -> RefinementTriggerRouteResolver:
-    global _resolver
-    if _resolver is None:
-        _resolver = RefinementTriggerRouteResolver()
-    return _resolver
-

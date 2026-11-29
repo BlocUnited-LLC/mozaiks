@@ -134,43 +134,6 @@ class FeatureFlags:
         except Exception as exc:
             logger.debug("Feature flags MongoDB load failed: %s", exc)
 
-    # ------------------------------------------------------------------
-    # Management helpers
-    # ------------------------------------------------------------------
-
-    async def set_flag(self, flag: str, enabled: bool, *, app_id: str | None = None) -> None:
-        """Write or update a flag in MongoDB.
-
-        Does not affect env-var flags (those take precedence).
-        """
-        try:
-            from mozaiksai.core.core_config import get_mongo_client
-            client = get_mongo_client()
-            if client is None:
-                logger.warning("Cannot set flag '%s' — MongoDB unavailable", flag)
-                return
-            collection = client[_FLAGS_DB][_FLAGS_COLLECTION]
-            key = f"{flag}::{app_id}" if app_id else flag
-            await collection.update_one(
-                {"_id": key},
-                {"$set": {"flag": key, "enabled": enabled, "app_id": app_id}},
-                upsert=True,
-            )
-            # Invalidate cache
-            self._cache_loaded_at = 0.0
-            logger.info("Feature flag set: %s=%s (app_id=%s)", flag, enabled, app_id)
-        except Exception as exc:
-            logger.error("Failed to set feature flag '%s': %s", flag, exc)
-
-    def all_env_flags(self) -> dict[str, bool]:
-        """Return all flags currently set via environment variables."""
-        result: dict[str, bool] = {}
-        for key, val in os.environ.items():
-            if key.startswith(_FLAG_PREFIX):
-                flag_name = key[len(_FLAG_PREFIX):].lower()
-                result[flag_name] = val.strip().lower() in ("true", "1", "yes", "on")
-        return result
-
 
 # ---------------------------------------------------------------------------
 # Singleton

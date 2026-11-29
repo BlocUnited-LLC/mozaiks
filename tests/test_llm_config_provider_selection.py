@@ -244,14 +244,6 @@ def test_fallback_entries_preserve_selected_provider(monkeypatch):
     assert [entry["api_type"] for entry in config] == ["anthropic", "anthropic"]
 
 
-def test_fallback_builder_uses_google_and_provider_temperature_by_default(monkeypatch):
-    monkeypatch.delenv("LLM_TEMPERATURE", raising=False)
-    config = llm_fallback.build_fallback_llm_config()
-    actual = llm_fallback.llm_config_to_ag2_config(config)
-    assert actual.model == "gemini-3.8-flash"
-    assert actual.temperature is None
-
-
 @pytest.mark.asyncio
 async def test_structured_output_mode_env_override_and_cache_are_explicit(monkeypatch):
     _, native = await llm_config.get_llm_config()

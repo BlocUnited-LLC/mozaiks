@@ -820,10 +820,6 @@ def _list_workflows(app_root: Path) -> list[str]:
     return sorted(discovered, key=str.lower)
 
 
-def _count_workflows(app_root: Path) -> int:
-    return len(_list_workflows(app_root))
-
-
 def _count_schema_pages(app_root: Path) -> int:
     pages_dir = app_root / "ui" / "pages"
     if not pages_dir.exists():
@@ -892,9 +888,6 @@ def _recommend_next_step(
             "refinement_harness/config/harness.yaml startup before starting runtime workflow sessions."
         )
     return "Review the current workspace state and make the next approved build request from the app overview."
-
-
-_summarize_control_plane = _summarize_refinement_policy
 
 
 def _format_studio_timestamp_label(value: object, *, fallback: str) -> str:

@@ -41,17 +41,6 @@ def env_present(value: str | None) -> bool:
     return value is not None and str(value).strip() != ""
 
 
-def truthy_env(value: str | None) -> bool:
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def non_false_env(value: str | None) -> bool:
-    text = str(value or "").strip().lower()
-    return bool(text) and text not in {"0", "false", "no", "off"}
-
-
-
-
 def _name_list(value: Any) -> list[str]:
     if not isinstance(value, (list, tuple, set)):
         return []
@@ -222,9 +211,7 @@ __all__ = [
     "env_present",
     "evaluate_readiness_checks",
     "evaluate_readiness_requirements",
-    "non_false_env",
     "os_env",
     "readiness_score",
     "summarize_readiness_categories",
-    "truthy_env",
 ]

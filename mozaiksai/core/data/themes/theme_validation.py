@@ -38,9 +38,6 @@ class ThemeValidationError(Exception):
         super().__init__(message)
         self.errors = errors or []
 
-    def as_result(self, mode: str) -> ThemeValidationResult:
-        return ThemeValidationResult(mode=mode, theme=None, merged_data=None, errors=self.errors)
-
 
 def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     result = copy.deepcopy(base)
@@ -114,19 +111,6 @@ def auto_validate_theme(data: dict[str, Any]) -> ThemeValidationResult:
     return validate_theme_update(data)
 
 
-def validate_theme(data: dict[str, Any], *, mode: str = "auto") -> ThemeValidationResult:
-    """Validate a theme payload using the requested validation mode."""
-
-    normalized_mode = (mode or "auto").lower()
-    if normalized_mode == "auto":
-        return auto_validate_theme(data)
-    if normalized_mode == "update":
-        return validate_theme_update(data)
-    if normalized_mode == "full":
-        return validate_full_theme(data)
-    raise ValueError(f"Unsupported validation mode: {mode}")
-
-
 def summarize_validation(result: ThemeValidationResult) -> dict[str, Any]:
     """Return a human-friendly summary dictionary for CLI/UX integration."""
 
@@ -163,7 +147,6 @@ def summarize_validation(result: ThemeValidationResult) -> dict[str, Any]:
 __all__ = [
     "ThemeValidationResult",
     "ThemeValidationError",
-    "validate_theme",
     "validate_theme_update",
     "validate_full_theme",
     "auto_validate_theme",

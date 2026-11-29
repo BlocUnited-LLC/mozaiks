@@ -1,5 +1,5 @@
 """
-Workflow validation tool helpers and message normalization unit tests.
+Workflow validation tool helper unit tests.
 
 Covers:
   workflow.validation.tools:
@@ -14,19 +14,6 @@ Covers:
         - sentinel flag present on error_payload
         - agent_name and tool_name injected into error_payload
         - runtime keys stripped before validation
-
-  workflow.messages.utils.normalize_to_strict_ag2:
-    - None/empty input returns empty list
-    - non-dict entries dropped
-    - strict message (role+name+content) passes through unchanged
-    - agent_name used when name missing
-    - role=user with no name sets name to default_user_name
-    - no role when name=user sets role to "user"
-    - assistant without name is dropped
-    - message with no content is dropped
-    - custom default_user_name honored
-    - multiple messages: valid ones kept, invalid dropped
-    - deduplication/order preserved
 """
 from __future__ import annotations
 
@@ -34,7 +21,6 @@ from unittest.mock import patch
 
 from pydantic import BaseModel
 
-from mozaiksai.core.workflow.messages.utils import normalize_to_strict_ag2
 from mozaiksai.core.workflow.validation.tools import (
     RUNTIME_ARG_KEYS,
     SENTINEL_AGENT_KEY,
@@ -56,7 +42,6 @@ class _StrictModel(BaseModel):
 
 class _NoFieldsModel:
     """Simulate a model that lacks model_fields (non-Pydantic)."""
-    pass
 
 
 # ---------------------------------------------------------------------------
@@ -216,103 +201,3 @@ class TestValidateToolCall:
         outcome_err = ValidationOutcome(is_valid=False, error_payload={"err": True})
         assert outcome_ok.is_valid is True
         assert outcome_err.is_valid is False
-
-
-# ---------------------------------------------------------------------------
-# 3. normalize_to_strict_ag2
-# ---------------------------------------------------------------------------
-
-class TestNormalizeToStrictAg2:
-    def test_none_returns_empty(self):
-        assert normalize_to_strict_ag2(None) == []
-
-    def test_empty_list_returns_empty(self):
-        assert normalize_to_strict_ag2([]) == []
-
-    def test_non_dict_entry_dropped(self):
-        result = normalize_to_strict_ag2(["not a dict", 42, None])
-        assert result == []
-
-    def test_strict_message_passes_through(self):
-        msg = {"role": "user", "name": "user", "content": "hello"}
-        result = normalize_to_strict_ag2([msg])
-        assert result == [{"role": "user", "name": "user", "content": "hello"}]
-
-    def test_assistant_strict_message_passes_through(self):
-        msg = {"role": "assistant", "name": "PlannerAgent", "content": "plan"}
-        result = normalize_to_strict_ag2([msg])
-        assert result == [{"role": "assistant", "name": "PlannerAgent", "content": "plan"}]
-
-    def test_agent_name_used_as_name_when_name_missing(self):
-        msg = {
-            "role": "assistant",
-            "agent_name": "ResumeRouterAgent",
-            "content": "[RESUME]",
-        }
-        result = normalize_to_strict_ag2([msg])
-        assert result[0]["name"] == "ResumeRouterAgent"
-
-    def test_role_user_without_name_gets_default(self):
-        msg = {"role": "user", "content": "hello"}
-        result = normalize_to_strict_ag2([msg])
-        assert result[0]["name"] == "user"
-        assert result[0]["role"] == "user"
-
-    def test_custom_default_user_name_honored(self):
-        msg = {"role": "user", "content": "hi"}
-        result = normalize_to_strict_ag2([msg], default_user_name="customer")
-        assert result[0]["name"] == "customer"
-
-    def test_name_user_without_role_gets_user_role(self):
-        msg = {"name": "user", "content": "hi"}
-        result = normalize_to_strict_ag2([msg])
-        assert result[0]["role"] == "user"
-
-    def test_assistant_without_name_dropped(self):
-        msg = {"role": "assistant", "content": "some response"}
-        result = normalize_to_strict_ag2([msg])
-        assert result == []
-
-    def test_message_without_content_dropped(self):
-        msg = {"role": "user", "name": "user"}
-        result = normalize_to_strict_ag2([msg])
-        assert result == []
-
-    def test_mixed_valid_and_invalid(self):
-        msgs = [
-            {"role": "user", "name": "user", "content": "hi"},
-            "not a dict",
-            {"role": "assistant", "name": "Agent", "content": "resp"},
-            {"role": "assistant"},  # no content, no name → dropped
-        ]
-        result = normalize_to_strict_ag2(msgs)
-        assert len(result) == 2
-        assert result[0]["role"] == "user"
-        assert result[1]["role"] == "assistant"
-
-    def test_order_preserved(self):
-        msgs = [
-            {"role": "user", "name": "user", "content": "first"},
-            {"role": "assistant", "name": "AgentA", "content": "second"},
-            {"role": "assistant", "name": "AgentB", "content": "third"},
-        ]
-        result = normalize_to_strict_ag2(msgs)
-        names = [m["name"] for m in result]
-        assert names == ["user", "AgentA", "AgentB"]
-
-    def test_output_contains_exactly_three_keys(self):
-        msg = {"role": "user", "name": "user", "content": "hi", "extra": "noise"}
-        result = normalize_to_strict_ag2([msg])
-        assert set(result[0].keys()) == {"role", "name", "content"}
-
-    def test_content_none_dropped(self):
-        msg = {"role": "user", "name": "user", "content": None}
-        result = normalize_to_strict_ag2([msg])
-        assert result == []
-
-    def test_content_empty_string_kept(self):
-        # content="" is not None so it should pass
-        msg = {"role": "user", "name": "user", "content": ""}
-        result = normalize_to_strict_ag2([msg])
-        assert len(result) == 1
-        assert result[0]["content"] == ""

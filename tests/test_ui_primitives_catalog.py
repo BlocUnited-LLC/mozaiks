@@ -112,22 +112,6 @@ def test_page_primitive_validation_rejects_unknown_names() -> None:
     assert "Allowed primitives" in message
 
 
-def test_component_primitive_validation_rejects_removed_names() -> None:
-    try:
-        ui_primitives.validate_component_ui_primitives(
-            ["Card", "Stat", "Badge"],
-            context="generated workflow UI imports",
-        )
-    except ValueError as exc:
-        message = str(exc)
-    else:
-        raise AssertionError("Expected ValueError for removed component primitives")
-
-    assert "Card" in message
-    assert "Stat" in message
-    assert "Badge" in message
-
-
 def test_button_primitive_preserves_single_child_for_as_child_slot() -> None:
     source = (
         REPO_ROOT / "chat-ui" / "src" / "ui" / "primitives" / "Button.jsx"
@@ -189,7 +173,7 @@ def test_page_renderer_passes_state_and_status_primitive_props() -> None:
 
 
 def test_page_primitive_schema_documents_state_action_and_status_props() -> None:
-    schemas = ui_primitives.load_primitive_schemas()
+    schemas = ui_primitives._load_primitive_schemas()
     assert schemas is not None
 
     assert schemas["LoadingState"]["properties"]["message"] == "string — alias for label"

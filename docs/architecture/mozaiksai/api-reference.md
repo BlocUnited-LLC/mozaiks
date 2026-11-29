@@ -61,7 +61,6 @@ partial startup without the process crashing.
 | `POST` | `/api/chats/{app_id}/{workflow_name}/start` | Start a new chat session |
 | `POST` | `/api/workflows/{workflow_name}/trigger` | Trigger a workflow by event or external input |
 | `POST` | `/chat/{app_id}/{chat_id}/{user_id}/input` | Submit a user message to an active run |
-| `POST` | `/chat/{app_id}/{chat_id}/component_action` | Dispatch a UI component action |
 | `POST` | `/api/tool-call/respond` | Respond to a pending human-in-the-loop tool call |
 
 ### Session History (platform host only)
@@ -111,7 +110,6 @@ Human-in-the-loop decision points for multi-step workflows.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/session/state` | Current session decision state |
-| `POST` | `/api/session/decisions/pending` | List pending decisions |
 | `POST` | `/api/session/decisions/resolve` | Resolve a pending decision |
 
 ---

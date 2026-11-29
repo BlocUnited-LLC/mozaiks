@@ -95,8 +95,5 @@ class ExecutorRegistry:
     def module_executor(self) -> Executor | None:
         return self._executors.get(ExecutorType.MODULE)
 
-    def registered_types(self) -> list[ExecutorType]:
-        return list(self._executors.keys())
-
     def summary(self) -> dict[str, Any]:
         return {t.value: type(e).__name__ for t, e in self._executors.items()}

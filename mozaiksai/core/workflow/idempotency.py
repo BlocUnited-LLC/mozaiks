@@ -195,19 +195,7 @@ class IdempotencyGuard:
             logger.debug("Idempotency record_failure cleanup failed: %s", exc)
 
 
-_idempotency_guard: IdempotencyGuard | None = None
-
-
-def get_idempotency_guard() -> IdempotencyGuard:
-    """Return the process-wide IdempotencyGuard singleton."""
-    global _idempotency_guard
-    if _idempotency_guard is None:
-        _idempotency_guard = IdempotencyGuard()
-    return _idempotency_guard
-
-
 __all__ = [
     "IdempotencyGuard",
     "ensure_idempotency_indexes",
-    "get_idempotency_guard",
 ]

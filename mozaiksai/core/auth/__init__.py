@@ -125,9 +125,6 @@ from mozaiksai.core.auth.dependencies import (
 # WebSocket authentication
 from mozaiksai.core.auth.websocket_auth import (
     WS_BEARER_SUBPROTOCOL,
-    WS_CLOSE_ACCESS_DENIED,
-    WS_CLOSE_AUTH_INVALID,
-    WS_CLOSE_AUTH_REQUIRED,
     WS_CLOSE_POLICY_VIOLATION,
     WebSocketUser,
     accept_websocket,
@@ -136,7 +133,6 @@ from mozaiksai.core.auth.websocket_auth import (
     authenticate_websocket_with_path_user,
     extract_subprotocol_bearer_token,
     negotiated_subprotocol,
-    require_resource_ownership,
     verify_user_owns_resource,
 )
 
@@ -174,11 +170,7 @@ __all__ = [
     "authenticate_websocket_with_path_user",
     "authenticate_websocket_with_path_binding",
     "verify_user_owns_resource",
-    "require_resource_ownership",
     "WS_CLOSE_POLICY_VIOLATION",
-    "WS_CLOSE_AUTH_REQUIRED",
-    "WS_CLOSE_AUTH_INVALID",
-    "WS_CLOSE_ACCESS_DENIED",
     "WS_BEARER_SUBPROTOCOL",
     "extract_subprotocol_bearer_token",
     "negotiated_subprotocol",

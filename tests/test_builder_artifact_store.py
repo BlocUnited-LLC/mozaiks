@@ -131,7 +131,7 @@ class _FakePersistenceManager:
         self.persistence = _FakePersistence(self.client)
 
 
-def test_builder_artifact_store_round_trips_concept_and_build_plan() -> None:
+def test_builder_artifact_store_round_trips_concept_and_saves_build_plan() -> None:
     pm = _FakePersistenceManager()
     store = BuilderArtifactStore(pm=pm)
 
@@ -150,10 +150,10 @@ def test_builder_artifact_store_round_trips_concept_and_build_plan() -> None:
     )
 
     concept = asyncio.run(store.get_concept(app_id="app_1"))
-    build_plan = asyncio.run(store.get_build_plan(app_id="app_1"))
+    build_plans = pm.client["mozaiksai"]["BuilderBuildPlans"]
 
     assert concept["ConceptOverview"] == "Test concept"
-    assert build_plan["build_plan_id"] == "plan_1"
+    assert build_plans.docs[0]["build_plan_id"] == "plan_1"
 
 
 def test_builder_artifact_store_records_workflow_exports_and_returns_latest() -> None:
@@ -216,7 +216,7 @@ def test_builder_artifact_store_persists_database_migration_history() -> None:
     assert any(kwargs.get("name") == "dbm_app_migration" for _keys, kwargs in collection.indexes)
 
 
-def test_builder_artifact_store_reads_design_docs_data_contracts_and_theme_capture() -> None:
+def test_builder_artifact_store_reads_design_docs_data_contracts_and_saves_theme_capture() -> None:
     pm = _FakePersistenceManager()
     store = BuilderArtifactStore(pm=pm)
 
@@ -257,11 +257,11 @@ def test_builder_artifact_store_reads_design_docs_data_contracts_and_theme_captu
     design_doc = asyncio.run(store.get_design_doc(app_id="app_1", kind="backend"))
     design_docs = asyncio.run(store.list_design_docs(app_id="app_1"))
     data_contract = asyncio.run(store.get_latest_data_contract(app_id="app_1"))
-    theme_capture = asyncio.run(store.get_theme_capture(app_id="app_1"))
+    theme_captures = pm.client["mozaiksai"]["ThemeCaptures"]
 
     assert design_doc["content"] == "Backend design"
     assert design_doc["surface_map"]["surfaces"][0]["surface_id"] == "workflow"
     assert len(design_docs) == 1
     assert data_contract["artifact_version_id"] == "artifact_1"
-    assert theme_capture["identity"]["brand_name"] == "Investor Hub"
+    assert theme_captures.docs[0]["identity"]["brand_name"] == "Investor Hub"
 

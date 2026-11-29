@@ -361,11 +361,6 @@ class ContractSurfacePlan(BaseModel):
     fallback_to_workflow: bool = False
     fallback_reason: str | None = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def _remap_legacy_fields(cls, values: Any) -> Any:
-        return _remap_legacy_artifact_fields(values)
-
     @property
     def artifact_kind(self) -> str:
         return self.build_family

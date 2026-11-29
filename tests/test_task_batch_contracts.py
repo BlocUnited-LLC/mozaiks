@@ -32,7 +32,6 @@ from mozaiksai.core.workflow.task_batches import (
     load_task_batches_config,
     parse_task_batches_config,
     resolve_path_value,
-    workflow_has_task_batches,
 )
 
 
@@ -473,7 +472,6 @@ batches:
 
     assert config is not None
     assert config.batches[0].id == "document_reviews"
-    assert workflow_has_task_batches("TaskBatchWorkflow", workflows_root=tmp_path) is True
 
 
 def test_resolve_path_value_reads_context_variable_paths() -> None:

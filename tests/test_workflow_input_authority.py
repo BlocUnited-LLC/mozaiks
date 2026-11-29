@@ -303,7 +303,6 @@ async def test_input_is_delivered_only_to_the_chat_that_was_checked():
     answered = []
     other = {"req-1": lambda text: answered.append(("other", text))}
     transport._input_request_registries = {"other": other}
-    transport._recent_input_submit_chats = set()
     assert await transport.submit_user_input("req-1", "", chat_id=CHAT) is False
     assert answered == [] and "req-1" in other
 

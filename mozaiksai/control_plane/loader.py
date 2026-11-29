@@ -590,7 +590,3 @@ def _validate_route_sequences(*, manifest: ControlPlaneManifest, pack_path: Path
                 f"'{sequence_id}' used by harness.yaml route {build_family}.{change_class} "
                 "must declare affected_declarative_families in extension_registry.json"
             )
-
-
-resolve_factory_control_plane_root = resolve_factory_refinement_harness_root
-resolve_app_control_plane_root = resolve_app_refinement_harness_root

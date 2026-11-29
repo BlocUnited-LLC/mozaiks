@@ -301,13 +301,9 @@ def test_authenticated_app_source_validation_http_skips_host_commands(
             ],
         }
 
-    def forbidden_host_runner(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("Authenticated request reached the host subprocess runner")
-
     monkeypatch.setattr(studio_app, "_get_app_registry_service", lambda: Registry())
     monkeypatch.setattr(core_validation, "get_latest_app_intelligence_index_job", latest_job)
     monkeypatch.setattr(core_validation, "_current_framework_detection", framework_detection)
-    monkeypatch.setattr(core_validation, "_run_subprocess_command", forbidden_host_runner)
 
     response = TestClient(studio_app.app).post(
         "/api/studio/apps/app_1/context/validation/run",

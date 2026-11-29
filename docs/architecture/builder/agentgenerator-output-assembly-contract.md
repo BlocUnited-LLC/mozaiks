@@ -433,23 +433,14 @@ Reusable framework-owned support code belongs under `mozaiksai.core.*`.
 
 ---
 
-## Normalization Utilities in `workflow_converter.py`
+## Promotion Helper in `workflow_converter.py`
 
-`workflow_converter.py` is a contract normalization helper — it does NOT do assembly.
+`workflow_converter.py` is a promotion helper — it does NOT do assembly.
 Functions exported:
 
 | Function | Purpose |
 |----------|---------|
 | `promote_generated_workflow(source_dir, target_root)` | Copy a generated workflow into the active workflows root |
-| `_normalize_transition_rules(raw_rules)` | Normalize transition rule list; rejects LLM-evaluated conditions |
-| `_normalize_tools_manifest(output, wf_logger)` | Normalize tools + lifecycle_tools with UI realization stamps |
-| `_normalize_visual_agents(value, workflow_startup_mode)` | Normalize visual_agents list per workflow_startup_mode |
-| `_collect_ui_code_files(output, tools_config, wf_logger)` | Collect UIFileGenerator output, skip shipped primitives, synthesize barrel |
-| `_normalize_runtime_extensions(extensions, workflow_name, wf_logger)` | Keep extensions workflow-local |
-| `_normalize_orchestrator_triggers(triggers, wf_logger)` | Validate trigger types against declared schema |
-
-These are used by tests and by `WorkflowBundleBuilderAgent` implementations as reference
-for what a well-formed bundle looks like.
 
 ---
 
@@ -477,7 +468,7 @@ workspace workflow root.
 - [structured-output-extraction-contract.md](../workflows/structured-output-extraction-contract.md) — general auto-tool-call pattern
 - [workflow-authoring-contracts.md](../workflows/workflow-authoring-contracts.md) — `extended_orchestration/task_batches.yaml` format
 - `factory_app/workflows/AgentGenerator/tools/generate_and_download.py` — assembly and download
-- `factory_app/workflows/AgentGenerator/tools/workflow_converter.py` — normalization utilities
+- `factory_app/workflows/AgentGenerator/tools/workflow_converter.py` — generated workflow promotion helper
 - `factory_app/workflows/AgentGenerator/extended_orchestration/task_batches.yaml` — task batch config
 - `factory_app/workflows/AgentGenerator/structured_outputs.yaml` — `WorkflowBundleBuilderOutput` model
 

@@ -1269,31 +1269,6 @@ class SubscriptionsConfig(BaseModel):
             if product.wallet_id == wallet_key and product.active
         ]
 
-    def add_on_product_by_id(self, add_on_id: str | None) -> AddOnProductDef | None:
-        """Return a declared add-on product by id, or None when unknown."""
-        add_on_key = str(add_on_id or "").strip()
-        for product in self.add_on_products:
-            if product.add_on_id == add_on_key:
-                return product
-        return None
-
-    def add_on_products_for_group(self, group_id: str | None) -> list[AddOnProductDef]:
-        """Return active add-on products referenced by a pricing catalog group."""
-        group_key = str(group_id or "").strip()
-        catalog = self.assembled_pricing_catalog
-        if catalog is None:
-            return []
-        for group in catalog.groups:
-            if group.group_id != group_key:
-                continue
-            products: list[AddOnProductDef] = []
-            for add_on_id in group.add_on_ids:
-                product = self.add_on_product_by_id(add_on_id)
-                if product is not None and product.active:
-                    products.append(product)
-            return products
-        return []
-
 
 # ---------------------------------------------------------------------------
 # Loader

@@ -2,12 +2,10 @@ from .context_graph import (
     ExtractedFileContext,
     ExtractedReference,
     ExtractedSymbol,
-    apply_semantic_annotations,
     build_context_graph_from_file_map,
     build_semantic_annotation_request,
     context_graph_parser_status,
     extract_file_context,
-    merge_context_graphs,
 )
 from .framework_detection import (
     FRAMEWORK_DETECTION_SCHEMA_VERSION,
@@ -38,7 +36,6 @@ from .indexer import (
     PersistedAppContextIndex,
     index_file_map,
     index_source_scan,
-    index_workspace_root,
     persist_app_context_index,
     persist_app_context_payload_artifact,
 )
@@ -237,7 +234,6 @@ __all__ = [
     "UnknownItem",
     "ValidationSummary",
     "analyze_impact",
-    "apply_semantic_annotations",
     "build_brownfield_app_context_version",
     "build_context_graph_from_file_map",
     "build_app_intelligence_catalog",
@@ -261,9 +257,7 @@ __all__ = [
     "get_related_source_files",
     "index_file_map",
     "index_source_scan",
-    "index_workspace_root",
     "impact_query_digest",
-    "merge_context_graphs",
     "priority_for_source_path",
     "read_source_file_from_bundle",
     "redact_source_text",

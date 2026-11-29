@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import importlib
 from enum import Enum
 
@@ -22,34 +21,6 @@ build_runtime_agent_output_validated_event = _runtime_events_mod.build_runtime_a
 build_artifact_lifecycle_event = _runtime_events_mod.build_artifact_lifecycle_event
 build_runtime_context_payload = _runtime_events_mod.build_runtime_context_payload
 build_turn_idempotency_key = _runtime_events_mod.build_turn_idempotency_key
-
-
-@pytest.mark.asyncio
-async def test_emit_domain_event_notifies_registered_listeners() -> None:
-    dispatcher = UnifiedEventDispatcher()
-    seen = []
-
-    async def _listener(payload):  # type: ignore[no-untyped-def]
-        seen.append(payload)
-
-    dispatcher.register_handler("runtime.test_event", _listener)
-
-    event = DomainEvent(
-        kind="runtime.test_event",
-        payload={"status": "ok"},
-        chat_id="chat-123",
-        source="unit_test",
-    )
-
-    success = await dispatcher.emit_domain_event(event)
-    await asyncio.sleep(0)
-
-    assert success is True
-    assert seen
-    assert seen[0]["kind"] == "runtime.test_event"
-    assert seen[0]["payload"] == {"status": "ok"}
-    assert seen[0]["chat_id"] == "chat-123"
-    assert seen[0]["source"] == "unit_test"
 
 
 def test_build_outbound_event_envelope_supports_domain_event() -> None:

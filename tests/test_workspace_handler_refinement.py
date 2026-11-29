@@ -1384,7 +1384,7 @@ def test_handler_customization_then_mobile_board_refinement_keeps_every_pack_fil
 
 
 def _forge_pending_scope(flow, paths, *, build_record_id=None):
-    """Plant a pending decision as POST /api/session/decisions/pending does, naming other files or another build."""
+    """Plant a pending decision through the session router, naming other files or another build."""
     from mozaiksai.core.session.model import PendingDecisionAction, PendingHarnessDecision
 
     planted = deepcopy({**flow.session()["pending_harness_decision"], "selected_paths": list(paths)})

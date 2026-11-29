@@ -1479,14 +1479,6 @@ definitions:
     source:
       type: build_context
       default: []
-  operator_policies:
-    type: object
-    description: >
-      Build-time operator policies such as entitlement mode, billing mode,
-      adapter boundaries, review requirements, or generation constraints.
-    source:
-      type: build_context
-      default: {}
   app_manifest:
     type: object
     description: App manifest metadata used by AppSchemaAgent to persist app.json startup and validate page routes.

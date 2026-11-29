@@ -438,7 +438,7 @@ def test_studio_host_registers_its_platform_hooks(monkeypatch):
     def _names(hooks: list) -> set[str]:
         return {getattr(hook, "__qualname__", repr(hook)) for hook in hooks}
 
-    assert registry.has_ask_context is True
+    assert registry.summary()["ask_context_hooks"] > 0
     assert "studio_ask_context" in _names(registry._ask_context_hooks)
-    assert registry.has_session_fields is True
+    assert registry.summary()["chat_session_fields_hooks"] > 0
     assert "bind_factory_session" in _names(registry._chat_session_fields_hooks)

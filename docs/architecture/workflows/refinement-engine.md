@@ -1502,10 +1502,9 @@ from mozaiksai.control_plane import (
     ArtifactKind,    # Enum: app_bundle | workflow_bundle | design_docs | experience_spec | concept
     RefinementRequest,
     RefinementTriggerRouteResolver,
-    get_refinement_trigger_route_resolver,
 )
 
-resolver = get_refinement_trigger_route_resolver()  # module-level singleton
+resolver = RefinementTriggerRouteResolver()
 
 decision = await resolver.route(RefinementRequest(
     artifact_kind=ArtifactKind.APP_BUNDLE,
@@ -2323,8 +2322,6 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | `factory_app/workflows/AppGenerator/tools.yaml` | `AssemblyAgent` entry, `auto_tool_call: true` |
 | `factory_app/workflows/AppGenerator/tools/assemble_app_tasks.py` | Writes `generated_files` to context on both schema and task batch paths |
 | `factory_app/workflows/AppGenerator/tools/generate_and_download.py` | Merges `carry_forward_additions`; saves `carry_forward_report` to artifact metadata |
-| `factory_app/app/admin/pages/CarryForwardReportPanel.jsx` | Studio app overview — full audit panel from `commit_metadata.metadata.carry_forward_report` |
-| `factory_app/app/admin/pages/AppOverviewPage.jsx` | Mounts `CarryForwardReportPanel` when the latest artifact contains a `carry_forward_report` |
 | `factory_app/app/admin/pages/CarryForwardReportSummary.jsx` | Compact collapsible carry-forward summary for build review entries |
 | `factory_app/app/admin/pages/AppBuildReviewPage.jsx` | Build Review page — artifact versions, validation state, staged output, and inline `CarryForwardReportSummary` per entry |
 
@@ -2342,18 +2339,14 @@ python -m pytest tests/test_carry_forward_preservation.py tests/test_carry_forwa
 
 #### Studio operator display
 
-`carry_forward_report` is surfaced in two Studio locations:
-
-**App Overview (`AppOverviewPage`):** Full audit panel (`CarryForwardReportPanel`) below the
-build and runtime panels. Hidden when no report is present.
-
-**Build Review (`AppBuildReviewPage`, `/apps/:appId/activity`):** Compact collapsible
-`CarryForwardReportSummary` inline in each artifact version entry. All entries in the
-history list that carry a report show it; entries without a report show a
-"No carry-forward preservation" notice. Both components read
+`carry_forward_report` is surfaced in Studio Build Review (`AppBuildReviewPage`,
+`/apps/:appId/activity`) as a compact collapsible `CarryForwardReportSummary`
+inline in each artifact version entry. All entries in the history list that
+carry a report show it; entries without a report show a
+"No carry-forward preservation" notice. The component reads
 `artifact.commit_metadata.metadata.carry_forward_report` — no schema or API change required.
 
-Both surfaces display:
+The summary displays:
 
 - Reused, adapted, regenerated, and dropped module lists
 - Preserved declarative contract count
@@ -2364,11 +2357,11 @@ Both surfaces display:
 **Operator-facing guarantees:**
 
 - The report is an audit trail only — it does not affect build behavior.
-- Backend Python source is never carried forward in Phase 7A.  Both components
-  explicitly state this.
+- Backend Python source is never carried forward in Phase 7A.  The summary
+  explicitly states this.
 - Paths containing "secret", "credential", or "password" are redacted in
   the display (belt-and-suspenders; the resolver already filters them out).
-- Both components return null when no report is present; callers do not need
+- The summary returns null when no report is present; callers do not need
   to guard before rendering.
 
 **Remaining future work:** Phase 7B — semantic adaptation merging for modules

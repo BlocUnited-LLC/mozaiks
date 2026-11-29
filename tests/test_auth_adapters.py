@@ -6,7 +6,6 @@ Covers:
     - has_role: present and absent
     - has_any_role: match and no match
     - has_scope: present and absent
-    - get_claim: present, absent with default, absent without default
     - default fields
     - provider metadata fields
 
@@ -14,12 +13,6 @@ Covers:
     - message, status_code, provider stored
     - default status_code 401
     - __str__ includes provider and message
-
-  BaseAuthAdapter._extract_bearer_token:
-    - missing header raises AuthError 401
-    - invalid format raises AuthError 401
-    - valid Bearer token returns token part
-    - case insensitive "bearer" prefix
 
   NoAuthAdapter:
     - validate_token returns anonymous UserClaims regardless of input
@@ -41,7 +34,6 @@ import pytest
 
 from mozaiksai.core.auth.adapters.base import (
     AuthError,
-    BaseAuthAdapter,
     UserClaims,
 )
 from mozaiksai.core.auth.adapters.no_auth import NoAuthAdapter
@@ -78,18 +70,6 @@ class TestUserClaims:
     def test_has_scope_absent(self):
         claims = UserClaims(user_id="u1", scopes=[])
         assert claims.has_scope("access_as_user") is False
-
-    def test_get_claim_present(self):
-        claims = UserClaims(user_id="u1", raw_claims={"custom_key": "value"})
-        assert claims.get_claim("custom_key") == "value"
-
-    def test_get_claim_absent_with_default(self):
-        claims = UserClaims(user_id="u1", raw_claims={})
-        assert claims.get_claim("missing", "fallback") == "fallback"
-
-    def test_get_claim_absent_returns_none_by_default(self):
-        claims = UserClaims(user_id="u1", raw_claims={})
-        assert claims.get_claim("missing") is None
 
     def test_default_roles_empty_list(self):
         claims = UserClaims(user_id="u1")
@@ -149,52 +129,6 @@ class TestAuthError:
         err = AuthError("Bad")
         with pytest.raises(AuthError):
             raise err
-
-
-# ---------------------------------------------------------------------------
-# 3. BaseAuthAdapter._extract_bearer_token
-# ---------------------------------------------------------------------------
-
-class TestExtractBearerToken:
-    def _adapter(self) -> BaseAuthAdapter:
-        return BaseAuthAdapter()
-
-    def test_missing_header_raises_auth_error(self):
-        adapter = self._adapter()
-        with pytest.raises(AuthError) as exc_info:
-            adapter._extract_bearer_token("")
-        assert exc_info.value.status_code == 401
-
-    def test_none_header_raises_auth_error(self):
-        adapter = self._adapter()
-        with pytest.raises(AuthError):
-            adapter._extract_bearer_token(None)  # type: ignore[arg-type]
-
-    def test_invalid_format_raises_auth_error(self):
-        adapter = self._adapter()
-        with pytest.raises(AuthError) as exc_info:
-            adapter._extract_bearer_token("NotBearerFormat")
-        assert exc_info.value.status_code == 401
-
-    def test_missing_token_after_bearer_raises(self):
-        adapter = self._adapter()
-        with pytest.raises(AuthError):
-            adapter._extract_bearer_token("Bearer")
-
-    def test_valid_bearer_returns_token(self):
-        adapter = self._adapter()
-        result = adapter._extract_bearer_token("Bearer eyJtoken123")
-        assert result == "eyJtoken123"
-
-    def test_case_insensitive_bearer(self):
-        adapter = self._adapter()
-        result = adapter._extract_bearer_token("bearer eyJtoken123")
-        assert result == "eyJtoken123"
-
-    def test_too_many_parts_raises(self):
-        adapter = self._adapter()
-        with pytest.raises(AuthError):
-            adapter._extract_bearer_token("Bearer tok extra")
 
 
 # ---------------------------------------------------------------------------
@@ -1682,7 +1616,7 @@ class TestConstructorContract:
         import mozaiksai.core.auth.adapters.registry as reg
 
         reg._ensure_builtin_adapters()
-        assert reg._adapter_registry[provider].accepts_settings is True
+        assert reg._adapter_registry[provider].constructor_mode == "settings_keyword"
 
 
 # ---------------------------------------------------------------------------

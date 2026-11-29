@@ -52,10 +52,6 @@ class UserClaims:
         """Check if user has a specific scope."""
         return scope in self.scopes
 
-    def get_claim(self, claim_name: str, default: Any = None) -> Any:
-        """Get a raw claim value by name."""
-        return self.raw_claims.get(claim_name, default)
-
 
 def claim_is_true(raw_claims: Mapping[str, Any], claim_name: str) -> bool:
     """True only when ``claim_name`` holds the JSON boolean ``true``.
@@ -183,22 +179,3 @@ class BaseAuthAdapter:
     def is_enabled(self) -> bool:
         """Override in subclass."""
         return False
-
-    def _extract_bearer_token(self, auth_header: str) -> str:
-        """
-        Extract token from Authorization header.
-
-        Args:
-            auth_header: Full header value (e.g., "Bearer eyJ...")
-
-        Returns:
-            The token without the "Bearer " prefix
-        """
-        if not auth_header:
-            raise AuthError("Missing authorization header", 401, self.name)
-
-        parts = auth_header.split()
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            raise AuthError("Invalid authorization header format", 401, self.name)
-
-        return parts[1]

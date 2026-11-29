@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import jwt
-from jwt import PyJWKClient
 
 from logs.logging_config import get_core_logger
 from mozaiksai.core.auth.adapters.base import (
@@ -271,7 +270,6 @@ class GenericJWTAdapter(BaseAuthAdapter):
                 "AUTH_EMAIL_CLAIM value, or grant admin through the roles claim.",
                 self._config.email_claim,
             )
-        self._pyjwk_client: PyJWKClient | None = None
         self._discovery_client: OIDCDiscoveryClient | None = None
         self._jwks_client: JWKSClient | None = None
 
@@ -293,18 +291,6 @@ class GenericJWTAdapter(BaseAuthAdapter):
                 consult_environment=False,
             )
         return self._discovery_client
-
-    def _get_jwks_client(self) -> PyJWKClient:
-        """Get or create the explicit-URL PyJWT client for compatibility."""
-        if self._pyjwk_client is None:
-            if not self._config.jwks_url:
-                raise AuthError(
-                    "JWKS URL not configured. Set AUTH_JWKS_URL or configure OIDC discovery.",
-                    500,
-                    self.name,
-                )
-            self._pyjwk_client = PyJWKClient(self._config.jwks_url)
-        return self._pyjwk_client
 
     async def _get_jwks_client_async(self) -> JWKSClient:
         """Get the async cached JWKS client, resolving discovery when needed."""

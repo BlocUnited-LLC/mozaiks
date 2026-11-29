@@ -39,38 +39,24 @@ def test_build_workflow_payload_anonymizes_build_id_and_clamps_metrics() -> None
     assert payload["timestamp"]
 
 
-def test_build_satisfaction_payload_anonymizes_build_id_and_clamps_rating() -> None:
-    with pytest.warns(PendingDeprecationWarning):
-        payload = telemetry.build_satisfaction_payload(
-            rating=99,
-            build_registry_id="raw-build-registry-id",
-            sequence_id="build",
-        )
-
-    serialized = json.dumps(payload)
-    assert payload["schema_version"] == "mozaiks.telemetry.v1"
-    assert payload["event"] == "build_satisfaction"
-    assert payload["rating"] == 5
-    assert payload["build_id_hash"] == _hash_build_id("raw-build-registry-id")
-    assert "raw-build-registry-id" not in serialized
-    assert payload["sequence_id"] == "build"
-
-
 def test_satisfaction_payload_is_not_generic_framework_telemetry() -> None:
-    with pytest.warns(PendingDeprecationWarning):
-        payload = telemetry.build_satisfaction_payload(
-            rating=4,
-            build_registry_id="raw-build-registry-id",
-            sequence_id="build",
-        )
+    payload = {
+        "schema_version": "mozaiks.telemetry.v1",
+        "event": "build_satisfaction",
+        "rating": 4,
+        "build_id_hash": _hash_build_id("raw-build-registry-id"),
+        "sequence_id": "build",
+        "mozaiks_version": "test-version",
+        "timestamp": "2026-01-01T00:00:00+00:00",
+    }
 
     sanitized = telemetry.sanitize_framework_telemetry_payload(payload)
 
     assert sanitized == {
         "schema_version": "mozaiks.telemetry.v1",
         "build_id_hash": _hash_build_id("raw-build-registry-id"),
-        "mozaiks_version": payload["mozaiks_version"],
-        "timestamp": payload["timestamp"],
+        "mozaiks_version": "test-version",
+        "timestamp": "2026-01-01T00:00:00+00:00",
     }
     assert "event" not in sanitized
     assert "rating" not in sanitized

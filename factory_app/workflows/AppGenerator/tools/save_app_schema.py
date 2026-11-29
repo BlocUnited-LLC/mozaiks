@@ -1,7 +1,6 @@
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -160,14 +159,6 @@ def _context_text(context_variables: Any | None, key: str) -> str | None:
         return None
     text = value.strip()
     return text or None
-
-
-def _safe_path_segment(value: Any, *, fallback: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        text = fallback
-    text = re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip(".-")
-    return text or fallback
 
 
 def _resolve_artifact_ids(

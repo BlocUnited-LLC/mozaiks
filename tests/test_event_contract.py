@@ -5,7 +5,6 @@ from mozaiksai.core.transport.event_contract import (
     EVENT_ENVELOPE_SCHEMA_VERSION,
     MozaiksEventEnvelope,
     MozaiksEventType,
-    compute_event_id,
     send_event_envelope,
 )
 
@@ -43,31 +42,6 @@ def test_all_ns_map_kinds_covered():
     valid = set(MozaiksEventType)
     for type_str in expected_outbound:
         assert type_str in valid, f"{type_str!r} from ns_map is not in MozaiksEventType"
-
-
-def test_compute_event_id_is_deterministic():
-    id1 = compute_event_id("tenant_a", "run_1", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("tenant_a", "run_1", None, 0, MozaiksEventType.CHAT_TEXT)
-    assert id1 == id2
-    assert isinstance(id1, str)
-
-
-def test_compute_event_id_changes_with_sequence():
-    id1 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", "r", None, 1, MozaiksEventType.CHAT_TEXT)
-    assert id1 != id2
-
-
-def test_compute_event_id_changes_with_event_type():
-    id1 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TOOL_CALL)
-    assert id1 != id2
-
-
-def test_compute_event_id_uses_session_when_no_run():
-    id1 = compute_event_id("t", None, "sess_1", 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", None, "sess_1", 0, MozaiksEventType.CHAT_TEXT)
-    assert id1 == id2
 
 
 def test_envelope_accepts_extra_fields():

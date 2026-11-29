@@ -287,7 +287,6 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "UserSupportPanel",
         # Sub-components used by route-backed pages (not directly route-backed)
         "CarryForwardReportSummary",
-        "CarryForwardReportPanel",
         "PricingHealthPanel",
         "MetricDetailPanel",
         "GenesisImportReview",
@@ -328,7 +327,6 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/UserSupportPanel.jsx",
         # Carry-forward display sub-components (used by route-backed pages)
         "factory_app/app/admin/pages/CarryForwardReportSummary.jsx",
-        "factory_app/app/admin/pages/CarryForwardReportPanel.jsx",
         "factory_app/app/admin/pages/PricingHealthPanel.jsx",
         # Universal metric drill-down drawer, opened from analytics surfaces
         "factory_app/app/admin/pages/MetricDetailPanel.jsx",
@@ -340,7 +338,6 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/BuildsInProgress.jsx",
         "factory_app/app/ui/components/StudioShared.jsx",
         "factory_app/app/ui/components/HarnessDecisionCard.jsx",
-        "factory_app/app/ui/components/OnboardingTour.jsx",
         "factory_app/app/ui/installOnboardingTour.jsx",
         # ExistingAppDiscovery workflow-owned inline and artifact surfaces
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",

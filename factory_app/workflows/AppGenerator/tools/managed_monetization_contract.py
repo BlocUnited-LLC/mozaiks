@@ -27,14 +27,6 @@ def selected_pack_ids(capability_packs: list[dict[str, Any]] | None) -> frozense
     )
 
 
-def is_mozaikspay_pack(pack: dict[str, Any]) -> bool:
-    return pack_id_from_descriptor(pack) == MOZAIKSPAY_PACK_ID
-
-
-def is_managed_pack(pack: dict[str, Any]) -> bool:
-    return str(pack.get("capability_source") or "").strip() == "managed_capability"
-
-
 def normalize_monetization_provider(value: Any) -> str | None:
     if value is None:
         return None
@@ -53,8 +45,6 @@ __all__ = [
     "SELF_MANAGED_PROVIDER_ID",
     "SUBSCRIPTION_WRITE_PATH_CAPABILITY",
     "ManagedMonetizationProvider",
-    "is_managed_pack",
-    "is_mozaikspay_pack",
     "normalize_monetization_provider",
     "pack_id_from_descriptor",
     "selected_pack_ids",

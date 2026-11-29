@@ -46,20 +46,6 @@ from mozaiksai.core.workflow.workflow_manager import workflow_manager
 logger = get_core_logger("simple_transport")
 
 
-async def handle_user_input_api(
-    chat_id: str,
-    input_request_id: str,
-    user_input: str,
-) -> bool:
-    """Module-level convenience wrapper for SimpleTransport.submit_user_input.
-
-    Resolves the singleton SimpleTransport instance and forwards the call so
-    callers do not need to hold a reference to the transport object.
-    """
-    transport = await SimpleTransport.get_instance()
-    return await transport.submit_user_input(input_request_id, user_input)
-
-
 # Module-level helpers for transport operations
 def _utc_timestamp() -> str:
     """Return current UTC timestamp in ISO format for WebSocket messages."""
@@ -139,7 +125,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         self._input_request_registries: dict[str, dict[str, Any]] = {}
         self._ws_id_counter: int = 0
         self._ws_id_lock = threading.Lock()
-        self._recent_input_submit_chats: set[str] = set()
 
     # T-series: WebSocket protocol support structures
         self._sequence_counters: dict[str, int] = {}          # T3
@@ -416,7 +401,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
                         await result
                     handled = True
                     ack_chat_id = chat_id
-                    self._recent_input_submit_chats.add(chat_id)
                     logger.debug("INPUT_SUBMIT callback invoked request_id=%s chat=%s", input_request_id, chat_id)
                 except Exception as e:
                     logger.error("[INPUT] Respond callback failed %s: %s", input_request_id, e, exc_info=True)
@@ -461,9 +445,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
     # ------------------------------------------------------------------
     # Orchestration registry integration
     # ------------------------------------------------------------------
-    def register_orchestration_input_registry(self, chat_id: str, registry: dict[str, Any]) -> None:
-        self._input_request_registries[chat_id] = registry
-
     def register_input_request(self, chat_id: str, request_id: str, respond_cb: Any) -> str:
         normalized_id = str(request_id) if request_id is not None else ""
         if not normalized_id or normalized_id.lower() == "none":
@@ -474,12 +455,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         self._input_request_registries[chat_id][normalized_id] = respond_cb
         logger.debug("Registered input request %s for chat %s", normalized_id, chat_id)
         return normalized_id
-
-    def consume_recent_input_submit(self, chat_id: str) -> bool:
-        if chat_id in self._recent_input_submit_chats:
-            self._recent_input_submit_chats.discard(chat_id)
-            return True
-        return False
 
     def _build_resume_signal(self, chat_id: str, request_id: str) -> str:
         """Produce a non-empty fallback message when resuming pending input requests.
@@ -623,37 +598,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         except Exception as emit_err:
             logger.error("Failed to emit user message event for %s: %s", chat_id, emit_err, exc_info=True)
 
-    async def process_component_action(self, *, chat_id: str, app_id: str, component_id: str, action_type: str, action_data: dict) -> dict[str, Any]:
-        """Apply a component action to context variables and emit acknowledgement.
-
-        Returns a structured result indicating applied changes.
-        """
-        conn = self.connections.get(chat_id) or {}
-        context = conn.get('context')
-        applied: dict[str, Any] = {}
-        try:
-            # Basic pattern: if action_data has 'set': {k: v} apply to context
-            sets = action_data.get('set') if isinstance(action_data, dict) else None
-            if context and isinstance(sets, dict):
-                for k, v in sets.items():
-                    try:
-                        context.set(k, v)
-                        applied[k] = v
-                    except Exception as ce:
-                        logger.debug("Context set failed for %s: %s", k, ce)
-            # Emit acknowledgement event
-            await self.send_event_to_ui({
-                'kind': 'component_action_ack',
-                'component_id': component_id,
-                'action_type': action_type,
-                'applied': applied,
-                'chat_id': chat_id,
-            }, chat_id)
-            return {'applied': applied, 'component_id': component_id, 'action_type': action_type}
-        except Exception as e:
-            logger.error("Component action processing failed for %s: %s", chat_id, e, exc_info=True)
-            raise
-        
     # ==================================================================================
     # AG2 EVENT SENDING (Production)
     # ==================================================================================

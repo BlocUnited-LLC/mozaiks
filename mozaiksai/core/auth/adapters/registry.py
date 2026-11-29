@@ -270,10 +270,6 @@ class _AdapterRegistration:
     constructor_mode: ConstructorMode
     config_identity: str | Callable[[], str] | None = None
 
-    @property
-    def accepts_settings(self) -> bool:
-        return self.constructor_mode == "settings_keyword"
-
     def identity_token(self) -> str | None:
         """Return the provider-declared identity, or None when uncacheable.
 

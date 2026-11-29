@@ -4,7 +4,6 @@ ExecutorRegistry unit tests.
 Covers:
   - register / get / has for WORKFLOW and MODULE types
   - workflow_executor and module_executor property shortcuts
-  - registered_types returns accurate list
   - summary returns type-to-class-name mapping
   - Executor Protocol structural conformance
   - overwrite semantics (re-registering same type replaces prior)
@@ -126,34 +125,6 @@ class TestPropertyShortcuts:
     def test_module_executor_property_returns_none_when_missing(self):
         reg = ExecutorRegistry()
         assert reg.module_executor is None
-
-
-# ---------------------------------------------------------------------------
-# 4. registered_types()
-# ---------------------------------------------------------------------------
-
-class TestRegisteredTypes:
-    def test_empty_registry_returns_empty_list(self):
-        reg = ExecutorRegistry()
-        assert reg.registered_types() == []
-
-    def test_returns_workflow_type_after_register(self):
-        reg = ExecutorRegistry()
-        reg.register(_workflow_executor())
-        assert ExecutorType.WORKFLOW in reg.registered_types()
-
-    def test_returns_both_types_when_both_registered(self):
-        reg = ExecutorRegistry()
-        reg.register(_workflow_executor())
-        reg.register(_module_executor())
-        types = set(reg.registered_types())
-        assert types == {ExecutorType.WORKFLOW, ExecutorType.MODULE}
-
-    def test_overwrite_does_not_grow_list(self):
-        reg = ExecutorRegistry()
-        reg.register(_workflow_executor())
-        reg.register(_workflow_executor())  # overwrite
-        assert len(reg.registered_types()) == 1
 
 
 # ---------------------------------------------------------------------------

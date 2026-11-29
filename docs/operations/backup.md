@@ -95,20 +95,16 @@ git commit -m "chore: update Keycloak realm export $(date +%Y-%m-%d)"
 
 ---
 
-## Object Store Backup (if using S3ArtifactStore)
+## Artifact Content Backup
 
-S3 artifact backups via cross-region replication:
-```bash
-# Enable versioning on the bucket
-aws s3api put-bucket-versioning \
-    --bucket mozaiks-artifacts \
-    --versioning-configuration Status=Enabled
+`MOZAIKS_ARTIFACT_CONTENT_BACKEND` and `MOZAIKS_BUNDLE_CONTENT_BACKEND` select
+where artifact and bundle zips are stored:
 
-# Enable cross-region replication
-aws s3api put-bucket-replication \
-    --bucket mozaiks-artifacts \
-    --replication-configuration file://infra/s3-replication.json
-```
+- `local` (default) writes them under
+  `generated_artifacts/<app_id>/<artifact_version_id>/`. Include that directory
+  in the host's file backups.
+- `gridfs` stores them in the `artifact_bundles` GridFS bucket of the
+  `mozaiksai_artifacts` database, which the MongoDB backup above covers.
 
 ---
 

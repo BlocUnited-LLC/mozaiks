@@ -255,21 +255,6 @@ async def test_failure_write_rejects_lost_lease_before_collection_access(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [0, 1, 2])
-async def test_status_projection_includes_in_progress_and_failed(monkeypatch, status):
-    pm = AG2PersistenceManager()
-    cursor = SimpleNamespace(to_list=AsyncMock(return_value=[{
-        "_id": "chat", "workflow_name": "DurabilitySmoke", "status": status,
-    }]))
-    cursor.sort = lambda *args: cursor
-    cursor.limit = lambda *args: cursor
-    coll = SimpleNamespace(find=lambda *args: cursor)
-    monkeypatch.setattr(pm, "_coll", AsyncMock(return_value=coll))
-    result = await pm.get_user_workflow_statuses(app_id="app", user_id="user")
-    assert result == {"DurabilitySmoke": {"chat_id": "chat", "status": str(WorkflowStatus(status))}}
-
-
-@pytest.mark.asyncio
 async def test_failed_runner_result_is_durable_before_lifecycle_and_ui(monkeypatch):
     from mozaiksai.core.ports.orchestration import RunStatus
     from mozaiksai.core.transport.simple_transport import SimpleTransport

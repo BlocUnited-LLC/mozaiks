@@ -601,11 +601,6 @@ class DerivedContextManager:
                     return True
         return False
 
-    def register_additional_provider(self, provider: Any) -> None:
-        if provider and provider not in self.providers:
-            self.providers.append(provider)
-            self.seed_defaults()
-
     def seed_defaults(self) -> None:
         for name, default in self.state_defaults.items():
             for provider in self.providers:

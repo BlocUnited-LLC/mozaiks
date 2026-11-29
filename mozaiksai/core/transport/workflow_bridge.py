@@ -106,12 +106,6 @@ class WorkflowBridgeMixin:
         conn = getattr(self, "connections", {}).get(chat_id)
         return bool(isinstance(conn, dict) and conn.get("ui_run_complete_sent"))
 
-    def _mark_ui_run_complete_sent(self, chat_id: str) -> None:
-        self._ui_run_complete_registry()[chat_id] = True
-        conn = getattr(self, "connections", {}).get(chat_id)
-        if isinstance(conn, dict):
-            conn["ui_run_complete_sent"] = True
-
     async def _emit_synthetic_run_complete_if_needed(
         self,
         *,

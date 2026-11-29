@@ -19,12 +19,6 @@ export function getDefaultPortalRoute(payload, scope = 'app') {
   return portal?.route || null
 }
 
-export function getSurfaceRoutePattern(payload, scope = 'app') {
-  const surface = getDashboardSurface(payload, scope)
-  const routePattern = surface?.route_pattern
-  return typeof routePattern === 'string' && routePattern.startsWith('/') ? routePattern : null
-}
-
 export function buildAppDashboardHref(routePattern, appId) {
   if (!routePattern || !appId) return null
   return String(routePattern).replace(':appId', encodeURIComponent(appId))

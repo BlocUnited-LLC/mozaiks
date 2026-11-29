@@ -462,25 +462,3 @@ models:
         type: optional_list
         items: str
         description: User inputs needed before build starts (e.g., api_keys).
-
-  BuildSynthesis:
-    type: model
-    fields:
-      agent_message:
-        type: str
-        description: Final user-facing status message after build-task synthesis.
-      completed_tasks:
-        type: optional_list
-        items: str
-        description: Task ids completed successfully.
-      blocked_tasks:
-        type: optional_list
-        items: str
-        description: Task ids that are blocked or need user input.
-      artifacts:
-        type: optional_list
-        items: str
-        description: Generated artifact paths/URLs.
-      next_step:
-        type: str
-        description: Recommended next action after build.

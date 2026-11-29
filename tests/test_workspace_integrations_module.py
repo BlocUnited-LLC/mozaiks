@@ -22,7 +22,6 @@ from factory_app.app.modules.workspace_integrations.backend.repo import (
 )
 from factory_app.app.modules.workspace_integrations.backend.schemas import (
     CATALOG_BY_ID,
-    DECLARATIONS_ENTITY,
     INTEGRATIONS_CATALOG,
     build_declaration_document,
     build_declaration_response,
@@ -642,10 +641,6 @@ def test_build_declaration_response_includes_setup_lane_metadata() -> None:
     assert response["preferred_setup_lane"] == "managed"
     assert response["allowed_setup_lanes"] == ["managed", "bring_your_own_key"]
     assert response["managed_default"] == {"provider": "mozaikspay"}
-
-
-def test_declarations_entity_constant_is_set() -> None:
-    assert DECLARATIONS_ENTITY == "integration_declarations"
 
 
 # ── declaration service ───────────────────────────────────────────────────────

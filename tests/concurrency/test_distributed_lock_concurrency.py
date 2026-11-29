@@ -207,20 +207,6 @@ async def test_trace_id_propagates_to_child_tasks() -> None:
 
 
 @pytest.mark.asyncio
-async def test_trace_context_manager_restores_on_exit() -> None:
-    """trace_context manager restores previous trace ID after block exits."""
-    from mozaiksai.core.tracing.context import bind_trace_id, get_trace_id, trace_context
-
-    bind_trace_id("outer-trace")
-
-    with trace_context("inner-trace") as ctx:
-        assert ctx.trace_id == "inner-trace"
-        assert get_trace_id() == "inner-trace"
-
-    assert get_trace_id() == "outer-trace"
-
-
-@pytest.mark.asyncio
 async def test_concurrent_tasks_have_independent_trace_contexts() -> None:
     """Two concurrent tasks with different trace IDs do not bleed into each other."""
     from mozaiksai.core.tracing.context import bind_trace_id, get_trace_id

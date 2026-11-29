@@ -576,23 +576,6 @@ def _execute_validation_command(
     )
 
 
-def _run_subprocess_command(
-    argv: list[str],
-    cwd: Path,
-    timeout_seconds: int,
-    env: dict[str, str],
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        cwd=str(cwd),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        env=env,
-    )
-
-
 def _is_safe_command_string(command: str) -> bool:
     return bool(command and "\x00" not in command and not _SHELL_METACHAR_RE.search(command))
 

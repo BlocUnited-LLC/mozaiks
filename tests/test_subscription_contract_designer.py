@@ -608,7 +608,6 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
     assert config.add_on_products[0].add_on_id == "priority_review"
     assert config.add_on_products[0].price is not None
     assert config.add_on_products[0].price.amount_cents == 2500
-    assert config.add_on_products_for_group("services")[0].add_on_id == "priority_review"
     assert config.pricing_catalog is not None
     assert config.pricing_catalog.default_group_id == "platform"
     assert config.pricing_catalog.groups[1].group_id == "ai_usage"

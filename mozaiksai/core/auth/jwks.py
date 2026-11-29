@@ -155,11 +155,6 @@ class JWKSClient:
         await self._fetch_keys(force=True)
         return self._keys_by_kid.get(kid)
 
-    async def get_all_keys(self) -> dict[str, dict[str, Any]]:
-        """Get all signing keys (kid -> JWK)."""
-        await self._ensure_keys_loaded()
-        return self._keys_by_kid.copy()
-
     async def _ensure_keys_loaded(self) -> None:
         """Load keys if not cached or expired."""
         if self._cache is None or self._cache.is_expired():

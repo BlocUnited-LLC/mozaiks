@@ -14,7 +14,6 @@ import json
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from mozaiksai.core.artifacts.content_store import get_artifact_content_store
@@ -32,7 +31,6 @@ from .models import AppContextGraph, GraphNodeType, SourceRef, SourceRefKind
 from .scan_policy import (
     SourceScanPolicy,
     SourceScanResult,
-    collect_source_scan_file_map,
     default_context_graph_scan_policy,
 )
 from .source_corpus import (
@@ -228,36 +226,6 @@ def index_file_map(
     )
 
 
-def index_workspace_root(
-    *,
-    app_id: str,
-    workspace_root: str | Path,
-    artifact_version_id: str,
-    artifact_kind: str = "app_bundle",
-    artifact_key: str | None = None,
-    scan_policy: SourceScanPolicy | dict[str, Any] | None = None,
-    source_ref: SourceRef | None = None,
-    indexed_at: datetime | None = None,
-) -> AppContextIndex:
-    """Index a local app workspace/repo root through the canonical path."""
-    policy = (
-        default_context_graph_scan_policy(scan_policy)
-        if isinstance(scan_policy, dict)
-        else scan_policy
-    )
-    root = Path(workspace_root).expanduser().resolve()
-    scan_result = collect_source_scan_file_map([("", root)], policy=policy)
-    return index_source_scan(
-        app_id=app_id,
-        scan_result=scan_result,
-        artifact_version_id=artifact_version_id,
-        artifact_kind=artifact_kind,
-        artifact_key=artifact_key,
-        source_ref=source_ref,
-        indexed_at=indexed_at,
-    )
-
-
 async def persist_app_context_index(
     *,
     index: AppContextIndex,
@@ -413,7 +381,6 @@ __all__ = [
     "PersistedAppContextIndex",
     "index_file_map",
     "index_source_scan",
-    "index_workspace_root",
     "persist_app_context_index",
     "persist_app_context_payload_artifact",
 ]

@@ -97,22 +97,6 @@ class BuilderArtifactStore:
             upsert=True,
         )
 
-    async def get_build_plan(self, *, app_id: str) -> dict[str, Any] | None:
-        coll = await self._collection(BuilderCollections.BUILD_PLANS)
-        doc = await coll.find_one({"app_id": str(app_id)})
-        if not isinstance(doc, dict):
-            return None
-        doc.pop("_id", None)
-        return doc
-
-    async def get_theme_capture(self, *, app_id: str) -> dict[str, Any] | None:
-        coll = await self._collection(BuilderCollections.THEME_CAPTURES)
-        doc = await coll.find_one({"app_id": str(app_id)})
-        if not isinstance(doc, dict):
-            return None
-        doc.pop("_id", None)
-        return doc
-
     async def ensure_design_doc_indexes(self) -> None:
         await self._ensure_indexes(
             BuilderCollections.DESIGN_DOCUMENTS,

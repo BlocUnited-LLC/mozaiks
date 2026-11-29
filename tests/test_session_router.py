@@ -19,7 +19,7 @@ TriggerInput = _session_model.TriggerInput
 SessionRouter = _session_router.SessionRouter
 SessionStateStore = _session_persist.SessionStateStore
 WorkflowStatus = _data_models.WorkflowStatus
-get_refinement_trigger_route_resolver = _control_plane.get_refinement_trigger_route_resolver
+RefinementTriggerRouteResolver = _control_plane.RefinementTriggerRouteResolver
 get_orchestration_control_harness = _control_plane.get_orchestration_control_harness
 
 
@@ -219,7 +219,7 @@ async def test_route_trigger_keeps_requested_workflow_when_dependencies_met(monk
 async def test_route_trigger_refinement_uses_injected_trigger_route_resolver(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -282,7 +282,7 @@ async def test_route_trigger_refinement_uses_injected_trigger_route_resolver(mon
 async def test_route_trigger_refinement_classifier_uses_authoritative_llm_result(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -1385,7 +1385,7 @@ async def test_mark_and_resolve_pending_harness_decision_updates_session_state(m
 async def test_persist_revision_intent_reuses_active_revision_for_follow_up_launch(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -1524,7 +1524,7 @@ async def test_fail_active_revision_clears_revision_state_and_sets_stale(monkeyp
     monkeypatch.setattr(_session_router, "load_global_pack_graph", lambda: pack)
 
     # Seed an active revision via route_trigger so the state is realistic.
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",

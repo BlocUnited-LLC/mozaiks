@@ -52,16 +52,12 @@ def test_runtime_artifact_startup_flag_is_explicit(monkeypatch) -> None:
 def test_runtime_artifact_writers_use_shared_helpers() -> None:
     orchestration = _read("mozaiksai/core/workflow/orchestration_patterns.py")
     workflow_download = _read("factory_app/workflows/AgentGenerator/tools/generate_and_download.py")
-    workflow_converter = _read("factory_app/workflows/AgentGenerator/tools/workflow_converter.py")
 
     assert "get_agent_outputs_dir" in orchestration
     assert 'Path("logs/agent_outputs")' not in orchestration
 
     assert "MOZAIKS_GENERATED_ARTIFACTS_PATH" in workflow_download
     assert 'Path("logs/agent_outputs")' not in workflow_download
-
-    assert 'Path("logs/workflow_converter")' not in workflow_converter
-    assert "MOZAIKS_GENERATED_ARTIFACTS_PATH" in workflow_converter
 
 
 def test_runtime_cleanup_scripts_are_available() -> None:

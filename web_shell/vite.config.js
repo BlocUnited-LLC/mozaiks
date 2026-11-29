@@ -135,7 +135,7 @@ function isTailwindSourceWithinRoots(filename, roots) {
   });
 }
 
-export function tailwindSourcePlugin(roots) {
+function tailwindSourcePlugin(roots) {
   const stylesheet = path.resolve(__dirname, 'styles.css').replaceAll('\\', '/');
   const watchedRoots = [...new Set(roots.filter(Boolean).flatMap((root) => {
     const resolved = path.resolve(root);

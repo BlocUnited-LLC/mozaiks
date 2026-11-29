@@ -24,7 +24,7 @@ Mozaiks is a sophisticated, well-architected multi-tenant AI orchestration runti
 | Security | 7/10 | 10/10 | 10/10 | Audit trail ✓, circuit breaker ✓, rate limiting ✓, HMAC artifact signing ✓ |
 | Reliability | 6/10 | 9/10 | 10/10 | Circuit breaker ✓, distributed lock ✓, idempotency ✓, LLM fallback ✓ |
 | Observability | 7/10 | 9/10 | 10/10 | Trace context ✓, Prometheus metrics ✓, Grafana dashboard ✓ |
-| Scalability | 5/10 | 9/10 | 10/10 | Workflow queue ✓, Redis cache ✓, artifact store ✓, Helm chart ✓, event bus ✓ |
+| Scalability | 5/10 | 9/10 | 10/10 | Workflow queue ✓, Redis cache ✓, Helm chart ✓, event bus ✓ |
 | Testing | 7/10 | 9/10 | 10/10 | Concurrency suite ✓, flaky test retry ✓, mypy clean (476 files) ✓, coverage threshold ✓ |
 | Operations | 6/10 | 10/10 | 10/10 | Runbooks ✓, backup ✓, secrets rotation ✓, zero-downtime ✓, Keycloak realm VC ✓ |
 | Code Quality | 7/10 | 10/10 | 10/10 | AG2 adapter ✓, full platform.py decomposition ✓, mypy 0 errors on 476 files ✓ |
@@ -50,8 +50,6 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 | Async trace context propagation | `core/tracing/context.py` | Observability |
 | Redis distributed cache | `core/cache/redis_cache.py` | Scalability |
 | Durable workflow queue | `core/workflow/queue.py` | Scalability |
-| Artifact versioning + lineage | `core/runtime/persistence/artifact_version.py` | Architecture |
-| Artifact store (local + S3) | `core/ports/artifact_store.py` | Scalability |
 | Inter-instance event bus | `core/ports/event_bus.py` | Scalability |
 | AG2 isolation adapter | `core/adapters/ag2_runner.py` | Code Quality |
 | Concurrency test suite (12 tests) | `tests/concurrency/` | Testing |
@@ -172,7 +170,6 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 - `MOZAIKS_MAX_PARALLEL_WORKFLOWS=4` configurable per instance
 - **Sprint addition:** Durable global workflow queue (`core/workflow/queue.py`) — MongoDB-backed with atomic claim, priority support, TTL expiry; `NoOpWorkflowQueue` preserves existing behavior
 - **Sprint addition:** Redis distributed cache (`core/cache/redis_cache.py`) — JWKS, app context, module registry cached across instances with TTL invalidation
-- **Sprint addition:** Artifact store port (`core/ports/artifact_store.py`) — `LocalArtifactStore` (default), `S3ArtifactStore` (production); MongoDB holds only metadata + URL
 - **Sprint addition:** Kubernetes Helm chart (`infra/helm/mozaiks/`) — HPA (CPU + memory), PodDisruptionBudget, PVC, zero secrets in chart, pod anti-affinity
 - **Sprint addition:** Inter-instance event bus (`core/ports/event_bus.py`) — `NoOpEventBus`, `MongoEventBus` (change streams), `RedisEventBus` (pub/sub)
 
@@ -186,7 +183,7 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 | SC-1 | Durable global workflow queue | `core/workflow/queue.py` | **Done ✓** |
 | SC-2 | Session affinity docs | `infra/nginx/nginx.conf` + `docs/operations/scaling.md` | Remaining |
 | SC-3 | Redis distributed cache | `core/cache/redis_cache.py` | **Done ✓** |
-| SC-4 | Object store for artifacts | `core/ports/artifact_store.py` | **Done ✓** |
+| SC-4 | Object store for artifacts | `core/ports/artifact_store.py` | Removed (never wired) |
 | SC-5 | Kubernetes Helm chart | `infra/helm/mozaiks/` | **Done ✓** |
 | SC-6 | Inter-instance event bus | `core/ports/event_bus.py` | **Done ✓** |
 
@@ -290,7 +287,6 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 - Factory layer complete: ValueEngine, AppGenerator, AgentGenerator, ExistingAppDiscovery
 - Structured-output-first contract enforced across all canonical YAML shapes
 - Event bus functional: module-declared events, workflow-emitted events, reaction routing
-- **Sprint addition:** Artifact versioning (`core/runtime/persistence/artifact_version.py`) — artifact ID, version, lineage, parent_build_id, checksum tracked in `artifact_versions` collection
 
 ### Remaining Gaps
 - Refinement HITL loop incomplete — the Refinement Engine routes refinements but does not track request → decision → outcome
@@ -303,7 +299,7 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 
 | # | Action | File(s) | Status |
 |---|--------|---------|--------|
-| AR-1 | Artifact versioning contract | `core/runtime/persistence/artifact_version.py` | **Done ✓** |
+| AR-1 | Artifact versioning contract | `core/runtime/persistence/artifact_version.py` | Removed (never wired) |
 | AR-2 | Refinement tracking — log request → classifier decision → outcome | `mozaiksai/control_plane/refinement_tracking.py` | **Done ✓** |
 | AR-3 | Brownfield canonical scope — wire ExistingAppDiscovery outputs into AppGenerator context | `factory_app/workflows/`, docs | Remaining |
 | AR-4 | Scale-test workflow sequences — 50x cross-workflow compositions in CI | `tests/e2e/test_workflow_sequences.py` | Remaining |
@@ -409,10 +405,8 @@ Every app built on Mozaiks inherits enterprise capabilities automatically throug
 | O-2 | Prometheus metrics endpoint | `core/metrics/prometheus_exporter.py` |
 | SC-1 | Durable global workflow queue | `core/workflow/queue.py` |
 | SC-3 | Redis distributed cache | `core/cache/redis_cache.py` |
-| SC-4 | Object store (local + S3) | `core/ports/artifact_store.py` |
 | SC-6 | Inter-instance event bus | `core/ports/event_bus.py` |
 | OP-2 | Feature flags | `core/flags/feature_flags.py` |
-| AR-1 | Artifact versioning + lineage | `core/runtime/persistence/artifact_version.py` |
 | CQ-2 | AG2 isolation adapter | `core/adapters/ag2_runner.py` |
 | — | Token accounting + quota enforcement | `core/tokens/wallet.py`, `core/tokens/guard.py` |
 | — | AG2 usage middleware | `core/usage/middleware.py` |
@@ -468,7 +462,6 @@ mozaiksai/
 │   ├── metrics/
 │   │   └── prometheus_exporter.py       ✓ EXISTS  (O-2)
 │   ├── ports/
-│   │   ├── artifact_store.py            ✓ EXISTS  (SC-4)
 │   │   └── event_bus.py                 ✓ EXISTS  (SC-6)
 │   ├── adapters/
 │   │   ├── circuit_breaker.py           ✓ EXISTS  (R-1)
@@ -480,7 +473,6 @@ mozaiksai/
 │   └── runtime/
 │       └── persistence/
 │           ├── distributed_lock.py      ✓ EXISTS  (R-2)
-│           └── artifact_version.py      ✓ EXISTS  (AR-1)
 │           └── artifact_signer.py       ✓ EXISTS  (S-4)
 └── hosts/
     └── routers/

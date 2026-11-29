@@ -13,9 +13,7 @@ from mozaiksai.core.app_context import (
     APP_CONTEXT_INDEX_SCHEMA_VERSION,
     APP_INTELLIGENCE_ARTIFACT_KIND,
     SOURCE_CONTEXT_ARTIFACT_KIND,
-    default_context_graph_scan_policy,
     index_file_map,
-    index_workspace_root,
     persist_app_context_index,
     persist_app_context_payload_artifact,
 )
@@ -103,27 +101,6 @@ def test_index_file_map_reports_incomplete_source_parsing() -> None:
     assert indexed.scan_health["parse_coverage"] == {"partial": 1}
     assert indexed.health_report["coverage"]["parse_coverage"] == {"partial": 1}
     assert "context_graph_source_parse_incomplete" in indexed.health_report["warnings"]
-
-
-def test_index_workspace_root_respects_scan_policy_and_source_ref(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "main.py").write_text(
-        "def run():\n    return 'ok'\n",
-        encoding="utf-8",
-    )
-    (tmp_path / ".env").write_text("IGNORED_ENV_VALUE=must-not-index\n", encoding="utf-8")
-
-    indexed = index_workspace_root(
-        app_id="app_2",
-        workspace_root=tmp_path,
-        artifact_version_id="av_workspace",
-        scan_policy=default_context_graph_scan_policy({"max_files": 20}),
-    )
-
-    assert indexed.scan_health["selected_file_count"] == 1
-    assert "src/main.py" in indexed.safe_file_map
-    assert ".env" not in indexed.safe_file_map
-    assert indexed.source_ref.uri == "artifact-version://av_workspace"
 
 
 @pytest.mark.asyncio

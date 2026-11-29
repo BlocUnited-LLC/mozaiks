@@ -547,12 +547,6 @@ def app_context_warnings(summary: AppContextSummary | None) -> list[str]:
     return list(summary.warnings)
 
 
-def app_context_summary_dump(summary: AppContextSummary | None) -> dict[str, Any] | None:
-    if summary is None:
-        return None
-    return summary.model_dump(mode="json")
-
-
 def _artifact_summary_payload(artifact: Any) -> Any:
     metadata = getattr(getattr(artifact, "commit_metadata", None), "metadata", None)
     if isinstance(metadata, dict):
@@ -579,7 +573,6 @@ __all__ = [
     "AppContextSummary",
     "SOURCE_CONTEXT_LOAD_WARNING",
     "SourceContextBundleLookupResult",
-    "app_context_summary_dump",
     "app_context_warnings",
     "get_app_context_graph_for_version",
     "get_current_app_context_graph",

@@ -130,18 +130,6 @@ def unsafe_app_paths(paths: Iterable[object]) -> list[str]:
     return sorted({str(path) for path in paths if not is_safe_app_path(path)})
 
 
-def is_data_migration_path(path: str) -> bool:
-    normalized = normalize_app_path(path)
-    parts = PurePosixPath(normalized).parts
-    return (
-        len(parts) == 3
-        and parts[0] == "data"
-        and parts[1] == "migrations"
-        and parts[2].endswith(".json")
-        and len(parts[2]) > len(".json")
-    )
-
-
 def is_disallowed_legacy_app_path(path: str) -> bool:
     normalized = normalize_app_path(path)
     if normalized in DISALLOWED_LEGACY_APP_PATHS:
@@ -241,7 +229,6 @@ __all__ = [
     "DISALLOWED_LEGACY_APP_PATHS",
     "disallowed_legacy_app_paths",
     "is_canonical_app_config_path",
-    "is_data_migration_path",
     "is_disallowed_legacy_app_path",
     "is_safe_app_path",
     "is_sensitive_app_config_path",

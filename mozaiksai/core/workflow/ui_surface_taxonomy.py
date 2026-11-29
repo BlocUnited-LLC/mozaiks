@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -87,40 +86,6 @@ def get_ui_surface_ids() -> tuple[str, ...]:
     return tuple(entry.surface_id for entry in _UI_SURFACE_CONTRACTS)
 
 
-def validate_ui_surface_ids(
-    values: Iterable[str] | None,
-    *,
-    context: str,
-) -> list[str]:
-    allowed = set(get_ui_surface_ids())
-    normalized: list[str] = []
-    invalid: list[str] = []
-
-    if values is None:
-        return normalized
-
-    for value in values:
-        if not isinstance(value, str):
-            invalid.append(repr(value))
-            continue
-        surface_id = value.strip()
-        if not surface_id:
-            continue
-        if surface_id not in allowed:
-            invalid.append(surface_id)
-            continue
-        if surface_id not in normalized:
-            normalized.append(surface_id)
-
-    if invalid:
-        raise ValueError(
-            f"{context} references unsupported UI surfaces: {', '.join(invalid)}. "
-            f"Allowed surfaces: {', '.join(get_ui_surface_ids())}"
-        )
-
-    return normalized
-
-
 def format_ui_surface_taxonomy_guidance() -> str:
     lines: list[str] = ["Canonical UI surface taxonomy:"]
 
@@ -171,5 +136,4 @@ __all__ = [
     "format_ui_surface_taxonomy_guidance",
     "get_ui_surface_contracts",
     "get_ui_surface_ids",
-    "validate_ui_surface_ids",
 ]

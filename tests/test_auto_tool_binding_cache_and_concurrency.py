@@ -4,7 +4,7 @@ The AutoToolEventHandler binding cache resolves the CURRENT structured-output
 registry and tool-declaration authority before any cached binding is reused:
 a cached workflow binding is reusable only while its authority fingerprint
 (exact model class identity per agent, tools.yaml bytes, referenced tool file
-bytes, workflow path) still matches. reload/unload/refresh/failed-reload can
+bytes, workflow path) still matches. reload/failed-reload can
 never leave a stale binding or stale callable executing.
 
 Turn idempotency claims each ``chat_id + turn_idempotency_key`` atomically
@@ -287,44 +287,6 @@ async def test_c_tool_declaration_and_code_changes_replace_the_callable(
     )
     assert pattern.data["cache_probe_marker"] == "alt-function"
 
-
-async def test_d_unload_then_reload_leaves_no_stale_binding(
-    probe_manager, quiet_side_effects, tmp_path
-):
-    handler = AutoToolEventHandler()
-    pattern = _PatternContext()
-    await handler.handle_tool_dispatch(
-        _event(structured_data=PAYLOAD, turn="turn-d1", pattern_context=pattern)
-    )
-    assert pattern.data["cache_probe_runs"] == 1
-
-    workflow_manager.unload_workflow(WORKFLOW)
-    await handler.handle_tool_dispatch(
-        _event(structured_data=PAYLOAD, turn="turn-d2", pattern_context=pattern)
-    )
-    assert pattern.data["cache_probe_runs"] == 1  # no stale execution
-
-    _reload(tmp_path)
-    await handler.handle_tool_dispatch(
-        _event(structured_data=PAYLOAD, turn="turn-d3", pattern_context=pattern)
-    )
-    assert pattern.data["cache_probe_runs"] == 2
-
-
-async def test_e_refresh_all_rebuilds_bindings(
-    probe_manager, quiet_side_effects, build_counter
-):
-    handler = AutoToolEventHandler()
-    pattern = _PatternContext()
-    await handler.handle_tool_dispatch(
-        _event(structured_data=PAYLOAD, turn="turn-e1", pattern_context=pattern)
-    )
-    workflow_manager.refresh_all()
-    await handler.handle_tool_dispatch(
-        _event(structured_data=PAYLOAD, turn="turn-e2", pattern_context=pattern)
-    )
-    assert pattern.data["cache_probe_runs"] == 2
-    assert build_counter["count"] == 2
 
 
 async def test_f_failed_reload_cannot_serve_the_stale_binding(

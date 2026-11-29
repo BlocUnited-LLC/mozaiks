@@ -2,13 +2,6 @@
 save_app_schema.py pure helper unit tests.
 
 Covers:
-  _safe_path_segment:
-    - empty/None → fallback returned
-    - valid text → returned as-is (with special char replacement)
-    - special chars replaced with dashes
-    - leading/trailing dots and dashes stripped
-    - whitespace stripped
-
   _normalize_list:
     - non-list → []
     - list of items → same list
@@ -42,48 +35,9 @@ from pydantic import BaseModel
 from factory_app.workflows.AppGenerator.tools.save_app_schema import (
     _key_value_entries_to_dict,
     _normalize_list,
-    _safe_path_segment,
     _strip_none,
     _to_plain,
 )
-
-# ---------------------------------------------------------------------------
-# 1. _safe_path_segment
-# ---------------------------------------------------------------------------
-
-class TestSafePathSegment:
-    def test_empty_returns_fallback(self):
-        assert _safe_path_segment("", fallback="default") == "default"
-
-    def test_none_returns_fallback(self):
-        assert _safe_path_segment(None, fallback="default") == "default"
-
-    def test_valid_text_returned(self):
-        assert _safe_path_segment("my-app", fallback="x") == "my-app"
-
-    def test_spaces_replaced_with_dashes(self):
-        result = _safe_path_segment("my app", fallback="x")
-        assert " " not in result
-        assert result
-
-    def test_special_chars_replaced(self):
-        result = _safe_path_segment("my@app!", fallback="x")
-        assert "@" not in result
-        assert "!" not in result
-
-    def test_leading_trailing_dots_stripped(self):
-        result = _safe_path_segment("...my-app...", fallback="x")
-        assert not result.startswith(".")
-        assert not result.endswith(".")
-
-    def test_alphanumeric_underscore_dot_dash_preserved(self):
-        result = _safe_path_segment("my_app-1.0", fallback="x")
-        assert result == "my_app-1.0"
-
-    def test_whitespace_stripped(self):
-        result = _safe_path_segment("  myapp  ", fallback="x")
-        assert result == "myapp"
-
 
 # ---------------------------------------------------------------------------
 # 3. _normalize_list

@@ -933,6 +933,58 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Removed
 
+- Unused runtime routes `POST /chat/{app_id}/{chat_id}/component_action` and
+  `POST /api/session/decisions/pending`; no client called either. Pending
+  decisions are still created during revision routing and resolved through
+  `POST /api/session/decisions/resolve`.
+- The `webhook_url` field of `POST /api/workflows/{workflow_name}/trigger`. It
+  was validated and stored but never delivered after the completion dispatcher
+  lost its last caller, so the runtime now ignores it. The unused
+  `mozaiksai.core.transport.webhook_dispatcher` module went with it.
+- Unused runtime modules `mozaiksai.core.ports.artifact_store` (artifact content
+  uses `mozaiksai.core.artifacts.content_store`),
+  `mozaiksai.core.transport.websocket`, `mozaiksai.core.utils.domain_ownership`,
+  `mozaiksai.core.data.persistence.db_manager`,
+  `mozaiksai.core.events.handoff_events`,
+  `mozaiksai.core.runtime.persistence.artifact_version`,
+  `mozaiksai.core.workflow.pack.gating`, `mozaiksai.core.workflow.pack.graph`,
+  `mozaiksai.core.workflow.messages` and `logs.runtime_sanitizer`.
+- Helpers and re-exports that nothing in the runtime, Factory, Studio or hosted
+  product called, across `logs.logging_config`, `mozaiksai.core` and
+  `mozaiksai.control_plane`. Where a replacement exists: construct
+  `RefinementTriggerRouteResolver()` instead of calling
+  `get_refinement_trigger_route_resolver()`, use
+  `get_orchestration_control_harness()` instead of
+  `build_selected_control_plane_harness()`, use `load_control_plane_config()`
+  and `resolve_refinement_policy_config_path()` instead of the removed config
+  path helpers, and use `resolve_factory_refinement_harness_root` /
+  `resolve_app_refinement_harness_root` instead of the `*_control_plane_root`
+  aliases.
+- Legacy input handling: `ContractSurfacePlan` no longer accepts
+  `artifact_kind`, `artifact_key` or `artifact_version_id` (pass
+  `build_family`); ExistingAppDiscovery no longer maps the retired
+  `native_migration` adoption level to gradual modernization and falls back to
+  `observe`; the API-keys setup surface reads only `allowed_setup_lanes`; and
+  the `WorkflowCompletion` transition component reads only
+  `transition.context`.
+- `@mozaiks/chat-ui`: the unexported `runtimeBridge.js`, the React Native screen
+  chain (`ChatScreen`, `ConversationListScreen`, `MessageBubble`,
+  `MessageInput`, `RootNavigator`), `themeProvider.DEFAULT_CHAT_CONFIG`, and the
+  component registry's `getRegisteredComponents`, `getComponentMeta`,
+  `unregisterComponent` and `clearRegistry`. `registerComponent`,
+  `getComponent` and `hasComponent` remain.
+- Environment keys nothing read: `UPLOAD_BUNDLE_MAX_BYTES`,
+  `WORKFLOW_QUEUE_POLL_INTERVAL`, `MOZAIKS_PERSIST_PERF`, `MOZAIKS_PERF_DEBUG`,
+  `AG2_RUNTIME_LOGGER_TYPE`, `AG2_WORKFLOW_DEBUG`, `TOKENS_API_URL`,
+  `CLEAR_TOOL_CACHE_ON_START`, `MCP_REGISTRY_ENABLE_API`,
+  `CONTEXT_VERBOSE_DEBUG`, `RATE_LIMIT_BURST`, and the never-wired Insights push
+  settings (`INSIGHTS_PUSH_ENABLED`, `INSIGHTS_BASE_URL`, `MOZAIKS_API_KEY`,
+  `INSIGHTS_PUSH_INTERVAL_S`, `INSIGHTS_HEARTBEAT_INTERVAL_S`).
+- Unused scripts `scripts/run-mongo.ps1` (use
+  `scripts/run-infra.ps1 -Profile mongo`), `scripts/setup_docs_azure.ps1`,
+  `scripts/smoke_backend_coordination.ps1` and
+  `scripts/validate_workflow_json.py`, plus unregistered Factory tool modules
+  and stale review, handoff and screenshot files.
 - The `build_requests`, `artifact_timeline`, `approval_queue`, and
   `workflow_launcher` dashboard panel types, used only by the old Building
   page. A dashboard manifest that still declares one fails validation; use

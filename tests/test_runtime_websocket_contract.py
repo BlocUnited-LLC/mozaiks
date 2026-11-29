@@ -110,7 +110,6 @@ def _patch_runtime_websocket_harness(
     from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
     from mozaiksai.core.session import router as session_router_module
     from mozaiksai.core.transport import session_registry as session_registry_module
-    from mozaiksai.core.workflow.pack import graph as workflow_graph_module
     from mozaiksai.core.workflow.workflow_manager import workflow_manager
     from mozaiksai.hosts import runtime as runtime_app
 
@@ -220,7 +219,6 @@ def _patch_runtime_websocket_harness(
     monkeypatch.setattr(workflow_manager, "get_all_workflow_names", lambda: list(loaded_workflow_names))
     monkeypatch.setattr(workflow_manager, "get_config", lambda workflow_name: {"workflow_startup_mode": workflow_startup_mode})
     monkeypatch.setattr(workflow_manager, "reload_workflow", lambda workflow_name: None)
-    monkeypatch.setattr(workflow_graph_module, "workflow_declares_task_batches", lambda workflow_name: False)
 
     return SimpleNamespace(
         runtime_app=runtime_app,

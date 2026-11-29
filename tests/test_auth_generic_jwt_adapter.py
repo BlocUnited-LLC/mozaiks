@@ -317,12 +317,6 @@ class TestGenericJWTAdapterConfig:
             asyncio.run(adapter.validate_token("   "))
         assert exc_info.value.status_code == 401
 
-    def test_get_jwks_client_raises_when_url_empty(self):
-        adapter = GenericJWTAdapter(config=JWTAdapterConfig(issuer="https://auth.example.com/"))
-        with pytest.raises(AuthError) as exc_info:
-            adapter._get_jwks_client()
-        assert exc_info.value.status_code == 500
-
     def test_default_algorithms(self):
         adapter = GenericJWTAdapter(config=JWTAdapterConfig())
         assert "RS256" in adapter._config.algorithms

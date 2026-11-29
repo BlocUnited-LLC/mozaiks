@@ -46,7 +46,6 @@ class InputTimeoutEvent(BaseModel):
 
 class UIToolError(Exception):
     """Custom exception for UI tool errors."""
-    pass
 
 def is_ui_tool(tool_id: str) -> bool:
     """Return True if tool_id is registered as a UI tool in any workflow.
