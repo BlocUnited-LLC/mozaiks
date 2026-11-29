@@ -242,17 +242,68 @@ test.describe('App shell visual regression', () => {
   });
 
   test('skip link is visible on keyboard focus', async ({ page }) => {
-    await page.goto('/');
-    await waitForAppShell(page);
+    // This fixture has no runnable workflows or live backend. A routed socket
+    // is defensive only; any attempt still fails the zero-transport assertion.
+    let socketAttemptCount = 0;
+    await page.routeWebSocket('**/ws/**', socket => {
+      socketAttemptCount += 1;
+      return socket.close({ code: 1000, reason: 'Offline visual fixture' });
+    });
+    const [catalogResponse] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/workflows'
+        && response.request().method() === 'GET'),
+      page.goto('/'),
+    ]);
+    expect(catalogResponse.status()).toBe(200);
+    expect(await catalogResponse.json()).toEqual([]);
 
-    // Tab once to focus the SkipLink
-    await page.keyboard.press('Tab');
-    await page.waitForTimeout(150);
+    // The bootstrap screen also owns #main-content. Require the routed Ask
+    // shell and its stock no-workflow/offline state before keyboard input.
+    const askShell = page.locator('.chat-shell-ask:visible');
+    await expect(askShell).toHaveCount(1);
+    await expect(askShell.getByText('Ask Session', { exact: true })).toBeVisible();
+    const composer = askShell.locator('textarea:visible');
+    await expect(composer).toHaveCount(1);
+    await expect(composer).toBeVisible();
+    await expect(composer).toBeEnabled();
+    const chatStatus = askShell.getByRole('group', { name: 'Chat status', exact: true });
+    await expect(chatStatus).toHaveCount(1);
+    await expect(chatStatus.getByRole('status')).toHaveText('Disconnected');
+    await expect(chatStatus.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
+    expect(socketAttemptCount).toBe(0);
 
     const skipLink = page.locator('a[href="#main-content"]');
+    await expect(skipLink).toHaveCount(1);
+    await expect(skipLink).toBeAttached();
+    const neutralInitialFocus = await page.evaluate(() => document.activeElement === document.body);
+    expect(neutralInitialFocus).toBe(true);
+    await page.keyboard.press('Tab');
     await expect(skipLink).toBeVisible();
+    await expect(skipLink).toBeFocused();
+    await expect(skipLink).toBeInViewport({ ratio: 1 });
+    await expect(chatStatus.getByRole('status')).toHaveText('Disconnected');
+    expect(socketAttemptCount).toBe(0);
     const masks = await dynamicMasks(page);
-    await expect(page).toHaveScreenshot('skip-link-focused.png', { mask: masks });
+    try {
+      await expect(page).toHaveScreenshot('skip-link-focused.png', { mask: masks });
+    } finally {
+      const focusGeometry = await skipLink.evaluate(link => ({
+        focused: document.activeElement === link,
+        rectangle: link.getBoundingClientRect().toJSON(),
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      }));
+      await test.info().attach('offline-focused-skip-link-state.json', {
+        body: Buffer.from(JSON.stringify({
+          project: test.info().project.name,
+          emptyWorkflowCatalogObserved: true,
+          neutralInitialFocus,
+          socketAttemptCount,
+          ...focusGeometry,
+        }, null, 2)),
+        contentType: 'application/json',
+      });
+      expect(socketAttemptCount).toBe(0);
+    }
   });
 
   test('apps list page matches baseline', async ({ page }) => {
