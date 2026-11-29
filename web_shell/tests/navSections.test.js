@@ -5,7 +5,7 @@ import { activeWorkspacePath, withAppSections } from '../../chat-ui/src/workspac
 
 const item = (label, order, section = null) => ({ id: label, label, order, section });
 
-test('the portfolio chooser preserves the visible app menu order and its actual routes', () => {
+test('global navigation stays separate while existing pickers preserve selected-app routes', () => {
   const workspace = [{ label: null, items: [
     { label: 'My Apps', component: 'AppsPage', path: '/apps' },
     { label: 'Integrations', path: '/integrations' },
@@ -18,16 +18,12 @@ test('the portfolio chooser preserves the visible app menu order and its actual 
     { key: 'revenue', label: 'Revenue', route: '/apps/:appId/revenue' },
     { key: 'settings/adapters', label: 'Adapters', route: '/apps/:appId/settings/adapters' },
   ]);
-  assert.equal(navigation.groups[0], workspace[0]);
-  assert.equal(navigation.groups[1].label, 'Manage an app');
-  assert.deepEqual(navigation.groups[1].items.map(item => item.path), [
-    '/apps?section=revenue', '/apps?section=settings%2Fadapters',
-  ]);
-  const active = (pathname, search) => activeWorkspacePath({ pathname, search }, navigation.sections);
-  assert.equal(active('/apps', '?sort=date&section=settings%2Fadapters'), '/apps?section=settings%2Fadapters');
+  assert.equal(navigation.groups, workspace);
+  const active = (pathname, search) => activeWorkspacePath({ pathname, search });
+  assert.equal(active('/apps', '?sort=date&section=settings%2Fadapters'), '/apps');
   assert.equal(active('/apps', '?section=foreign'), '/apps');
   assert.equal(active('/apps', '?section=revenue&section=settings%2Fadapters'), '/apps');
-  assert.equal(active('/apps/', '?section=revenue'), '/apps?section=revenue');
+  assert.equal(active('/apps/', '?section=revenue'), '/apps');
   assert.equal(active('/apps', '?sort=date'), '/apps');
   assert.equal(active('/integrations', '?section=revenue'), '/integrations');
   assert.equal(active('/apps/one/revenue', '?section=settings%2Fadapters'), '/apps/one/revenue');
@@ -102,4 +98,33 @@ test('a section label declared with stray whitespace groups with its trimmed twi
   assert.equal(groups.length, 1);
   assert.equal(groups[0].label, 'Build');
   assert.equal(groups[0].items.length, 2);
+});
+
+
+test('hidden selected-app details keep the longest visible parent active', () => {
+  const groups = [{ items: [
+    { path: '/apps/one/community' },
+    { path: '/apps/one/community/proposals' },
+    { path: '/apps/one/overview' },
+  ] }];
+  const location = { pathname: '/apps/one/community/proposals/proposal-1', search: '?returnTo=room-1' };
+  assert.equal(activeWorkspacePath(location, groups), '/apps/one/community/proposals');
+  assert.equal(activeWorkspacePath({ pathname: '/apps/one/community/proposals' }, groups), '/apps/one/community/proposals');
+  assert.equal(activeWorkspacePath(location, [{ items: [{ path: '/apps/one/community' }] }]), '/apps/one/community');
+  assert.deepEqual(location, { pathname: '/apps/one/community/proposals/proposal-1', search: '?returnTo=room-1' });
+});
+
+test('active parent matching uses only visible paths and whole path segments', () => {
+  const groups = [{ items: [{ path: '/' }, { path: '/apps/one/community' }] }];
+  for (const pathname of ['/apps/two/community/proposals/one', '/apps/one/community-copy/one', '/apps/one/private/one']) {
+    assert.equal(activeWorkspacePath({ pathname }, groups), pathname);
+  }
+  const path = '/apps/one/community/proposals/one';
+  assert.equal(activeWorkspacePath({ pathname: path }), path);
+  assert.equal(activeWorkspacePath({ pathname: path }, []), path);
+  const global = [{ items: [{ path: '/apps' }, { path: '/performance' }] }];
+  const before = JSON.stringify(global);
+  assert.equal(activeWorkspacePath({ pathname: '/apps/' }, global), '/apps');
+  assert.equal(activeWorkspacePath({ pathname: '/performance' }, global), '/performance');
+  assert.equal(JSON.stringify(global), before);
 });

@@ -10,7 +10,7 @@
  * @module @mozaiks/chat-ui/components/RouteRenderer
  */
 
-import { Suspense, useMemo, useEffect, useState, useCallback } from 'react';
+import { Suspense, useMemo, useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { useNavigation } from '../providers/NavigationProvider';
 import { getComponent, hasComponent } from '../registry/componentRegistry';
@@ -390,17 +390,54 @@ const RouteWrapper = ({
   const { meta = {} } = route;
   const routeParams = useParams();
   const location = useLocation();
-  const { user, loading: authLoading } = useChatUI();
+  const { user, config, loading: authLoading } = useChatUI();
   const { navigation } = useNavigation();
+  // A replacement trusted user can represent a new sign-in with identical claims.
+  const trustedUser = useRef({ user, revision: 0 });
+  if (trustedUser.current.user !== user) {
+    trustedUser.current = { user, revision: trustedUser.current.revision + 1 };
+  }
+  const authBootstrap = navigation?.auth ?? config?.auth;
   const userRoles = useMemo(() => getUserRoles(user), [user]);
   const requiredRoles = meta.requiresRole || meta.requiredRole || meta.roles;
   const hasRequiredRole = roleMatches(requiredRoles, userRoles);
   const routeAuth = meta.routeAuth && typeof meta.routeAuth === 'object' ? meta.routeAuth : null;
+  const input = buildRouteAuthInput(routeAuth, {
+    routeParams, query: new URLSearchParams(location.search), route, user,
+  });
   const routeAuthKey = JSON.stringify({
     path: location.pathname,
-    search: location.search,
     params: routeParams,
     routeAuth,
+    input,
+    requiresAuth: meta.requiresAuth,
+    requiredRoles,
+    isAuthenticated,
+    authLoading,
+    userRevision: trustedUser.current.revision,
+    configuredApps: {
+      appId: config?.appId, app_id: config?.app_id,
+      defaultAppId: config?.chat?.defaultAppId, navigationAppId: navigation?.appId,
+    },
+    auth: {
+      required: authBootstrap?.required,
+      runtime: {
+        enabled: authBootstrap?.runtime?.enabled,
+        provider: authBootstrap?.runtime?.provider,
+        local_development: authBootstrap?.runtime?.local_development,
+      },
+      frontend: {
+        authority: authBootstrap?.frontend?.authority,
+        discovery_url: authBootstrap?.frontend?.discovery_url,
+        client_id: authBootstrap?.frontend?.client_id,
+      },
+    },
+    principal: {
+      id: user?.id, user_id: user?.user_id, sub: user?.sub, issuer: user?.iss || user?.issuer,
+      email: user?.email, app_id: resolveRouteAppId(config, user),
+      tenant_id: user?.tenant_id, workspace_id: user?.workspace_id,
+      roles: userRoles, scopes: user?.scopes, is_admin: user?.is_admin === true,
+    },
   });
   const [routeAuthState, setRouteAuthState] = useState({ key: '', status: 'idle', message: '' });
 
@@ -416,7 +453,7 @@ const RouteWrapper = ({
       setRouteAuthState({ key: routeAuthKey, status: 'allowed', message: '' });
       return undefined;
     }
-    if (meta.requiresAuth && !isAuthenticated) {
+    if (authLoading || (meta.requiresAuth && !isAuthenticated)) {
       setRouteAuthState({ key: routeAuthKey, status: 'idle', message: '' });
       return undefined;
     }
@@ -436,8 +473,6 @@ const RouteWrapper = ({
     }
 
     const controller = new AbortController();
-    const query = new URLSearchParams(location.search);
-    const input = buildRouteAuthInput(routeAuth, { routeParams, query, route, user });
     setRouteAuthState({ key: routeAuthKey, status: 'loading', message: '' });
 
     fetch(`/api/modules/${encodeURIComponent(moduleName)}/${encodeURIComponent(actionName)}`, {
@@ -452,6 +487,7 @@ const RouteWrapper = ({
     })
       .then(async (response) => {
         const body = await response.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           throw new Error(body?.error || body?.message || 'Route authorization failed.');
         }
@@ -470,7 +506,8 @@ const RouteWrapper = ({
       });
 
     return () => controller.abort();
-  }, [routeAuthKey, routeAuth, route, user, meta.requiresAuth, isAuthenticated, hasRequiredRole]);
+    // Resolved inputs and principal scope own this request; unrelated URL or object changes do not.
+  }, [routeAuthKey]);
 
   // Check auth requirement
   if (meta.requiresAuth && !isAuthenticated) {
@@ -488,12 +525,12 @@ const RouteWrapper = ({
     return <RouteAccessDenied message="You do not have access to this page." />;
   }
 
-  if (routeAuth && routeAuthState.key === routeAuthKey && routeAuthState.status === 'loading') {
-    return <DefaultLoadingFallback />;
-  }
-
   if (routeAuth && routeAuthState.key === routeAuthKey && routeAuthState.status === 'denied') {
     return <RouteAccessDenied message={routeAuthState.message} />;
+  }
+
+  if (routeAuth && (routeAuthState.key !== routeAuthKey || routeAuthState.status !== 'allowed')) {
+    return <DefaultLoadingFallback />;
   }
 
   const content = <Component route={route} />;
