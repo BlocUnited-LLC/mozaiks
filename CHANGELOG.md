@@ -15,6 +15,7 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Mobile navigation reads notification counts only when its effective items display that badge; visible badges retain their existing polling and event refreshes.
 - Config validation skips discarded StrictMode effect setups before starting its reads; the live overlay still validates and displays current config issues.
 - Route authorization keeps a page mounted when only undeclared query values change; declared inputs and authenticated scope still require a fresh check before rendering.
 - Workspace detail routes keep their nearest visible section selected in the
