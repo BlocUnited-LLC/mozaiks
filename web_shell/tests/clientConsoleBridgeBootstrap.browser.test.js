@@ -37,8 +37,8 @@ before(async () => {
       function Consumer({revision}){const chat=useChatUI();const actor=chat.user?.id||chat.user?.user_id||chat.user?.sub||null;
         useLayoutEffect(()=>{window.fixtureChildCommits.push({revision,actor,loading:chat.loading,initialized:chat.initialized,
           api:chat.api?.fixtureName||null,auth:chat.auth?.fixtureName||null});});
-        return <section data-testid="private-child"><output data-testid="actor">{actor||'anonymous'}</output>
-          <output data-testid="initialized">{String(chat.initialized)}</output></section>;}
+        return <section data-testid="private-child"><span data-testid="actor">{actor||'anonymous'}</span>
+          <span data-testid="initialized">{String(chat.initialized)}</span></section>;}
       const initialAuth=authAdapter('auth-a');const initialApi={fixtureName:'api-a'};const initialInitializer=()=>undefined;
       if(window.initialFixture.holdInitial) window.fixtureNextGate=makeGate('initial-old-user',{id:'late-owner-a'});
       function Fixture(){const [state,setState]=useState({revision:0,auth:initialAuth,api:initialApi,initializer:initialInitializer});
