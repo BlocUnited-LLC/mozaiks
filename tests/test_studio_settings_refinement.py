@@ -199,7 +199,7 @@ def test_settings_pause_requires_current_owned_settings_chat(settings_build, mon
 
     build = settings_build
     run = {"build_id": "edit-build", "phase": "refinement", "active_chat_id": "edit-chat", "active_workflow_id": "ThemeCapture"}
-    build.portal.record["current_build_run"] = run
+    build.portal.record.update(current_build_run=run, active_chat_id="edit-chat", active_workflow_id="ThemeCapture")
     saved = {"_id": "edit-chat", "run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
              "status": 0, "workflow_name": "ThemeCapture", "user_id": "alice", "app_id": "studio",
              "trigger_meta": {"settings_selection": {**build.descriptor["selection"], "kind": kind}}}
@@ -225,12 +225,22 @@ def test_settings_pause_does_not_ack_an_inactive_or_failed_pause(settings_build,
 
     build = settings_build
     build.portal.record["current_build_run"] = {"build_id": "edit-build", "phase": "refinement", "active_chat_id": "edit-chat", "active_workflow_id": "SubscriptionContractDesigner"}
+    build.portal.record.update(active_chat_id="edit-chat", active_workflow_id="SubscriptionContractDesigner")
     saved = {"_id": "edit-chat", "run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
              "status": 0, "workflow_name": "SubscriptionContractDesigner", "user_id": "alice", "app_id": "studio",
              "trigger_meta": {"settings_selection": build.descriptor["selection"]}}
     studio._get_app_registry_service().repo = SimpleNamespace(get_owned_settings_session=AsyncMock(return_value=saved))
     pause = AsyncMock(return_value=False)
     monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=SimpleNamespace(pause_background_workflow=pause)))
+    from mozaiksai.core.runtime.persistence import distributed_lock
+    from mozaiksai.hosts import runtime as runtime_host
+
+    @asynccontextmanager
+    async def lease(**_):
+        yield
+
+    monkeypatch.setattr(distributed_lock, "chat_execution_lease", lease)
+    monkeypatch.setattr(runtime_host, "persistence_manager", SimpleNamespace(chat_has_resumable_run=AsyncMock(return_value=False)))
     url = "/api/studio/apps/hosted-notes/refinement/pause"
     body = {"kind": "subscription", "chat_id": "edit-chat"}
     assert build.portal.client.post(url, json=body).status_code == 409
@@ -398,6 +408,8 @@ def test_settings_projects_actual_terminal_status_without_restoring_on_read(term
     resume = response.json()["resume"]
     assert resume["status"] == expected_status
     assert resume["chat_id"] == "edit-chat"
+    assert resume["workflow_id"] == edit.workflow
+    assert resume["can_pause"] is (chat_status == 0)
     assert resume["can_return"] is (chat_status == 2)
     edit.registry.update_build_status.assert_not_awaited()
     edit.pause.assert_not_awaited()
@@ -844,3 +856,143 @@ def test_settings_pause_idle_requires_available_owned_lease(idle_settings_pause,
         edit.assert_mutable.assert_not_called()
         inspect.pm.chat_has_resumable_run.assert_not_awaited()
         inspect.checkpoint.assert_not_awaited()
+
+
+# The launcher saves the owned chat/refinement run before native build-start metadata.
+def _settings_before_build_start(edit, monkeypatch, *, omit_cursors=False):
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+
+    record = edit.build.portal.record
+    record["lifecycle_state"] = "building"
+    record["current_build_run"].update(
+        status="building", workflow_sequence="build", artifact_version_id=None,
+        active_chat_id="edit-chat", active_workflow_id=None,
+    )
+    record.update(active_chat_id="edit-chat", active_workflow_id=None)
+    if omit_cursors:
+        record["current_build_run"].pop("active_workflow_id")
+        record.pop("active_workflow_id")
+    record["build_runs"][-1] = deepcopy(record["current_build_run"])
+    edit.saved["status"] = 0
+    transport = AsyncMock()
+    monkeypatch.setattr(SimpleTransport, "get_instance", transport)
+    return transport
+
+
+def _assert_settings_before_build_start_has_no_effects(edit, transport):
+    transport.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+    edit.launch.assert_not_awaited()
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.registry.promote_build.assert_not_awaited()
+    edit.registry.begin_refinement_run.assert_not_awaited()
+    edit.build.store.create_change_request.assert_not_awaited()
+    edit.build.store.create_build_record.assert_not_awaited()
+    edit.build.store.accept_build_record.assert_not_awaited()
+    edit.assert_mutable.assert_not_called()
+    assert edit.lease_calls == []
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("omit_cursors", [False, True], ids=["null-cursors", "absent-cursors"])
+def test_settings_saved_before_build_start_resumes_exact_chat_without_pause_or_transport(
+    terminal_settings, monkeypatch, omit_cursors,
+):
+    edit = terminal_settings
+    transport = _settings_before_build_start(edit, monkeypatch, omit_cursors=omit_cursors)
+    before = deepcopy(edit.build.portal.record)
+    saved = deepcopy(edit.saved)
+
+    response = edit.build.portal.client.get(edit.path)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "edit_in_progress"
+    assert response.json()["resume"] == {
+        "chat_id": "edit-chat", "workflow_id": edit.workflow, "app_id": "studio",
+        "kind": edit.kind, "status": "in_progress", "can_return": False, "can_pause": False,
+    }
+    edit.registry.repo.get_owned_settings_session.assert_awaited_once_with(
+        app_id="studio", owner_user_id="alice", chat_id="edit-chat",
+    )
+    pause = edit.build.portal.client.post(
+        "/api/studio/apps/hosted-notes/refinement/pause", json=edit.body,
+    )
+    assert pause.status_code == 409, pause.text
+    assert edit.build.portal.record == before
+    assert edit.saved == saved
+    _assert_settings_before_build_start_has_no_effects(edit, transport)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("location,field,value", [
+    ("saved", "status", 1),
+    ("saved", "status", 2),
+    ("saved", "status", False),
+    ("saved", "status", True),
+    ("saved", "status", "0"),
+    ("saved", "status", None),
+    ("saved", "workflow_name", ""),
+    ("saved", "workflow_name", " ThemeCapture "),
+    ("saved", "workflow_name", 0),
+    ("saved", "_id", "other-chat"),
+    ("run", "active_workflow_id", "@matching-workflow"),
+    ("record", "active_workflow_id", "@matching-workflow"),
+    ("run", "active_workflow_id", "UnrelatedWorkflow"),
+    ("record", "active_workflow_id", "UnrelatedWorkflow"),
+    ("run", "active_workflow_id", False),
+    ("record", "active_chat_id", "other-chat"),
+    ("run", "active_chat_id", None),
+    ("run", "artifact_version_id", "already-staged-artifact"),
+    ("run", "status", "review"),
+    ("record", "lifecycle_state", "needs_revision"),
+    ("binding", "target_app_id", "other-app"),
+    ("binding", "build_registry_id", "other-registry"),
+    ("binding", "build_id", "other-build"),
+    ("binding", "phase", "genesis"),
+    ("selection", "kind", "@other-kind"),
+    ("selection", "build_registry_id", "other-registry"),
+    ("trigger_meta", "settings_selection", None),
+])
+async def test_settings_pre_build_start_resume_rejects_unproven_or_conflicting_state(
+    terminal_settings, monkeypatch, location, field, value,
+):
+    from mozaiksai.hosts import studio
+
+    edit = terminal_settings
+    transport = _settings_before_build_start(edit, monkeypatch)
+    targets = {
+        "saved": edit.saved, "run": edit.build.portal.record["current_build_run"],
+        "record": edit.build.portal.record, "binding": edit.saved["run_build_binding"],
+        "selection": edit.saved["trigger_meta"]["settings_selection"],
+        "trigger_meta": edit.saved["trigger_meta"],
+    }
+    if value == "@matching-workflow":
+        value = edit.workflow
+    elif value == "@other-kind":
+        value = "subscription" if edit.kind == "branding" else "branding"
+    targets[location][field] = value
+    before = deepcopy(edit.build.portal.record)
+    saved = deepcopy(edit.saved)
+
+    assert await studio._settings_resume(edit.build.portal.record, kind=edit.kind) is None
+    assert edit.build.portal.record == before
+    assert edit.saved == saved
+    _assert_settings_before_build_start_has_no_effects(edit, transport)
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("actor,expected_status", [("user", 404), ("host", 403)])
+def test_settings_pre_build_start_resume_still_requires_dashboard_owner_and_host(
+    terminal_settings, monkeypatch, actor, expected_status,
+):
+    edit = terminal_settings
+    transport = _settings_before_build_start(edit, monkeypatch)
+    edit.build.portal.state[actor] = "foreign"
+    before = deepcopy(edit.build.portal.record)
+    assert edit.build.portal.client.get(edit.path).status_code == expected_status
+    assert edit.build.portal.client.post(
+        "/api/studio/apps/hosted-notes/refinement/pause", json=edit.body,
+    ).status_code == expected_status
+    edit.registry.repo.get_owned_settings_session.assert_not_awaited()
+    assert edit.build.portal.record == before
+    _assert_settings_before_build_start_has_no_effects(edit, transport)

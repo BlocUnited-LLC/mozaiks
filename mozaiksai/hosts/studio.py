@@ -2384,16 +2384,26 @@ async def _settings_session(record: dict[str, Any], *, kind: str) -> tuple[dict[
     run = record.get("current_build_run") or {}
     chat_id = run.get("active_chat_id")
     if (run.get("phase") != "refinement" or run.get("status") in {"active", "hosted", "deployed"}
-            or not chat_id or not run.get("active_workflow_id")):
+            or not chat_id or record.get("active_chat_id") != chat_id):
         return None
     saved = await _get_app_registry_service().repo.get_owned_settings_session(
         app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=chat_id,
     )
     if (not isinstance(saved, dict) or saved.get("_id") != chat_id
-            or saved.get("workflow_name") != run["active_workflow_id"]
             or not isinstance(saved.get("status"), int) or isinstance(saved.get("status"), bool)
             or saved.get("status") not in {WorkflowStatus.IN_PROGRESS, WorkflowStatus.COMPLETED, WorkflowStatus.FAILED}):
         return None
+    workflow = saved.get("workflow_name")
+    cursors = (run.get("active_workflow_id"), record.get("active_workflow_id"))
+    if (not isinstance(workflow, str) or not workflow or workflow.strip() != workflow
+            or any(cursor is not None and cursor != workflow for cursor in cursors)):
+        return None
+    if any(cursor is None for cursor in cursors):
+        # Registration precedes the asynchronous native build-start projection.
+        if (any(cursor is not None for cursor in cursors) or saved["status"] != WorkflowStatus.IN_PROGRESS
+                or run.get("status") != "building" or record.get("lifecycle_state") != "building"
+                or run.get("artifact_version_id") is not None):
+            return None
     try:
         binding = RunBuildBinding.model_validate(saved.get("run_build_binding"))
         selection = SettingsRefinementSelection.model_validate((saved.get("trigger_meta") or {}).get("settings_selection"))
@@ -2413,8 +2423,11 @@ async def _settings_resume(record: dict[str, Any], *, kind: str) -> dict[str, An
     saved, _ = session
     run = record["current_build_run"]
     status = {WorkflowStatus.IN_PROGRESS: "in_progress", WorkflowStatus.COMPLETED: "completed", WorkflowStatus.FAILED: "failed"}[saved["status"]]
-    return {"chat_id": run["active_chat_id"], "workflow_id": run["active_workflow_id"],
-            "app_id": record["chat_app_id"], "kind": kind, "status": status, "can_return": False}
+    workflow = saved["workflow_name"]
+    can_pause = (saved["status"] == WorkflowStatus.IN_PROGRESS
+                 and run.get("active_workflow_id") == workflow and record.get("active_workflow_id") == workflow)
+    return {"chat_id": run["active_chat_id"], "workflow_id": workflow,
+            "app_id": record["chat_app_id"], "kind": kind, "status": status, "can_return": False, "can_pause": can_pause}
 
 
 async def _settings_return_run(record: dict[str, Any], *, kind: Literal["branding", "subscription"], dashboard_app_id: str) -> dict[str, Any]:
@@ -2542,6 +2555,8 @@ async def pause_dashboard_settings_refinement(
     run = expected.get("current_build_run") or {}
     if session is None or session[0]["status"] != WorkflowStatus.IN_PROGRESS or run.get("active_chat_id") != body.chat_id:
         raise HTTPException(status_code=409, detail="This edit is no longer the app's active settings session.")
+    if run.get("active_workflow_id") != session[0]["workflow_name"]:
+        raise HTTPException(status_code=409, detail="The edit is not ready to pause. Resume its saved session first.")
     selection = session[1].model_dump()
     try:
         transport = await SimpleTransport.get_instance()

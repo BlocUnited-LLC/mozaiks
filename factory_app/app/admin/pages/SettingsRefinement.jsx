@@ -45,12 +45,13 @@ export function SettingsResume({ resume, appId, onReturned }) {
     : failed ? (resume.can_return ? 'This edit failed. Review its saved build or return to the settings you started from.' : 'This edit failed. Review its saved build.')
       : !live ? 'This edit finished. Review its saved build before accepting the result.'
         : state.paused ? 'Edit paused. Resume its saved session when ready.'
+          : resume.can_pause !== true ? 'An edit is saved for this app. Resume its session to continue.'
           : 'An edit is in progress for this app. Resume its saved session to continue or review the result.'
   return <div className="space-y-3">
     <p className="text-sm text-muted-foreground">{message}</p>
     <div className="flex flex-wrap gap-3">
       {live && <LinkButton to={'/chat?' + query}>Resume edit</LinkButton>}
-      {live && resume.kind && !state.paused && <ActionButton variant="outline" disabled={Boolean(state.busy)} onClick={() => perform('pause')}>{state.busy ? 'Pausing edit...' : 'Pause edit'}</ActionButton>}
+      {live && resume.can_pause === true && resume.kind && !state.paused && <ActionButton variant="outline" disabled={Boolean(state.busy)} onClick={() => perform('pause')}>{state.busy ? 'Pausing edit...' : 'Pause edit'}</ActionButton>}
       {failed && resume.can_return && !state.returned && <ActionButton variant="outline" disabled={Boolean(state.busy)} onClick={() => perform('return-to-saved')}>{state.busy ? 'Returning to saved settings...' : 'Return to saved settings'}</ActionButton>}
       <LinkButton to={'/apps/' + encodeURIComponent(appId) + '/activity'} variant="outline">Review saved builds</LinkButton>
     </div>

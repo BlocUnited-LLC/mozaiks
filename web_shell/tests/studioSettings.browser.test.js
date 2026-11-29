@@ -180,8 +180,30 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByRole('heading', { name: 'Saved workflow session' })).toBeVisible();
       const query = new URL(page.url()).searchParams;
       assert.equal(query.get('workflow'), 'SubscriptionContractDesigner');assert.equal(query.get('chat_id'), 'saved-edit');assert.equal(query.get('app_id'), 'studio-host');
+      const beforeSavedSession = posts.length;
+      for (const [surface, kind, workflow] of [
+        ['billing', 'subscription', 'SubscriptionContractDesigner'], ['branding', 'branding', 'ThemeCapture'],
+      ]) {
+        for (const capability of [false, undefined, 1, 'true']) {
+          const resume = { chat_id: 'registered-' + kind, workflow_id: workflow, app_id: 'studio-host',
+            kind, status: 'in_progress', can_return: false };
+          if (capability !== undefined) resume.can_pause = capability;
+          payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume };
+          await page.goto(origin + '/apps/first-dashboard/' + surface);
+          await expect(page.getByText('An edit is saved for this app. Resume its session to continue.', { exact: true })).toBeVisible();
+          await expect(page.getByRole('button', { name: 'Pause edit', exact: true })).toHaveCount(0);
+          await expect(page.getByRole('link', { name: 'Resume edit', exact: true })).toBeVisible();
+          await page.getByRole('link', { name: 'Resume edit', exact: true }).click();
+          await expect(page.getByRole('heading', { name: 'Saved workflow session' })).toBeVisible();
+          const savedQuery = new URL(page.url()).searchParams;
+          assert.equal(savedQuery.get('workflow'), workflow);
+          assert.equal(savedQuery.get('chat_id'), 'registered-' + kind);
+          assert.equal(savedQuery.get('app_id'), 'studio-host');
+          assert.equal(posts.length, beforeSavedSession);
+        }
+      }
       const beforeResume = posts.length;
-      payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { chat_id: 'saved-edit', workflow_id: 'SubscriptionContractDesigner', app_id: 'studio-host', kind: 'subscription', status: 'in_progress', can_return: false } };
+      payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { chat_id: 'saved-edit', workflow_id: 'SubscriptionContractDesigner', app_id: 'studio-host', kind: 'subscription', status: 'in_progress', can_return: false, can_pause: true } };
       await page.goto(origin + '/apps/first-dashboard/billing');
       await page.getByRole('button', { name: 'Pause edit', exact: true }).click();
       await expect(page.getByText('Edit paused. Resume its saved session when ready.', { exact: true })).toBeVisible();
