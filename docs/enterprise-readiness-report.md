@@ -22,7 +22,7 @@ Mozaiks is a sophisticated, well-architected multi-tenant AI orchestration runti
 | Dimension | Initial | Current | Target | Status |
 |-----------|---------|---------|--------|--------|
 | Security | 7/10 | 10/10 | 10/10 | Audit trail ✓, circuit breaker ✓, rate limiting ✓, HMAC artifact signing ✓ |
-| Reliability | 6/10 | 9/10 | 10/10 | Circuit breaker ✓, distributed lock ✓, idempotency ✓, LLM fallback ✓ |
+| Reliability | 6/10 | 9/10 | 10/10 | Circuit breaker ✓, distributed lock ✓, LLM fallback ✓ |
 | Observability | 7/10 | 9/10 | 10/10 | Trace context ✓, Prometheus metrics ✓, Grafana dashboard ✓ |
 | Scalability | 5/10 | 9/10 | 10/10 | Workflow queue ✓, Redis cache ✓, Helm chart ✓, event bus ✓ |
 | Testing | 7/10 | 9/10 | 10/10 | Concurrency suite ✓, flaky test retry ✓, mypy clean (476 files) ✓, coverage threshold ✓ |
@@ -43,7 +43,6 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 | Immutable audit logger | `core/audit/audit_logger.py` | Security |
 | Async circuit breaker | `core/adapters/circuit_breaker.py` | Reliability, Security |
 | Distributed lock (MongoDB) | `core/runtime/persistence/distributed_lock.py` | Reliability |
-| Task idempotency guard | `core/workflow/idempotency.py` | Reliability |
 | LLM fallback config builder | `core/adapters/llm_fallback.py` | Reliability |
 | Prometheus metrics exporter | `core/metrics/prometheus_exporter.py` | Observability |
 | Feature flags (env + MongoDB) | `core/flags/feature_flags.py` | Operations |
@@ -110,8 +109,7 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 - Degraded-mode startup: `app.state.startup_degraded` allows partial operation
 - **Sprint addition:** Circuit breaker (`core/adapters/circuit_breaker.py`) — CLOSED → OPEN → HALF_OPEN state machine, per-service registry
 - **Sprint addition:** Distributed lock (`core/runtime/persistence/distributed_lock.py`) — MongoDB `findOneAndUpdate` prevents two instances resuming the same chat
-- **Sprint addition:** Task idempotency guard (`core/workflow/idempotency.py`) — deduplicates tool calls by `(chat_id, tool_name, args_hash)` with 24h TTL
-- **Sprint addition:** LLM fallback config builder (`core/adapters/llm_fallback.py`) — ordered AG2 `config_list` with circuit-breaker-aware reordering; env-driven fallback models
+- **Sprint addition:** LLM fallback config builder (`core/adapters/llm_fallback.py`) — ordered AG2 `config_list` with env-driven fallback models
 - **Sprint addition:** Zero-downtime deploy runbook (`docs/operations/zero-downtime-deploy.md`)
 
 ### Remaining Gaps
@@ -123,7 +121,6 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 |---|--------|---------|--------|
 | R-1 | Circuit breaker on `AppBackendPort` | `core/adapters/circuit_breaker.py` | **Done ✓** |
 | R-2 | Distributed lock on chat state | `core/runtime/persistence/distributed_lock.py` | **Done ✓** |
-| R-3 | Task idempotency guard | `core/workflow/idempotency.py` | **Done ✓** |
 | R-4 | LLM fallback config builder | `core/adapters/llm_fallback.py` | **Done ✓** |
 | R-5 | Zero-downtime deploy runbook | `docs/operations/zero-downtime-deploy.md` | **Done ✓** |
 | R-6 | Session version field — refuse resume if version is stale | `core/runtime/persistence/adapter.py` | Remaining |
@@ -196,7 +193,7 @@ All items below are in `mozaiksai/core/` or `mozaiksai/hosts/routers/` and are i
 - CI/CD pipeline: test (pytest + coverage), lint (ruff + mypy), frontend (Playwright), package (wheel + CLI smoke)
 - Fixture-based test infrastructure with isolated MongoDB and auth-disabled env
 - Test data isolation: each run uses `ENV=test` with a separate database
-- **Sprint addition:** Concurrency test suite (`tests/concurrency/`) — 12 tests covering circuit breaker states, concurrent feature flags, trace propagation to child tasks, LLM fallback ordering, idempotency under concurrency
+- **Sprint addition:** Concurrency test suite (`tests/concurrency/`) — 9 tests covering circuit breaker states, concurrent feature flags, trace propagation to child tasks, LLM fallback ordering
 - **Sprint addition:** `pytest-rerunfailures` wired — 2 retries with 1s delay to surface flaky tests
 
 ### Remaining Gaps
@@ -399,7 +396,6 @@ Every app built on Mozaiks inherits enterprise capabilities automatically throug
 | S-2 | Immutable audit trail | `core/audit/audit_logger.py` |
 | R-1 | Circuit breaker on AppBackendPort | `core/adapters/circuit_breaker.py` |
 | R-2 | Distributed lock on chat state | `core/runtime/persistence/distributed_lock.py` |
-| R-3 | Task idempotency | `core/workflow/idempotency.py` |
 | R-4 | LLM fallback config builder | `core/adapters/llm_fallback.py` |
 | O-1 | Async trace context propagation | `core/tracing/context.py` |
 | O-2 | Prometheus metrics endpoint | `core/metrics/prometheus_exporter.py` |
@@ -468,7 +464,6 @@ mozaiksai/
 │   │   ├── llm_fallback.py              ✓ EXISTS  (R-4)
 │   │   └── ag2_runner.py                ✓ EXISTS  (CQ-2)
 │   ├── workflow/
-│   │   ├── idempotency.py               ✓ EXISTS  (R-3)
 │   │   └── queue.py                     ✓ EXISTS  (SC-1)
 │   └── runtime/
 │       └── persistence/

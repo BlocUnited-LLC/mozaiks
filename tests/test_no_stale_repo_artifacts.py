@@ -28,7 +28,6 @@ FORBIDDEN_TRACKED_PREFIXES = (
     "generated_artifacts/",
     "logs/agent_outputs/",
     "logs/logs/",
-    "logs/workflow_converter/",
     "site/",
     "tmp/",
     "web_shell/playwright/tmp-generated",

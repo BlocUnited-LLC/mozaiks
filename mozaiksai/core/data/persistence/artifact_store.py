@@ -89,14 +89,6 @@ class BuilderArtifactStore:
         )
         return bool(result.matched_count == 1)
 
-    async def save_build_plan(self, *, app_id: str, build_plan: dict[str, Any]) -> None:
-        coll = await self._collection(BuilderCollections.BUILD_PLANS)
-        await coll.update_one(
-            {"app_id": str(app_id)},
-            {"$set": dict(build_plan)},
-            upsert=True,
-        )
-
     async def ensure_design_doc_indexes(self) -> None:
         await self._ensure_indexes(
             BuilderCollections.DESIGN_DOCUMENTS,
@@ -183,14 +175,6 @@ class BuilderArtifactStore:
             upsert=True,
         )
 
-    async def get_design_doc(self, *, app_id: str, kind: str) -> dict[str, Any] | None:
-        coll = await self._collection(BuilderCollections.DESIGN_DOCUMENTS)
-        doc = await coll.find_one({"app_id": str(app_id), "kind": str(kind)})
-        if not isinstance(doc, dict):
-            return None
-        doc.pop("_id", None)
-        return doc
-
     async def list_design_docs(self, *, app_id: str) -> list[dict[str, Any]]:
         coll = await self._collection(BuilderCollections.DESIGN_DOCUMENTS)
         cursor = coll.find({"app_id": str(app_id)}).limit(500)
@@ -269,16 +253,6 @@ class BuilderArtifactStore:
             },
             upsert=True,
         )
-
-    async def get_latest_data_contract(self, *, app_id: str) -> dict[str, Any] | None:
-        coll = await self._collection(BuilderCollections.DATA_CONTRACTS)
-        cursor = coll.find({"app_id": str(app_id)}).sort("updated_at", -1).limit(1)
-        docs = await cursor.to_list(length=1)
-        if not docs or not isinstance(docs[0], dict):
-            return None
-        doc = dict(docs[0])
-        doc.pop("_id", None)
-        return doc
 
     async def save_theme_capture(
         self,

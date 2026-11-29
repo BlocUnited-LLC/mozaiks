@@ -475,43 +475,6 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     return OpenAICompletionsConfig(**kwargs)
 
 
-# ---------------------------------------------------------------------------
-# Provider health helpers (circuit-breaker aware)
-# ---------------------------------------------------------------------------
-
-def get_healthy_config_list(
-    config_list: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Filter config_list to entries whose provider circuit breaker is CLOSED.
-
-    Entries for providers with an OPEN circuit breaker are moved to the end so
-    AG2 deprioritises them. If all are open, the original list is returned
-    unchanged (caller must still handle failure).
-
-    Uses the model name as the circuit breaker key (``llm::{model}``).
-    """
-    try:
-        from mozaiksai.core.adapters.circuit_breaker import CircuitState, get_circuit_breaker_sync
-
-        healthy: list[dict[str, Any]] = []
-        degraded: list[dict[str, Any]] = []
-
-        for entry in config_list:
-            model = entry.get("model", "unknown")
-            breaker = get_circuit_breaker_sync(f"llm::{model}")
-            if breaker._state == CircuitState.OPEN:
-                degraded.append(entry)
-                logger.warning("LLM_CIRCUIT_OPEN model=%s — deprioritising in config_list", model)
-            else:
-                healthy.append(entry)
-
-        return healthy + degraded if healthy else config_list
-
-    except Exception:
-        # Circuit breaker unavailable — return unfiltered list
-        return config_list
-
-
 __all__ = [
     "DEFAULT_LLM_API_TYPE",
     "DEFAULT_LLM_MODEL",
@@ -519,7 +482,6 @@ __all__ = [
     "MODEL_API_KEY_ENV_NAMES",
     "resolve_model_api_key",
     "build_fallback_config_list",
-    "get_healthy_config_list",
     "llm_config_to_ag2_config",
     "resolve_structured_output_mode",
     "response_schema_to_ag2",

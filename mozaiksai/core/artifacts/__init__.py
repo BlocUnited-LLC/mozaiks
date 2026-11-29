@@ -4,11 +4,8 @@ from .content_store import (
     ContentIntegrityError,
     ContentNotFoundError,
     GridFSArtifactContentStore,
-    GridFSBundleContentStore,
     LocalArtifactContentStore,
-    LocalBundleContentStore,
     get_artifact_content_store,
-    get_bundle_content_store,
 )
 
 # Prior-api aliases — kept so callers that import old names still work during migration
@@ -19,7 +16,6 @@ from .models import (
     ArtifactValidationStatus,
     ArtifactVersionDoc,
     BuildRecord,
-    BuildRecordCommitMetadata,
     BuildRecordFileEntry,
     BuildRecordStatus,
     BuildRecordValidationStatus,
@@ -35,17 +31,12 @@ from .store import ArtifactStore, BuildRecordStore, get_artifact_store, get_buil
 from .summary_artifacts import (
     extract_summary_payload,
     persist_summary_artifact,
-    persist_summary_build_record,
     resolve_latest_artifact_version_refs,
-    resolve_latest_build_record_refs,
 )
 
 __all__ = [
     # Content store — new names
     "BundleContentStore",
-    "GridFSBundleContentStore",
-    "LocalBundleContentStore",
-    "get_bundle_content_store",
     # Content store — prior-api names
     "ArtifactContentStore",
     "ContentIntegrityError",
@@ -55,7 +46,6 @@ __all__ = [
     "get_artifact_content_store",
     # Models — new names
     "BuildRecord",
-    "BuildRecordCommitMetadata",
     "BuildRecordFileEntry",
     "BuildRecordStatus",
     "BuildRecordValidationStatus",
@@ -82,7 +72,5 @@ __all__ = [
     # Summary artifacts
     "extract_summary_payload",
     "persist_summary_artifact",
-    "persist_summary_build_record",
     "resolve_latest_artifact_version_refs",
-    "resolve_latest_build_record_refs",
 ]

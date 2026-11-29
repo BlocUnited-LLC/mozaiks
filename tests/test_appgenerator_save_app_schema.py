@@ -1525,31 +1525,3 @@ def test_save_app_schema_propagates_filesystem_failure(monkeypatch, tmp_path: Pa
             pages=[_base_page()],
             context_variables=_Context(),
         )
-
-
-def test_promote_generated_app_copies_allowlisted_artifacts(tmp_path: Path) -> None:
-    source = tmp_path / "generated" / "apps" / "app-1" / "build-1" / "app"
-    target = tmp_path / "active-app"
-    (source / "ui" / "pages").mkdir(parents=True)
-    (source / "brand").mkdir()
-    (source / "config").mkdir()
-    (source / "services" / "integrations").mkdir(parents=True)
-    (source / "app.json").write_text('{"appName": "Demo"}', encoding="utf-8")
-    (source / "provenance.yaml").write_text("schema_version: mozaiks.provenance.v1\n", encoding="utf-8")
-    (source / "ui" / "pages" / "Dashboard.yaml").write_text("name: Dashboard\n", encoding="utf-8")
-    (source / "brand" / "theme_config.json").write_text("{}", encoding="utf-8")
-    (source / "config" / "shell.json").write_text("{}", encoding="utf-8")
-    (source / "services" / "integrations" / "email_client.py").write_text(
-        "class EmailClient: pass\n",
-        encoding="utf-8",
-    )
-
-    result = save_app_schema_module.promote_generated_app(source, target)
-
-    assert result["status"] == "success"
-    assert sorted(result["copied"]) == ["app.json", "brand", "config", "provenance.yaml", "services", "ui"]
-    assert (target / "app.json").exists()
-    assert (target / "provenance.yaml").exists()
-    assert (target / "ui" / "pages" / "Dashboard.yaml").exists()
-    assert (target / "services" / "integrations" / "email_client.py").exists()
-

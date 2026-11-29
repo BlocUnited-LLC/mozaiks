@@ -9,10 +9,6 @@ import yaml
 from pydantic import ValidationError
 
 from mozaiksai.core.events.runtime_events import (
-    ARTIFACT_EVENT_CREATED,
-    ARTIFACT_EVENT_DELETED,
-    ARTIFACT_EVENT_READY,
-    ARTIFACT_EVENT_UPDATED,
     RUNTIME_AGENT_OUTPUT_VALIDATED,
     RUNTIME_PROCESS_COMPLETED,
 )
@@ -103,10 +99,10 @@ def test_registry_validation_does_not_mutate_inputs() -> None:
     + [
         (SemanticCategory.EVENT, RUNTIME_AGENT_OUTPUT_VALIDATED),
         (SemanticCategory.EVENT, RUNTIME_PROCESS_COMPLETED),
-        (SemanticCategory.EVENT, ARTIFACT_EVENT_CREATED),
-        (SemanticCategory.EVENT, ARTIFACT_EVENT_UPDATED),
-        (SemanticCategory.EVENT, ARTIFACT_EVENT_READY),
-        (SemanticCategory.EVENT, ARTIFACT_EVENT_DELETED),
+        (SemanticCategory.EVENT, "artifact.created"),
+        (SemanticCategory.EVENT, "artifact.updated"),
+        (SemanticCategory.EVENT, "artifact.ready"),
+        (SemanticCategory.EVENT, "artifact.deleted"),
         (SemanticCategory.EVENT, "build.started"),
         (SemanticCategory.EVENT, "build.completed"),
         (SemanticCategory.EVENT, "build.failed"),

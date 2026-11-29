@@ -3,8 +3,6 @@ from __future__ import annotations
 import importlib
 from enum import Enum
 
-import pytest
-
 _dispatcher_mod = importlib.import_module("mozaiksai.core.events.unified_event_dispatcher")
 _ports_mod = importlib.import_module("mozaiksai.core.ports.orchestration")
 _serialization_mod = importlib.import_module("mozaiksai.core.events.event_serialization")
@@ -14,11 +12,7 @@ UnifiedEventDispatcher = _dispatcher_mod.UnifiedEventDispatcher
 DomainEvent = _ports_mod.DomainEvent
 serialize_event_content = _serialization_mod.serialize_event_content
 RUNTIME_AGENT_OUTPUT_VALIDATED = _runtime_events_mod.RUNTIME_AGENT_OUTPUT_VALIDATED
-ARTIFACT_EVENT_CREATED = _runtime_events_mod.ARTIFACT_EVENT_CREATED
-ARTIFACT_EVENT_UPDATED = _runtime_events_mod.ARTIFACT_EVENT_UPDATED
-ARTIFACT_EVENT_READY = _runtime_events_mod.ARTIFACT_EVENT_READY
 build_runtime_agent_output_validated_event = _runtime_events_mod.build_runtime_agent_output_validated_event
-build_artifact_lifecycle_event = _runtime_events_mod.build_artifact_lifecycle_event
 build_runtime_context_payload = _runtime_events_mod.build_runtime_context_payload
 build_turn_idempotency_key = _runtime_events_mod.build_turn_idempotency_key
 
@@ -72,27 +66,6 @@ def test_build_outbound_event_envelope_suppresses_first_hidden_initial_message(m
     assert second is not None
     assert second["type"] == "chat.text"
     assert second["data"].get("_mozaiks_hide") is not True
-
-
-def test_build_outbound_event_envelope_marks_hidden_initial_seed_messages() -> None:
-    dispatcher = UnifiedEventDispatcher()
-
-    envelope = dispatcher.build_outbound_event_envelope(
-        raw_event={
-            "kind": "text",
-            "content": "ValueInterviewAgent: guide the user to a concrete app direction.",
-            "agent": "user",
-            "role": "user",
-            "_mozaiks_seed_kind": "initial_message",
-        },
-        chat_id="chat-seed",
-        workflow_name="ValueEngine",
-    )
-
-    assert envelope is not None
-    assert envelope["type"] == "chat.text"
-    assert envelope["data"]["_mozaiks_hide"] is True
-    assert envelope["data"]["_mozaiks_seed_kind"] == "initial_message"
 
 
 def test_build_outbound_event_envelope_maps_tool_progress_to_chat_namespace() -> None:
@@ -150,25 +123,6 @@ def test_runtime_event_builder_uses_canonical_names() -> None:
     assert event["auto_tool_call"] is True
 
 
-def test_artifact_lifecycle_builder_uses_canonical_names() -> None:
-    event = build_artifact_lifecycle_event(
-        event_type=ARTIFACT_EVENT_CREATED,
-        artifact_id="artifact-1",
-        artifact_kind="app_bundle",
-        chat_id="chat-1",
-        workflow_name="AppGenerator",
-        artifact_version_id="av_1",
-        files_manifest=[{"path": "src/App.tsx"}],
-        metadata={"source": "compile"},
-    )
-
-    assert event["kind"] == ARTIFACT_EVENT_CREATED
-    assert event["runtime_event_type"] == ARTIFACT_EVENT_CREATED
-    assert event["artifact_kind"] == "app_bundle"
-    assert event["artifact_version_id"] == "av_1"
-    assert event["files_manifest"] == [{"path": "src/App.tsx"}]
-
-
 def test_runtime_context_payload_serializes_context_variables() -> None:
     payload = build_runtime_context_payload(
         chat_id="chat-ctx",
@@ -185,17 +139,3 @@ def test_runtime_context_payload_serializes_context_variables() -> None:
         "turn_sequence": 7,
         "context_variables": {"stage": "planning", "count": 2},
     }
-
-
-def test_artifact_lifecycle_builder_rejects_removed_alias_names() -> None:
-    with pytest.raises(ValueError, match="Unsupported artifact lifecycle event type"):
-        build_artifact_lifecycle_event(
-            event_type="runtime.artifact_updated",
-            artifact_id="artifact-1",
-            artifact_kind="app_bundle",
-            chat_id="chat-1",
-            workflow_name="AppGenerator",
-        )
-
-
-

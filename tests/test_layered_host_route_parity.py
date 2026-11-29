@@ -33,8 +33,6 @@ CANONICAL_STUDIO_ROUTES = {
     ("GET", "/api/workflows"),
     ("GET", "/api/workflows/config"),
     ("GET", "/api/workflows/{workflow_name}/transport"),
-    ("GET", "/api/workflows/{workflow_name}/tools"),
-    ("GET", "/api/workflows/{workflow_name}/ui-tools"),
     ("POST", "/api/workflows/{workflow_name}/trigger"),
     ("POST", "/api/workflows/trigger"),
     ("POST", "/chat/{app_id}/{chat_id}/{user_id}/input"),

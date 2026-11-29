@@ -155,7 +155,6 @@ Runtime usage surfaces:
 Framework-owned pipeline artifacts produced and consumed by `factory_app`:
 
 - `BuilderConcepts`
-- `BuilderBuildPlans`
 - `DesignDocuments`
 - `ThemeCaptures`
 - `DataContracts`

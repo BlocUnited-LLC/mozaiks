@@ -430,12 +430,6 @@ definitions:
     source:
       type: computed
       default: []
-  generation_status:
-    type: object
-    description: Status of multi-pass feature generation (features_total, features_completed, current_feature, errors).
-    source:
-      type: computed
-      default: null
   surface_candidate_hints:
     type: array
     description: Coarse realization hints carried from the approved concept into downstream planning.
@@ -576,4 +570,3 @@ agents:
     - concept_blueprint
     - concept_overview
     - api_endpoints
-    - generation_status

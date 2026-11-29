@@ -237,8 +237,8 @@ invalidation). Those refs must be accurate for every refinement request, includi
 the very first one after an initial build.
 
 After each workflow run completes, `SessionRouter.advance_journey_after_run_complete()`
-calls `BuildRecordStore.get_current_artifact_version_refs()` to fetch all CURRENT
-artifact version IDs for the app, and merges them into `state.artifact_version_refs`
+calls `BuildRecordStore.get_current_build_record_refs()` to fetch all CURRENT
+build record IDs for the app, keyed by build family, and merges them into `state.artifact_version_refs`
 before upserting. This means:
 
 - All artifact-producing workflows (ValueEngine, ThemeCapture, DesignDocs,
@@ -273,7 +273,7 @@ created during an in-flight revision are never included.
 | Dependency graph data | `factory_app/workflows/extended_orchestration/extension_registry.json` |
 | BFS propagation + direct invalidation | `mozaiksai/control_plane/invalidation.py` — `ArtifactInvalidationService` |
 | Stale families query | `mozaiksai/core/artifacts/store.py` — `get_stale_artifact_families()` |
-| Current version refs query | `mozaiksai/core/artifacts/store.py` — `get_current_artifact_version_refs()` |
+| Current build record refs query | `mozaiksai/core/artifacts/store.py` — `get_current_build_record_refs()` |
 | Lifecycle-status filter on `list_artifact_versions` | `mozaiksai/core/artifacts/store.py` — `lifecycle_status` parameter |
 | Current artifact lookup | `mozaiksai/core/artifacts/summary_artifacts.py` — `resolve_latest_artifact_version_refs()` |
 | Factory export inputs | `factory_app/workflows/_shared/export_inputs.py` verifies the exact design and subscription records passed through the build, including reviewed drafts. A generator whose sequence includes the producing stage requires the saved record ID. When both are pinned, the subscription must identify that exact design in its own canonical inputs before downstream retry or export. A standalone generator can resolve an existing current input. |

@@ -271,65 +271,6 @@ async def test_handle_resume_request_re_emits_awaiting_reply_for_generic_feedbac
 
 
 @pytest.mark.asyncio
-async def test_handle_resume_request_skips_marked_agentdriven_seed_message(monkeypatch):
-    replayer = WorkflowRunReplayer()
-    emitted = []
-
-    async def _fake_send(event, chat_id):
-        emitted.append((chat_id, event))
-
-    async def _fake_fetch(chat_id, app_id, projection=None):
-        return {
-            "status": 0,
-            "workflow_name": "ValueEngine",
-            "user_id": "user_1",
-            "messages": [
-                {
-                    "role": "user",
-                    "agent_name": "user",
-                    "content": "Hidden workflow primer",
-                    "_mozaiks_seed_kind": "initial_message",
-                },
-                {"role": "assistant", "agent_name": "InterviewAgent", "content": "Visible question"},
-            ],
-        }
-
-    async def _fake_resume_state(app_id, user_id):
-        return None
-
-    class _FakePM:
-        async def load_run_history(self, **kwargs):
-            return [
-                {
-                    "role": "user",
-                    "agent_name": "user",
-                    "content": "Hidden workflow primer",
-                    "_mozaiks_seed_kind": "initial_message",
-                },
-                {"role": "assistant", "agent_name": "InterviewAgent", "content": "Visible question"},
-            ]
-
-        async def get_pending_input_request(self, **kwargs):
-            return None
-
-    monkeypatch.setattr(replayer, "_fetch_chat_doc", _fake_fetch)
-    monkeypatch.setattr(replayer, "_load_resume_state", _fake_resume_state)
-    monkeypatch.setattr(replayer, "_get_persistence_manager", lambda: _FakePM())
-
-    await replayer.handle_resume_request(
-        chat_id="chat_1",
-        app_id="app_1",
-        last_client_index=-1,
-        send_event=_fake_send,
-        workflow_startup_mode="AgentDriven",
-    )
-
-    text_events = [event for _chat_id, event in emitted if event.get("kind") == "text"]
-    assert len(text_events) == 1
-    assert text_events[0]["content"] == "Visible question"
-
-
-@pytest.mark.asyncio
 async def test_handle_resume_request_skips_ui_hidden_messages(monkeypatch):
     replayer = WorkflowRunReplayer()
     emitted = []

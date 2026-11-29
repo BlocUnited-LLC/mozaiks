@@ -14,7 +14,7 @@ def isolated_config(monkeypatch):
     for name in (
         "LLM_PRIMARY_API_TYPE", "LLM_PRIMARY_MODEL", "LLM_PRIMARY_BASE_URL",
         "LLM_FALLBACK_MODELS", "LLM_FALLBACK_BASE_URLS", "LLM_FALLBACK_ENABLED",
-        "OPENAI_MODEL_FALLBACK", "DEFAULT_LLM_MODEL", "LLM_MAX_TOKENS",
+        "DEFAULT_LLM_MODEL", "LLM_MAX_TOKENS",
         "LLM_STRUCTURED_OUTPUT_MODE", "LLM_USE_RESPONSES_API", "LLM_REASONING_EFFORT",
         "LLM_GEMINI_THINKING_LEVEL",
     ):
@@ -36,7 +36,6 @@ def isolated_config(monkeypatch):
 async def test_environment_preserves_selected_provider_model_and_key(provider, monkeypatch):
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", provider)
     monkeypatch.setenv("LLM_PRIMARY_MODEL", "selected-model")
-    monkeypatch.setenv("OPENAI_MODEL_FALLBACK", "must-not-replace-primary")
     monkeypatch.setenv("LLM_FALLBACK_ENABLED", "false")
     _, config = await llm_config.get_llm_config()
     assert config["config_list"] == [{
@@ -53,7 +52,8 @@ async def test_clean_environment_selects_gemini_and_openai_requires_explicit_sel
     llm_config.clear_llm_caches()
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
     monkeypatch.setenv("DEFAULT_LLM_MODEL", "unused-default")
-    monkeypatch.setenv("OPENAI_MODEL_FALLBACK", "first, second")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "first")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "second")
     _, config = await llm_config.get_llm_config()
     assert [entry["model"] for entry in config["config_list"]] == ["first", "second"]
     assert {entry["api_type"] for entry in config["config_list"]} == {"openai"}

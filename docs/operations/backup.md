@@ -97,8 +97,8 @@ git commit -m "chore: update Keycloak realm export $(date +%Y-%m-%d)"
 
 ## Artifact Content Backup
 
-`MOZAIKS_ARTIFACT_CONTENT_BACKEND` and `MOZAIKS_BUNDLE_CONTENT_BACKEND` select
-where artifact and bundle zips are stored:
+`MOZAIKS_ARTIFACT_CONTENT_BACKEND` selects where artifact and bundle zips are
+stored:
 
 - `local` (default) writes them under
   `generated_artifacts/<app_id>/<artifact_version_id>/`. Include that directory

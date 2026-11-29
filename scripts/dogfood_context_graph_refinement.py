@@ -15,7 +15,6 @@ from __future__ import annotations
 # The script is intentionally runnable from a checkout via
 # `python scripts/dogfood_context_graph_refinement.py`, so it adds the repo root
 # before importing repo-local packages.
-# ruff: noqa: E402
 import argparse
 import asyncio
 import json
@@ -230,41 +229,6 @@ class _ToolExecutor:
             output = await _workspace_scope(context=context, artifact_store=self.artifact_store)
             return ControlPlaneToolResult(success=True, output=output)
         return ControlPlaneToolResult(success=True, output={"present": True, "tool_id": call.tool_id})
-
-
-class _ScopeService:
-    def __init__(self, target_path: str) -> None:
-        self.target_path = target_path
-
-    async def generate_json_completion(self, **_kwargs: Any) -> dict[str, Any]:
-        parsed = {
-            "resolution": "scoped_files",
-            "selected_paths": [self.target_path],
-            "rationale": "Context Graph catalog selected this file for the requested dogfood patch.",
-            "confidence": 0.91,
-            "clarification_question": None,
-            "signals": ["context_graph_candidate", "dogfood_smoke"],
-        }
-        return {"content": json.dumps(parsed), "parsed": parsed, "usage": {}}
-
-
-class _CodingService:
-    def __init__(self, target_path: str, original_content: str) -> None:
-        self.target_path = target_path
-        self.updated_content = _dogfood_patch(target_path, original_content)
-
-    async def generate_json_completion(self, **_kwargs: Any) -> dict[str, Any]:
-        parsed = {
-            "summary": "Stage a deterministic dogfood patch for the selected Context Graph file.",
-            "owned_paths": [self.target_path],
-            "updated_files": {self.target_path: self.updated_content},
-            "validation_strategy": "skip",
-            "validation_commands": [],
-            "start_preview": False,
-            "needs_human_review": False,
-            "rationale": "The smoke validates scope enforcement and staged artifact persistence without mutating source.",
-        }
-        return {"content": json.dumps(parsed), "parsed": parsed, "usage": {}}
 
 
 class _DeterministicAgentRunner:

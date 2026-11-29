@@ -563,31 +563,6 @@ class BuildRecordStore:
         rows = await cursor.to_list(length=max(1, int(limit)))
         return [RefinementSessionDoc.model_validate(row) for row in rows]
 
-    async def get_current_artifact_version_refs(self, *, app_id: str) -> dict[str, str]:
-        """Return a mapping of artifact_kind → artifact_version_id for all CURRENT versions."""
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            return {}
-        await self._ensure_client()
-        versions = await self._coll("ArtifactVersions")
-        try:
-            scope = build_app_scope_filter(resolved_app_id)
-            cursor = versions.find(
-                {**scope, "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value},
-                projection={"artifact_kind": 1, "build_family": 1, "_id": 1, "version_number": 1},
-            ).sort("version_number", -1)
-            rows = await cursor.to_list(length=200)
-            refs: dict[str, str] = {}
-            for row in rows:
-                kind = str(row.get("artifact_kind") or row.get("build_family") or "").strip()
-                version_id = str(row.get("_id") or "").strip()
-                if kind and version_id and kind not in refs:
-                    refs[kind] = version_id
-            return refs
-        except Exception as exc:
-            logger.warning("get_current_artifact_version_refs failed for app %s: %s", resolved_app_id, exc)
-            return {}
-
     async def get_current_build_record_refs(self, *, app_id: str) -> dict[str, str]:
         """Return a mapping of build_family → build_record_id for all CURRENT build records."""
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
@@ -929,49 +904,6 @@ class BuildRecordStore:
             },
         )
         return int(result.modified_count)
-
-    async def invalidate_build_record_refs(
-        self,
-        *,
-        app_id: str,
-        build_record_refs: dict[str, str],
-        affected_build_families: Iterable[str] | None = None,
-        reason: str,
-        invalidated_by_version_id: str | None = None,
-    ) -> list[str]:
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-
-        normalized_refs: dict[str, str] = {}
-        for raw_family, raw_record_id in dict(build_record_refs or {}).items():
-            family = str(raw_family or "").strip()
-            record_id = str(raw_record_id or "").strip()
-            if family and record_id:
-                normalized_refs[family] = record_id
-
-        target_families: list[str] = []
-        raw_target_families = list(affected_build_families or normalized_refs.keys())
-        for raw_family in raw_target_families:
-            family = str(raw_family or "").strip()
-            if family and family not in target_families:
-                target_families.append(family)
-
-        invalidated_ids: list[str] = []
-        seen_record_ids: set[str] = set()
-        for family in target_families:
-            build_record_id = normalized_refs.get(family)
-            if not build_record_id or build_record_id in seen_record_ids:
-                continue
-            seen_record_ids.add(build_record_id)
-            if await self.mark_build_record_stale(
-                app_id=resolved_app_id,
-                build_record_id=build_record_id,
-                reason=reason,
-                invalidated_by_version_id=invalidated_by_version_id,
-            ):
-                invalidated_ids.append(build_record_id)
-        return invalidated_ids
 
     async def accept_build_record(
         self,

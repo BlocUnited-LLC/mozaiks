@@ -525,7 +525,7 @@ Each checkpoint declares:
 - `mode`: `ag2_structured_agent` or `deterministic_handler`
 - `entrypoint`
 - `prompt_id` for AG2 structured-agent checkpoints; null for deterministic handlers
-- `output_contract` for AG2 structured-agent checkpoints; null for deterministic handlers
+- no `output_contract` field: the output contract is derived from `event` through `AG2_CHECKPOINT_OUTPUT_CONTRACTS`
 - optional `tool_ids`
 
 There is no extra user-facing Refinement Engine `components` layer. The pack

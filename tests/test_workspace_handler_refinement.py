@@ -885,6 +885,7 @@ def _studio_flow(
     """
     from mozaiksai.control_plane.invalidation import ArtifactInvalidationService
     from mozaiksai.core.auth import reset_auth_adapter
+    from mozaiksai.core.session.persistence import SessionStateStore
     from mozaiksai.core.session.router import SessionRouter
     from mozaiksai.hosts import studio
     from tests.test_session_router import _FakePersistence
@@ -935,7 +936,9 @@ def _studio_flow(
         artifact_invalidation=ArtifactInvalidationService(session_store=SimpleNamespace(load=AsyncMock(return_value=None))),
         **({"scope_proposer": proposer} if proposer else {}),
     )
-    router = SessionRouter(persistence=_FakePersistence())
+    persistence = _FakePersistence()
+    session_store = SessionStateStore(persistence)
+    router = SessionRouter(persistence=persistence, store=session_store)
     launch = AsyncMock(side_effect=AssertionError("no workflow launch"))
     launched = []
     if launches:
@@ -1008,7 +1011,7 @@ def _studio_flow(
     return SimpleNamespace(
         store=store, registry=registry, validate=validate, provider=provider, launch=launch, router=router,
         client=client, trigger=trigger, confirm=confirm, accept=accept, reject=reject, promote=promote,
-        session=session, launched=launched,
+        session=session, launched=launched, session_store=session_store,
     )
 
 
@@ -1384,17 +1387,26 @@ def test_handler_customization_then_mobile_board_refinement_keeps_every_pack_fil
 
 
 def _forge_pending_scope(flow, paths, *, build_record_id=None):
-    """Plant a pending decision through the session router, naming other files or another build."""
-    from mozaiksai.core.session.model import PendingDecisionAction, PendingHarnessDecision
+    """Write a pending decision straight to the session store, naming other files or another build."""
+    from mozaiksai.core.session.model import (
+        PendingDecisionAction,
+        PendingHarnessDecision,
+        SessionLifecycle,
+    )
 
     planted = deepcopy({**flow.session()["pending_harness_decision"], "selected_paths": list(paths)})
     if build_record_id is not None:
         planted["trigger_payload"]["refinement_request"]["build_record_id"] = build_record_id
     planted.pop("created_at", None)
     planted["actions"] = [PendingDecisionAction(**action) for action in planted["actions"]]
-    asyncio.run(flow.router.for_target("app_1").mark_pending_harness_decision(
-        app_id="factory", user_id="demo-user", pending_decision=PendingHarnessDecision(**planted),
-    ))
+
+    async def plant():
+        state = await flow.session_store.load(app_id="factory", user_id="demo-user", target_app_id="app_1")
+        state.pending_harness_decision = PendingHarnessDecision(**planted)
+        state.lifecycle_state = SessionLifecycle.AWAITING_DECISION
+        await flow.session_store.upsert(state)
+
+    asyncio.run(plant())
 
 
 @pytest.mark.parametrize("case", [
@@ -1423,7 +1435,7 @@ def test_declined_or_unauthorized_scope_grants_nothing_and_invalidates_nothing(m
         response = flow.confirm(decision, coding_request={"files": {PAGE: ""}})
         assert response.status_code == 409 and "do not match" in response.json()["detail"], response.text
     elif case == "forged_scope":
-        # A decision written through the session API is not the scope the server proposed.
+        # A decision written straight to the session store is not the scope the server proposed.
         _forge_pending_scope(flow, [PAGE])
         response = flow.confirm(decision, coding_request={"files": {PAGE: ""}})
         assert response.status_code == 409 and "change request" in response.json()["detail"], response.text

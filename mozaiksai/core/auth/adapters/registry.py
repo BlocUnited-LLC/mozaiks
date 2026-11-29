@@ -911,12 +911,6 @@ def _register(
     )
 
 
-def list_adapters() -> list[str]:
-    """List all registered adapter names."""
-    _ensure_builtin_adapters()
-    return list(_adapter_registry.keys())
-
-
 def _ensure_builtin_adapters() -> None:
     """Ensure every built-in adapter is registered.
 

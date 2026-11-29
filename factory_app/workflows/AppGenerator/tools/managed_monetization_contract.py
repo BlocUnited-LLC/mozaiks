@@ -9,7 +9,6 @@ ManagedMonetizationProvider = Literal["mozaiks_pay", "entitlement_dispatch"]
 MOZAIKS_PAY_PROVIDER_ID = "mozaiks_pay"
 SELF_MANAGED_PROVIDER_ID = "entitlement_dispatch"
 MOZAIKSPAY_PACK_ID = "mozaikspay"
-SUBSCRIPTION_WRITE_PATH_CAPABILITY = "subscription_write_path"
 MANAGED_MONETIZATION_PROVIDER_IDS: frozenset[str] = frozenset(
     {MOZAIKS_PAY_PROVIDER_ID, SELF_MANAGED_PROVIDER_ID}
 )
@@ -43,7 +42,6 @@ __all__ = [
     "MOZAIKS_PAY_PROVIDER_ID",
     "MOZAIKSPAY_PACK_ID",
     "SELF_MANAGED_PROVIDER_ID",
-    "SUBSCRIPTION_WRITE_PATH_CAPABILITY",
     "ManagedMonetizationProvider",
     "normalize_monetization_provider",
     "pack_id_from_descriptor",

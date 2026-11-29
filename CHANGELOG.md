@@ -985,6 +985,52 @@ This project follows a practical pre-1.0 changelog format:
   `scripts/smoke_backend_coordination.ps1` and
   `scripts/validate_workflow_json.py`, plus unregistered Factory tool modules
   and stale review, handoff and screenshot files.
+- Unused runtime routes `GET /api/workflows/{workflow_name}/tools` and
+  `GET /api/workflows/{workflow_name}/ui-tools`, with the `get_workflow_tools`
+  helper behind them. No client called either route.
+- Unused modules `mozaiksai.core.workflow.idempotency` (the tool-call
+  `IdempotencyGuard`; startup no longer creates indexes on
+  `idempotency_records`), the
+  `factory_app.workflows.AppGenerator.tools.pack_context_schema` re-export
+  (import `validate_pack_context` and the schema constants from
+  `mozaiksai.core.session.build_context_schema`), and the unregistered
+  `get_stale_build_families` refinement-harness tool.
+- More exports nothing called. In `mozaiksai.core.artifacts`:
+  `get_bundle_content_store` (use `get_artifact_content_store`), the
+  `LocalBundleContentStore` and `GridFSBundleContentStore` aliases (use
+  `LocalArtifactContentStore` and `GridFSArtifactContentStore`),
+  `BuildRecordCommitMetadata` (use `ArtifactCommitMetadata`),
+  `persist_summary_build_record`, `resolve_latest_build_record_refs`, and
+  `BuildRecordStore.invalidate_build_record_refs` and
+  `get_current_artifact_version_refs` (use `get_current_build_record_refs`).
+  In `mozaiksai.core.auth`: `list_adapters` and `require_any_role`;
+  `validate_auth_provider_configuration` is imported from
+  `mozaiksai.core.auth.adapters.registry`. Also
+  `llm_fallback.get_healthy_config_list`, the `ARTIFACT_EVENT_*` constants and
+  `build_artifact_lifecycle_event`, `SessionRouter.mark_pending_harness_decision`
+  (pending decisions are created only by revision routing),
+  `ControlPlaneCheckpointManifest.output_contract` (read
+  `AG2_CHECKPOINT_OUTPUT_CONTRACTS[checkpoint.event]`),
+  `APP_DATA_MIGRATIONS_GLOB`, `canonical_write_shapes`, the builder artifact
+  store's `save_build_plan`, `get_design_doc` and `get_latest_data_contract`,
+  AppGenerator's `promote_generated_app` and `SUBSCRIPTION_WRITE_PATH_CAPABILITY`,
+  the CLI's `build_default_control_plane_config`, and `fontImports` from the
+  `@mozaiks/chat-ui` theme index.
+- Settings nothing needed: `OPENAI_MODEL_FALLBACK` is no longer read (set
+  `LLM_PRIMARY_MODEL` and `LLM_FALLBACK_MODELS`); `MOZAIKS_BUNDLE_CONTENT_BACKEND`
+  (`MOZAIKS_ARTIFACT_CONTENT_BACKEND` selects bundle storage);
+  `MOZAIKS_WORKFLOW_CONVERTER_LOG_DIR` and the startup cleanup of
+  `logs/workflow_converter`, which nothing wrote; and the unread
+  `MOZAIKS_APP_CODE_DB`, `MOZAIKS_APP_CODE_SNAPSHOTS_COLLECTION`,
+  `MOZAIKS_APP_CODE_PATCHSETS_COLLECTION`, `MOZAIKS_EXPORTS_DB` and
+  `MOZAIKS_WORKFLOW_EXPORTS_COLLECTION` keys in `.env.example`.
+- Readers with no writer: the chat page, run replay and event dispatcher no
+  longer look for a `_mozaiks_seed_kind` marker that nothing set, and hidden
+  first messages are still recognized by content. AppGenerator's duplicate
+  `agent_names` and `tool_names` context keys are gone (use `available_agents`
+  and `available_tools`), as is ValueEngine's unused `generation_status`
+  context variable. `mozaiks onboard` no longer rewrites a blank placeholder
+  `app/config/shell.json`.
 - The `build_requests`, `artifact_timeline`, `approval_queue`, and
   `workflow_launcher` dashboard panel types, used only by the old Building
   page. A dashboard manifest that still declares one fails validation; use

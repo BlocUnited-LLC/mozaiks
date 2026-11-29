@@ -70,10 +70,7 @@ from mozaiksai.core.runtime.composition.platform_hooks import (
     PlatformHookRegistry,
     get_platform_hooks,
 )
-from mozaiksai.core.runtime.composition.schema_validation import (
-    normalize_nullable_schema,
-    validate_json_schema,
-)
+from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
 from mozaiksai.core.runtime.composition.workflow_result import (
     WorkflowResultActionContext,
     WorkflowResultGrant,
@@ -216,11 +213,6 @@ def _bounded_for_audit(value: Any, *, max_length: int = _AUDIT_ACTION_MAX_LENGTH
     if len(sanitized) > max_length:
         return sanitized[:max_length] + "..."
     return sanitized
-
-
-def _normalize_nullable_schema(schema: Any) -> Any:
-    """Translate OpenAPI-style nullable fields into JSON Schema."""
-    return normalize_nullable_schema(schema)
 
 
 def _validate_schema(value: Any, schema: dict[str, Any] | bool | None) -> str | None:

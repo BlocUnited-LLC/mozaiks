@@ -3,11 +3,9 @@ Tests for the pluggable BundleContentStore.
 
 Coverage:
 - ContentNotFoundError is a proper exception subclass
-- LocalBundleContentStore: put/get/exists/delete/verify_checksum (7 tests)
-- LocalBundleContentStore: checksum edge cases (3 tests)
+- LocalArtifactContentStore: put/get/exists/delete/verify_checksum (7 tests)
+- LocalArtifactContentStore: checksum edge cases (3 tests)
 - read_bundle_zip_bytes produces same result as read_bundle_zip (1 test)
-- get_bundle_content_store factory: default, env var, unknown value (3 tests)
-- get_bundle_content_store singleton behaviour (1 test)
 - load_bundle_workspace third branch: content_ref used when workspace gone (1 test)
 - load_bundle_workspace: content_store_unavailable when no store passed (1 test)
 - load_bundle_workspace: content_ref_not_found on ContentNotFoundError (1 test)
@@ -16,7 +14,7 @@ Coverage:
 - load_bundle_workspace: content_store_error on unexpected exception (1 test)
 - load_bundle_workspace: workspace_unavailable when nothing present (1 test)
 
-Total: 22 tests — no real MongoDB required.
+Total: 18 tests — no real MongoDB required.
 """
 
 from __future__ import annotations
@@ -27,16 +25,14 @@ import io
 import zipfile
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from mozaiksai.core.artifacts.content_store import (
     ContentIntegrityError,
     ContentNotFoundError,
-    GridFSBundleContentStore,
-    LocalBundleContentStore,
-    get_bundle_content_store,
+    LocalArtifactContentStore,
 )
 
 # ---------------------------------------------------------------------------
@@ -80,13 +76,13 @@ class TestContentNotFoundError:
 
 
 # ---------------------------------------------------------------------------
-# TestLocalBundleContentStore
+# TestLocalArtifactContentStore
 # ---------------------------------------------------------------------------
 
 
-class TestLocalBundleContentStore:
+class TestLocalArtifactContentStore:
     def test_put_returns_absolute_path_string(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"file.txt": "hello"})
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br1"))
         assert isinstance(ref, str)
@@ -94,36 +90,36 @@ class TestLocalBundleContentStore:
         assert Path(ref).exists()
 
     def test_get_returns_stored_bytes(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"a.txt": "content"})
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br2"))
         retrieved = _run_async(store.get_bundle(ref))
         assert retrieved == data
 
     def test_exists_true_after_put(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"x.py": "pass"})
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br3"))
         assert _run_async(store.exists(ref)) is True
 
     def test_exists_false_for_missing(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         assert _run_async(store.exists(str(tmp_path / "does_not_exist.zip"))) is False
 
     def test_get_raises_content_not_found_for_missing(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         with pytest.raises(ContentNotFoundError):
             _run_async(store.get_bundle(str(tmp_path / "ghost.zip")))
 
     def test_delete_removes_file_returns_true(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"d.txt": "bye"})
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br4"))
         assert _run_async(store.delete(ref)) is True
         assert not Path(ref).exists()
 
     def test_delete_missing_returns_false(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         assert _run_async(store.delete(str(tmp_path / "absent.zip"))) is False
 
 
@@ -134,26 +130,26 @@ class TestLocalBundleContentStore:
 
 class TestLocalChecksum:
     def test_verify_checksum_correct(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"f.txt": "data"})
         sha = hashlib.sha256(data).hexdigest()
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br5"))
         assert _run_async(store.verify_checksum(ref, sha)) is True
 
     def test_verify_checksum_wrong_hash_returns_false(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = _make_zip_bytes({"f.txt": "data"})
         ref = _run_async(store.put_bundle(data, app_id="app1", build_record_id="br6"))
         assert _run_async(store.verify_checksum(ref, "a" * 64)) is False
 
     def test_verify_checksum_missing_ref_returns_false(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         assert _run_async(store.verify_checksum(str(tmp_path / "missing.zip"), "a" * 64)) is False
 
 
 class TestImmutableExactByteBlobs:
     def test_put_get_and_duplicate_are_content_addressed(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = b"line one\r\nline two\r\n"
         digest = hashlib.sha256(data).hexdigest()
         assert _run_async(store.put_blob(data, expected_digest=digest)) == digest
@@ -162,7 +158,7 @@ class TestImmutableExactByteBlobs:
         assert _run_async(store.has_verified_blob(digest)) is True
 
     def test_lf_and_crlf_remain_distinct_exact_content(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         lf = b"value\n"
         crlf = b"value\r\n"
         lf_digest = hashlib.sha256(lf).hexdigest()
@@ -174,7 +170,7 @@ class TestImmutableExactByteBlobs:
         assert _run_async(store.get_verified_blob(crlf_digest)) == crlf
 
     def test_wrong_claim_and_modified_blob_fail_closed(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         data = b"trusted"
         digest = hashlib.sha256(data).hexdigest()
         with pytest.raises(ContentIntegrityError, match="expected_digest"):
@@ -187,7 +183,7 @@ class TestImmutableExactByteBlobs:
             _run_async(store.get_verified_blob(digest))
 
     def test_missing_blob_is_not_present(self, tmp_path):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         digest = "a" * 64
         assert _run_async(store.has_verified_blob(digest)) is False
         with pytest.raises(ContentNotFoundError):
@@ -195,7 +191,7 @@ class TestImmutableExactByteBlobs:
 
     @pytest.mark.parametrize("digest", ["A" * 64, "a" * 63, f" {'a' * 64}"])
     def test_malformed_digest_is_not_normalized(self, tmp_path, digest):
-        store = LocalBundleContentStore(root=tmp_path)
+        store = LocalArtifactContentStore(root=tmp_path)
         with pytest.raises(ContentIntegrityError, match="lowercase SHA-256"):
             _run_async(store.put_blob(b"content", expected_digest=digest))
 
@@ -252,51 +248,6 @@ class TestReadBundleZipBytes:
             )
         )
         assert read_bundle_zip(zip_path) == {"main.py": "def main():\n    return True\n"}
-
-
-# ---------------------------------------------------------------------------
-# TestGetBundleContentStore
-# ---------------------------------------------------------------------------
-
-
-class TestGetBundleContentStore:
-    def _reset_singleton(self):
-        import mozaiksai.core.artifacts.content_store as cs_mod
-
-        cs_mod._bundle_content_store = None
-
-    def test_default_is_local_instance(self):
-        self._reset_singleton()
-        with patch.dict("os.environ", {}, clear=False):
-            import os
-
-            os.environ.pop("MOZAIKS_BUNDLE_CONTENT_BACKEND", None)
-            store = get_bundle_content_store()
-        assert isinstance(store, LocalBundleContentStore)
-        assert store.backend_name == "local"
-        self._reset_singleton()
-
-    def test_gridfs_env_returns_gridfs_instance(self):
-        self._reset_singleton()
-        with patch.dict("os.environ", {"MOZAIKS_BUNDLE_CONTENT_BACKEND": "gridfs"}):
-            store = get_bundle_content_store()
-        assert isinstance(store, GridFSBundleContentStore)
-        assert store.backend_name == "gridfs"
-        self._reset_singleton()
-
-    def test_unknown_backend_falls_back_to_local(self):
-        self._reset_singleton()
-        with patch.dict("os.environ", {"MOZAIKS_BUNDLE_CONTENT_BACKEND": "s3"}):
-            store = get_bundle_content_store()
-        assert isinstance(store, LocalBundleContentStore)
-        self._reset_singleton()
-
-    def test_singleton_returns_same_instance(self):
-        self._reset_singleton()
-        store1 = get_bundle_content_store()
-        store2 = get_bundle_content_store()
-        assert store1 is store2
-        self._reset_singleton()
 
 
 # ---------------------------------------------------------------------------

@@ -41,5 +41,5 @@ Post to status page: "AI workflow processing is paused due to LLM API unavailabi
 
 ## 5. Post-Incident
 
-- Check if `OPENAI_MODEL_FALLBACK` is configured as a backup model.
+- Check if `LLM_FALLBACK_MODELS` is configured with a backup model.
 - Consider adding a second LLM provider for failover.

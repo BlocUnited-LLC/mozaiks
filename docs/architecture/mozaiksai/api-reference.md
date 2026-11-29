@@ -49,8 +49,6 @@ partial startup without the process crashing.
 | `GET` | `/api/workflows` | List registered workflows |
 | `GET` | `/api/workflows/config` | Workflow config for frontend shell |
 | `GET` | `/api/workflows/{workflow_name}/transport` | WebSocket transport metadata |
-| `GET` | `/api/workflows/{workflow_name}/tools` | All tools for a workflow |
-| `GET` | `/api/workflows/{workflow_name}/ui-tools` | UI-facing tools only |
 
 ---
 

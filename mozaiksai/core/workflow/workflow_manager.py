@@ -653,10 +653,6 @@ class UnifiedWorkflowManager:
     def get_ui_tools(self, workflow_name: str) -> dict[str, Any]:
         return {k: v for k, v in getattr(self, '_ui_registry', {}).items() if v.get('workflow_name') == workflow_name}
 
-    # Convenience method (list form) for external callers
-    def get_workflow_tools(self, workflow_name: str):
-        return list(self.get_ui_tools(workflow_name).values())
-
     # ========================================================================
     # VALIDATION API
     # ========================================================================
@@ -1054,9 +1050,6 @@ def get_workflow_transport(workflow_name: str) -> str:
 def workflow_status_summary() -> dict[str, Any]:
     return workflow_manager.workflow_status_summary()
 
-def get_workflow_tools(workflow_name: str):
-    return list(workflow_manager.get_ui_tools(workflow_name).values())
-
 __all__ = [
     "UnifiedWorkflowManager",
     "WorkflowInfo",
@@ -1068,5 +1061,4 @@ __all__ = [
     "get_workflow_handler",
     "get_workflow_transport",
     "workflow_status_summary",
-    "get_workflow_tools",
 ]

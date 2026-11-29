@@ -449,8 +449,6 @@ class UnifiedEventDispatcher:
         if base_kind in ('text', 'print') and workflow_name:
             agent_name = event_dict.get('agent') or event_dict.get('sender')
             content = event_dict.get('content', '')
-            metadata = event_dict.get('metadata') if isinstance(event_dict.get('metadata'), dict) else {}
-            seed_kind = event_dict.get('_mozaiks_seed_kind') or metadata.get('_mozaiks_seed_kind')  # type: ignore[union-attr]
             
             # Check 0: System resume signals (always suppress)
             if isinstance(content, str) and SYSTEM_RESUME_SIGNAL in content:
@@ -461,22 +459,6 @@ class UnifiedEventDispatcher:
                     "data": event_dict,
                     "chat_id": chat_id,
                     "timestamp": timestamp
-                }
-
-            # Check 0.25: Hidden AG2 seed messages should never surface to users.
-            # These are internal orchestration primers retained for AG2 context only.
-            if isinstance(seed_kind, str) and seed_kind.strip() in {"initial_message", "userdriven_trigger"}:
-                event_dict['_mozaiks_hide'] = True
-                logger.debug(
-                    "SEED_MSG_SUPPRESSED seed=%s agent=%s",
-                    seed_kind.strip(),
-                    agent_name,
-                )
-                return {
-                    "type": f"chat.{base_kind}",
-                    "data": event_dict,
-                    "chat_id": chat_id,
-                    "timestamp": timestamp,
                 }
 
             suppression_key = (str(chat_id), str(workflow_name))

@@ -49,7 +49,6 @@ mozaiks.egg-info/
 # Local runtime output (never bake local logs into the image)
 logs/logs/
 logs/agent_outputs/
-logs/workflow_converter/
 
 # Secrets and local env files
 .env

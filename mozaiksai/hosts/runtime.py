@@ -64,9 +64,7 @@ from mozaiksai.core.transport.request_middleware import (
 from mozaiksai.core.transport.security_headers import SecurityHeadersMiddleware
 from mozaiksai.core.transport.simple_transport import SimpleTransport
 from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
-from mozaiksai.core.workflow.idempotency import ensure_idempotency_indexes
 from mozaiksai.core.workflow.workflow_manager import (
-    get_workflow_tools,
     get_workflow_transport,
     workflow_status_summary,
 )
@@ -363,11 +361,8 @@ async def _runtime_startup() -> None:
         },
     )
 
-    # Ensure enterprise infrastructure indexes exist.
-    await asyncio.gather(
-        ensure_lock_indexes(),
-        ensure_idempotency_indexes(),
-    )
+    # Ensure distributed lock indexes exist.
+    await ensure_lock_indexes()
 
     # Pin the chat execution lock mode for this host process: `required`
     # (fail-closed distributed exclusion) whenever database persistence is
@@ -1325,31 +1320,6 @@ async def get_workflow_transport_info(
     validate_path_id(workflow_name, "workflow_name")
     _ = principal
     return {"workflow_name": workflow_name, "transport": get_workflow_transport(workflow_name)}
-
-
-@app.get("/api/workflows/{workflow_name}/tools")
-async def get_workflow_tools_info(
-    workflow_name: str,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return workflow runtime tool metadata."""
-    validate_path_id(workflow_name, "workflow_name")
-    _ = principal
-    return {"workflow_name": workflow_name, "tools": get_workflow_tools(workflow_name)}
-
-
-@app.get("/api/workflows/{workflow_name}/ui-tools")
-async def get_workflow_ui_tools_manifest(
-    workflow_name: str,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return workflow UI tool manifest metadata."""
-    validate_path_id(workflow_name, "workflow_name")
-    _ = principal
-    from mozaiksai.core.workflow.workflow_manager import workflow_manager
-
-    ui_tools = workflow_manager.get_workflow_tools(workflow_name)
-    return {"workflow_name": workflow_name, "ui_tools": ui_tools}
 
 
 @app.get("/api/workflows")

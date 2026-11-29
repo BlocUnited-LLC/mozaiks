@@ -92,7 +92,6 @@ from mozaiksai.core.auth.adapters import (
     JWTAdapterConfig,
     UserClaims,
     get_auth_adapter,
-    list_adapters,
     register_adapter,
 )
 from mozaiksai.core.auth.adapters.registry import (
@@ -112,7 +111,6 @@ from mozaiksai.core.auth.dependencies import (
     UserPrincipal,
     optional_user,
     require_any_auth,
-    require_any_role,
     require_role,
     require_user,
     require_user_scope,
@@ -145,11 +143,9 @@ __all__ = [
     "JWTAdapterConfig",
     "get_auth_adapter",
     "register_adapter",
-    "list_adapters",
     "is_auth_enabled",
     "is_auth_explicitly_disabled",
     "resolve_auth_config",
-    "validate_auth_provider_configuration",
     "reset_auth_adapter",
     # HTTP Dependencies
     "UserPrincipal",
@@ -157,7 +153,6 @@ __all__ = [
     "require_user_scope",
     "require_any_auth",
     "require_role",
-    "require_any_role",
     "optional_user",
     "validate_path_app_id",
     "validate_path_chat_id",

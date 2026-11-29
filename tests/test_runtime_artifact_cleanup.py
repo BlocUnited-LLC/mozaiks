@@ -5,7 +5,6 @@ from pathlib import Path
 from logs.runtime_artifacts import (
     clear_runtime_artifacts,
     get_agent_outputs_dir,
-    get_workflow_converter_logs_dir,
     should_clear_runtime_artifacts_on_start,
 )
 
@@ -21,25 +20,18 @@ def _read(relative_path: str) -> str:
 def test_runtime_artifact_dirs_default_to_repo_logs() -> None:
     workspace = _workspace()
     assert get_agent_outputs_dir() == (workspace / "logs" / "agent_outputs").resolve()
-    assert get_workflow_converter_logs_dir() == (workspace / "logs" / "workflow_converter").resolve()
 
 
 def test_clear_runtime_artifacts_uses_env_overrides(monkeypatch, tmp_path: Path) -> None:
     agent_dir = tmp_path / "agent_outputs"
-    converter_dir = tmp_path / "workflow_converter"
     (agent_dir / "nested").mkdir(parents=True)
-    converter_dir.mkdir(parents=True)
     (agent_dir / "nested" / "run.jsonl").write_text("{}", encoding="utf-8")
-    (converter_dir / "input.json").write_text("{}", encoding="utf-8")
 
     monkeypatch.setenv("MOZAIKS_AGENT_OUTPUTS_DIR", str(agent_dir))
-    monkeypatch.setenv("MOZAIKS_WORKFLOW_CONVERTER_LOG_DIR", str(converter_dir))
 
     cleared = clear_runtime_artifacts()
     assert cleared["agent_outputs"] == 1
-    assert cleared["workflow_converter"] == 1
     assert not any(agent_dir.rglob("*.*"))
-    assert not any(converter_dir.rglob("*.*"))
 
 
 def test_runtime_artifact_startup_flag_is_explicit(monkeypatch) -> None:
@@ -75,7 +67,6 @@ def test_runtime_cleanup_scripts_are_available() -> None:
     assert '$cleanRuntimeArtifactsNow = $CleanRuntimeArtifactsOnStart -or (-not $KeepRuntimeArtifactsBetweenRuns)' in backend
 
     assert "logs/agent_outputs" in cleaner
-    assert "logs/workflow_converter" in cleaner
 
     assert "Dry run. Add -Apply" in local_cleaner
     assert "Preserved .env, virtualenvs, .vscode, and node_modules" in local_cleaner

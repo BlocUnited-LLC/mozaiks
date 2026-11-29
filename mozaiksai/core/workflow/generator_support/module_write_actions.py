@@ -1667,18 +1667,6 @@ def materialize_module_write_implementations(
     return changed
 
 
-def canonical_write_shapes(module_id: str, *, app_build_plan: Any, data_contract: Any) -> list[dict[str, Any]]:
-    """Expose resolved record shapes for prompts, docs and tests."""
-    plan = detach(app_build_plan)
-    contract = detach(data_contract)
-    if not isinstance(plan, dict):
-        return []
-    return [
-        collection_record_shape(module_id, collection)
-        for collection in _write_collections(module_id, plan, contract)
-    ]
-
-
 def module_write_implementation_ownership(
     module_id: str, manifest: dict[str, Any], *, app_build_plan: Any, data_contract: Any,
     subscription_contract: Any = None, access_policy: Any = None, design_surface_map: Any = None,
@@ -1709,7 +1697,6 @@ def module_write_implementation_ownership(
 
 
 __all__ = [
-    "canonical_write_shapes",
     "close_module_actions",
     "code_owned_schema_paths",
     "collection_record_shape",

@@ -108,7 +108,7 @@ def _single_pack_bundle(pack_desc: dict[str, Any]) -> dict[str, str]:
 
 
 def test_valid_pack_identity_passes_schema() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = {
         "context_id": "greetings",
@@ -130,7 +130,7 @@ def test_valid_pack_identity_passes_schema() -> None:
 
 
 def test_pack_version_is_required_for_pack_blocks() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "unversioned",
@@ -149,7 +149,7 @@ def test_pack_version_is_required_for_pack_blocks() -> None:
 
 def test_pack_without_pack_block_is_valid() -> None:
     """Contexts like AppGenerator omit the pack: block."""
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "AppGenerator",
@@ -166,7 +166,7 @@ def test_pack_without_pack_block_is_valid() -> None:
 
 
 def test_unexpected_root_key_rejected_by_schema() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "bad_pack",
@@ -182,7 +182,7 @@ def test_unexpected_root_key_rejected_by_schema() -> None:
 
 
 def test_unexpected_pack_key_rejected_by_schema() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "bad_pack",
@@ -201,7 +201,7 @@ def test_unexpected_pack_key_rejected_by_schema() -> None:
 
 
 def test_missing_pack_id_rejected_by_schema() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "nameless",
@@ -217,7 +217,7 @@ def test_missing_pack_id_rejected_by_schema() -> None:
 
 
 def test_invalid_pack_id_characters_rejected() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "bad-id",
@@ -233,7 +233,7 @@ def test_invalid_pack_id_characters_rejected() -> None:
 
 
 def test_version_must_be_string() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "typed_wrong",
@@ -250,7 +250,7 @@ def test_version_must_be_string() -> None:
 
 
 def test_unknown_capability_source_rejected() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "typed_wrong",
@@ -270,7 +270,7 @@ def test_unknown_capability_source_rejected() -> None:
 
 def test_explicit_operator_pack_capability_source_accepted() -> None:
     """The normalize_pack_descriptor default must also be declarable explicitly."""
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context: dict[str, Any] = {
         "context_id": "explicit_default",
@@ -656,7 +656,7 @@ def test_greetings_files_not_present_in_farewell_provenance() -> None:
 
 
 def test_social_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "social" / "context.yaml")
     result = validate_pack_context(context)
@@ -664,7 +664,7 @@ def test_social_pack_context_passes_schema_validation() -> None:
 
 
 def test_messaging_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "messaging" / "context.yaml")
     result = validate_pack_context(context)
@@ -672,7 +672,7 @@ def test_messaging_pack_context_passes_schema_validation() -> None:
 
 
 def test_mozaikspay_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "mozaikspay" / "context.yaml")
     result = validate_pack_context(context)
@@ -680,7 +680,7 @@ def test_mozaikspay_pack_context_passes_schema_validation() -> None:
 
 
 def test_commerce_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "commerce" / "context.yaml")
     result = validate_pack_context(context)
@@ -688,7 +688,7 @@ def test_commerce_pack_context_passes_schema_validation() -> None:
 
 
 def test_notifications_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "notifications" / "context.yaml")
     result = validate_pack_context(context)
@@ -696,7 +696,7 @@ def test_notifications_pack_context_passes_schema_validation() -> None:
 
 
 def test_entitlement_dispatch_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "entitlement_dispatch" / "context.yaml")
     result = validate_pack_context(context)
@@ -704,7 +704,7 @@ def test_entitlement_dispatch_pack_context_passes_schema_validation() -> None:
 
 
 def test_files_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "files" / "context.yaml")
     result = validate_pack_context(context)
@@ -712,7 +712,7 @@ def test_files_pack_context_passes_schema_validation() -> None:
 
 
 def test_support_pack_context_passes_schema_validation() -> None:
-    from factory_app.workflows.AppGenerator.tools.pack_context_schema import validate_pack_context
+    from mozaiksai.core.session.build_context_schema import validate_pack_context
 
     context = _read_yaml(BUILD_CONTEXT / "support" / "context.yaml")
     result = validate_pack_context(context)

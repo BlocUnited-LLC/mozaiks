@@ -427,7 +427,7 @@ def setup_logging(
     # Optional clearing of existing log files
     cleared_files: list[str] = []
     clear_flag = os.getenv("CLEAR_LOGS_ON_START", "0").lower() in ("1","true","yes","on")
-    cleared_runtime_artifacts: dict[str, int] = {"agent_outputs": 0, "workflow_converter": 0}
+    cleared_runtime_artifacts: dict[str, int] = {"agent_outputs": 0}
     if clear_flag:
         # Build a list of known log artifacts to clear on startup in development
         to_clear: list[Path] = []
@@ -513,7 +513,6 @@ def setup_logging(
             "cleared_on_start": clear_flag,
             "cleared_files_count": len(cleared_files),
             "cleared_agent_outputs_count": cleared_runtime_artifacts["agent_outputs"],
-            "cleared_workflow_converter_count": cleared_runtime_artifacts["workflow_converter"],
         },
     )
     if clear_flag and cleared_files:

@@ -8,7 +8,6 @@ from pathlib import PurePosixPath
 
 APP_DATA_CONTRACT_PATH = "data/contract.json"
 APP_DATA_MIGRATIONS_DIR = "data/migrations"
-APP_DATA_MIGRATIONS_GLOB = "data/migrations/*.json"
 APP_SECURITY_SECRETS_PATH = "security/secrets.yaml"
 APP_AUTH_CONFIG_PATH = "config/auth.yaml"
 APP_REFINEMENT_POLICY_CONFIG_PATH = "config/refinement_policy.yaml"
@@ -216,7 +215,6 @@ __all__ = [
     "app_bundle_workspace_path",
     "APP_DATA_CONTRACT_PATH",
     "APP_DATA_MIGRATIONS_DIR",
-    "APP_DATA_MIGRATIONS_GLOB",
     "APP_AUTH_CONFIG_PATH",
     "APP_JOURNEY_CATALOG_PATH",
     "APP_PROVENANCE_PATH",

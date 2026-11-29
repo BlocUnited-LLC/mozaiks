@@ -73,10 +73,6 @@ class ArtifactCommitMetadata(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-# Module-internal alias
-BuildRecordCommitMetadata = ArtifactCommitMetadata
-
-
 class RefinementRequestPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -226,9 +226,7 @@ class WorkflowRunReplayer:
             absolute_index = start_index + offset
             
             should_skip = False
-            seed_kind = message.get("_mozaiks_seed_kind")
             metadata = message.get("metadata", {})
-            metadata_seed_kind = metadata.get("_mozaiks_seed_kind") if isinstance(metadata, dict) else None
             role = str(message.get("role") or "").strip().lower()
             content = str(message.get("content") or "")
             agent_name = str(message.get("agent_name") or message.get("name") or "").strip().lower()
@@ -246,9 +244,6 @@ class WorkflowRunReplayer:
                 should_skip = True
 
             if not should_skip and normalized_startup_mode == "agentdriven":
-                is_marked_initial_message = (
-                    seed_kind == "initial_message" or metadata_seed_kind == "initial_message"
-                )
                 is_unmarked_initial_message = (
                     absolute_index == 0
                     and role == "user"
@@ -256,18 +251,15 @@ class WorkflowRunReplayer:
                     and content.strip() == str(hidden_initial_message).strip()
                     and agent_name in {"", "user"}
                 )
-                if is_marked_initial_message or is_unmarked_initial_message:
+                if is_unmarked_initial_message:
                     self.logger.debug(
                         "[RUN_REPLAY] Skipping initial_message for AgentDriven workflow (index=%d, chat_id=%s)",
                         absolute_index, chat_id
                     )
                     should_skip = True
             elif not should_skip and normalized_startup_mode == "userdriven":
-                is_marked_userdriven_trigger = (
-                    seed_kind == "userdriven_trigger" or metadata_seed_kind == "userdriven_trigger"
-                )
                 is_dot_userdriven_trigger = absolute_index == 0 and role == "user" and content.strip() == "."
-                if is_marked_userdriven_trigger or is_dot_userdriven_trigger:
+                if is_dot_userdriven_trigger:
                     self.logger.debug(
                         "[RUN_REPLAY] Skipping synthetic UserDriven trigger (index=%d, chat_id=%s)",
                         absolute_index, chat_id
@@ -490,14 +482,6 @@ class WorkflowRunReplayer:
                     tool_call_meta.get("tool_call_completed", False),
                     tool_call_meta.get("display", "inline")
                 )
-        seed_kind = message.get("_mozaiks_seed_kind")
-        if isinstance(seed_kind, str) and seed_kind.strip():
-            normalized["_mozaiks_seed_kind"] = seed_kind.strip()
-            metadata_payload = normalized.get("metadata")
-            if not isinstance(metadata_payload, dict):
-                metadata_payload = {}
-            metadata_payload.setdefault("_mozaiks_seed_kind", seed_kind.strip())
-            normalized["metadata"] = metadata_payload
         return normalized
 
     def _build_boundary_event(

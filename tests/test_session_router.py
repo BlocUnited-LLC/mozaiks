@@ -1324,16 +1324,20 @@ async def test_resolve_resume_keeps_requested_missing_chat_when_no_prior_run(mon
 
 
 @pytest.mark.asyncio
-async def test_mark_and_resolve_pending_harness_decision_updates_session_state(monkeypatch):
+async def test_resolve_pending_harness_decision_updates_session_state(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
     router = SessionRouter(persistence=persistence, store=store)
     monkeypatch.setattr(_session_router, "load_global_pack_graph", lambda: _make_pack())
 
-    awaiting = await router.mark_pending_harness_decision(
+    await store.upsert(_session_model.SessionState(
+        session_id=store.session_id_for_scope("app_1", "user_1"),
         app_id="app_1",
         user_id="user_1",
-        pending_decision=_session_model.PendingHarnessDecision(
+        lifecycle_state=_session_model.SessionLifecycle.AWAITING_DECISION,
+        current_workflow_id="DesignDocs",
+        current_chat_id="chat_design_1",
+        pending_harness_decision=_session_model.PendingHarnessDecision(
             decision_id="decision_123",
             decision_type="core_restart",
             message="Run ValueEngine",
@@ -1353,9 +1357,8 @@ async def test_mark_and_resolve_pending_harness_decision_updates_session_state(m
                 )
             ],
         ),
-        workflow_id="DesignDocs",
-        chat_id="chat_design_1",
-    )
+    ))
+    awaiting = await router.get_session_snapshot(app_id="app_1", user_id="user_1")
 
     assert awaiting["lifecycle_state"] == "awaiting_decision"
     assert awaiting["pending_harness_decision"]["decision_id"] == "decision_123"

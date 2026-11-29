@@ -129,41 +129,6 @@ async def _safe_call(breaker, fn, *args):
 
 
 # ---------------------------------------------------------------------------
-# Idempotency guard concurrency
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_idempotency_guard_dedups_concurrent_calls() -> None:
-    """Concurrent calls with the same key must not both proceed (in-memory path)."""
-    from unittest.mock import patch
-
-    # Patch mongo collection to return "already ran" on second call
-    call_count = 0
-
-    async def fake_check(*, chat_id: str, tool_name: str, args=None):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return None, False   # first call: no cache, not already ran
-        return None, True        # subsequent: was already reserved
-
-    from mozaiksai.core.workflow.idempotency import IdempotencyGuard
-
-    guard = IdempotencyGuard()
-    with patch.object(guard, "check_and_reserve", side_effect=fake_check):
-        results = await asyncio.gather(
-            guard.check_and_reserve(chat_id="c1", tool_name="t", args={"k": "v"}),
-            guard.check_and_reserve(chat_id="c1", tool_name="t", args={"k": "v"}),
-        )
-
-    # One caller got (None, False) — goes ahead; one got (None, True) — skips
-    already_ran_flags = [r[1] for r in results]
-    assert any(f is True for f in already_ran_flags), (
-        "At least one concurrent call should have seen already_ran=True"
-    )
-
-
-# ---------------------------------------------------------------------------
 # Feature flags concurrency
 # ---------------------------------------------------------------------------
 
@@ -282,28 +247,3 @@ def test_fallback_inherits_primary_api_key_when_no_per_fallback_key() -> None:
     )
 
     assert config_list[1]["api_key"] == "shared-key"
-
-
-def test_get_healthy_config_list_moves_open_circuits_to_end() -> None:
-    """Entries whose model has an OPEN circuit breaker are moved to the tail."""
-    import mozaiksai.core.adapters.circuit_breaker as cb_module
-    from mozaiksai.core.adapters.circuit_breaker import CircuitBreaker, CircuitState
-    from mozaiksai.core.adapters.llm_fallback import get_healthy_config_list
-
-    # Pre-open the circuit for gpt-4o
-    breaker = CircuitBreaker("llm::gpt-4o", failure_threshold=1, recovery_timeout=60)
-    breaker._state = CircuitState.OPEN
-    cb_module._breakers["llm::gpt-4o"] = breaker
-
-    try:
-        config_list = [
-            {"model": "gpt-4o", "api_key": "k"},
-            {"model": "gpt-4o-mini", "api_key": "k"},
-        ]
-        result = get_healthy_config_list(config_list)
-
-        # gpt-4o-mini (healthy) should now come first
-        assert result[0]["model"] == "gpt-4o-mini"
-        assert result[1]["model"] == "gpt-4o"
-    finally:
-        cb_module._breakers.pop("llm::gpt-4o", None)
