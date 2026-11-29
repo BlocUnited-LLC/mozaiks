@@ -284,6 +284,44 @@ test.describe('App shell visual regression', () => {
     await expect(chatStatus.getByRole('status')).toHaveText('Disconnected');
     expect(socketAttemptCount).toBe(0);
     const masks = await dynamicMasks(page);
+    // Retain a focused observational frame even when the full-page comparator's
+    // tolerance accepts an unfocused baseline. This is not its comparison actual.
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const observeFocusedState = async () => ({
+      ...await skipLink.evaluate(link => ({
+        focused: document.activeElement === link,
+        fonts: document.fonts.status,
+        rectangle: link.getBoundingClientRect().toJSON(),
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      })),
+      offlineStatus: await chatStatus.getByRole('status').innerText(),
+      socketAttemptCount,
+    });
+    const observedBefore = await observeFocusedState();
+    const observedFrame = await page.screenshot({
+      type: 'png', mask: masks, animations: 'disabled', caret: 'hide', scale: 'css', fullPage: false,
+    });
+    const observedAfter = await observeFocusedState();
+    await test.info().attach('focused-skip-link-observed.png', {
+      body: observedFrame, contentType: 'image/png',
+    });
+    await test.info().attach('focused-skip-link-observed-state.json', {
+      body: Buffer.from(JSON.stringify({
+        qualification: 'Observational focused frame; not comparison actual or approved baseline',
+        before: observedBefore, after: observedAfter,
+      }, null, 2)),
+      contentType: 'application/json',
+    });
+    for (const state of [observedBefore, observedAfter]) {
+      expect(state.focused).toBe(true);
+      expect(state.fonts).toBe('loaded');
+      expect(state.offlineStatus).toBe('Disconnected');
+      expect(state.socketAttemptCount).toBe(0);
+    }
+    expect(observedAfter.rectangle).toEqual(observedBefore.rectangle);
+    expect(observedAfter.viewport).toEqual(observedBefore.viewport);
+    await expect(skipLink).toBeFocused();
+    await expect(skipLink).toBeInViewport({ ratio: 1 });
     try {
       await expect(page).toHaveScreenshot('skip-link-focused.png', { mask: masks });
     } finally {
