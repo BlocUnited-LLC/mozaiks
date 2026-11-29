@@ -559,8 +559,12 @@ moving down, or back up to a level already reached, credits nothing. Nothing is
 taken back on a downgrade. The highest level granted is kept on the balance and
 checked in the same update that credits it, so concurrent grants for one period
 end at the largest allowance, never the sum. Products that share a wallet keep
-separate levels. A period first granted before levels existed is counted from
-its applied allowance entries, so it is not granted again.
+separate levels. A period first granted before levels existed is counted once
+from its applied allowance entries, so it is not granted again. Such an entry
+recorded without a product, in a wallet several products now grant, counts for
+the product whose catalog alone holds its plan; if no single product does, the
+grant is refused with `TokenWalletAllowanceAttributionError` until the entry's
+`metadata.product_id` is set.
 
 For a depleted auto-debit wallet, the guard uses the active plan in the one
 product that declares monthly allowances for that wallet. If no plan in that

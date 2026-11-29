@@ -64,6 +64,8 @@ class _Collection:
                         return False
                 if "$gte" in expected and not (actual is not None and actual >= expected["$gte"]):
                     return False
+                if "$in" in expected and actual not in expected["$in"]:
+                    return False
                 continue
             if actual != expected:
                 return False
@@ -103,7 +105,11 @@ class _Collection:
         for key, value in (update.get("$inc") or {}).items():
             doc[key] = int(doc.get(key) or 0) + int(value)
         for key, value in (update.get("$addToSet") or {}).items():
-            values = doc.setdefault(key, [])
+            *parents, leaf = key.split(".")
+            target = doc
+            for parent in parents:
+                target = target.setdefault(parent, {})
+            values = target.setdefault(leaf, [])
             if value not in values:
                 values.append(value)
         return doc
@@ -1085,12 +1091,18 @@ def _ladder_config(*, shared_wallet: bool = False) -> SubscriptionsConfig:
     })
 
 
-async def _grant(ledger, config, plan_id, *, month=6, day=14, product_id="cloud"):
+async def _grant(ledger, config, plan_id, *, month=6, day=14, product_id="cloud", amount=None):
+    # Billing fulfillment passes the purchased plan's allowances explicitly.
+    allowances = (
+        None if amount is None
+        else [{"wallet_id": "ai_tokens", "amount": amount, "cadence": "monthly"}]
+    )
     return await ledger.ensure_plan_allowances(
         config=config,
         app_id="app_1",
         product_id=product_id,
         plan_id=plan_id,
+        token_allowances=allowances,
         user_id="user_1",
         period_start=datetime(2026, month, day, tzinfo=UTC),
     )
@@ -1324,14 +1336,87 @@ async def test_a_grant_without_a_product_does_not_count_for_another_product() ->
 
 
 @pytest.mark.asyncio
-async def test_a_grant_whose_plan_is_not_in_the_catalog_still_counts() -> None:
+async def test_a_grant_whose_plan_is_not_in_the_catalog_is_refused_until_attributed() -> None:
+    from mozaiksai.core.tokens.wallet import TokenWalletAllowanceAttributionError
+
     ledger = _ledger()
     await _record_before_levels(ledger, amount=700, plan_id="retired_plan")
 
-    await _grant(ledger, _ladder_config(shared_wallet=True), "launch")
-    await _grant(ledger, _ladder_config(shared_wallet=True), "pro")
+    with pytest.raises(TokenWalletAllowanceAttributionError, match="retired_plan"):
+        await _grant(ledger, _ladder_config(shared_wallet=True), "launch")
+    assert (await _balance(ledger))["total_allocated"] == 700
 
-    assert (await _balance(ledger))["total_allocated"] == 2000
+
+def _duplicate_plan_config() -> SubscriptionsConfig:
+    """Two products granting one wallet, each with its own plan named the same."""
+    return SubscriptionsConfig.model_validate({
+        "schema_version": "mozaiks.subscriptions.v2",
+        "label": "Duplicate plan ids",
+        "default_product_id": "cloud",
+        "token_wallets": [{"wallet_id": "ai_tokens", "scope": "user"}],
+        "products": [
+            {"product_id": product_id, "label": product_id, "default_plan_id": "free",
+             "plans": [
+                 {"plan_id": "free", "label": "Free"},
+                 {"plan_id": "pro", "label": "Pro", "token_allowances": [
+                     {"wallet_id": "ai_tokens", "amount": amount, "cadence": "monthly"}
+                 ]},
+             ]}
+            for product_id, amount in (("cloud", 2000), ("ai", 300))
+        ],
+    })
+
+
+@pytest.mark.asyncio
+async def test_an_ambiguous_grant_is_refused_and_counts_once_attributed() -> None:
+    from mozaiksai.core.tokens.wallet import (
+        ENTRIES_COLLECTION,
+        TokenWalletAllowanceAttributionError,
+    )
+
+    ledger = _ledger()
+    config = _duplicate_plan_config()
+    # Cloud's Pro, granted while cloud owned the wallet alone.
+    await _record_before_levels(ledger, amount=2000, plan_id="pro")
+
+    with pytest.raises(TokenWalletAllowanceAttributionError):
+        await _grant(ledger, config, "pro", product_id="ai", amount=300)
+
+    # An operator attributes the historical entry to its product.
+    for entry in ledger._database[ENTRIES_COLLECTION].docs.values():
+        entry["metadata"]["product_id"] = "cloud"
+    await _grant(ledger, config, "pro", product_id="ai", amount=300)
+    assert await _grant(ledger, config, "pro", product_id="cloud", amount=2000) == []
+
+    assert (await _balance(ledger))["total_allocated"] == 2300
+
+
+@pytest.mark.asyncio
+async def test_recovering_one_products_grant_never_answers_for_another(monkeypatch) -> None:
+    ledger = _ledger()
+    config = _duplicate_plan_config()
+    original = TokenWalletLedger._mark_entry_applied
+    interrupted = {"done": False}
+
+    async def _crash_once(self, *args, **kwargs):
+        if not interrupted["done"]:
+            interrupted["done"] = True
+            raise RuntimeError("process stopped")
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TokenWalletLedger, "_mark_entry_applied", _crash_once)
+    with pytest.raises(RuntimeError):
+        await _grant(ledger, config, "pro", product_id="cloud", amount=2000)
+
+    ai_results = await _grant(ledger, config, "pro", product_id="ai", amount=300)
+    assert [result.entry["amount"] for result in ai_results] == [300]
+    assert ai_results[0].entry["metadata"]["allowance_product_id"] == "ai"
+
+    # The AI grant's first look at the period already finished cloud's
+    # committed entry, so cloud's retry has nothing left to recover.
+    assert await _grant(ledger, config, "pro", product_id="cloud", amount=2000) == []
+    assert {entry["status"] for entry in await _entries(ledger)} == {"applied"}
+    assert (await _balance(ledger))["total_allocated"] == 2300
 
 
 @pytest.mark.asyncio
@@ -1400,3 +1485,70 @@ async def test_a_grant_interrupted_after_the_balance_moved_is_finished_on_retry(
     assert results[0].entry["amount"] == 2000
     assert [entry["status"] for entry in await _entries(ledger)] == ["applied"]
     assert (await _balance(ledger))["total_allocated"] == 2000
+
+
+def _watch_history_scans(ledger) -> list[dict[str, Any]]:
+    """Record every entries query that walks a wallet's history."""
+    from mozaiksai.core.tokens.wallet import ENTRIES_COLLECTION
+
+    entries = ledger._database[ENTRIES_COLLECTION]
+    scans: list[dict[str, Any]] = []
+    original = entries.find
+
+    def _find(query, projection=None):
+        if "scope_id" in query:
+            scans.append(query)
+        return original(query, projection)
+
+    entries.find = _find
+    return scans
+
+
+@pytest.mark.asyncio
+async def test_repeating_a_grant_reads_the_level_without_scanning_history() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+    await _grant(ledger, config, "pro")
+    scans = _watch_history_scans(ledger)
+
+    for _ in range(5):
+        assert await _grant(ledger, config, "pro") == []
+
+    assert scans == []
+
+
+@pytest.mark.asyncio
+async def test_a_month_granted_before_levels_is_scanned_once() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+    await _record_before_levels(ledger, amount=2000, plan_id="pro", product_id="cloud")
+    scans = _watch_history_scans(ledger)
+
+    for _ in range(5):
+        assert await _grant(ledger, config, "launch") == []
+
+    assert len(scans) == 1
+    assert (await _balance(ledger))["total_allocated"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_grant_from_before_levels_left_pending_is_finished(monkeypatch) -> None:
+    ledger = _ledger()
+    original = TokenWalletLedger._mark_entry_applied
+    interrupted = {"done": False}
+
+    async def _crash_once(self, *args, **kwargs):
+        if not interrupted["done"]:
+            interrupted["done"] = True
+            raise RuntimeError("process stopped")
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TokenWalletLedger, "_mark_entry_applied", _crash_once)
+    with pytest.raises(RuntimeError):
+        await _record_before_levels(ledger, amount=500, plan_id="launch", product_id="cloud")
+    assert [entry["status"] for entry in await _entries(ledger)] == ["pending"]
+
+    await _grant(ledger, _ladder_config(), "launch")
+
+    assert [entry["status"] for entry in await _entries(ledger)] == ["applied"]
+    assert (await _balance(ledger))["total_allocated"] == 500
