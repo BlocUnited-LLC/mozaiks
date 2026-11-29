@@ -1,6 +1,7 @@
 """A Studio logo choice belongs to the pinned app build and its source chat."""
 import hashlib
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +12,13 @@ from factory_app.workflows._shared import brand_revision
 from factory_app.workflows._shared.artifact_bundle import read_artifact_bundle
 from factory_app.workflows.BrandAssetGeneratorWorkflow.tools import stage_logo as logo
 from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH
-from tests.test_app_media_publishing import media_build as media_build
+from tests.test_app_media_publishing import (
+    _archive_only_parent,
+    _assert_media_archive_child,
+)
+from tests.test_app_media_publishing import (
+    media_build as media_build,
+)
 
 
 @pytest.fixture
@@ -73,12 +80,15 @@ def selection(media_build, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_selected_logo_can_brand_an_app_using_platform_defaults(selection):
+async def test_selected_logo_can_brand_an_app_using_platform_defaults(selection, monkeypatch, tmp_path):
     fixture, context, run, asset, data, _ = selection
     del fixture.parent_files[APP_THEME_PATH]
     fixture.save_parent()
+    source = _archive_only_parent(fixture, monkeypatch, tmp_path, "archive_only")
     result = await logo.stage_logo(context, asset=asset, run=run, guard=lambda: None)
-    files, diagnostics = await read_artifact_bundle(fixture.artifacts[result["draft_build_record_id"]], include_binary=True)
+    child = fixture.artifacts[result["draft_build_record_id"]]
+    _assert_media_archive_child(fixture, child, source, build_id="new-build")
+    files, diagnostics = await read_artifact_bundle(child, include_binary=True)
     assert not diagnostics
     theme = json.loads(files[APP_THEME_PATH])
     assert set(theme) == {"assets"}
@@ -296,4 +306,56 @@ async def test_theme_overlay_pins_only_its_owned_capture_in_the_child(selection,
         p: v for p, v in fixture.parent_files.items() if p != APP_THEME_PATH
     }
     assert (await stage()).id == child.id
+    fixture.store.create_build_record.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["archive_only", "remote"])
+async def test_theme_revision_stages_archive_only_parent_with_exact_capture_and_cas(selection, monkeypatch, tmp_path, source_kind):
+    fixture, context, (_, host, chat, user), _, _, change = selection
+    fixture.parent.canonical_inputs_version = {"backend_design": "reviewed-design", "subscription_contract": "reviewed-contract"}
+    source = _archive_only_parent(fixture, monkeypatch, tmp_path, source_kind)
+    sequence, workflow = "app_theme_revision", "ThemeCapture"
+    change.router_decision["workflow_sequence"] = sequence
+    current = fixture.registry_record["current_build_run"]
+    current.update(active_workflow_id=workflow, artifact_version_id="owned-theme")
+    new_theme = {"theme": {"density": "compact", "appearance": "dark"}, "assets": {"logo": None}}
+    capture = fixture.parent.model_copy(deep=True, update={
+        "id": "owned-theme", "build_family": "theme_capture", "build_key": "theme_capture",
+        "source_workflow": workflow, "source_chat_id": chat,
+    })
+    capture.commit_metadata.metadata = {"summary_payload": {"theme_config": new_theme}}
+    fixture.artifacts[capture.id] = capture
+    capture_before = deepcopy(capture.model_dump())
+
+    async def apply(files):
+        files[APP_THEME_PATH] = json.dumps(new_theme)
+        return {}
+
+    child = await brand_revision.stage_brand_revision(
+        context, run=(workflow, host, chat, user), workflow_sequence=sequence,
+        selection={"theme_capture_id": capture.id}, apply=apply, guard=lambda: None, theme_capture=capture,
+    )
+    _assert_media_archive_child(fixture, child, source, build_id="new-build")
+    assert child.validation_status == "passed"
+    assert child.canonical_inputs_version == {**fixture.parent.canonical_inputs_version, "theme_capture": capture.id}
+    files, diagnostics = await read_artifact_bundle(child, include_binary=True)
+    assert not diagnostics and json.loads(files[APP_THEME_PATH]) == new_theme
+    assert {path: value for path, value in files.items() if path != APP_THEME_PATH} == {
+        path: value for path, value in fixture.parent_files.items() if path != APP_THEME_PATH
+    }
+    assert capture.model_dump() == capture_before
+    created = fixture.store.create_build_record.await_args.kwargs
+    assert created["lifecycle_status"] == "draft" and created["validation_status"] == "pending"
+    assert created["source_chat_id"] == chat and created["source_workflow"] == workflow
+    cas = fixture.registry.update_build_status.await_args.kwargs
+    assert cas["owner_user_id"] == user and cas["build_registry_id"] == "project_1"
+    assert cas["expected_build_id"] == "new-build" and cas["expected_active_chat_id"] == chat
+    assert cas["expected_lifecycle_state"] == "building" and cas["expected_artifact_version_id"] == capture.id
+    assert cas["artifact_version_id"] == child.id and fixture.registry_record["current_build_run"]["artifact_version_id"] == child.id
+    fixture.store.set_validation_status_for_build_record.assert_awaited_once_with(
+        app_id="target_1", build_record_id=child.id, validation_status="passed",
+    )
+    fixture.store.reject_artifact_version.assert_not_awaited()
+    fixture.validation.assert_awaited_once()
     fixture.store.create_build_record.assert_awaited_once()

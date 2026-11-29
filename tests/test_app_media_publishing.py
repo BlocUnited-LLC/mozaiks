@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import zipfile
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from xml.etree import ElementTree
 
 import pytest
@@ -17,7 +19,8 @@ from factory_app.workflows._shared import media_draft
 from factory_app.workflows._shared.artifact_bundle import read_artifact_bundle
 from factory_app.workflows._shared.platform import current_build
 from factory_app.workflows.AppMediaGenerator.tools import publish_app_media as publisher
-from mozaiksai.core.artifacts.models import BuildRecord
+from mozaiksai.core.artifacts.models import BuildRecord, resolve_canonical_bundle_entry
+from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge, _wrap_tool_with_context
 from mozaiksai.core.workflow.context.authority import build_context_authority_policy
 from mozaiksai.core.workflow.context.schema import load_context_variables_config
@@ -34,6 +37,8 @@ def _planned(asset_id, *, source="generated"):
 
 @pytest.fixture
 def media_build(monkeypatch, tmp_path):
+    generated_root = tmp_path / "generated"
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(generated_root))
     binding = {"build_registry_id": "project_1", "target_app_id": "target_1", "build_id": "build_1", "phase": "genesis"}
     context = _Context(run_build_binding=binding, artifact_version_id="parent", workflow_sequence="build")
     parent_files = {
@@ -49,7 +54,7 @@ def media_build(monkeypatch, tmp_path):
         "app_id": "target_1", "chat_app_id": "factory-host", "owner_user_id": "owner_1",
         "current_build_run": {"build_id": "build_1", "phase": "genesis", "artifact_version_id": "parent"},
     }
-    state = SimpleNamespace(context=context, parent_files=parent_files, registry_record=registry_record, artifacts=artifacts)
+    state = SimpleNamespace(context=context, parent_files=parent_files, registry_record=registry_record, artifacts=artifacts, generated_root=generated_root)
 
     def save_parent():
         with zipfile.ZipFile(archive_path, "w") as archive:
@@ -197,7 +202,7 @@ async def test_publish_refuses_unsafe_manifest_ids_before_any_output(media_build
     assert result == {"published": False, "error": "app_media_source_asset_manifest_invalid"}
     media_build.store.create_build_record.assert_not_awaited()
     media_build.media.list_generated_assets_for_chat.assert_not_awaited()
-    assert not list(Path(media_build.parent.commit_metadata.metadata["workspace_dir"]).parent.glob("media_*"))
+    assert not media_build.generated_root.exists()
 
 
 @pytest.mark.parametrize("path", ["../outside.svg", "/outside.svg", "ui/assets/../../outside.svg", "ui\\assets\\image.webp", "C:/outside.svg"])
@@ -260,7 +265,7 @@ async def test_failed_or_incomplete_fresh_validation_leaves_parent_untouched(med
     assert media_build.registry_record["current_build_run"]["artifact_version_id"] == "parent"
     media_build.store.create_build_record.assert_not_awaited()
     media_build.registry.update_build_status.assert_not_awaited()
-    assert not list(Path(media_build.parent.commit_metadata.metadata["workspace_dir"]).parent.glob("media_*"))
+    assert not media_build.generated_root.exists()
 
 
 @pytest.mark.asyncio
@@ -294,3 +299,234 @@ async def test_publish_refreshes_review_fields_under_runtime_context_authority(m
     assert bridge.get("app_validation_preview_url") is None
     assert bridge.get("integration_tests_passed") is True
     assert bridge.get("app_bundle_acceptance_status") == "passed"
+
+
+# The source authority is its verified archive; workspace metadata is only a hint.
+def _archive_only_parent(fixture, monkeypatch, tmp_path, source_kind):
+    from mozaiksai.core.artifacts import content_store
+
+    metadata = fixture.parent.commit_metadata.metadata
+    original_path = Path(metadata["artifact_path"])
+    metadata.pop("workspace_dir")
+    protected = tmp_path / "another-app" / "app"
+    protected.mkdir(parents=True)
+    sentinel = protected / "keep.bin"
+    sentinel.write_bytes(b"unrelated app workspace must stay unchanged")
+    if source_kind == "foreign_workspace":
+        metadata["workspace_dir"] = str(protected)
+    elif source_kind == "stale_workspace":
+        metadata["workspace_dir"] = str(tmp_path / "missing-parent" / "app")
+    elif source_kind == "malformed_workspace":
+        metadata["workspace_dir"] = {"untrusted": str(protected)}
+    remote = None
+    if source_kind == "remote":
+        blobs = {"test:parent-bundle": fixture.original_archive}
+
+        async def put_bundle(data, *, app_id, artifact_version_id):
+            assert app_id == fixture.parent.app_id
+            reference = "test:child:" + artifact_version_id
+            assert reference not in blobs
+            blobs[reference] = bytes(data)
+            return reference
+
+        remote = SimpleNamespace(
+            backend_name="test-remote", blobs=blobs,
+            get_bundle=AsyncMock(side_effect=lambda reference: blobs[reference]),
+            put_bundle=AsyncMock(side_effect=put_bundle),
+        )
+        metadata.pop("artifact_path")
+        metadata.update(content_ref="test:parent-bundle", content_backend=remote.backend_name)
+        # Keep the actual verified-bundle reader and canonical digest check.
+        monkeypatch.setattr(content_store, "get_artifact_content_store", lambda: remote)
+        monkeypatch.setattr(media_draft, "get_artifact_content_store", lambda: remote)
+    return SimpleNamespace(
+        parent_record=deepcopy(fixture.parent.model_dump()), archive_path=original_path,
+        archive_bytes=original_path.read_bytes(), sentinel=sentinel, sentinel_bytes=sentinel.read_bytes(),
+        remote=remote,
+    )
+
+
+def _assert_media_archive_child(fixture, child, source, *, build_id):
+    metadata = child.commit_metadata.metadata
+    app_dir = Path(metadata["workspace_dir"])
+    archive = Path(metadata["artifact_path"])
+    assert app_dir.name == "app" and app_dir.parent.name.startswith("media_")
+    assert app_dir.parent.parent == fixture.generated_root / "apps" / "target_1" / build_id
+    assert archive.parent == app_dir.parent and archive.name == "bundle.zip"
+    raw = archive.read_bytes()
+    entry = resolve_canonical_bundle_entry(child)
+    assert entry.path == "bundle/bundle.zip" and entry.sha256 == hashlib.sha256(raw).hexdigest()
+    assert entry.size_bytes == len(raw)
+    assert child.app_id == "target_1" and child.parent_build_record_id == fixture.parent.id
+    assert child.lifecycle_status == "draft" and child.commit_metadata.author_user_id == "owner_1"
+    assert metadata["target_app_id"] == "target_1" and metadata["build_id"] == build_id
+    assert fixture.parent.model_dump() == source.parent_record
+    assert source.archive_path.read_bytes() == source.archive_bytes
+    assert source.sentinel.read_bytes() == source.sentinel_bytes
+    if source.remote is not None:
+        remote = source.remote
+        remote.get_bundle.assert_any_await("test:parent-bundle")
+        assert remote.blobs["test:parent-bundle"] == source.archive_bytes
+        remote.put_bundle.assert_awaited_once_with(raw, app_id="target_1", artifact_version_id="pending_" + entry.sha256[:16])
+        assert metadata["content_backend"] == remote.backend_name
+        assert remote.blobs[metadata["content_ref"]] == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["archive_only", "foreign_workspace", "stale_workspace", "malformed_workspace", "remote"])
+async def test_publish_uses_verified_archive_without_parent_workspace_dependency(media_build, monkeypatch, tmp_path, source_kind):
+    source = _archive_only_parent(media_build, monkeypatch, tmp_path, source_kind)
+    outcome = await publisher.publish_app_media(media_build.context)
+    assert outcome["published"] is True
+    child = media_build.artifacts[outcome["artifact_version_id"]]
+    _assert_media_archive_child(media_build, child, source, build_id="build_1")
+    files, diagnostics = await read_artifact_bundle(child, include_binary=True)
+    assert not diagnostics
+    assert files["app.json"] == media_build.parent_files["app.json"]
+    assert files["ui/assets/keep.webp"] == media_build.parent_files["ui/assets/keep.webp"]
+    assert files["ui/assets/hero.webp"] == b"RIFF...WEBPnew image"
+    assert child.canonical_inputs_version == media_build.parent.canonical_inputs_version
+    cas = media_build.registry.update_build_status.await_args.kwargs
+    assert cas["owner_user_id"] == "owner_1" and cas["build_registry_id"] == "project_1"
+    assert cas["expected_build_id"] == "build_1" and cas["expected_artifact_version_id"] == "parent"
+    assert cas["artifact_version_id"] == child.id and cas["bundle_path"] == child.commit_metadata.metadata["workspace_dir"]
+    assert media_build.registry_record["current_build_run"]["artifact_version_id"] == child.id
+    media_build.store.create_build_record.assert_awaited_once()
+
+
+async def _register_test_media(fixture, *, binding=None, guard=None):
+    return await media_draft.register_media_draft(
+        parent=fixture.parent, files={"app.json": fixture.parent_files["app.json"], "ui/assets/keep.webp": fixture.parent_files["ui/assets/keep.webp"]},
+        overlay={}, validation=fixture.validation.return_value, chat_id="chat_1", user_id="owner_1",
+        workflow_name="AppMediaGenerator", binding=binding or RunBuildBinding.model_validate(fixture.context["run_build_binding"]),
+        scope_guard=guard,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["revoked_scope", "foreign_target"])
+async def test_media_allocation_rejects_stale_scope_or_target_before_files_and_record(media_build, monkeypatch, fault):
+    before = deepcopy(media_build.parent.model_dump())
+    stage = Mock(wraps=media_draft._stage)
+    monkeypatch.setattr(media_draft, "_stage", stage)
+    guard = Mock(side_effect=PermissionError("scope changed") if fault == "revoked_scope" else None)
+    binding = RunBuildBinding.model_validate(media_build.context["run_build_binding"])
+    if fault == "foreign_target":
+        binding = binding.model_copy(update={"target_app_id": "another_app"})
+    with pytest.raises(PermissionError if fault == "revoked_scope" else ValueError):
+        await _register_test_media(media_build, binding=binding, guard=guard)
+    guard.assert_called_once_with()
+    stage.assert_not_called()
+    media_build.store.create_build_record.assert_not_awaited()
+    assert not media_build.generated_root.exists()
+    assert media_build.parent.model_dump() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", ["symlink", "inside_root", "outside_root"])
+async def test_media_allocation_rejects_symlink_or_redirect_before_files_and_record(media_build, monkeypatch, tmp_path, redirect):
+    root = media_build.generated_root
+    parent = root / "apps" / "target_1" / "build_1"
+    stage = Mock(wraps=media_draft._stage)
+    monkeypatch.setattr(media_draft, "_stage", stage)
+    # Deterministic filesystem-boundary simulation, not host symlink privilege proof.
+    symlink = Mock(return_value=redirect == "symlink")
+    monkeypatch.setattr(media_draft, "contains_symlink_component", symlink)
+    if redirect != "symlink":
+        actual_resolve = media_draft.resolve_inside
+        redirected = root / "other-owned-build" if redirect == "inside_root" else tmp_path / "outside-root"
+
+        def resolve(allowed, target):
+            return redirected if target == parent else actual_resolve(allowed, target)
+
+        monkeypatch.setattr(media_draft, "resolve_inside", resolve)
+    with pytest.raises(ValueError, match="app_media_source_unsafe_workspace_path"):
+        await _register_test_media(media_build)
+    symlink.assert_called_once_with(root, "apps/target_1/build_1")
+    stage.assert_not_called()
+    media_build.store.create_build_record.assert_not_awaited()
+    assert not root.exists()
+    assert not (tmp_path / "outside-root").exists()
+
+
+@pytest.mark.asyncio
+async def test_media_allocation_collision_never_overwrites_existing_output(media_build, monkeypatch):
+    token = "012345abcdef"
+    existing = media_build.generated_root / "apps" / "target_1" / "build_1" / ("media_" + token)
+    existing.mkdir(parents=True)
+    sentinel = existing / "keep.bin"
+    sentinel.write_bytes(b"previous output")
+    before = {str(p.relative_to(media_build.generated_root)): p.read_bytes() for p in media_build.generated_root.rglob("*") if p.is_file()}
+    parent = deepcopy(media_build.parent.model_dump())
+    stage = Mock(wraps=media_draft._stage)
+    monkeypatch.setattr(media_draft, "_stage", stage)
+    monkeypatch.setattr(media_draft.secrets, "token_hex", lambda size: token)
+    with pytest.raises(FileExistsError):
+        await _register_test_media(media_build)
+    stage.assert_not_called()
+    media_build.store.create_build_record.assert_not_awaited()
+    assert sentinel.read_bytes() == b"previous output"
+    assert not (existing / "app").exists() and not (existing / "bundle.zip").exists()
+    assert {str(p.relative_to(media_build.generated_root)): p.read_bytes() for p in media_build.generated_root.rglob("*") if p.is_file()} == before
+    assert media_build.parent.model_dump() == parent
+
+
+@pytest.mark.asyncio
+async def test_media_allocation_rejects_forced_nonce_dangling_link_redirect_inside_root(media_build, monkeypatch):
+    root = media_build.generated_root
+    candidate = root / "apps" / "target_1" / "build_1" / "media_012345abcdef"
+    dangling_target = root / "unrelated-missing-output"
+    original_resolve = Path.resolve
+    original_is_symlink = Path.is_symlink
+
+    # Model a dangling candidate link with an in-root resolved destination. No OS privilege is required.
+    def resolve(path, strict=False):
+        return dangling_target if path == candidate else original_resolve(path, strict=strict)
+
+    def is_symlink(path):
+        return path == candidate or original_is_symlink(path)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    monkeypatch.setattr(media_draft.secrets, "token_hex", lambda size: "012345abcdef")
+    stage = Mock(wraps=media_draft._stage)
+    monkeypatch.setattr(media_draft, "_stage", stage)
+    assert not candidate.exists() and candidate.is_symlink()
+    with pytest.raises(ValueError, match="app_media_source_unsafe_workspace_path"):
+        await _register_test_media(media_build)
+    stage.assert_not_called()
+    media_build.store.create_build_record.assert_not_awaited()
+    assert not root.exists() and not dangling_target.exists()
+
+
+@pytest.mark.asyncio
+async def test_media_allocation_refuses_real_forced_nonce_redirected_leaf(media_build, monkeypatch):
+    root = media_build.generated_root
+    parent = root / "apps" / "target_1" / "build_1"
+    parent.mkdir(parents=True)
+    target = root / "another-existing-output"
+    target.mkdir()
+    sentinel = target / "keep.bin"
+    sentinel.write_bytes(b"real redirected output must stay unchanged")
+    candidate = parent / "media_012345abcdef"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+
+        # CPython signature is (src_path, dst_path): the new dst points to src.
+        CreateJunction(str(target), str(candidate))
+    else:
+        candidate.symlink_to(target, target_is_directory=True)
+    assert candidate.resolve(strict=True) == target.resolve(strict=True)
+    assert candidate.resolve(strict=True) != candidate
+    before = deepcopy(media_build.parent.model_dump())
+    stage = Mock(wraps=media_draft._stage)
+    monkeypatch.setattr(media_draft, "_stage", stage)
+    monkeypatch.setattr(media_draft.secrets, "token_hex", lambda size: "012345abcdef")
+    with pytest.raises(ValueError, match="app_media_source_unsafe_workspace_path"):
+        await _register_test_media(media_build)
+    stage.assert_not_called()
+    media_build.store.create_build_record.assert_not_awaited()
+    assert sentinel.read_bytes() == b"real redirected output must stay unchanged"
+    assert candidate.resolve(strict=True) == target.resolve(strict=True)
+    assert not (target / "app").exists() and not (target / "bundle.zip").exists()
+    assert media_build.parent.model_dump() == before
