@@ -172,3 +172,46 @@ async def test_a_stale_revision_cannot_raise_the_level(harness) -> None:
     assert (await harness.balance())["total_allocated"] == 2000
     entries = await _settled_entries(harness)
     assert sorted(entry["amount"] for entry in entries) == [500, 1500]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_revision_below_the_level_is_reported_stale(harness) -> None:
+    subject = {"subject_key": "subscription_cloud_user_1"}
+    await harness.grant("business", subject_revision=4, **subject)
+
+    # Revision 2 chose Pro. Business already covers it, but the answer must
+    # still say the revision is stale, so the command is not recorded applied.
+    results = await harness.grant("pro", subject_revision=2, **subject)
+
+    assert [result.status for result in results] == ["rejected"]
+    assert results[0].entry["rejection_reason"] == STALE_SUBJECT_REVISION_REASON
+    # A replay of the newest revision is still a plain no-op.
+    assert await harness.grant("business", subject_revision=4, **subject) == []
+    assert (await harness.balance())["total_allocated"] == 5000
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_grant_is_finished_on_a_real_server(harness, monkeypatch) -> None:
+    original = TokenWalletLedger._mark_entry_applied
+    interrupted = {"done": False}
+
+    async def _crash_once(self, *args, **kwargs):
+        if not interrupted["done"]:
+            interrupted["done"] = True
+            raise RuntimeError("process stopped")
+        return await original(self, *args, **kwargs)
+
+    await harness.grant("launch")
+    monkeypatch.setattr(TokenWalletLedger, "_mark_entry_applied", _crash_once)
+    with pytest.raises(RuntimeError):
+        await harness.grant("pro")
+    assert (await harness.balance())["balance"] == 2000
+
+    results = await harness.grant("pro")
+
+    assert [result.status for result in results] == ["applied"]
+    assert results[0].entry["amount"] == 1500
+    entries = await _settled_entries(harness)
+    assert sorted((entry["amount"], entry["status"]) for entry in entries) == [
+        (500, "applied"), (1500, "applied"),
+    ]

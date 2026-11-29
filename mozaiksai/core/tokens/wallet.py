@@ -99,8 +99,8 @@ _ALLOWANCE_LEVELS_FIELD = "allowance_levels"
 # committed. It is never persisted: the grant re-reads the level and retries.
 ALLOWANCE_LEVEL_MOVED_REASON = "allowance_level_moved"
 
-# Attempts to commit one allowance grant against a level other grants keep
-# moving. Each lost attempt means another grant for the same period committed.
+# Re-reads of a period's level that may find it unchanged before a grant gives
+# up. A lost attempt normally finds the level risen, which does not count.
 _ALLOWANCE_LEVEL_ATTEMPTS = 8
 
 
@@ -1205,6 +1205,12 @@ class TokenWalletLedger:
                 resolved_plan_label = plan.label if plan is not None else resolved_plan_id
 
         period = period_start or _now()
+        plan_owners: dict[str, frozenset[str]] = {}
+        for owning_product in config.products:
+            for owned_plan in owning_product.plans:
+                plan_owners[owned_plan.plan_id] = plan_owners.get(
+                    owned_plan.plan_id, frozenset()
+                ) | {owning_product.product_id}
         results: list[TokenWalletEntryResult] = []
         for allowance in allowances:
             if allowance.amount <= 0 or allowance.cadence == "manual":
@@ -1254,6 +1260,7 @@ class TokenWalletLedger:
                 target=allowance.amount,
                 level_product_id=level_product_id,
                 shared_wallet=shared_wallet,
+                plan_owners=plan_owners,
                 period_key=period_key,
                 base_key=(
                     "subscription_allowance:"
@@ -1286,6 +1293,7 @@ class TokenWalletLedger:
         target: int,
         level_product_id: str | None,
         shared_wallet: bool,
+        plan_owners: Mapping[str, frozenset[str]],
         period_key: str,
         base_key: str,
         user_id: str | None,
@@ -1319,7 +1327,14 @@ class TokenWalletLedger:
         )
         balances, entries = await self._collections()
         entry_id = ""
-        for _attempt in range(_ALLOWANCE_LEVEL_ATTEMPTS):
+        previous_level = -1
+        stalls = 0
+        # A lost attempt means another grant for this period raised the level
+        # first, and the level only ever rises, to a distinct allowance each
+        # time. So contention ends after at most one round per distinct
+        # allowance; giving up earlier would leave an owed top-up unpaid. Only
+        # a level that did not rise counts against the bound.
+        while stalls < _ALLOWANCE_LEVEL_ATTEMPTS:
             balance = await balances.find_one({"_id": scope.balance_id})
             observed = _allowance_level_value(balance, level_key)
             level = (
@@ -1331,12 +1346,29 @@ class TokenWalletLedger:
                     balance=balance,
                     product_id=level_product_id,
                     shared_wallet=shared_wallet,
+                    plan_owners=plan_owners,
                     cadence=allowance.cadence,
                     period_key=period_key,
                 )
             )
+            if level <= previous_level:
+                stalls += 1
+            previous_level = level
             if target <= level:
-                return None
+                return await self._settle_reached_level(
+                    entries,
+                    scope=scope,
+                    balance=balance,
+                    level_product_id=level_product_id,
+                    shared_wallet=shared_wallet,
+                    cadence=allowance.cadence,
+                    period_key=period_key,
+                    plan_id=metadata.get("plan_id"),
+                    target=target,
+                    metadata=metadata,
+                    subject_key=subject_key,
+                    subject_revision=subject_revision,
+                )
             idempotency_key = base_key + (f":from:{level}" if level else "")
             entry_id = _entry_id(scope, idempotency_key)
             result = await self.record_entry(
@@ -1369,6 +1401,88 @@ class TokenWalletLedger:
             return result
         raise TokenWalletReservationUnavailable(entry_id=entry_id)
 
+    async def _settle_reached_level(
+        self,
+        entries: Any,
+        *,
+        scope: TokenWalletScope,
+        balance: Mapping[str, Any] | None,
+        level_product_id: str | None,
+        shared_wallet: bool,
+        cadence: str,
+        period_key: str,
+        plan_id: Any,
+        target: int,
+        metadata: dict[str, Any],
+        subject_key: str | None,
+        subject_revision: int | None,
+    ) -> TokenWalletEntryResult | None:
+        """Answer a grant whose period already holds its allowance.
+
+        A grant interrupted after the balance moved but before its entry was
+        marked applied is finished here: the balance's applied set proves it
+        committed, and its own retry would otherwise find nothing to do. A
+        stale revision is still reported as stale, so a superseded command is
+        not recorded as applied.
+        """
+        applied = set((balance or {}).get("applied_entry_ids") or [])
+        own: TokenWalletEntryResult | None = None
+        if applied:
+            cursor = entries.find(
+                {
+                    "app_id": scope.app_id,
+                    "wallet_id": scope.wallet_id,
+                    "scope_type": scope.scope_type,
+                    "scope_id": scope.scope_id,
+                    "source": "subscription_allowance",
+                    "operation": "allocation",
+                    "status": "pending",
+                }
+            )
+            for entry in await cursor.to_list(length=None):
+                entry_id = entry.get("_id") or entry.get("entry_id")
+                details = entry.get("metadata") or {}
+                if (
+                    entry_id not in applied
+                    or details.get("cadence") != cadence
+                    or details.get("period_key") != period_key
+                ):
+                    continue
+                finalized = await self._mark_entry_applied(
+                    entries, entry_id, dict(balance or {}), entry=entry
+                )
+                if details.get("plan_id") == plan_id and details.get("allowance_level_to") == target:
+                    own = TokenWalletEntryResult(
+                        status="applied",
+                        entry=public_entry({**finalized, "_id": entry_id}),
+                        balance=public_balance(dict(balance or {}), scope),
+                    )
+        if own is not None:
+            return own
+        revision_path = _subject_revision_path(subject_key)
+        if _subject_revision_is_stale(
+            dict(balance) if balance is not None else None, revision_path, subject_revision
+        ):
+            return TokenWalletEntryResult(
+                status="rejected",
+                entry=public_entry(
+                    {
+                        "balance_id": scope.balance_id,
+                        "app_id": scope.app_id,
+                        "wallet_id": scope.wallet_id,
+                        "operation": "allocation",
+                        "direction": "credit",
+                        "amount": 0,
+                        "source": "subscription_allowance",
+                        "metadata": metadata,
+                        "status": "rejected",
+                        "rejection_reason": STALE_SUBJECT_REVISION_REASON,
+                    }
+                ),
+                balance=public_balance(dict(balance or {}), scope),
+            )
+        return None
+
     async def _granted_before_levels(
         self,
         entries: Any,
@@ -1377,6 +1491,7 @@ class TokenWalletLedger:
         balance: Mapping[str, Any] | None,
         product_id: str | None,
         shared_wallet: bool,
+        plan_owners: Mapping[str, frozenset[str]],
         cadence: str,
         period_key: str,
     ) -> int:
@@ -1385,7 +1500,9 @@ class TokenWalletLedger:
         Counts applied subscription allocations for the same product, cadence
         and period. Membership in the balance's applied set is the proof the
         balance moved, so an entry interrupted before it was marked applied
-        still counts.
+        still counts. An entry that names no product belongs to the product
+        whose catalog holds its plan; when that cannot be shown it still
+        counts, because granting a period twice is the failure this prevents.
         """
         applied = set((balance or {}).get("applied_entry_ids") or [])
         if not applied:
@@ -1408,7 +1525,11 @@ class TokenWalletLedger:
             if details.get("cadence") != cadence or details.get("period_key") != period_key:
                 continue
             entry_product = details.get("product_id")
-            if entry_product != product_id and not (entry_product is None and not shared_wallet):
+            if entry_product is None and shared_wallet:
+                owners = plan_owners.get(str(details.get("plan_id") or ""), frozenset())
+                if len(owners) == 1 and product_id not in owners:
+                    continue
+            elif entry_product is not None and entry_product != product_id:
                 continue
             granted += _positive_int(entry.get("amount"))
         return granted
