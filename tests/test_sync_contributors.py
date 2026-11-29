@@ -1,7 +1,7 @@
 """Deterministic contributor wall rendering tests (no network)."""
+import sys
 import unittest
 from pathlib import Path
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sync_contributors as sync
@@ -9,7 +9,7 @@ import sync_contributors as sync
 
 class ContributorWallTests(unittest.TestCase):
     def test_filters_bots_and_deduplicates(self):
-        text = sync.render({"aaas72", "aaas72", "TianHengZhuang", "dependabot[bot]", "github-actions[bot]"})
+        text = sync.render(set(["aaas72", "aaas72", "TianHengZhuang", "dependabot[bot]", "github-actions[bot]"]))
         self.assertEqual(text.count('href="https://github.com/aaas72"'), 1)
         self.assertIn("TianHengZhuang.png?size=80", text)
         self.assertNotIn("dependabot", text)
