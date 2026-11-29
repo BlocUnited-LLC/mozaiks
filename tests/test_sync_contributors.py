@@ -32,6 +32,17 @@ class ContributorWallTests(unittest.TestCase):
         self.assertEqual(match.group(1), "hammadfarooq-ai")
         self.assertIsNone(sync.NOREPLY.fullmatch("unlinked@example.org"))
 
+    def test_preserves_existing_wall_credits(self):
+        expected = {
+            "elCaptnCode", "sarthak-here", "itsnevu",
+            "aditya226-sharma", "BittuBarnwal7479", "Youssef-AMARZOU",
+            "Xayar145", "aaas72", "hammadfarooq-ai", "TianHengZhuang",
+        }
+        self.assertEqual(sync.PRESERVED_WALL_CREDITS, expected)
+        rendered = sync.render(sync.PRESERVED_WALL_CREDITS)
+        for login in expected:
+            self.assertIn(f'https://github.com/{login}.png?size=80', rendered)
+
     def test_login_validation(self):
         self.assertFalse(sync.eligible('"><script>'))
         self.assertFalse(sync.eligible("claude"))
