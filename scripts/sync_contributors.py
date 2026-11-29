@@ -22,6 +22,21 @@ NOREPLY = re.compile(r"^(?:[0-9]+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com
 VALID_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 EXCLUDED = {"dependabot", "dependabot[bot]", "github-actions[bot]", "claude", "codex", "web-flow"}
 MAX_CONTRIBUTORS = 100
+# Preserve everyone already recognized on the original public contrib.rocks wall,
+# as well as the three newly merged community contributors. GitHub's aggregate
+# contributor endpoint can temporarily omit low-volume or older authors.
+PRESERVED_WALL_CREDITS = {
+    "aaas72",
+    "aditya226-sharma",
+    "BittuBarnwal7479",
+    "elCaptnCode",
+    "hammadfarooq-ai",
+    "itsnevu",
+    "sarthak-here",
+    "TianHengZhuang",
+    "Xayar145",
+    "Youssef-AMARZOU",
+}
 
 
 def eligible(login: str) -> bool:
@@ -94,7 +109,8 @@ def main() -> None:
     parser.add_argument("--readme", type=Path, default=Path("README.md"))
     args = parser.parse_args()
     original = args.readme.read_text(encoding="utf-8")
-    logins = api_contributors(REPO, os.environ.get("GITHUB_TOKEN", ""))
+    logins = set(PRESERVED_WALL_CREDITS)
+    logins.update(api_contributors(REPO, os.environ.get("GITHUB_TOKEN", "")))
     logins.update(history_logins())
     updated = update_readme(original, render(logins))
     if args.check:
