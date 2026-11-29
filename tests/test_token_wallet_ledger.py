@@ -42,9 +42,18 @@ class _Collection:
     async def create_index(self, *args, **kwargs):
         return None
 
+    @staticmethod
+    def _value(doc: dict[str, Any], key: str) -> Any:
+        value: Any = doc
+        for part in key.split("."):
+            if not isinstance(value, dict):
+                return None
+            value = value.get(part)
+        return value
+
     def _matches(self, doc: dict[str, Any], query: dict[str, Any]) -> bool:
         for key, expected in query.items():
-            actual = doc.get(key)
+            actual = self._value(doc, key)
             if isinstance(expected, dict):
                 if "$ne" in expected:
                     denied = expected["$ne"]
@@ -98,6 +107,13 @@ class _Collection:
             if value not in values:
                 values.append(value)
         return doc
+
+    async def delete_one(self, query: dict[str, Any]):
+        for key, doc in list(self.docs.items()):
+            if self._matches(doc, query):
+                del self.docs[key]
+                return None
+        return None
 
     async def update_one(self, query: dict[str, Any], update: dict[str, Any], **kwargs):
         for doc in self.docs.values():
@@ -1027,3 +1043,242 @@ async def test_a_settled_entry_is_returned_rather_than_reserved(status) -> None:
     )
     assert acquired is not None
     assert acquired["status"] == status
+
+
+# ── Plan changes inside one period ───────────────────────────────────────────
+
+
+def _ladder_config(*, shared_wallet: bool = False) -> SubscriptionsConfig:
+    products = [
+        {
+            "product_id": "cloud", "label": "Cloud", "default_plan_id": "free",
+            "plans": [
+                {"plan_id": "free", "label": "Free"},
+                {"plan_id": "launch", "label": "Launch", "token_allowances": [
+                    {"wallet_id": "ai_tokens", "amount": 500, "cadence": "monthly"}
+                ]},
+                {"plan_id": "pro", "label": "Pro", "token_allowances": [
+                    {"wallet_id": "ai_tokens", "amount": 2000, "cadence": "monthly"}
+                ]},
+                {"plan_id": "business", "label": "Business", "token_allowances": [
+                    {"wallet_id": "ai_tokens", "amount": 5000, "cadence": "monthly"}
+                ]},
+            ],
+        },
+    ]
+    if shared_wallet:
+        products.append({
+            "product_id": "ai", "label": "AI", "default_plan_id": "ai_starter",
+            "plans": [
+                {"plan_id": "ai_starter", "label": "Starter"},
+                {"plan_id": "ai_pro", "label": "AI Pro", "token_allowances": [
+                    {"wallet_id": "ai_tokens", "amount": 300, "cadence": "monthly"}
+                ]},
+            ],
+        })
+    return SubscriptionsConfig.model_validate({
+        "schema_version": "mozaiks.subscriptions.v2",
+        "label": "Ladder",
+        "default_product_id": "cloud",
+        "token_wallets": [{"wallet_id": "ai_tokens", "scope": "user"}],
+        "products": products,
+    })
+
+
+async def _grant(ledger, config, plan_id, *, month=6, day=14, product_id="cloud"):
+    return await ledger.ensure_plan_allowances(
+        config=config,
+        app_id="app_1",
+        product_id=product_id,
+        plan_id=plan_id,
+        user_id="user_1",
+        period_start=datetime(2026, month, day, tzinfo=UTC),
+    )
+
+
+async def _balance(ledger) -> dict[str, Any]:
+    return await ledger.query_balance(app_id="app_1", user_id="user_1")
+
+
+async def _entries(ledger) -> list[dict[str, Any]]:
+    return await ledger.list_entries(app_id="app_1", user_id="user_1", limit=20)
+
+
+@pytest.mark.asyncio
+async def test_upgrading_in_the_same_month_tops_up_to_the_new_plan() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+
+    await _grant(ledger, config, "launch")
+    assert (await _balance(ledger))["balance"] == 500
+    await _grant(ledger, config, "pro", day=15)
+    assert (await _balance(ledger))["balance"] == 2000
+    await _grant(ledger, config, "business", day=16)
+
+    balance = await _balance(ledger)
+    assert balance["balance"] == 5000
+    assert balance["total_allocated"] == 5000
+    assert sorted(entry["amount"] for entry in await _entries(ledger)) == [500, 1500, 3000]
+
+
+@pytest.mark.asyncio
+async def test_moving_between_plans_in_one_month_never_grants_again() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+
+    for plan_id in ("business", "launch", "pro", "business", "launch", "business"):
+        await _grant(ledger, config, plan_id)
+    assert (await _balance(ledger))["balance"] == 5000
+
+    # A replay of an earlier, smaller grant is not a reason to credit either.
+    assert await _grant(ledger, config, "pro") == []
+    assert (await _balance(ledger))["total_allocated"] == 5000
+
+
+@pytest.mark.asyncio
+async def test_a_new_month_grants_the_current_plan_in_full() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+
+    await _grant(ledger, config, "business")
+    await _grant(ledger, config, "launch", day=20)
+    await _grant(ledger, config, "launch", month=7, day=14)
+
+    assert (await _balance(ledger))["total_allocated"] == 5500
+
+
+@pytest.mark.asyncio
+async def test_the_first_grant_of_a_month_keeps_its_historical_key() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+
+    await _grant(ledger, config, "launch")
+    await _grant(ledger, config, "pro")
+
+    keys = {entry["amount"]: entry["idempotency_key"] for entry in await _entries(ledger)}
+    assert keys[500] == "subscription_allowance:launch:ai_tokens:monthly:2026-06"
+    assert keys[1500] == "subscription_allowance:pro:ai_tokens:monthly:2026-06:from:500"
+
+
+@pytest.mark.asyncio
+async def test_a_month_granted_before_levels_existed_is_not_granted_again() -> None:
+    ledger = _ledger()
+    config = _ladder_config()
+    # Exactly what a ledger without allowance levels recorded for Launch.
+    await ledger.record_entry(
+        app_id="app_1",
+        amount=500,
+        operation="allocation",
+        idempotency_key="subscription_allowance:launch:ai_tokens:monthly:2026-06",
+        user_id="user_1",
+        preferred_scope="user",
+        source="subscription_allowance",
+        metadata={"plan_id": "launch", "cadence": "monthly", "period_key": "2026-06",
+                  "product_id": "cloud"},
+    )
+
+    assert await _grant(ledger, config, "launch") == []
+    await _grant(ledger, config, "pro")
+
+    assert (await _balance(ledger))["total_allocated"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_other_periods_and_products_do_not_count_toward_a_level() -> None:
+    ledger = _ledger()
+    config = _ladder_config(shared_wallet=True)
+    for key, details in (
+        ("subscription_allowance:ai:ai_pro:ai_tokens:monthly:2026-06",
+         {"plan_id": "ai_pro", "product_id": "ai", "period_key": "2026-06"}),
+        ("subscription_allowance:cloud:launch:ai_tokens:monthly:2026-05",
+         {"plan_id": "launch", "product_id": "cloud", "period_key": "2026-05"}),
+    ):
+        await ledger.record_entry(
+            app_id="app_1", amount=300, operation="allocation", idempotency_key=key,
+            user_id="user_1", preferred_scope="user", source="subscription_allowance",
+            metadata={"cadence": "monthly", **details},
+        )
+
+    await _grant(ledger, config, "launch")
+
+    assert (await _balance(ledger))["total_allocated"] == 1100
+
+
+@pytest.mark.asyncio
+async def test_a_wallet_that_becomes_shared_does_not_grant_its_month_again() -> None:
+    ledger = _ledger()
+    # Granted while the cloud product was the wallet's only owner: no product
+    # prefix in the key.
+    await _grant(ledger, _ladder_config(), "pro")
+    # The same month after a second product starts granting the wallet.
+    assert await _grant(ledger, _ladder_config(shared_wallet=True), "pro") == []
+
+    assert (await _balance(ledger))["total_allocated"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_products_sharing_a_wallet_keep_separate_levels() -> None:
+    ledger = _ledger()
+    config = _ladder_config(shared_wallet=True)
+
+    await _grant(ledger, config, "launch")
+    await _grant(ledger, config, "ai_pro", product_id="ai")
+    await _grant(ledger, config, "launch")
+    await _grant(ledger, config, "ai_pro", product_id="ai")
+
+    assert (await _balance(ledger))["total_allocated"] == 800
+
+
+@pytest.mark.asyncio
+async def test_a_grant_whose_level_moved_leaves_no_entry() -> None:
+    from mozaiksai.core.tokens.wallet import (
+        ALLOWANCE_LEVEL_MOVED_REASON,
+        _allowance_level_key,
+        _AllowanceLevel,
+    )
+
+    ledger = _ledger()
+    await _grant(ledger, _ladder_config(), "launch")
+    key = _allowance_level_key(
+        product_id="cloud", wallet_id="ai_tokens", cadence="monthly", period_key="2026-06"
+    )
+
+    # Computed as if no level existed yet, so it lost to the Launch grant.
+    result = await ledger.record_entry(
+        app_id="app_1",
+        amount=2000,
+        operation="allocation",
+        idempotency_key="subscription_allowance:pro:ai_tokens:monthly:2026-06",
+        user_id="user_1",
+        preferred_scope="user",
+        source="subscription_allowance",
+        allowance_level=_AllowanceLevel(key=key, observed=None, target=2000),
+    )
+
+    assert result.status == "rejected"
+    assert result.entry["rejection_reason"] == ALLOWANCE_LEVEL_MOVED_REASON
+    assert (await _balance(ledger))["balance"] == 500
+    assert [entry["amount"] for entry in await _entries(ledger)] == [500]
+
+
+@pytest.mark.asyncio
+async def test_allowance_levels_are_not_part_of_the_public_balance() -> None:
+    ledger = _ledger()
+    await _grant(ledger, _ladder_config(), "launch")
+
+    assert "allowance_levels" not in await _balance(ledger)
+
+
+@pytest.mark.asyncio
+async def test_an_allowance_level_is_refused_on_anything_but_an_allocation() -> None:
+    from mozaiksai.core.tokens.wallet import _AllowanceLevel
+
+    with pytest.raises(ValueError, match="only to allocations"):
+        await _ledger().record_entry(
+            app_id="app_1",
+            amount=10,
+            operation="credit",
+            idempotency_key="credit_1",
+            user_id="user_1",
+            allowance_level=_AllowanceLevel(key="k", observed=None, target=10),
+        )

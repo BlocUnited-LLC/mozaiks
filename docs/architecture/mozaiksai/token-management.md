@@ -551,6 +551,17 @@ If the app declares `assignment_store.workspace_id_field`, the active plan is
 resolved with app/user/tenant/workspace scope before allowances are
 materialized.
 
+A plan's allowance is granted at most once per period (the calendar month of
+the grant for `monthly`, once ever for `one_time`), per product and wallet. A
+plan change inside a period tops the wallet up to the new plan's allowance:
+moving from a 500-token plan to a 2,000-token plan credits 1,500 more, and
+moving down, or back up to a level already reached, credits nothing. Nothing is
+taken back on a downgrade. The highest level granted is kept on the balance and
+checked in the same update that credits it, so concurrent grants for one period
+end at the largest allowance, never the sum. Products that share a wallet keep
+separate levels. A period first granted before levels existed is counted from
+its applied allowance entries, so it is not granted again.
+
 For a depleted auto-debit wallet, the guard uses the active plan in the one
 product that declares monthly allowances for that wallet. If no plan in that
 product grants more monthly tokens than the current plan, and no active token
