@@ -244,11 +244,15 @@ class AppRegistryService:
             build_registry_id=record["build_registry_id"], target_app_id=record["app_id"],
             build_id=f"build_{uuid4().hex}", phase="refinement",
         )
+        baseline_guard: dict[str, Any] = (
+            {"expected_artifact_version_id": expected_baseline.artifact_version_id}
+            if expected_baseline else {}
+        )
         result = await self.update_build_status(
             owner_user_id=owner_user_id, build_registry_id=binding.build_registry_id,
             status="building", active_chat_id=chat_id, active_workflow_id=workflow_name,
             expected_build_id=expected_baseline.build_id if expected_baseline else current.get("build_id"),
-            **({"expected_artifact_version_id": expected_baseline.artifact_version_id} if expected_baseline else {}),
+            **baseline_guard,
             current_build_run={"build_id": binding.build_id, "phase": binding.phase},
         )
         if not result["success"]:
