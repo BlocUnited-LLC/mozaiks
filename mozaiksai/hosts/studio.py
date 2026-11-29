@@ -2537,19 +2537,74 @@ async def pause_dashboard_settings_refinement(
     from mozaiksai.core.transport.simple_transport import SimpleTransport
 
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
-    resume = await _settings_resume(record, kind=body.kind)
-    if resume is None or resume["status"] != "in_progress" or resume["chat_id"] != body.chat_id:
+    expected = deepcopy(record)
+    session = await _settings_session(record, kind=body.kind)
+    run = expected.get("current_build_run") or {}
+    if session is None or session[0]["status"] != WorkflowStatus.IN_PROGRESS or run.get("active_chat_id") != body.chat_id:
         raise HTTPException(status_code=409, detail="This edit is no longer the app's active settings session.")
+    selection = session[1].model_dump()
     try:
         transport = await SimpleTransport.get_instance()
-        paused = transport is not None and await transport.pause_background_workflow(
+        if transport is None:
+            raise RuntimeError("Workflow transport is unavailable")
+        paused = await transport.pause_background_workflow(
             chat_id=body.chat_id, reason="owner_settings_pause", wait_for_completion=True,
         )
     except Exception as exc:
         logger.exception("Settings refinement pause failed")
         raise HTTPException(status_code=503, detail="The edit could not be confirmed paused. Reload its saved session to check progress.") from exc
     if not paused:
-        raise HTTPException(status_code=409, detail="No active edit was confirmed paused. Reload its saved session or review the completed build.")
+        # A settled native human turn has no background task left to cancel.
+        from mozaiksai.core.adapters.ag2_knowledge_store import MongoAG2KnowledgeStore
+        from mozaiksai.core.adapters.ag2_network_runner import model_change_checkpoint
+        from mozaiksai.core.runtime.persistence.distributed_lock import (
+            ChatLeaseLostError,
+            ChatLockAuthorityUnavailableError,
+            LockAcquisitionError,
+            assert_chat_mutable,
+            chat_execution_lease,
+        )
+        from mozaiksai.hosts import runtime as runtime_host
+
+        unavailable = HTTPException(409, "No active edit was confirmed paused. Reload its saved session or review the completed build.")
+        if expected.get("active_chat_id") != run.get("active_chat_id") or expected.get("active_workflow_id") != run.get("active_workflow_id"):
+            raise unavailable
+
+        async def matching_owned_session() -> None:
+            current = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+            current_session = await _settings_session(current, kind=body.kind)
+            scope = ("build_registry_id", "owner_user_id", "app_id", "chat_app_id", "lifecycle_state", "active_chat_id", "active_workflow_id", "current_build_run")
+            if (any(current.get(key) != expected.get(key) for key in scope)
+                    or current_session is None or current_session[0]["status"] != WorkflowStatus.IN_PROGRESS
+                    or current_session[1].model_dump() != selection):
+                raise unavailable
+
+        try:
+            async with chat_execution_lease(app_id=expected["chat_app_id"], chat_id=body.chat_id):
+                await matching_owned_session()
+                pm = runtime_host.persistence_manager
+                if pm is None:
+                    raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.")
+                started = await pm.chat_has_resumable_run(body.chat_id, expected["chat_app_id"], run["active_workflow_id"])
+                if not started:
+                    raise unavailable
+                checkpoint = await model_change_checkpoint(
+                    MongoAG2KnowledgeStore(app_id=expected["chat_app_id"], chat_id=body.chat_id, read_only=True), run["active_workflow_id"],
+                )
+                live = transport.get_live_ag2_workflow_run(body.chat_id)
+                if checkpoint != "idle" or live is not None and not await live.can_rebind_model():
+                    raise unavailable
+                await matching_owned_session()
+                assert_chat_mutable(app_id=expected["chat_app_id"], chat_id=body.chat_id)
+        except HTTPException:
+            raise
+        except LockAcquisitionError as exc:
+            raise HTTPException(409, "The edit is still finishing. Reload its saved session before pausing.") from exc
+        except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+            raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.") from exc
+        except Exception as exc:
+            logger.exception("Settings refinement idle checkpoint failed")
+            raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.") from exc
     return {"status": "paused", "chat_id": body.chat_id}
 
 

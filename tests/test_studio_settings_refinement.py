@@ -591,3 +591,256 @@ def test_missing_staged_catalog_keeps_terminal_review_metadata(terminal_settings
     edit.registry.update_build_status.assert_not_awaited()
     edit.pause.assert_not_awaited()
     assert edit.lease_calls == []
+
+
+@pytest.fixture
+def idle_settings_pause(terminal_settings, monkeypatch):
+    """Native idle inspection uses owned reads, a lease and a content-read-only store."""
+    from mozaiksai.core.adapters import ag2_knowledge_store, ag2_network_runner
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+    from mozaiksai.hosts import runtime as runtime_host
+
+    edit = terminal_settings
+    edit.saved["status"] = 0
+    edit.build.portal.record["lifecycle_state"] = "building"
+    edit.build.portal.record["current_build_run"]["status"] = "building"
+    edit.pause.return_value = False
+    live = SimpleNamespace(can_rebind_model=AsyncMock(return_value=True))
+    get_live = Mock(return_value=live)
+    transport = SimpleNamespace(pause_background_workflow=edit.pause, get_live_ag2_workflow_run=get_live)
+    monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=transport))
+    content = SimpleNamespace(**{name: AsyncMock(side_effect=AssertionError("idle inspection wrote content"))
+        for name in ("write", "append", "delete", "purge_namespace")})
+    store_factory = Mock(return_value=content)
+    monkeypatch.setattr(ag2_knowledge_store, "MongoAG2KnowledgeStore", store_factory)
+    checkpoint = AsyncMock(return_value="idle")
+    monkeypatch.setattr(ag2_network_runner, "model_change_checkpoint", checkpoint)
+    pm_writes = {name: AsyncMock(side_effect=AssertionError("idle inspection wrote persistence"))
+        for name in ("create_chat_session", "persist_context_variables", "append_run_user_message",
+                     "mark_chat_completed", "mark_chat_failed")}
+    pm = SimpleNamespace(chat_has_resumable_run=AsyncMock(return_value=True), **pm_writes)
+    monkeypatch.setattr(runtime_host, "persistence_manager", pm)
+    return SimpleNamespace(edit=edit, pm=pm, pm_writes=pm_writes, live=live, get_live=get_live,
+        transport=transport, content=content, store_factory=store_factory, checkpoint=checkpoint,
+        url="/api/studio/apps/hosted-notes/refinement/pause")
+
+
+def _assert_idle_pause_has_no_writes(inspect):
+    edit = inspect.edit
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.registry.begin_refinement_run.assert_not_awaited()
+    edit.registry.promote_build.assert_not_awaited()
+    edit.build.store.accept_build_record.assert_not_awaited()
+    edit.build.store.create_build_record.assert_not_awaited()
+    edit.launch.assert_not_awaited()
+    for operation in inspect.pm_writes.values():
+        operation.assert_not_awaited()
+    for name in ("write", "append", "delete", "purge_namespace"):
+        getattr(inspect.content, name).assert_not_awaited()
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("live_present", [False, True])
+def test_settings_pause_confirms_native_idle_idempotently_without_writes(idle_settings_pause, live_present):
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    inspect.get_live.return_value = inspect.live if live_present else None
+    before_record, before_session = deepcopy(edit.build.portal.record), deepcopy(edit.saved)
+    for _ in range(2):
+        response = edit.build.portal.client.post(inspect.url, json=edit.body)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "paused", "chat_id": "edit-chat"}
+    assert edit.build.portal.record == before_record and edit.saved == before_session
+    assert edit.lease_calls == [{"app_id": "studio", "chat_id": "edit-chat"}] * 2
+    assert inspect.pm.chat_has_resumable_run.await_count == 2
+    inspect.pm.chat_has_resumable_run.assert_awaited_with("edit-chat", "studio", edit.workflow)
+    assert inspect.store_factory.call_count == 2
+    inspect.store_factory.assert_called_with(app_id="studio", chat_id="edit-chat", read_only=True)
+    assert inspect.checkpoint.await_count == 2
+    inspect.checkpoint.assert_awaited_with(inspect.content, edit.workflow)
+    assert inspect.live.can_rebind_model.await_count == (2 if live_present else 0)
+    assert edit.assert_mutable.call_count == 2
+    _assert_idle_pause_has_no_writes(inspect)
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("state", ["unstarted", "new", "busy", "live_busy"])
+def test_settings_pause_refuses_unconfirmed_native_idle(idle_settings_pause, state):
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    before_record, before_session = deepcopy(edit.build.portal.record), deepcopy(edit.saved)
+    if state == "unstarted":
+        inspect.pm.chat_has_resumable_run.return_value = False
+    elif state == "live_busy":
+        inspect.live.can_rebind_model.return_value = False
+    else:
+        inspect.checkpoint.return_value = state
+    response = edit.build.portal.client.post(inspect.url, json=edit.body)
+    assert response.status_code == 409, response.text
+    assert edit.build.portal.record == before_record and edit.saved == before_session
+    edit.assert_mutable.assert_not_called()
+    if state == "unstarted":
+        inspect.store_factory.assert_not_called()
+        inspect.checkpoint.assert_not_awaited()
+    else:
+        inspect.store_factory.assert_called_once_with(app_id="studio", chat_id="edit-chat", read_only=True)
+    if state in {"new", "busy"}:
+        inspect.live.can_rebind_model.assert_not_awaited()
+    _assert_idle_pause_has_no_writes(inspect)
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("failure", ["no_transport", "no_persistence", "legacy_migration"])
+def test_settings_pause_idle_unavailable_is_not_acknowledged(idle_settings_pause, monkeypatch, failure):
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+    from mozaiksai.hosts import runtime as runtime_host
+
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    before_record, before_session = deepcopy(edit.build.portal.record), deepcopy(edit.saved)
+    if failure == "no_transport":
+        monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=None))
+    elif failure == "no_persistence":
+        monkeypatch.setattr(runtime_host, "persistence_manager", None)
+    else:
+        inspect.checkpoint.side_effect = PermissionError("legacy Passport migration refused by read-only store")
+    response = edit.build.portal.client.post(inspect.url, json=edit.body)
+    assert response.status_code == 503, response.text
+    assert edit.build.portal.record == before_record and edit.saved == before_session
+    edit.assert_mutable.assert_not_called()
+    if failure == "no_transport":
+        edit.pause.assert_not_awaited()
+        assert edit.lease_calls == []
+    if failure in {"no_transport", "no_persistence"}:
+        inspect.checkpoint.assert_not_awaited()
+        inspect.store_factory.assert_not_called()
+    _assert_idle_pause_has_no_writes(inspect)
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("tamper,expected", [
+    ("owner", 404), ("host", 404), ("kind", 409), ("chat", 409), ("build", 409),
+    ("completed", 409), ("failed", 409), ("selection_kind", 409), ("selection_registry", 409),
+])
+def test_settings_pause_idle_requires_owned_exact_current_settings_before_inspection(idle_settings_pause, tamper, expected):
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    body = deepcopy(edit.body)
+    if tamper == "owner":
+        edit.build.portal.state["user"] = "bob"
+    elif tamper == "host":
+        edit.build.portal.record["chat_app_id"] = "foreign-host"
+    elif tamper == "kind":
+        body["kind"] = "subscription" if edit.kind == "branding" else "branding"
+    elif tamper == "chat":
+        body["chat_id"] = "other-chat"
+    elif tamper == "build":
+        edit.saved["run_build_binding"]["build_id"] = "newer-build"
+    elif tamper in {"completed", "failed"}:
+        edit.saved["status"] = 1 if tamper == "completed" else 2
+    elif tamper == "selection_kind":
+        edit.saved["trigger_meta"]["settings_selection"]["kind"] = "subscription" if edit.kind == "branding" else "branding"
+    else:
+        edit.saved["trigger_meta"]["settings_selection"]["build_registry_id"] = "foreign-registry"
+    before_record, before_session = deepcopy(edit.build.portal.record), deepcopy(edit.saved)
+    response = edit.build.portal.client.post(inspect.url, json=body)
+    assert response.status_code == expected, response.text
+    assert edit.build.portal.record == before_record and edit.saved == before_session
+    edit.pause.assert_not_awaited()
+    assert edit.lease_calls == []
+    inspect.pm.chat_has_resumable_run.assert_not_awaited()
+    inspect.checkpoint.assert_not_awaited()
+    inspect.store_factory.assert_not_called()
+    _assert_idle_pause_has_no_writes(inspect)
+
+
+@pytest.mark.parametrize("boundary,tamper,expected", [
+    ("lease", "owner", 404), ("lease", "host", 404), ("lease", "target", 404),
+    ("lease", "registry", 404), ("lease", "top_chat", 409), ("lease", "selection", 409),
+    ("checkpoint", "build", 409), ("checkpoint", "workflow", 409),
+    ("checkpoint", "completed", 409), ("checkpoint", "failed", 409),
+    ("checkpoint", "selection", 409), ("checkpoint", "artifact", 409),
+])
+def test_settings_pause_idle_rechecks_scope_status_and_selection_around_checkpoint(idle_settings_pause, monkeypatch, boundary, tamper, expected):
+    from mozaiksai.core.runtime.persistence import distributed_lock
+
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    def change_owned_snapshot():
+        record = edit.build.portal.record
+        if tamper == "owner":
+            record["owner_user_id"] = "bob"
+        elif tamper == "host":
+            record["chat_app_id"] = "foreign-host"
+        elif tamper == "target":
+            record["app_id"] = "foreign-target"
+        elif tamper == "registry":
+            record["build_registry_id"] = "foreign-registry"
+        elif tamper == "top_chat":
+            record["active_chat_id"] = "other-chat"
+        elif tamper == "build":
+            record["current_build_run"]["build_id"] = "newer-build"
+        elif tamper == "workflow":
+            record["current_build_run"]["active_workflow_id"] = "OtherWorkflow"
+        elif tamper in {"completed", "failed"}:
+            edit.saved["status"] = 1 if tamper == "completed" else 2
+        elif tamper == "artifact":
+            record["current_build_run"]["artifact_version_id"] = "staged-elsewhere"
+        else:
+            edit.saved["trigger_meta"]["settings_selection"]["artifact_version_id"] = "changed-selected-input"
+    if boundary == "lease":
+        @asynccontextmanager
+        async def lease(**kwargs):
+            assert kwargs == {"app_id": "studio", "chat_id": "edit-chat"}
+            edit.lease_calls.append(kwargs)
+            change_owned_snapshot()
+            yield
+        monkeypatch.setattr(distributed_lock, "chat_execution_lease", lease)
+    else:
+        async def checkpoint(store, workflow):
+            assert store is inspect.content and workflow == edit.workflow
+            change_owned_snapshot()
+            return "idle"
+        inspect.checkpoint.side_effect = checkpoint
+    response = edit.build.portal.client.post(inspect.url, json=edit.body)
+    assert response.status_code == expected, response.text
+    edit.pause.assert_awaited_once()
+    edit.assert_mutable.assert_not_called()
+    if boundary == "lease":
+        inspect.pm.chat_has_resumable_run.assert_not_awaited()
+        inspect.checkpoint.assert_not_awaited()
+        inspect.store_factory.assert_not_called()
+    else:
+        inspect.checkpoint.assert_awaited_once_with(inspect.content, edit.workflow)
+    _assert_idle_pause_has_no_writes(inspect)
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("failure,expected", [("busy", 409), ("authority", 503), ("lost", 503)])
+def test_settings_pause_idle_requires_available_owned_lease(idle_settings_pause, monkeypatch, failure, expected):
+    from mozaiksai.core.runtime.persistence import distributed_lock
+
+    inspect = idle_settings_pause
+    edit = inspect.edit
+    before_record, before_session = deepcopy(edit.build.portal.record), deepcopy(edit.saved)
+    if failure == "lost":
+        edit.assert_mutable.side_effect = distributed_lock.ChatLeaseLostError("studio:edit-chat")
+    else:
+        error = (distributed_lock.LockAcquisitionError if failure == "busy"
+                 else distributed_lock.ChatLockAuthorityUnavailableError)("studio:edit-chat")
+        @asynccontextmanager
+        async def refused(**kwargs):
+            assert kwargs == {"app_id": "studio", "chat_id": "edit-chat"}
+            raise error
+            yield
+        monkeypatch.setattr(distributed_lock, "chat_execution_lease", refused)
+    response = edit.build.portal.client.post(inspect.url, json=edit.body)
+    assert response.status_code == expected, response.text
+    assert edit.build.portal.record == before_record and edit.saved == before_session
+    _assert_idle_pause_has_no_writes(inspect)
+    if failure == "lost":
+        edit.assert_mutable.assert_called_once_with(app_id="studio", chat_id="edit-chat")
+    else:
+        edit.assert_mutable.assert_not_called()
+        inspect.pm.chat_has_resumable_run.assert_not_awaited()
+        inspect.checkpoint.assert_not_awaited()
