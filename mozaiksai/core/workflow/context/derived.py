@@ -444,8 +444,7 @@ class DerivedContextManager:
                 )
         return bindings
 
-    def has_variables(self) -> bool:
-        # Back-compat method name: treat any trigger binding as active.
+    def has_trigger_bindings(self) -> bool:
         return bool(self.variables or self.ui_response_bindings or self.user_text_bindings)
 
     def apply_tool_call_response(self, *, tool_name: str, response_data: dict[str, Any]) -> list[str]:

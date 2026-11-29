@@ -37,7 +37,7 @@ function encodeBearerCredential(token) {
  * @returns {string[]} Subprotocols to pass to `new WebSocket(url, protocols)`. Empty
  *   when there is no token, so unauthenticated local development still connects.
  */
-function buildWebSocketAuthProtocols(token) {
+export function buildWebSocketAuthProtocols(token) {
   if (typeof token !== 'string' || !token) {
     return [];
   }

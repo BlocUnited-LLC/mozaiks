@@ -18,7 +18,6 @@ from typing import Any
 _LAZY_EXPORTS: dict[str, str] = {
     # Workflow
     "run_workflow_orchestration": ".workflow",
-    "create_ag2_pattern": ".workflow",
     "register_workflow": ".workflow",
     "get_workflow_handler": ".workflow",
     "get_workflow_transport": ".workflow",

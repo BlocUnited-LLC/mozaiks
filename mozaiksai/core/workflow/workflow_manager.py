@@ -578,10 +578,6 @@ class UnifiedWorkflowManager:
         """Get list of all loaded workflow names"""
         return [info.name for info in self._workflows.values() if info.status == "loaded"]
 
-    def list_workflows(self) -> list[str]:
-        """Alias for get_all_workflow_names() — returns all loaded workflow names."""
-        return self.get_all_workflow_names()
-
     # ========================================================================
     # LIFECYCLE MANAGEMENT API
     # ========================================================================
