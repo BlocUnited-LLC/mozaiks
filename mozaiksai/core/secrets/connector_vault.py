@@ -514,7 +514,7 @@ class MongoConnectorVaultBackend:
             PlatformCollections,
         )
         pm = AG2PersistenceManager()
-        await pm.persistence._ensure_client()
+        await pm.persistence._ensure_client()  # noqa: SLF001
         client = pm.persistence.client
         if client is None:
             raise RuntimeError("Mongo client not initialized")

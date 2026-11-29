@@ -960,7 +960,7 @@ This project follows a practical pre-1.0 changelog format:
   path helpers, and use `resolve_factory_refinement_harness_root` /
   `resolve_app_refinement_harness_root` instead of the `*_control_plane_root`
   aliases.
-- Legacy input handling: `ContractSurfacePlan` no longer accepts
+- Retired input aliases: `ContractSurfacePlan` no longer accepts
   `artifact_kind`, `artifact_key` or `artifact_version_id` (pass
   `build_family`); ExistingAppDiscovery no longer maps the retired
   `native_migration` adoption level to gradual modernization and falls back to

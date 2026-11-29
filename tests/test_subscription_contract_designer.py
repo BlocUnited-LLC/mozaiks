@@ -1074,7 +1074,7 @@ def _live_designer_context_with(extra: dict, **kwargs):
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
 
     context = _live_designer_context(**kwargs)
-    base = ContextVariablesBridge({**context._base.snapshot(), **extra})
+    base = ContextVariablesBridge({**context._base.snapshot(), **extra})  # noqa: SLF001
     return StructuredOutputOverlay(base, kwargs["output"])
 
 

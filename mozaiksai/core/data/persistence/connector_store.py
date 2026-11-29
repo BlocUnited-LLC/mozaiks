@@ -78,7 +78,7 @@ class ConnectorStore:
         self._indexes_ensured = False
 
     async def _client(self):
-        await self._pm.persistence._ensure_client()
+        await self._pm.persistence._ensure_client()  # noqa: SLF001 - existing runtime pattern
         client = self._pm.persistence.client
         if client is None:
             raise RuntimeError("Mongo client not initialized")

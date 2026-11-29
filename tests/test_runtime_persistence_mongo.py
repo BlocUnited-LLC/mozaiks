@@ -177,7 +177,7 @@ async def test_find_one_injects_app_id() -> None:
 
     await collection.find_one({"status": "open"})
 
-    assert collection._collection.find_one_calls[0][0] == {"app_id": "app_1", "status": "open"}
+    assert collection._collection.find_one_calls[0][0] == {"app_id": "app_1", "status": "open"}  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -188,9 +188,9 @@ async def test_find_many_injects_app_id_and_respects_limit() -> None:
     rows = await collection.find_many({"status": "open"}, limit=5, sort=[("created_at", -1)])
 
     assert len(rows) == 5
-    assert collection._collection.find_calls[0][0] == {"app_id": "app_1", "status": "open"}
-    assert collection._collection.last_cursor.limit_value == 5
-    assert collection._collection.last_cursor.sort_value == [("created_at", -1)]
+    assert collection._collection.find_calls[0][0] == {"app_id": "app_1", "status": "open"}  # noqa: SLF001
+    assert collection._collection.last_cursor.limit_value == 5  # noqa: SLF001
+    assert collection._collection.last_cursor.sort_value == [("created_at", -1)]  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -201,7 +201,7 @@ async def test_find_many_clamps_excessive_limit() -> None:
     rows = await collection.find_many({}, limit=10_000)
 
     assert len(rows) == MAX_FIND_MANY_LIMIT
-    assert collection._collection.last_cursor.limit_value == MAX_FIND_MANY_LIMIT
+    assert collection._collection.last_cursor.limit_value == MAX_FIND_MANY_LIMIT  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -211,7 +211,7 @@ async def test_insert_one_injects_app_id() -> None:
 
     await collection.insert_one({"_id": "project_1", "name": "Launch"})
 
-    assert collection._collection.inserted[0]["app_id"] == "app_1"
+    assert collection._collection.inserted[0]["app_id"] == "app_1"  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -221,8 +221,8 @@ async def test_insert_one_injects_tenant_and_workspace_scope() -> None:
 
     await collection.insert_one({"_id": "project_1"})
 
-    assert collection._collection.inserted[0]["tenant_id"] == "tenant_1"
-    assert collection._collection.inserted[0]["workspace_id"] == "workspace_1"
+    assert collection._collection.inserted[0]["tenant_id"] == "tenant_1"  # noqa: SLF001
+    assert collection._collection.inserted[0]["workspace_id"] == "workspace_1"  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -232,7 +232,7 @@ async def test_update_one_injects_app_id_into_query() -> None:
 
     await collection.update_one({"_id": "project_1"}, {"$set": {"status": "done"}}, upsert=True)
 
-    assert collection._collection.update_calls[0] == (
+    assert collection._collection.update_calls[0] == (  # noqa: SLF001
         {"app_id": "app_1", "_id": "project_1"},
         {"$set": {"status": "done"}},
         True,
@@ -263,7 +263,7 @@ async def test_count_injects_app_id() -> None:
     count = await collection.count({"status": "open"})
 
     assert count == 7
-    assert collection._collection.count_queries[0] == {"app_id": "app_1", "status": "open"}
+    assert collection._collection.count_queries[0] == {"app_id": "app_1", "status": "open"}  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -274,8 +274,8 @@ async def test_aggregate_prepends_app_scope_match() -> None:
     rows = await collection.aggregate([{"$match": {"status": "open"}}, {"$group": {"_id": "$status"}}])
 
     assert rows == [{"count": 1}]
-    assert collection._collection.aggregate_pipelines[0][0] == {"$match": {"app_id": "app_1"}}
-    assert collection._collection.aggregate_pipelines[0][1] == {"$match": {"status": "open"}}
+    assert collection._collection.aggregate_pipelines[0][0] == {"$match": {"app_id": "app_1"}}  # noqa: SLF001
+    assert collection._collection.aggregate_pipelines[0][1] == {"$match": {"status": "open"}}  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -287,7 +287,7 @@ async def test_ensure_indexes_calls_create_index_with_expected_keys() -> None:
         [{"keys": [["status", 1], ["created_at", -1]], "name": "status_created_at"}]
     )
 
-    assert collection._collection.create_index_calls == [
+    assert collection._collection.create_index_calls == [  # noqa: SLF001
         ([("status", 1), ("created_at", -1)], {"name": "status_created_at"})
     ]
 
@@ -299,7 +299,7 @@ async def test_ensure_indexes_is_noop_for_empty_indexes() -> None:
 
     await collection.ensure_indexes([])
 
-    assert collection._collection.create_index_calls == []
+    assert collection._collection.create_index_calls == []  # noqa: SLF001
 
 
 def test_adapter_uses_injected_client_in_tests() -> None:
@@ -307,7 +307,7 @@ def test_adapter_uses_injected_client_in_tests() -> None:
 
     context.collection("projects", "projects")
 
-    assert context._client is client
+    assert context._client is client  # noqa: SLF001
 
 
 def test_no_get_mongo_client_call_when_client_is_injected(monkeypatch: pytest.MonkeyPatch) -> None:

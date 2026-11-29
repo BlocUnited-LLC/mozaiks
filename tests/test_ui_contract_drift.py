@@ -111,7 +111,7 @@ def test_layout_values_aligned_across_structured_output_and_renderer():
 def _get_platform_shell_mode_values() -> frozenset[str]:
     """Import _SHELL_MODE_VALUES from the shell-config module that owns it."""
     import mozaiksai.hosts.shell_config as shell
-    return frozenset(shell._SHELL_MODE_VALUES)
+    return frozenset(shell._SHELL_MODE_VALUES)  # noqa: SLF001
 
 
 def test_shell_mode_values_aligned_across_structured_output_and_platform():
