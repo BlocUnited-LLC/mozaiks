@@ -142,7 +142,7 @@ for (const replacement of ['authAdapter', 'apiAdapter', 'workflowInitializer']) 
     assert.equal(await page.evaluate(() => window.fixtureRevision), 1);
     assert.deepEqual(await page.evaluate(() => window.fixtureChildCommits.filter(row => row.revision === 1)), [],
       'pending replacement must hide children on its first render, before passive bootstrap settles');
-    await expect(page.getByRole('status')).toHaveText('Loading app.');
+    await expect(page.getByRole('status')).toHaveText('Loading app\u2026');
     await expect(page.getByTestId('private-child')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.fixtureUserReads.filter(row => row.gate === 'replacement-user').length)).toBeGreaterThan(0);
     assert.equal(await page.evaluate(() => window.fixtureOldSubscriptions.every(row => !row.active)), true);
@@ -178,7 +178,7 @@ for (const replacement of ['authAdapter', 'apiAdapter', 'workflowInitializer']) 
 
 test('an old initial user result cannot settle a pending replacement bootstrap', async t => {
   const { page, posts } = await fixture(t, { holdInitial: true });
-  await expect(page.getByRole('status')).toHaveText('Loading app.');
+  await expect(page.getByRole('status')).toHaveText('Loading app\u2026');
   await expect(page.getByTestId('private-child')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.fixtureUserReads.filter(row => row.gate === 'initial-old-user').length)).toBeGreaterThan(0);
   await page.evaluate(() => window.replaceBootstrap('authAdapter'));
@@ -190,7 +190,7 @@ test('an old initial user result cannot settle a pending replacement bootstrap',
     await Promise.resolve();
     await new Promise(resolve => requestAnimationFrame(resolve));
   });
-  await expect(page.getByRole('status')).toHaveText('Loading app.');
+  await expect(page.getByRole('status')).toHaveText('Loading app\u2026');
   await expect(page.getByTestId('private-child')).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => window.fixtureChildCommits), [],
     'the cancelled old lookup cannot reveal its actor or settle the new bootstrap');
