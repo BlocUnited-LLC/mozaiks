@@ -355,8 +355,15 @@ reconciled daily. GitHub avatars link to each contributor's profile.
 <!-- contributors:auto:start -->
 <p align="center">
   <a href="https://github.com/aaas72" title="aaas72"><img src="https://github.com/aaas72.png?size=80" width="64" height="64" alt="aaas72" /></a>
+  <a href="https://github.com/aditya226-sharma" title="aditya226-sharma"><img src="https://github.com/aditya226-sharma.png?size=80" width="64" height="64" alt="aditya226-sharma" /></a>
+  <a href="https://github.com/BittuBarnwal7479" title="BittuBarnwal7479"><img src="https://github.com/BittuBarnwal7479.png?size=80" width="64" height="64" alt="BittuBarnwal7479" /></a>
+  <a href="https://github.com/elCaptnCode" title="elCaptnCode"><img src="https://github.com/elCaptnCode.png?size=80" width="64" height="64" alt="elCaptnCode" /></a>
   <a href="https://github.com/hammadfarooq-ai" title="hammadfarooq-ai"><img src="https://github.com/hammadfarooq-ai.png?size=80" width="64" height="64" alt="hammadfarooq-ai" /></a>
+  <a href="https://github.com/itsnevu" title="itsnevu"><img src="https://github.com/itsnevu.png?size=80" width="64" height="64" alt="itsnevu" /></a>
+  <a href="https://github.com/sarthak-here" title="sarthak-here"><img src="https://github.com/sarthak-here.png?size=80" width="64" height="64" alt="sarthak-here" /></a>
   <a href="https://github.com/TianHengZhuang" title="TianHengZhuang"><img src="https://github.com/TianHengZhuang.png?size=80" width="64" height="64" alt="TianHengZhuang" /></a>
+  <a href="https://github.com/Xayar145" title="Xayar145"><img src="https://github.com/Xayar145.png?size=80" width="64" height="64" alt="Xayar145" /></a>
+  <a href="https://github.com/Youssef-AMARZOU" title="Youssef-AMARZOU"><img src="https://github.com/Youssef-AMARZOU.png?size=80" width="64" height="64" alt="Youssef-AMARZOU" /></a>
 </p>
 <!-- contributors:auto:end -->
 
