@@ -154,12 +154,12 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         self.calls.append({"call": call, "context": context})
         return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id, "artifact_version_id": context.artifact_version_id})
 
 
-async def _fake_candidate_validation_runner(**kwargs):  # noqa: ANN003
+async def _fake_candidate_validation_runner(**kwargs):
     assert kwargs["app_id"] == "app_1"
     assert "app/ui/pages/Dashboard.jsx" in kwargs["files"]
     return {

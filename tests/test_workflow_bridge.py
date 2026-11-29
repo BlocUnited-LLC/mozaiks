@@ -160,7 +160,7 @@ class _FakeLiveRun:
         self.continued.append({"message": message, **kwargs})
         return self.result
 
-    async def end_if_closed(self):  # noqa: ANN201
+    async def end_if_closed(self):
         return None
 
 
@@ -197,20 +197,20 @@ class _FakePersistenceManager:
         self.status = 2
         return True
 
-    async def get_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def get_pending_input_request(self, **kwargs):
         self.pending_lookups.append(kwargs)
         return self.pending_input_request
 
-    async def clear_pending_input_request(self, **kwargs):  # noqa: ANN003
+    async def clear_pending_input_request(self, **kwargs):
         self.pending_clears.append(kwargs)
 
-    async def append_run_user_message(self, **kwargs):  # noqa: ANN003
+    async def append_run_user_message(self, **kwargs):
         self.run_user_messages.append(kwargs)
 
-    async def append_run_assistant_message(self, **kwargs):  # noqa: ANN003
+    async def append_run_assistant_message(self, **kwargs):
         self.run_assistant_messages.append(kwargs)
 
-    async def persist_context_variables(self, **kwargs):  # noqa: ANN003
+    async def persist_context_variables(self, **kwargs):
         self.persisted_context.append(kwargs)
 
     async def mark_chat_completed(self, chat_id: str, app_id: str) -> bool:
@@ -632,7 +632,7 @@ async def test_handle_user_input_from_api_prefers_live_ag2_network_channel(monke
 @pytest.mark.asyncio
 async def test_live_ag2_context_persistence_failure_propagates(monkeypatch) -> None:
     class _FailingPersistenceManager(_FakePersistenceManager):
-        async def persist_context_variables(self, **kwargs):  # noqa: ANN003
+        async def persist_context_variables(self, **kwargs):
             self.persisted_context.append(kwargs)
             raise RuntimeError("context update failed")
 

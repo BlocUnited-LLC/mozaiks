@@ -881,10 +881,10 @@ def test_studio_trigger_endpoint_can_short_circuit_to_coding_worker(
     persisted_changes: list[dict] = []
     persisted_sessions: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -2213,23 +2213,23 @@ class _ReviewArtifactStore:
             and (updated_since is None or version.updated_at.replace(tzinfo=version.updated_at.tzinfo or UTC) >= updated_since)
         ), key=lambda version: version.version_number, reverse=True)[:limit]
 
-    async def get_change_request(self, **kwargs):  # noqa: ANN003
+    async def get_change_request(self, **kwargs):
         if kwargs.get("change_request_id") == self.change_request.id:
             return self.change_request
         return None
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         if kwargs.get("build_record_id") == self.parent_version.id:
             return [self.change_request]
         return []
 
-    async def accept_build_record(self, **kwargs):  # noqa: ANN003
+    async def accept_build_record(self, **kwargs):
         self.child_version = self.child_version.model_copy(
             update={"lifecycle_status": ArtifactLifecycleStatus.CURRENT}
         )
         return self.child_version
 
-    async def reject_artifact_version(self, **kwargs):  # noqa: ANN003
+    async def reject_artifact_version(self, **kwargs):
         self.child_version = self.child_version.model_copy(
             update={
                 "lifecycle_status": ArtifactLifecycleStatus.ARCHIVED,
@@ -2238,7 +2238,7 @@ class _ReviewArtifactStore:
         )
         return True
 
-    async def update_refinement_session(self, **kwargs):  # noqa: ANN003
+    async def update_refinement_session(self, **kwargs):
         self.update_calls.append(dict(kwargs))
         status = kwargs.get("status")
         ended_at = kwargs.get("ended_at")

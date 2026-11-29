@@ -489,7 +489,7 @@ def _artifact_build_binding(version: BuildRecord, *, build_registry_id: str, tar
     return binding
 
 
-def _refinement_metadata_from_version(version) -> dict[str, Any] | None:  # noqa: ANN001
+def _refinement_metadata_from_version(version) -> dict[str, Any] | None:
     metadata = _version_metadata(version)
     refinement = metadata.get("refinement")
     if isinstance(refinement, dict):
@@ -497,7 +497,7 @@ def _refinement_metadata_from_version(version) -> dict[str, Any] | None:  # noqa
     return None
 
 
-def _load_refinement_review_record_for_version(version):  # noqa: ANN001
+def _load_refinement_review_record_for_version(version):
     refinement = _refinement_metadata_from_version(version)
     if refinement is None:
         return None

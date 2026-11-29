@@ -230,7 +230,7 @@ def test_workflow_bundle_reaches_both_appgenerator_prompts_with_exact_event_targ
 
 
 @pytest.mark.parametrize("make", [_bridge, _overlay], ids=["hook", "auto_tool"])
-def test_module_contract_gate_audits_the_live_code_files(make) -> None:  # noqa: ANN001
+def test_module_contract_gate_audits_the_live_code_files(make) -> None:
     """`code_files` arrived as a tuple, was treated as empty, and the gate passed every build."""
     from factory_app.workflows.AppGenerator.tools.review_module_contract_quality import (
         review_module_contract_quality,

@@ -28,7 +28,7 @@ class _Collection:
         self.doc = None
         self.lock = asyncio.Lock()
 
-    async def find_one_and_update(self, query, update, **kwargs):  # noqa: ANN001, ANN003
+    async def find_one_and_update(self, query, update, **kwargs):
         assert query == {"app_id": "existing-app"}
         assert set(update) == {"$setOnInsert"}
         assert kwargs["upsert"] is True
@@ -90,7 +90,7 @@ class _RegistrationHandler:
     def __init__(self, aliases=()):
         self.aliases = aliases
 
-    async def register(self, ctx):  # noqa: ANN001
+    async def register(self, ctx):
         result = await registration.register_existing_self_build_target(
             ctx, conflicting_target_app_ids=self.aliases,
         )

@@ -298,12 +298,12 @@ class _FakeArtifactStore:
             version_number=1, lineage_root_id=build_record_id,
         )
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.calls.append(dict(kwargs))
         return BuildRecord(id="av_child_1", version_number=1, lineage_root_id="av_parent", **kwargs)
 
 
-async def _fake_candidate_validation_runner(**kwargs):  # noqa: ANN003
+async def _fake_candidate_validation_runner(**kwargs):
     return {
         "success": True,
         "validation_status": "passed",

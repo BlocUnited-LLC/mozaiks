@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _Context(dict):
-    def set(self, key, value):  # noqa: ANN001
+    def set(self, key, value):
         self[key] = value
 
 

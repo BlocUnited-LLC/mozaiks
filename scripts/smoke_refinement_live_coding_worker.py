@@ -105,7 +105,7 @@ class _SmokeArtifactStore:
         self.created_versions: list[ArtifactVersionDoc] = []
         self.calls: list[dict[str, Any]] = []
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.calls.append(dict(kwargs))
         version_id = "av_refinement_live_worker_smoke_persisted"
         validation_status = kwargs.get("validation_status") or ArtifactValidationStatus.PENDING
@@ -142,7 +142,7 @@ class _SmokeArtifactStore:
         self.created_versions.append(version)
         return version
 
-    async def get_build_record(self, **kwargs):  # noqa: ANN003
+    async def get_build_record(self, **kwargs):
         build_record_id = str(kwargs.get("build_record_id") or "")
         app_id = str(kwargs.get("app_id") or "")
         for version in self.created_versions:
@@ -159,10 +159,10 @@ class _SmokeArtifactStore:
                 )
         return None
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         return list(self.created_versions)
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         return []
 
 
@@ -558,7 +558,7 @@ class _SmokeControlPlaneToolExecutor:
 
 
 def _build_manual_validation_runner():
-    async def _manual_validation_runner(**kwargs):  # noqa: ANN003
+    async def _manual_validation_runner(**kwargs):
         return {
             "success": True,
             "validation_status": "skipped",
@@ -822,7 +822,7 @@ async def _run_scenario(
 
             scenario_record["status"] = "success"
             scenario_record["source_file_unchanged"] = True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             scenario_record["failure_detail"] = str(exc)
             scenario_record["failure_category"] = _scenario_failure_category(
                 exc=exc,
@@ -888,7 +888,7 @@ async def _run_smoke(*, run_live: bool, scenario_name: str, save_fixture: bool, 
         if not isinstance(control_plane_config, ControlPlaneConfig):
             control_plane_config = ControlPlaneConfig.model_validate(control_plane_config)
         worker_config = _redact(control_plane_config.resolve_capability_llm_config("coding"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Skipping live coding-worker smoke: control-plane config unavailable: {exc}")
         return 0
 
@@ -983,7 +983,7 @@ def main() -> int:
             )
         )
         return exit_code
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Live coding-worker smoke failed: {exc}", file=sys.stderr)
         return 1
 

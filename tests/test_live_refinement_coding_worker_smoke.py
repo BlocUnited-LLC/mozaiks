@@ -228,7 +228,7 @@ async def test_smoke_artifact_store_records_expected_artifact_save(tmp_path: Pat
             return _SMOKE_PLAN
 
     class _FakeAgent:
-        async def ask(self, user_prompt: str, **kwargs: Any) -> _FakeReply:  # noqa: ANN003
+        async def ask(self, user_prompt: str, **kwargs: Any) -> _FakeReply:
             return _FakeReply()
 
     store = _SmokeArtifactStore()

@@ -141,7 +141,7 @@ class _FakeArtifactStore:
             version_number=1, lineage_root_id=build_record_id,
         )
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         return BuildRecord(id="av_child_1", version_number=1, lineage_root_id="parent", **kwargs)
 
 

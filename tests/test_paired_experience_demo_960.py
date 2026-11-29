@@ -670,7 +670,7 @@ def _local_identity():
     payload = json.dumps({"keys": [jwk]}).encode("utf-8")
 
     class JWKS(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802 - standard library handler method
+        def do_GET(self):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
