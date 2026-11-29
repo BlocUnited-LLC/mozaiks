@@ -27,7 +27,7 @@ Pick one instance to update first.
 
 2. Wait for in-flight requests to complete. Check active workflows:
    ```bash
-   curl http://<instance>/api/health/active-runs
+   curl http://<instance>/health/active-runs
    ```
    Wait until `active_runs` reaches 0 (or apply your drain timeout — recommended: 60s).
 

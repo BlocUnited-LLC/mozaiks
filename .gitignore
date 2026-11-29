@@ -126,6 +126,7 @@ tmpdist/
 # Playwright test outputs
 web_shell/test-results/
 web_shell/playwright-report/
+web_shell/logs/
 web_shell/.mozaiks-tailwind-sources/
 
 # Agent-local permission/config files

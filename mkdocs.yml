@@ -192,6 +192,8 @@ nav:
               - Tenant Auth & Scope: architecture/app/tenant-auth-and-scope.md
               - Generated Action Protection: architecture/app/generated-action-protection.md
               - App-Local Refinement Harness: architecture/app/refinement-harness.md
+              - Evidence Core: architecture/app/evidence-core.md
+              - Managed Integration Setup UX: architecture/app/managed-integration-setup-ux.md
           - Module System:
               - architecture/modules-systems/index.md
               - Module System: architecture/modules-systems/module-system.md
@@ -244,6 +246,7 @@ nav:
           - Lifecycle Tools: architecture/mozaiksai/lifecycle-tools.md
           - Monetization Contract: architecture/mozaiksai/monetization-contract.md
           - Core Monetization Scope: architecture/mozaiksai/core-monetization-scope.md
+          - Subscription Pricing Catalog: architecture/mozaiksai/subscription-pricing-catalog.md
           - Token Management: architecture/mozaiksai/token-management.md
           - API Reference Notes: architecture/mozaiksai/api-reference.md
 

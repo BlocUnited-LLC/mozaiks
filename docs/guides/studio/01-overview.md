@@ -33,6 +33,9 @@ navigation routes are represented in the dashboard manifest.
 Manifest-backed portals can use the factory `DashboardPortalPage` route
 component, starting with the canonical `/apps/:appId/building` Building lane.
 
+Studio mock mode fills these pages from a fixed set of three reference apps; see
+[Canonical Studio demo fleet](canonical-demo-fleet.md).
+
 ## Coming Back to a Build
 
 Studio saves your position automatically. When you reopen Studio, your last active build is

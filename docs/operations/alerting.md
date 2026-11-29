@@ -137,3 +137,10 @@ Panel layout:
 - **Token Usage**: input/output tokens per hour, cost estimate
 - **Auth**: failure rate, failures by provider
 - **Infrastructure**: circuit breaker status, uptime
+
+---
+
+## Runbooks
+
+- [Keycloak unreachable](runbooks/keycloak-unreachable.md): authenticated requests fail because the issuer or its JWKS endpoint is down (often seen with `MozaiksAuthFailureSpike`).
+- [LLM API down](runbooks/llm-api-down.md): workflows fail because the LLM provider is unavailable (often seen with `MozaiksWorkflowFailureRateCritical`).
