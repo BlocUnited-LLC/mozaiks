@@ -9,7 +9,7 @@ import { initializeWorkflows } from '../@chat-workflows/index.js';
 import { registerComponent } from '../registry/componentRegistry.js';
 import ConfigValidationOverlay from '../config/ConfigValidationOverlay';
 import { SkipLink } from '../ui/primitives/SkipLink.jsx';
-import BrowserConsoleBridge from '../components/debug/BrowserConsoleBridge.jsx';
+import ShellConsoleBridge from '../components/debug/ShellConsoleBridge.jsx';
 
 /**
  * Inner shell — must render inside ChatUIProvider to consume its context.
@@ -88,7 +88,7 @@ export default function MozaiksApp({
   }), [appName, defaultAppId]);
 
   return (
-    <NavigationProvider config={shellConfig}>
+    <NavigationProvider config={shellConfig} coreApiUrl={consoleBridgeEndpointUrl}>
       <ChatUIProvider
         workflowInitializer={moduleInitializer}
         uiToolRenderer={renderUiTool}
@@ -99,7 +99,7 @@ export default function MozaiksApp({
         <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <SkipLink targetId="main-content" />
           <ConfigValidationOverlay />
-          <BrowserConsoleBridge
+          <ShellConsoleBridge
             endpointUrl={consoleBridgeEndpointUrl}
             metadata={consoleBridgeMetadata}
           />

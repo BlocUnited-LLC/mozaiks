@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.admin.registry import build_admin_shell_routes, load_admin_registry
+from mozaiksai.core.client_console import client_console_bridge_enabled
 from mozaiksai.core.runtime.app.ai_config import resolve_runtime_ai_config
 from mozaiksai.core.runtime.app.auth_contract import (
     build_app_auth_projection,
@@ -1175,5 +1176,6 @@ async def build_shell_config(
         _inject_admin_portal(result, path=admin_entries[0]["path"], label="Admin")
 
     result["surface"] = shell_surface
+    result["client_console_bridge_enabled"] = client_console_bridge_enabled()
 
     return result

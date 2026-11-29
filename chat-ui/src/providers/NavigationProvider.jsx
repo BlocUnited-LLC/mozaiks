@@ -23,6 +23,7 @@ const DEFAULT_NAVIGATION = {
   surface: 'platform',
   landing_spot: '/',
   auth: null,
+  client_console_bridge_enabled: false,
   pages: [],
   header: { logo: { src: null, wordmark: null, alt: 'App', href: '/' }, pages: [], actions: [] },
   profile: {
@@ -201,6 +202,7 @@ const normalizeChromeConfig = (chrome = {}) => {
 const normalizeNavigationConfig = (navigation = {}) => ({
   ...DEFAULT_NAVIGATION,
   ...navigation,
+  client_console_bridge_enabled: navigation.client_console_bridge_enabled === true,
   surface: typeof navigation.surface === 'string' ? navigation.surface : DEFAULT_NAVIGATION.surface,
   auth: navigation.auth && typeof navigation.auth === 'object' ? navigation.auth : DEFAULT_NAVIGATION.auth,
   pages: Array.isArray(navigation.pages) ? navigation.pages : DEFAULT_NAVIGATION.pages,
@@ -245,6 +247,15 @@ export const NavigationProvider = ({
   const [navigation, setNavigation] = useState(() => normalizeNavigationConfig(config || DEFAULT_NAVIGATION));
   const [loading, setLoading] = useState(!config);
   const [error, setError] = useState(null);
+  const endpointSource = (coreApiUrl || import.meta.env?.VITE_CORE_URL || '').trim().replace(/\/+$/, '');
+  const configSource = useMemo(() => ({ config, endpoint: endpointSource }), [config, endpointSource]);
+  const staticAuthority = useRef(null);
+  if (config && staticAuthority.current?.config !== config) {
+    staticAuthority.current = { config, endpoint: endpointSource };
+  }
+  const staticCapabilityTrusted = !config || staticAuthority.current?.endpoint === endpointSource;
+  const [loadedSource, setLoadedSource] = useState(config ? configSource : null);
+  const effectiveLoading = loading || loadedSource !== configSource;
 
   const onLoadRef = useRef(onLoad);
   onLoadRef.current = onLoad;
@@ -252,20 +263,26 @@ export const NavigationProvider = ({
   onErrorRef.current = onError;
 
   useEffect(() => {
+    let cancelled = false;
+    setError(null);
     if (config) {
-      const normalized = normalizeNavigationConfig(config);
+      const normalized = normalizeNavigationConfig({
+        ...config,
+        client_console_bridge_enabled: staticCapabilityTrusted && config.client_console_bridge_enabled === true,
+      });
       setNavigation(normalized);
+      setLoadedSource(configSource);
       setLoading(false);
       onLoadRef.current(normalized);
-      return;
+      return undefined;
     }
 
+    setLoading(true);
     const loadNavigation = async () => {
       let staticNav = { ...DEFAULT_NAVIGATION };
 
       // Resolve backend base URL
-      const coreUrl = coreApiUrl || (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CORE_URL);
-      const baseUrl = coreUrl ? coreUrl.replace(/\/+$/, '') : '';
+      const baseUrl = endpointSource;
 
       // 0. Load declarative app-shell config (landing spot, shell UI, route projection).
       try {
@@ -274,11 +291,13 @@ export const NavigationProvider = ({
 
         if (response.ok) {
           const shellConfig = await response.json();
+          if (cancelled) return;
           staticNav = normalizeNavigationConfig({
             ...staticNav,
             ...(shellConfig.appName ? { appName: shellConfig.appName } : {}),
             ...(shellConfig.appId ? { appId: shellConfig.appId } : {}),
             entry_point: shellConfig.entry_point,
+            client_console_bridge_enabled: shellConfig.client_console_bridge_enabled === true,
             assistant_available: shellConfig.assistant_available === true,
             support_module: shellConfig.support_module ?? null,
             chat_startup_mode: shellConfig.chat_startup_mode || 'ask',
@@ -298,19 +317,24 @@ export const NavigationProvider = ({
         } else {
         }
       } catch (err) {
+        if (cancelled) return;
+        setError(err);
         console.error('❌ [NavigationProvider] Error loading shell config:', err);
         onErrorRef.current(err);
       }
 
+      if (cancelled) return;
       const normalized = normalizeNavigationConfig(staticNav);
       setNavigation(normalized);
+      setLoadedSource(configSource);
       setLoading(false);
       onLoadRef.current(normalized);
 
     };
 
     loadNavigation();
-  }, [config, coreApiUrl]);
+    return () => { cancelled = true; };
+  }, [config, coreApiUrl, configSource]);
 
   // Sorted pages array
   const pages = useMemo(() => {
@@ -330,8 +354,9 @@ export const NavigationProvider = ({
   };
 
   const contextValue = {
-    navigation,
-    loading,
+    navigation: effectiveLoading || !staticCapabilityTrusted ? { ...navigation, client_console_bridge_enabled: false } : navigation,
+    loading: effectiveLoading,
+    client_console_bridge_enabled: !effectiveLoading && staticCapabilityTrusted && navigation.client_console_bridge_enabled === true,
     error,
     version: navigation.version,
     appName: navigation.appName || null,

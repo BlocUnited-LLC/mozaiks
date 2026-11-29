@@ -187,6 +187,26 @@ identity in the app shell is a configuration error, not permission to launch
 under a placeholder. Server-side authentication and scope checks remain
 authoritative.
 
+Optional browser console diagnostics use the runtime operator setting
+`CLIENT_CONSOLE_BRIDGE_ENABLED`. Unset or blank preserves the development-on,
+production-off default; explicit `1`, `true`, `yes`, or `on` enables ingestion.
+The host projects the resulting strict `client_console_bridge_enabled` boolean
+in `/api/shell-config`; app and shell manifests cannot override it. The app
+shell waits for this capability, the loaded app identity, and settled actor
+bootstrap before forwarding logs. Missing, malformed, disabled, or loading
+capability keeps the ordinary browser console local. A supplied shell config
+is bound to its backend endpoint; changing that endpoint requires newly
+verified config before diagnostics can resume.
+
+Standalone `MozaiksEmbed` instances default to local console logging. An
+embedder may explicitly pass `clientConsoleBridgeEnabled={true}` only for a
+runtime with diagnostics enabled. Both inline and floating embeds use the
+same strict opt-in. Queued logs are discarded on disable, unmount, or app,
+actor, auth-adapter, or endpoint changes; ambiguous simultaneous owners fail
+closed. Internal authority keys and auth objects are never log metadata.
+The backend remains authoritative, and request limits and permissions apply
+unchanged.
+
 It is not the place for shell colors, login theme files, footer links, or header chrome.
 
 It is also not the place for local development shortcuts such as auto-login.

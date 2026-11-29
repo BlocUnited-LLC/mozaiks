@@ -432,6 +432,7 @@ const EmbedSession = ({
   workflowName = null,
   userId = null,
   authToken = null,
+  clientConsoleBridgeEnabled = false,
   initialContext = null,
   triggerMeta = null,
   position = 'bottom-right',
@@ -467,6 +468,12 @@ const EmbedSession = ({
     () => userId || getOrCreateGuestUserId(appId),
     [userId, appId]
   );
+  const consoleAuthority = useRef({ authToken, revision: 0 });
+  if (consoleAuthority.current.authToken !== authToken) {
+    consoleAuthority.current = { authToken, revision: consoleAuthority.current.revision + 1 };
+  }
+  const consoleScopeKey = appId && effectiveUserId
+    ? JSON.stringify([appId, effectiveUserId, consoleAuthority.current.revision]) : null;
   const surfaceOpen = mode === 'inline' ? true : isOpen;
 
   const apiAdapter = useMemo(() => {
@@ -809,6 +816,8 @@ const EmbedSession = ({
         <BrowserConsoleBridge
           endpointUrl={runtimeBaseUrl}
           metadata={consoleBridgeMetadata}
+          enabled={clientConsoleBridgeEnabled === true}
+          scopeKey={consoleScopeKey}
         />
         <EmbedChatPanel
           messages={messages}
@@ -881,6 +890,8 @@ const EmbedSession = ({
           <BrowserConsoleBridge
             endpointUrl={runtimeBaseUrl}
             metadata={consoleBridgeMetadata}
+            enabled={clientConsoleBridgeEnabled === true}
+            scopeKey={consoleScopeKey}
           />
           <div
             style={{
