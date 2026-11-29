@@ -333,6 +333,7 @@ class AppRegistryService:
         expected_artifact_version_id: str | None = None,
         expected_lifecycle_state: str | None = None,
         expected_active_chat_id: str | None | EllipsisType = ...,
+        expected_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload = ensure_status_payload(
             build_registry_id=build_registry_id,
@@ -358,6 +359,7 @@ class AppRegistryService:
             expected_artifact_version_id=expected_artifact_version_id,
             expected_lifecycle_state=expected_lifecycle_state,
             expected_active_chat_id=expected_active_chat_id,
+            **({"expected_state": expected_state} if expected_state is not None else {}),
         )
         return {"success": app is not None, "app": app}
 

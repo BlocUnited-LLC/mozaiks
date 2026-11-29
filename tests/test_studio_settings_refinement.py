@@ -1,7 +1,12 @@
 """Settings bind exact saved inputs and keep the existing bounded refinement path."""
+import hashlib
+import json
+import zipfile
+from contextlib import asynccontextmanager
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -195,7 +200,8 @@ def test_settings_pause_requires_current_owned_settings_chat(settings_build, mon
     build = settings_build
     run = {"build_id": "edit-build", "phase": "refinement", "active_chat_id": "edit-chat", "active_workflow_id": "ThemeCapture"}
     build.portal.record["current_build_run"] = run
-    saved = {"run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
+    saved = {"_id": "edit-chat", "run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
+             "status": 0, "workflow_name": "ThemeCapture", "user_id": "alice", "app_id": "studio",
              "trigger_meta": {"settings_selection": {**build.descriptor["selection"], "kind": kind}}}
     registry = studio._get_app_registry_service()
     registry.repo = SimpleNamespace(get_owned_settings_session=AsyncMock(return_value=saved))
@@ -219,7 +225,8 @@ def test_settings_pause_does_not_ack_an_inactive_or_failed_pause(settings_build,
 
     build = settings_build
     build.portal.record["current_build_run"] = {"build_id": "edit-build", "phase": "refinement", "active_chat_id": "edit-chat", "active_workflow_id": "SubscriptionContractDesigner"}
-    saved = {"run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
+    saved = {"_id": "edit-chat", "run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
+             "status": 0, "workflow_name": "SubscriptionContractDesigner", "user_id": "alice", "app_id": "studio",
              "trigger_meta": {"settings_selection": build.descriptor["selection"]}}
     studio._get_app_registry_service().repo = SimpleNamespace(get_owned_settings_session=AsyncMock(return_value=saved))
     pause = AsyncMock(return_value=False)
@@ -294,3 +301,293 @@ async def test_settings_confirmation_cannot_drop_or_swap_server_selection(settin
     assert "different app settings" in failure.value.detail
     harness.route_refinement_request.assert_not_awaited()
     build.store.create_change_request.assert_not_awaited()
+
+
+@pytest.fixture
+def terminal_settings(settings_build, monkeypatch, request):
+    from mozaiksai.core.runtime.persistence import distributed_lock
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+    from mozaiksai.hosts import studio
+
+    build = settings_build
+    kind = getattr(request, "param", "subscription")
+    workflow = "ThemeCapture" if kind == "branding" else "SubscriptionContractDesigner"
+    selection = {**build.descriptor["selection"], "kind": kind}
+    if kind == "branding":
+        selection["artifact_version_id"] = build.bundle.id
+    archive = Path(build.bundle.commit_metadata.metadata["artifact_path"])
+    with zipfile.ZipFile(archive, "a") as output:
+        output.writestr("bundle/brand/theme_config.json", json.dumps({"theme": {"primary": "#2463eb"}}))
+    build.bundle.files_manifest[0].sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+    original = {
+        **build.portal.record["current_build_run"], "status": "review", "workflow_sequence": "build",
+        "bundle_path": str(archive), "active_chat_id": "original-review", "active_workflow_id": "AppReview",
+    }
+    run = {"build_id": "edit-build", "phase": "refinement", "status": "needs_revision",
+           "workflow_sequence": "app_theme_revision" if kind == "branding" else "subscription_patch",
+           "active_chat_id": "edit-chat", "active_workflow_id": workflow}
+    build.portal.record.update(
+        lifecycle_state="needs_revision", current_build_run=run, build_runs=[deepcopy(original), deepcopy(run)],
+        active_chat_id="edit-chat", active_workflow_id=workflow, updated_at="2026-11-29T05:00:00Z",
+    )
+    saved = {
+        "_id": "edit-chat", "app_id": "studio", "user_id": "alice", "workflow_name": workflow, "status": 2,
+        "run_build_binding": {"build_registry_id": "reg-notes", "target_app_id": "notes", "build_id": "edit-build", "phase": "refinement"},
+        "trigger_meta": {"settings_selection": selection}, "change_request_id": "change-settings", "revision_id": "revision-settings",
+    }
+    family = "app_bundle" if kind == "branding" else "subscription_contract"
+    refinement = RefinementRequest(
+        app_id="studio", target_app_id="notes", user_id="alice", build_family=family, build_key=family,
+        build_record_id=selection["artifact_version_id"], raw_user_request="Change these app settings.", source_surface=kind + "_settings",
+    )
+    change = SimpleNamespace(
+        id="change-settings", app_id="notes", created_by_user_id="alice", build_family=family, build_key=family,
+        build_record_id=selection["artifact_version_id"], refinement_request=refinement,
+    )
+    registry = studio._get_app_registry_service()
+    registry.repo = SimpleNamespace(get_owned_settings_session=AsyncMock(return_value=saved))
+
+    async def restore(**kwargs):
+        build.portal.record.update(
+            lifecycle_state=kwargs["status"], current_build_run=deepcopy(kwargs["current_build_run"]),
+            active_chat_id=kwargs["current_build_run"].get("active_chat_id"),
+            active_workflow_id=kwargs["current_build_run"].get("active_workflow_id"),
+        )
+        return {"success": True, "app": build.portal.record}
+
+    registry.update_build_status = AsyncMock(side_effect=restore)
+    registry.promote_build = AsyncMock()
+    registry.begin_refinement_run = AsyncMock()
+    build.store.get_change_request = AsyncMock(return_value=change)
+    build.store.accept_build_record = AsyncMock()
+    build.store.create_build_record = AsyncMock()
+    launch = AsyncMock()
+    monkeypatch.setattr(studio, "launch_prepared_workflow", launch)
+    pause = AsyncMock()
+    monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=SimpleNamespace(pause_background_workflow=pause)))
+    lease_calls = []
+
+    @asynccontextmanager
+    async def lease(**kwargs):
+        lease_calls.append(kwargs)
+        yield
+
+    assert_mutable = Mock()
+    monkeypatch.setattr(distributed_lock, "chat_execution_lease", lease)
+    monkeypatch.setattr(distributed_lock, "assert_chat_mutable", assert_mutable)
+    return SimpleNamespace(
+        lease_calls=lease_calls, assert_mutable=assert_mutable,
+        build=build, kind=kind, workflow=workflow, saved=saved, selection=selection, original=original,
+        registry=registry, change=change, launch=launch, pause=pause,
+        path="/api/studio/apps/hosted-notes/" + ("branding" if kind == "branding" else "billing"),
+        return_path="/api/studio/apps/hosted-notes/refinement/return-to-saved",
+        body={"chat_id": "edit-chat", "kind": kind},
+    )
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("chat_status,expected_status", [(0, "in_progress"), (1, "completed"), (2, "failed")])
+def test_settings_projects_actual_terminal_status_without_restoring_on_read(terminal_settings, chat_status, expected_status):
+    edit = terminal_settings
+    edit.saved["status"] = chat_status
+    if chat_status == 0:
+        edit.build.portal.record["lifecycle_state"] = "building"
+        edit.build.portal.record["current_build_run"]["status"] = "building"
+    response = edit.build.portal.client.get(edit.path)
+    assert response.status_code == 200, response.text
+    resume = response.json()["resume"]
+    assert resume["status"] == expected_status
+    assert resume["chat_id"] == "edit-chat"
+    assert resume["can_return"] is (chat_status == 2)
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+def test_failed_settings_return_restores_exact_app_bundle_and_preserves_records(terminal_settings):
+    edit = terminal_settings
+    before = deepcopy(edit.build.portal.record)
+    archive = edit.build.bundle.commit_metadata.metadata["artifact_path"]
+    original_bytes = Path(archive).read_bytes()
+    saved = deepcopy(edit.saved)
+    response = edit.build.portal.client.post(edit.return_path, json=edit.body)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "returned", "chat_id": "edit-chat", "dashboard_app_id": "hosted-notes"}
+    call = edit.registry.update_build_status.await_args.kwargs
+    assert call["expected_state"] == before
+    assert call["current_build_run"] == edit.original
+    assert call["current_build_run"]["artifact_version_id"] == edit.selection["app_bundle_id"]
+    assert call["status"] == edit.original["status"]
+    assert edit.build.portal.record["build_runs"] == before["build_runs"]
+    assert edit.saved == saved and edit.saved["status"] == 2
+    assert Path(archive).read_bytes() == original_bytes
+    assert edit.build.bundle.lifecycle_status == "draft"
+    assert edit.build.portal.client.get(edit.path).json()["artifact_version_id"] == edit.selection["app_bundle_id"]
+    edit.launch.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+    edit.build.store.create_change_request.assert_not_awaited()
+    edit.build.store.accept_build_record.assert_not_awaited()
+    edit.build.store.create_build_record.assert_not_awaited()
+    edit.registry.promote_build.assert_not_awaited()
+    edit.registry.begin_refinement_run.assert_not_awaited()
+    edit.assert_mutable.assert_called_once_with(app_id="studio", chat_id="edit-chat")
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("tamper", ["chat", "kind", "cross_app", "stale_build", "history", "duplicate_history", "validation", "archive_digest", "baseline_owner", "change_owner", "selected_contract", "staged_result"])
+def test_settings_return_refuses_untrusted_or_superseded_baseline_without_write(terminal_settings, tamper):
+    edit = terminal_settings
+    if tamper == "chat":
+        edit.body["chat_id"] = "other-chat"
+    elif tamper == "kind":
+        edit.body["kind"] = "subscription" if edit.kind == "branding" else "branding"
+    elif tamper == "cross_app":
+        edit.saved["run_build_binding"]["target_app_id"] = "foreign-app"
+    elif tamper == "stale_build":
+        edit.build.portal.record["current_build_run"]["build_id"] = "new-refinement"
+    elif tamper == "history":
+        edit.build.portal.record["build_runs"] = [edit.build.portal.record["current_build_run"]]
+    elif tamper == "duplicate_history":
+        edit.build.portal.record["build_runs"].append(deepcopy(edit.original))
+    elif tamper == "validation":
+        edit.build.bundle.app_validation_status = "failed"
+    elif tamper == "archive_digest":
+        archive = Path(edit.build.bundle.commit_metadata.metadata["artifact_path"])
+        archive.write_bytes(archive.read_bytes() + b"changed")
+    elif tamper == "baseline_owner":
+        edit.build.bundle.commit_metadata.author_user_id = "bob"
+    elif tamper == "change_owner":
+        edit.change.created_by_user_id = "bob"
+    elif tamper == "selected_contract":
+        edit.saved["trigger_meta"]["settings_selection"]["artifact_version_id"] = "contract-newer"
+    else:
+        edit.build.portal.record["current_build_run"]["artifact_version_id"] = "new-staged-bundle"
+    response = edit.build.portal.client.post(edit.return_path, json=edit.body)
+    assert response.status_code == 409, response.text
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.launch.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+def test_settings_return_requires_owner_and_current_failed_session(terminal_settings):
+    edit = terminal_settings
+    edit.build.portal.state["user"] = "bob"
+    assert edit.build.portal.client.post(edit.return_path, json=edit.body).status_code == 404
+    edit.registry.update_build_status.assert_not_awaited()
+    assert edit.lease_calls == []
+    edit.build.portal.state["user"] = "alice"
+    for status in (0, 1):
+        edit.saved["status"] = status
+        assert edit.build.portal.client.post(edit.return_path, json=edit.body).status_code == 409
+    edit.registry.update_build_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+def test_settings_return_losing_registry_cas_does_not_report_success(terminal_settings):
+    edit = terminal_settings
+    before = deepcopy(edit.build.portal.record)
+    edit.registry.update_build_status.side_effect = None
+    edit.registry.update_build_status.return_value = {"success": False, "app": None}
+    response = edit.build.portal.client.post(edit.return_path, json=edit.body)
+    assert response.status_code == 409, response.text
+    assert edit.registry.update_build_status.await_args.kwargs["expected_state"] == before
+    assert edit.build.portal.record == before
+    edit.launch.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure,expected", [("busy", 409), ("authority", 503), ("lost", 503)])
+def test_settings_return_requires_an_available_owned_chat_lease(terminal_settings, monkeypatch, failure, expected):
+    from mozaiksai.core.runtime.persistence import distributed_lock
+
+    edit = terminal_settings
+    before = deepcopy(edit.build.portal.record)
+    if failure == "lost":
+        edit.assert_mutable.side_effect = distributed_lock.ChatLeaseLostError("studio:edit-chat")
+    else:
+        error = (distributed_lock.LockAcquisitionError if failure == "busy"
+                 else distributed_lock.ChatLockAuthorityUnavailableError)("studio:edit-chat")
+
+        @asynccontextmanager
+        async def refused_lease(**kwargs):
+            assert kwargs == {"app_id": "studio", "chat_id": "edit-chat"}
+            raise error
+            yield
+
+        monkeypatch.setattr(distributed_lock, "chat_execution_lease", refused_lease)
+    response = edit.build.portal.client.post(edit.return_path, json=edit.body)
+    assert response.status_code == expected, response.text
+    assert edit.build.portal.record == before
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.launch.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+    if failure == "lost":
+        edit.assert_mutable.assert_called_once_with(app_id="studio", chat_id="edit-chat")
+    else:
+        edit.assert_mutable.assert_not_called()
+
+
+def test_settings_return_never_leases_a_different_chat(terminal_settings):
+    edit = terminal_settings
+    response = edit.build.portal.client.post(edit.return_path, json={**edit.body, "chat_id": "foreign-chat"})
+    assert response.status_code == 409
+    assert edit.lease_calls == []
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.assert_mutable.assert_not_called()
+
+
+def _staged_settings_bundle(edit, *, validation="passed", catalog=True):
+    staged = edit.build.bundle.model_copy(deep=True, update={"id": "version-staged"})
+    staged.validation_status = validation
+    staged.app_validation_status = "passed" if validation == "passed" else "failed"
+    staged.commit_metadata.metadata.update(build_id="edit-build", phase="refinement")
+    if not catalog:
+        archive = Path(staged.commit_metadata.metadata["artifact_path"]).with_name("no-catalog.zip")
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("bundle/app.json", '{"appId":"notes"}')
+        staged.commit_metadata.metadata["artifact_path"] = str(archive)
+        staged.files_manifest[0].sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+        staged.canonical_inputs_version = {}
+    edit.build.versions[staged.id] = staged
+    edit.build.portal.record["current_build_run"]["artifact_version_id"] = staged.id
+    edit.build.portal.record["current_build_run"]["status"] = "review"
+    edit.build.portal.record["lifecycle_state"] = "review"
+    return staged
+
+
+@pytest.mark.parametrize("terminal_settings", ["branding", "subscription"], indirect=True)
+@pytest.mark.parametrize("chat_status,expected_status", [(1, "completed"), (2, "failed")])
+def test_invalid_staged_settings_keeps_terminal_review_metadata(terminal_settings, chat_status, expected_status):
+    edit = terminal_settings
+    edit.saved["status"] = chat_status
+    _staged_settings_bundle(edit, validation="failed")
+    response = edit.build.portal.client.get(edit.path)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "validation_required"
+    assert body["resume"]["status"] == expected_status
+    assert body["resume"]["chat_id"] == "edit-chat"
+    assert body["resume"]["can_return"] is False
+    assert "settings_refinement" not in body
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+    assert edit.lease_calls == []
+
+
+@pytest.mark.parametrize("chat_status,expected_status", [(1, "completed"), (2, "failed")])
+def test_missing_staged_catalog_keeps_terminal_review_metadata(terminal_settings, chat_status, expected_status):
+    edit = terminal_settings
+    edit.saved["status"] = chat_status
+    _staged_settings_bundle(edit, catalog=False)
+    response = edit.build.portal.client.get(edit.path)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "no_catalog"
+    assert body["resume"]["status"] == expected_status
+    assert body["resume"]["chat_id"] == "edit-chat"
+    assert body["resume"]["can_return"] is False
+    assert "settings_refinement" not in body
+    edit.registry.update_build_status.assert_not_awaited()
+    edit.pause.assert_not_awaited()
+    assert edit.lease_calls == []

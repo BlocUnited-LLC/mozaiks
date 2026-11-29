@@ -1775,6 +1775,7 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/apps/{dashboard_app_id}/billing": "_get_owned_dashboard_app_record",
         "GET /api/studio/apps/{dashboard_app_id}/branding": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/refinement/pause": "_get_owned_dashboard_app_record",
+        "POST /api/studio/apps/{dashboard_app_id}/refinement/return-to-saved": "_get_owned_dashboard_app_record",
         "GET /api/studio/apps/{dashboard_app_id}/launch": "_get_owned_dashboard_app_record",
         "GET /api/studio/apps/{dashboard_app_id}/launch/{artifact_version_id}/download": "_get_owned_dashboard_app_record",
         "GET /api/studio/build/dashboard-link": "get_app_record",
@@ -1828,7 +1829,7 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         | workspace_model_policy_routes.keys()
         | routes_without_app_scope
     )
-    assert len(direct_route_list) == len(direct_routes) == 47
+    assert len(direct_route_list) == len(direct_routes) == 48
     assert direct_routes.keys() == classified
     assert len(owned_app_routes) == 12
     for key in owned_app_routes:
