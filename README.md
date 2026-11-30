@@ -332,27 +332,32 @@ Questions, or want to talk through an approach before writing code? Join us on
 
 ## Contributors Wall
 
-<div align="center">
+Everyone who reports bugs, writes docs, reviews code, or ships fixes helps
+Mozaiks grow. The wall below keeps the original community credits together with
+new contributors whose authored commits are recognized on `main`.
 
-<a href="https://github.com/BlocUnited-LLC/mozaiks/graphs/contributors">
-  <img
-    src="https://contrib.rocks/image?repo=BlocUnited-LLC/mozaiks"
-    alt="Contributors wall for Mozaiks"
-  />
-</a>
+<!-- contributors:auto:start -->
+<p align="center">
+  <a href="https://github.com/aaas72" title="aaas72"><img src="https://github.com/aaas72.png?size=80" width="64" height="64" alt="aaas72" /></a>
+  <a href="https://github.com/aditya226-sharma" title="aditya226-sharma"><img src="https://github.com/aditya226-sharma.png?size=80" width="64" height="64" alt="aditya226-sharma" /></a>
+  <a href="https://github.com/BittuBarnwal7479" title="BittuBarnwal7479"><img src="https://github.com/BittuBarnwal7479.png?size=80" width="64" height="64" alt="BittuBarnwal7479" /></a>
+  <a href="https://github.com/elCaptnCode" title="elCaptnCode"><img src="https://github.com/elCaptnCode.png?size=80" width="64" height="64" alt="elCaptnCode" /></a>
+  <a href="https://github.com/hammadfarooq-ai" title="hammadfarooq-ai"><img src="https://github.com/hammadfarooq-ai.png?size=80" width="64" height="64" alt="hammadfarooq-ai" /></a>
+  <a href="https://github.com/itsnevu" title="itsnevu"><img src="https://github.com/itsnevu.png?size=80" width="64" height="64" alt="itsnevu" /></a>
+  <a href="https://github.com/sarthak-here" title="sarthak-here"><img src="https://github.com/sarthak-here.png?size=80" width="64" height="64" alt="sarthak-here" /></a>
+  <a href="https://github.com/TianHengZhuang" title="TianHengZhuang"><img src="https://github.com/TianHengZhuang.png?size=80" width="64" height="64" alt="TianHengZhuang" /></a>
+  <a href="https://github.com/Xayar145" title="Xayar145"><img src="https://github.com/Xayar145.png?size=80" width="64" height="64" alt="Xayar145" /></a>
+  <a href="https://github.com/Youssef-AMARZOU" title="Youssef-AMARZOU"><img src="https://github.com/Youssef-AMARZOU.png?size=80" width="64" height="64" alt="Youssef-AMARZOU" /></a>
+</p>
+<!-- contributors:auto:end -->
 
-Everyone who reports bugs, writes docs, reviews code, or ships fixes belongs on
-this wall.
-
-</div>
-
-The wall above is generated from GitHub's contributor data, which credits commits
-that have been merged into the default branch and whose author email is linked
-to a GitHub account. A new contribution can take a little while to appear after
-it merges. Issues, bug reports, and reviews are valued just as much, even though
-they do not produce an avatar on their own. See the
+The contributor wall is maintained from GitHub-attributed commits and historical
+credits previously displayed in our public wall. A GitHub Actions workflow
+refreshes the list after merges and reconciles it daily, with changes reviewed
+through a pull request. Reviews, bug reports, and other contributions are valued
+even when they do not produce a commit-linked avatar. See the
 [contributors graph](https://github.com/BlocUnited-LLC/mozaiks/graphs/contributors)
-and [how GitHub counts contributors](https://docs.github.com/en/repositories/viewing-activity-and-data-for-your-repository/viewing-a-projects-contributors).
+and [GitHub contributor attribution rules](https://docs.github.com/en/repositories/viewing-activity-and-data-for-your-repository/viewing-a-projects-contributors).
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
