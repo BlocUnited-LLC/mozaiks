@@ -9,8 +9,8 @@ import { chromium } from '@playwright/test';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(shell);
 
-async function fixture(t, { strict = false, holdRegistry = false, holdDetails = false, overviewOnly = false } = {}) {
-  const state = { holdRegistry, holdDetails, failOverview: false, revision: 1 };
+async function fixture(t, { strict = false, holdRegistry = false, holdDetails = false, view = 'detail', expectedBuildRegistryId = null, noRegistry = false, reviewPage = false } = {}) {
+  const state = { holdRegistry, holdDetails, noRegistry, failOverview: false, revision: 1 };
   const requests = [];
   const pending = [];
   const bundle = await build({
@@ -18,7 +18,10 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import {useAppStudioData} from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/useAppStudioData.js'))};
-      window.mozaiksAuth = {getAccessToken: () => 'fixture-token'};
+      ${reviewPage ? `import {BrowserRouter, Routes, Route, useNavigate} from 'react-router-dom';
+      import Review from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppBuildReviewPage.jsx'))};` : ''}
+      window.fixtureToken = 'fixture-token';
+      window.mozaiksAuth = {getAccessToken: () => window.fixtureToken};
       window.calls = [];
       const nativeFetch = window.fetch.bind(window);
       window.fetch = async (url, options = {}) => {
@@ -29,27 +32,45 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
         finally { call.settled = true; }
       };
       function Data({appId}) {
-        const {data, loading, error, refresh} = useAppStudioData(appId, null, {overviewOnly: ${overviewOnly}});
+        const {data, loading, error, refresh} = useAppStudioData(appId, ${JSON.stringify(expectedBuildRegistryId)}, {view: ${JSON.stringify(view)}});
         return <>
           <button onClick={refresh}>Refresh</button>
-          <output data-testid="state">{JSON.stringify({loading, error, app: data?.summary?.app?.app_id, revision: data?.summary?.revision})}</output>
+          <output data-testid="state">{JSON.stringify({loading, error, app: data?.summary?.app?.app_id, revision: data?.summary?.revision, history: data?.buildHistory?.artifact_versions?.[0]?.id})}</output>
         </>;
       }
       function App() {
+        ${reviewPage ? 'const navigate = useNavigate();' : ''}
         const [appId, setAppId] = useState('app-a');
         const [mounted, setMounted] = useState(true);
         return <>
-          <button onClick={() => setAppId('app-b')}>Open B</button>
+          <button onClick={() => { setAppId('app-b'); ${reviewPage ? "navigate('/apps/app-b/activity');" : ''} }}>Open B</button>
           <button onClick={() => setMounted(false)}>Leave</button>
-          {mounted ? <Data appId={appId}/> : <p>Left</p>}
+          {mounted ? ${reviewPage ? '<Routes><Route path="/apps/:appId/activity" element={<Review/>}/></Routes>' : '<Data appId={appId}/>'} : <p>Left</p>}
         </>;
       }
-      createRoot(document.getElementById('root')).render(${strict ? '<React.StrictMode><App/></React.StrictMode>' : '<App/>'});
+      createRoot(document.getElementById('root')).render(${strict ? '<React.StrictMode>' : ''}${reviewPage ? '<BrowserRouter>' : ''}<App/>${reviewPage ? '</BrowserRouter>' : ''}${strict ? '</React.StrictMode>' : ''});
     `, resolveDir: shell, loader: 'jsx' },
     bundle: true, write: false, jsx: 'automatic', format: 'esm',
     nodePaths: [path.join(shell, 'node_modules')],
     alias: { react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom') },
     define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+    plugins: [{name: 'review-page-boundaries', setup(builder) {
+      const stubs = {
+        '@mozaiks/chat-ui': 'export const UIToolRenderer=({event})=><output data-testid="workbench">{event.payload.target_app_id}:{event.payload.artifact_version_id}</output>;',
+        '@mozaiks/chat-ui/hooks/useWorkflowStart.js': 'export const useWorkflowStart=()=>({startWorkflow:()=>{throw Error("No workflow runs in this fixture");},starting:false,error:null});',
+        '@mozaiks/chat-ui/workspace': 'export const WorkspaceLayout=({children})=><main>{children}</main>;',
+        '../../ui/components/StudioShared.jsx': `export const ActionButton=({children,...props})=><button {...props}>{children}</button>;
+          export const StudioErrorState=({title,message})=><p role="alert">{title}: {message}</p>;
+          export const StudioInlineEmptyState=({title})=><p>{title}</p>;
+          export const StudioLoadingState=({label})=><p>{label}</p>;
+          export const Panel=({children})=><section>{children}</section>; export const StatusPill=({children})=><span>{children}</span>;`,
+        './CarryForwardReportSummary.jsx': 'export default function Report(){return null;}',
+        './GenesisImportReview.jsx': 'export default function Genesis(){throw Error("Unexpected Genesis entry");}',
+        './AppStudioChrome.jsx': 'export const formatDateTimeLabel=value=>value; export default function Hero({title,appId}){return <h1 data-app={appId}>{title}</h1>;}',
+      };
+      builder.onResolve({filter:/.*/}, args => Object.hasOwn(stubs,args.path) ? {path:args.path,namespace:'fixture'} : undefined);
+      builder.onLoad({filter:/.*/,namespace:'fixture'}, args => ({contents:stubs[args.path],loader:'jsx',resolveDir:shell}));
+    }}],
   });
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture');
@@ -70,9 +91,16 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
     const reply = () => {
       if (res.destroyed) return;
       if (url.pathname === '/api/studio/apps') {
-        res.end(JSON.stringify({ apps: ['a', 'b'].map(id => ({ app_id: `app-${id}`, build_registry_id: `registry-${id}` })) }));
+        res.end(JSON.stringify({ apps: ['a', 'b'].map(id => ({ app_id: `app-${id}`, build_registry_id: state.noRegistry ? null : `registry-${id}` })) }));
       } else if (url.pathname === '/api/studio/overview') {
-        res.end(JSON.stringify({ app: { app_id: app }, revision: state.revision }));
+        res.end(JSON.stringify({ app: { app_id: app, lifecycle_state: 'review', current_build_run: {artifact_version_id: `${app}-v${state.revision}`} }, revision: state.revision }));
+      } else if (url.pathname === '/api/studio/build/history') {
+        res.end(JSON.stringify({artifact_versions: [state.revision, 0].map(version => ({id: `${app}-v${version}`,version_number:version,created_at:'today'}))}));
+      } else if (/\/api\/studio\/build\/artifacts\/[^/]+\/bundle$/.test(url.pathname)) {
+        const id = url.pathname.split('/')[5];
+        res.end(JSON.stringify({artifact_version_id:id,app_id:app,build_family:'app_bundle',
+          workbench:{artifact_version_id:id,target_app_id:app,build_registry_id:url.searchParams.get('build_registry_id'),build_family:'app_bundle'},
+          workbench_ui:{component:'AppWorkbench',workflow_name:'AppGenerator'}}));
       } else res.end('{}');
     };
     if ((url.pathname === '/api/studio/apps' && state.holdRegistry)
@@ -91,7 +119,7 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.goto(`http://127.0.0.1:${server.address().port}${reviewPage ? '/apps/app-a/activity' : ''}`);
   const waitForData = async (app, revision = 1) => page.waitForFunction(({app, revision}) => {
     const value = JSON.parse(document.querySelector('[data-testid="state"]').textContent);
     return !value.loading && !value.error && value.app === app && value.revision === revision;
@@ -167,7 +195,7 @@ test('a current request failure remains visible and explicit refresh can recover
 
 
 test('overview sends only its summary, runs and usage detail reads under StrictMode', async t => {
-  const {page, requests, waitForData} = await fixture(t, {strict: true, overviewOnly: true});
+  const {page, requests, waitForData} = await fixture(t, {strict: true, view: 'overview'});
   await waitForData('app-a');
   await page.waitForFunction(() => window.calls.every(call => call.settled));
   const details = requests.filter(request => request.path !== '/api/studio/apps');
@@ -178,4 +206,84 @@ test('overview sends only its summary, runs and usage detail reads under StrictM
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.waitForFunction(count => window.calls.length >= count + 4 && window.calls.every(call => call.settled), before);
   assert.equal(requests.length - before, 4);
+});
+
+
+test('Review reads only fresh owned summary/history through StrictMode and explicit refresh', async t => {
+  const {page, state, requests, waitForData} = await fixture(t, {strict: true, view: 'review'});
+  await waitForData('app-a');
+  await page.waitForFunction(() => window.calls.every(call => call.settled));
+  assert.deepEqual(requests.filter(row => row.path !== '/api/studio/apps').map(row => row.path).sort(),
+    ['/api/studio/build/history', '/api/studio/overview']);
+  const calls = await page.evaluate(() => window.calls);
+  assert.equal(calls.filter(row => row.url === '/api/studio/apps').length, 2);
+  assert.equal(calls[0].aborted, true);
+  assert.ok(requests.every(row => row.auth === 'Bearer fixture-token'));
+  const before = requests.length;
+  state.revision = 2;
+  await page.evaluate(() => {window.fixtureToken = 'refreshed-fixture-token';});
+  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+  await waitForData('app-a', 2);
+  assert.equal(JSON.parse(await page.getByTestId('state').textContent()).history, 'app-a-v2');
+  assert.equal(requests.length - before, 3);
+  assert.ok(requests.slice(before).every(row => row.auth === 'Bearer refreshed-fixture-token'));
+});
+
+test('Review aborts pending app details, rejects stale repaint and cancels unmounted registry lookup', async t => {
+  const {page, state, pending, requests, waitForData} = await fixture(t, {view: 'review', holdDetails: true});
+  await page.waitForFunction(() => window.calls.length === 3);
+  state.holdDetails = false;
+  await page.getByRole('button', {name: 'Open B', exact: true}).click();
+  await waitForData('app-b');
+  pending.forEach(reply => reply());
+  await page.waitForFunction(() => window.calls.every(call => call.settled));
+  assert.ok(await page.evaluate(() => window.calls.slice(1, 3).every(call => call.aborted)));
+  await waitForData('app-b');
+  assert.deepEqual(requests.filter(row => row.app === 'app-b').map(row => row.path).sort(),
+    ['/api/studio/build/history', '/api/studio/overview']);
+  state.holdRegistry = true;
+  const before = await page.evaluate(() => window.calls.length);
+  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+  await page.waitForFunction(count => window.calls.length === count + 1, before);
+  await page.getByRole('button', {name: 'Leave', exact: true}).click();
+  assert.equal(await page.evaluate(() => window.calls.at(-1).aborted), true);
+});
+
+test('Review without a Factory binding never reads history', async t => {
+  const {page, requests, waitForData} = await fixture(t, {view: 'review', noRegistry: true});
+  await waitForData('app-a');
+  assert.deepEqual(requests.map(row => row.path), ['/api/studio/apps', '/api/studio/overview']);
+  assert.equal(JSON.parse(await page.getByTestId('state').textContent()).history, undefined);
+});
+
+test('Review verifies the expected app/build association before reading another app', async t => {
+  const {page, requests, waitForData} = await fixture(t, {view: 'review', expectedBuildRegistryId: 'registry-a'});
+  await waitForData('app-a');
+  const before = requests.length;
+  await page.getByRole('button', {name: 'Open B', exact: true}).click();
+  await page.waitForFunction(() => JSON.parse(document.querySelector('[data-testid="state"]').textContent).error === 'App build association does not match the registry.');
+  assert.deepEqual(requests.slice(before).map(row => row.path), ['/api/studio/apps']);
+});
+
+test('the actual Review route uses bounded reads and retains saved-version selection on desktop and mobile', async t => {
+  const {page, requests} = await fixture(t, {strict: true, reviewPage: true});
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 800});
+    if (width === 390) await page.reload();
+    await page.getByRole('heading', {name: 'Build Review', exact: true}).waitFor();
+    await page.getByTestId('workbench').filter({hasText: 'app-a:app-a-v1'}).waitFor();
+    assert.equal(await page.getByRole('heading', {name: 'Build Review', exact: true}).getAttribute('data-app'), 'app-a');
+    await page.getByLabel('Starting version').selectOption('app-a-v0');
+    await page.getByTestId('workbench').filter({hasText: 'app-a:app-a-v0'}).waitFor();
+    assert.equal(await page.getByRole('button', {name: 'Continue in chat', exact: true}).isDisabled(), true);
+    await page.getByLabel('Starting version').selectOption('app-a-v1');
+    await page.getByTestId('workbench').filter({hasText: 'app-a:app-a-v1'}).waitFor();
+    assert.equal(await page.getByRole('button', {name: 'Continue in chat', exact: true}).isEnabled(), true);
+  }
+  await page.getByRole('button', {name: 'Open B', exact: true}).click();
+  await page.getByTestId('workbench').filter({hasText: 'app-b:app-b-v1'}).waitFor();
+  assert.equal(await page.getByRole('heading', {name: 'Build Review', exact: true}).getAttribute('data-app'), 'app-b');
+  assert.ok(requests.every(row => ['/api/studio/apps', '/api/studio/overview', '/api/studio/build/history'].includes(row.path)
+    || /\/api\/studio\/build\/artifacts\/[^/]+\/bundle$/.test(row.path)));
+  assert.ok(requests.every(row => row.auth === 'Bearer fixture-token'));
 });

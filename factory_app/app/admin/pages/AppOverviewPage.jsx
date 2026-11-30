@@ -16,7 +16,7 @@ function metricValue(analytics, id) {
 export default function AppOverviewPage({ targetAppId = null, buildRegistryId = null } = {}) {
   const { appId: dashboardAppId } = useParams()
   const appId = targetAppId || dashboardAppId
-  const { data, loading, error, dataMode, refresh } = useAppStudioData(appId, buildRegistryId, { overviewOnly: true })
+  const { data, loading, error, dataMode, refresh } = useAppStudioData(appId, buildRegistryId, { view: 'overview' })
   const { data: analytics } = useAppAnalytics(dashboardAppId, DEFAULT_ANALYTICS_PERIOD)
   if (loading) return <StudioLoadingState label="Loading App Overview." />
   if (error || !data?.summary) return <StudioErrorState title="App Overview Unavailable" message={error || 'No summary returned.'} />

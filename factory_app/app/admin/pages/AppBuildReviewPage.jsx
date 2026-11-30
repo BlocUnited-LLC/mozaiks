@@ -102,7 +102,7 @@ function SavedArtifactWorkbench({ appId, buildRegistryId, artifactVersionId, dat
 
 export default function AppBuildReviewPage() {
   const { appId = 'workspace-app' } = useParams()
-  const { data, loading, error, dataMode, refresh } = useAppStudioData(appId)
+  const { data, loading, error, dataMode, refresh } = useAppStudioData(appId, null, { view: 'review' })
   const [selectedArtifactId, setSelectedArtifactId] = useState(null)
   const { startWorkflow, starting, error: chatError } = useWorkflowStart()
   const snapshot = useMemo(() => getAppStudioSnapshot(appId, data, dataMode), [appId, data, dataMode])
