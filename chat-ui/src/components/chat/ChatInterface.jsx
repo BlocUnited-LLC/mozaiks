@@ -217,7 +217,6 @@ const ModernChatInterface = ({
   }, [rejectedDraft, composerValue]);
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
-  const chatEndRef = useRef(null);
   const chatContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
@@ -304,13 +303,14 @@ const ModernChatInterface = ({
   const scrollToBottom = useCallback((behavior = 'smooth') => {
     const resolvedBehavior = typeof behavior === 'string' ? behavior : 'smooth';
     followingRef.current = true;
-    if (transcriptLabel && chatContainerRef.current) {
-      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
-    } else chatEndRef.current?.scrollIntoView({
-      behavior: resolvedBehavior,
-      block: 'end',
-      inline: 'nearest',
-    });
+    const container = chatContainerRef.current;
+    if (!container) return;
+    if (transcriptLabel) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      // Scroll only the log; scrollIntoView can move the browser's next Tab target.
+      container.scrollTo({ top: container.scrollHeight, behavior: resolvedBehavior });
+    }
     setIsScrolledUp(false);
   }, [transcriptLabel]);
 
@@ -643,7 +643,8 @@ const ModernChatInterface = ({
           </div>
         </div>
       )}
-      <div ref={chatEndRef} />
+      {/* Preserve the trailing gap after the final message. */}
+      <div aria-hidden="true" />
     </div>
   );
 
