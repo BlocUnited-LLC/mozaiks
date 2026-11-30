@@ -848,6 +848,7 @@ configure_session_router(
     trigger_route_resolver=get_orchestration_control_harness(),
 )
 
+from factory_app.app.modules.user_onboarding.backend.policy import factory_onboarding_scope
 from factory_app.workflows._shared.platform.ask_context import studio_ask_context
 from factory_app.workflows._shared.platform.build_target import bind_factory_session
 from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
@@ -863,7 +864,11 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
     reset.
     """
     (registry or get_platform_hooks()).register_bundle(
-        {"chat_session_fields": bind_factory_session, "ask_context": studio_ask_context},
+        {
+            "chat_session_fields": bind_factory_session,
+            "ask_context": studio_ask_context,
+            "module_scope_resolver": factory_onboarding_scope,
+        },
         source="mozaiks.studio",
         prepend=True,
     )

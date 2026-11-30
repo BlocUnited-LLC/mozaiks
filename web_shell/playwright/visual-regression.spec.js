@@ -109,6 +109,18 @@ async function waitForAppShell(page) {
   await page.waitForTimeout(300);
 }
 
+// The bootstrap Loading view also has #main-content. Dark screenshots need
+// routed Ask content and the intended theme, not only that shared landmark.
+async function waitForDarkLanding(page, options = {}) {
+  const askShell = page.locator('.chat-shell-ask:visible');
+  await expect(askShell).toHaveCount(1, options);
+  await expect(askShell.getByText('Ask Session', { exact: true })).toBeVisible(options);
+  const composer = askShell.locator('textarea:visible');
+  await expect(composer).toHaveCount(1, options);
+  await expect(composer).toBeEnabled(options);
+  await expect(page.locator('html')).toHaveClass(/(?:^|\s)dark(?:\s|$)/, options);
+}
+
 async function mockStudioApis(page) {
   await page.route('**/api/shell-config', async (route) => {
     await route.fulfill({
@@ -367,10 +379,31 @@ test.describe('Dark / light theme visual regression', () => {
     await expect(page).toHaveScreenshot('landing-light.png', { mask: masks });
   });
 
+  test('dark landing readiness rejects delayed bootstrap', async ({ page }) => {
+    let release;
+    const pendingShell = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/shell-config', async route => {
+      await pendingShell;
+      await route.fulfill({ status: 200, json: composedShellConfig });
+    });
+    try {
+      await page.goto('/');
+      await page.evaluate(() => document.documentElement.classList.add('dark'));
+      await waitForAppShell(page);
+      await expect(page.getByRole('status')).toHaveText('Loading app\u2026');
+      await expect(waitForDarkLanding(page, { timeout: 250 })).rejects.toThrow();
+      release();
+      await waitForDarkLanding(page);
+    } finally {
+      release();
+    }
+  });
+
   test('landing in dark theme matches baseline', async ({ page }) => {
     await page.goto('/');
     await page.evaluate(() => document.documentElement.classList.add('dark'));
     await waitForAppShell(page);
+    await waitForDarkLanding(page);
 
     const masks = await dynamicMasks(page);
     await expect(page).toHaveScreenshot('landing-dark.png', { mask: masks });

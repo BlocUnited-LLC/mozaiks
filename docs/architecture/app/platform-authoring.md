@@ -47,6 +47,13 @@ The platform-only host loads only its active app modules. Config, services,
 data contracts, and app identity continue to come from the active workspace;
 module defaults do not replace those app families or grant permissions.
 
+When Studio serves the canonical configured Factory app root, its app-owned
+scope hook grants token-validated callers the exact onboarding read or manage
+permission for their own record. It creates no roles or memberships, changes no
+execution scope, and runs before later host permission narrowing. Other active
+app roots, including copied workspace overrides and mounted defaults, retain
+their own host policy; loading a module alone still grants nothing.
+
 The Studio `user_onboarding.get_onboarding_status` response includes
 `completed_at: null` while the tour is incomplete, including after dismissal.
 Completing every step sets an ISO timestamp string; repeated status reads and

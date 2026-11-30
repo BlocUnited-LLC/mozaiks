@@ -442,3 +442,4 @@ def test_studio_host_registers_its_platform_hooks(monkeypatch):
     assert "studio_ask_context" in _names(registry._ask_context_hooks)
     assert registry.has_session_fields is True
     assert "bind_factory_session" in _names(registry._chat_session_fields_hooks)
+    assert "factory_onboarding_scope" in _names(registry._module_scope_resolver_hooks)
