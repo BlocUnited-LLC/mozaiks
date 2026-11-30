@@ -37,6 +37,9 @@ def _normalize_path(path: str) -> str:
 class MongoAG2KnowledgeStore:
     """Persist one AG2 Network namespace for one app workflow chat.
 
+    Read-only views refuse content changes, including native hydration migrations.
+    Reads retain normal index initialization.
+
     Replacements and deletions retain published chunks: a reader may still own
     an earlier head snapshot. Only chunks from a definitely unpublished CAS
     attempt are reclaimed here. Namespace retirement must remove heads and
@@ -50,6 +53,7 @@ class MongoAG2KnowledgeStore:
         chat_id: str,
         collection: Any | None = None,
         chunks_collection: Any | None = None,
+        read_only: bool = False,
     ) -> None:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
         resolved_chat_id = str(chat_id or "").strip()
@@ -59,6 +63,7 @@ class MongoAG2KnowledgeStore:
             raise ValueError("chat_id is required")
         self._app_id = resolved_app_id
         self._chat_id = resolved_chat_id
+        self._read_only = read_only
         self._collection = collection
         self._chunks_collection = chunks_collection
         self._client: Any | None = None
@@ -124,6 +129,7 @@ class MongoAG2KnowledgeStore:
         canonical execution lease excludes host writers, but does not track
         read-only snapshots: callers must stop those before invoking it.
         """
+        self._assert_writable()
         async with chat_execution_lease(app_id=self._app_id, chat_id=self._chat_id) as lease:
             if lease.mode is not ChatLockMode.REQUIRED:
                 raise ValueError("AG2 knowledge purge requires a distributed chat lease")
@@ -150,7 +156,12 @@ class MongoAG2KnowledgeStore:
         _ = path, callback
         return NoopChangeSubscription()
 
+    def _assert_writable(self) -> None:
+        if self._read_only:
+            raise PermissionError("This AG2 knowledge view cannot mutate content.")
+
     def _assert_mutable(self) -> None:
+        self._assert_writable()
         assert_chat_mutable(app_id=self._app_id, chat_id=self._chat_id)
 
     @staticmethod

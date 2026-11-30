@@ -54,7 +54,7 @@ class AppRegistryRepo:
         coll = await self._pm._coll()
         doc = await coll.find_one(
             {"_id": chat_id, **build_app_scope_filter(app_id), "user_id": owner_user_id},
-            {"run_build_binding": 1, "trigger_meta.settings_selection": 1},
+            {"run_build_binding": 1, "trigger_meta.settings_selection": 1, "status": 1, "workflow_name": 1, "change_request_id": 1},
         )
         if not isinstance(doc, dict):
             return None
@@ -72,8 +72,13 @@ class AppRegistryRepo:
             **build_app_scope_filter(app_id), "user_id": owner_user_id,
             **{f"run_build_binding.{key}": value for key, value in binding.model_dump(exclude={"refinement_model"}).items()},
             "trigger_meta.settings_selection": {"$exists": True},
-        }, {"run_build_binding": 1, "trigger_meta.settings_selection": 1})
-        return source if isinstance(source, dict) else None
+        }, {"run_build_binding": 1, "trigger_meta.settings_selection": 1, "change_request_id": 1})
+        if not isinstance(source, dict):
+            return None
+        # Selection can originate in an earlier stage; execution state belongs to the actual active chat.
+        return {**source, "_id": doc["_id"], "run_build_binding": doc.get("run_build_binding"),
+                "status": doc.get("status"), "workflow_name": doc.get("workflow_name"),
+                "change_request_id": doc.get("change_request_id") or source.get("change_request_id")}
 
     async def ensure_indexes(self) -> None:
         coll = await self._collection()
@@ -390,12 +395,38 @@ class AppRegistryRepo:
         expected_artifact_version_id: str | None = None,
         expected_lifecycle_state: str | None = None,
         expected_active_chat_id: str | None | EllipsisType = ...,
+        expected_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         query: dict[str, Any] = {
             "_id": build_registry_id,
             **owner_filter(owner_user_id),
             "genesis_import.status": {"$ne": "reserved"},
         }
+        if expected_state is not None:
+            # A recovery verifies a prior normalized read, including an explicitly absent artifact.
+            # Existing callers retain their optional expected_* semantics.
+            if (expected_state.get("build_registry_id") != build_registry_id
+                    or expected_state.get("owner_user_id") != owner_user_id):
+                return None
+            observed_run = expected_state.get("current_build_run")
+            observed_at = expected_state.get("updated_at")
+            if isinstance(observed_at, str):
+                try:
+                    observed_at = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+                except ValueError:
+                    return None
+            if not isinstance(observed_run, dict) or not isinstance(observed_at, datetime):
+                return None
+            if ((expected_build_id is not None and expected_build_id != observed_run.get("build_id"))
+                    or (expected_artifact_version_id is not None and expected_artifact_version_id != observed_run.get("artifact_version_id"))
+                    or (expected_lifecycle_state is not None and expected_lifecycle_state != expected_state.get("lifecycle_state"))
+                    or (expected_active_chat_id is not ... and expected_active_chat_id != expected_state.get("active_chat_id"))):
+                return None
+            for key in ("app_id", "chat_app_id", "lifecycle_state", "active_chat_id", "active_workflow_id"):
+                query[key] = expected_state.get(key)
+            for key in ("build_id", "phase", "status", "active_chat_id", "active_workflow_id", "artifact_version_id"):
+                query["current_build_run." + key] = observed_run.get(key)
+            query["updated_at"] = observed_at
         if expected_build_id is not None:
             query["current_build_run.build_id"] = expected_build_id
         if expected_artifact_version_id is not None:

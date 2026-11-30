@@ -5,7 +5,7 @@ import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
 import RefinementControls from './RefinementControls.jsx'
 import { studioFetch } from './studioApi.js'
 
-export function SettingsResume({ resume, appId }) {
+export function SettingsResume({ resume, appId, onReturned }) {
   const [state, setState] = useState({})
   const controller = useRef(null)
   useEffect(() => {
@@ -14,31 +14,45 @@ export function SettingsResume({ resume, appId }) {
     setState({})
     return () => request.abort()
   }, [appId, resume?.chat_id])
-  if (!resume) return null
+  if (!resume || !['in_progress', 'completed', 'failed'].includes(resume.status)) return null
+  const live = resume.status === 'in_progress'
+  const failed = resume.status === 'failed'
   const query = new URLSearchParams({ mode: 'workflow', workflow: resume.workflow_id, chat_id: resume.chat_id, app_id: resume.app_id })
-  async function pause() {
+  async function perform(action) {
     const request = controller.current
     if (state.busy || !request || request.signal.aborted) return
-    setState({ busy: true })
+    setState({ busy: action })
     try {
-      const response = await studioFetch('/api/studio/apps/' + encodeURIComponent(appId) + '/refinement/pause', {
+      const response = await studioFetch('/api/studio/apps/' + encodeURIComponent(appId) + '/refinement/' + action, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: resume.chat_id, kind: resume.kind }), signal: request.signal,
       })
       const body = await response.json()
-      if (!response.ok || body.status !== 'paused' || body.chat_id !== resume.chat_id) {
-        throw new Error(typeof body.detail === 'string' ? body.detail : 'The edit could not be confirmed paused.')
+      const returning = action === 'return-to-saved'
+      if (!response.ok || body.status !== (returning ? 'returned' : 'paused') || body.chat_id !== resume.chat_id
+          || (returning && body.dashboard_app_id !== appId)) {
+        throw new Error(typeof body.detail === 'string' ? body.detail : 'The edit state could not be confirmed. Reload these settings.')
       }
-      if (controller.current === request && !request.signal.aborted) setState({ paused: true })
+      if (controller.current === request && !request.signal.aborted) {
+        setState(returning ? { returned: true } : { paused: true })
+        if (returning && typeof onReturned === 'function') onReturned()
+      }
     } catch (error) {
       if (controller.current === request && !request.signal.aborted) setState({ error: error.message })
     }
   }
+  const message = state.returned ? 'Returned to the saved settings. The failed edit remains in saved builds.'
+    : failed ? (resume.can_return ? 'This edit failed. Review its saved build or return to the settings you started from.' : 'This edit failed. Review its saved build.')
+      : !live ? 'This edit finished. Review its saved build before accepting the result.'
+        : state.paused ? 'Edit paused. Resume its saved session when ready.'
+          : resume.can_pause !== true ? 'An edit is saved for this app. Resume its session to continue.'
+          : 'An edit is in progress for this app. Resume its saved session to continue or review the result.'
   return <div className="space-y-3">
-    <p className="text-sm text-muted-foreground">{state.paused ? 'Edit paused. Resume its saved session when ready.' : 'An edit is in progress for this app. Resume its saved session to continue or review the result.'}</p>
+    <p className="text-sm text-muted-foreground">{message}</p>
     <div className="flex flex-wrap gap-3">
-      <LinkButton to={'/chat?' + query}>Resume edit</LinkButton>
-      {resume.kind && !state.paused && <ActionButton variant="outline" disabled={state.busy} onClick={pause}>{state.busy ? 'Pausing edit...' : 'Pause edit'}</ActionButton>}
+      {live && <LinkButton to={'/chat?' + query}>Resume edit</LinkButton>}
+      {live && resume.can_pause === true && resume.kind && !state.paused && <ActionButton variant="outline" disabled={Boolean(state.busy)} onClick={() => perform('pause')}>{state.busy ? 'Pausing edit...' : 'Pause edit'}</ActionButton>}
+      {failed && resume.can_return && !state.returned && <ActionButton variant="outline" disabled={Boolean(state.busy)} onClick={() => perform('return-to-saved')}>{state.busy ? 'Returning to saved settings...' : 'Return to saved settings'}</ActionButton>}
       <LinkButton to={'/apps/' + encodeURIComponent(appId) + '/activity'} variant="outline">Review saved builds</LinkButton>
     </div>
     {state.error && <p role="alert">{state.error}</p>}
