@@ -38,7 +38,7 @@ def test_shell_waits_for_identity_and_does_not_invent_a_demo_app() -> None:
     shell = (ROOT / "chat-ui/src/app/MozaiksApp.jsx").read_text(encoding="utf-8")
     assert "const navigation = useContext(NavigationContext);" in provider
     assert "[uiConfig, navigation?.appId, navigation?.appName]" in provider
-    assert "if (loading || navigation?.loading)" in provider
+    assert "if (effectiveLoading || navigation?.loading)" in provider
     assert "if (navigation && !resolvedConfig.chat?.defaultAppId)" in provider
     assert 'role="alert"' in provider
     assert "defaultAppId = null" in shell
