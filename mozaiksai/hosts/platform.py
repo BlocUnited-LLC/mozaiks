@@ -89,6 +89,7 @@ from mozaiksai.core.session.launcher import (
     validate_context_for_workflow,
 )
 from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
+from mozaiksai.core.workflow.context.authority import CALLER_INPUT_WRITER, ContextAuthorityError
 from mozaiksai.core.workflow.paths import candidate_app_workflows_roots
 from mozaiksai.hosts import runtime as runtime_app
 from mozaiksai.hosts.source_path_policy import authorize_http_workflow_source_paths
@@ -663,6 +664,7 @@ async def get_shell_config(request: Request, surface: str | None = None):
 
 @app.get("/api/me")
 async def get_current_user_profile(
+    request: Request,
     app_id: str | None = None,
     principal: UserPrincipal = Depends(require_any_auth),
 ):
@@ -673,7 +675,17 @@ async def get_current_user_profile(
     roles = list(principal.roles or [])
     if is_app_admin(principal) and "admin" not in roles:
         roles.append("admin")
-    return {**profile, "roles": roles}
+    from mozaiksai.core.admin.router import build_admin_config
+
+    try:
+        admin_entry = build_admin_config(principal, app=request.app)["entry_path"]
+    except HTTPException:
+        admin_entry = None
+    return {
+        **profile, "roles": roles, "admin_entry": admin_entry,
+        "app_id": resolved_app_id, "tenant_id": principal.tenant_id,
+        "workspace_id": principal.workspace_id, "scopes": list(principal.scopes),
+    }
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -2128,10 +2140,13 @@ def _load_workflow_capability_routes(app_root: Path) -> dict[str, list[dict[str,
         for trigger in triggers:
             if not isinstance(trigger, dict):
                 continue
+            event_type = str(trigger.get("event") or "").strip() or None
+            family = trigger.get("type")
+            if family != "event" and not (family is None and event_type):
+                continue
             capability_ids = _trigger_capability_ids(trigger)
             if not capability_ids:
                 continue
-            event_type = str(trigger.get("event") or "").strip() or None
             route = {
                 "workflow_id": workflow_id,
                 "event_type": event_type,
@@ -2176,6 +2191,8 @@ async def _invoke_workflow_capability(
         )
         return {
             "status": "unresolved",
+            "success": False,
+            "error_code": "WORKFLOW_CAPABILITY_UNRESOLVED",
             "capability_id": capability_id,
             "event_type": source_event.get("type"),
         }
@@ -2189,6 +2206,22 @@ async def _invoke_workflow_capability(
         str(tenant.get("workspace_id") or source_event.get("workspace_id") or "").strip() or None
     )
     user_id = str(actor.get("id") or source_event.get("user_id") or "system")
+    result_grant = None
+    if (subscription.get("target") or {}).get("result_write") is not None:
+        from mozaiksai.core.runtime.composition.workflow_result import issue_workflow_result_grant
+        from mozaiksai.core.runtime.composition.workflow_trigger_guard import (
+            workflow_trigger_event_identity,
+            workflow_trigger_invocation_id,
+        )
+
+        try:
+            result_grant = issue_workflow_result_grant(
+                app_id=app_id, user_id=user_id, workflow=workflow_id, capability_id=capability_id,
+                invocation_id=workflow_trigger_invocation_id(workflow_trigger_event_identity(source_event), capability_id),
+                chat_id=str(uuid4()), source_event=source_event, subscription=subscription,
+            )
+        except (PermissionError, TypeError, ValueError, KeyError):
+            return {"status": "rejected", "success": False, "error_code": "WORKFLOW_RESULT_SOURCE_UNVERIFIED"}
     if trigger_guard is None:
         trigger_guard = WorkflowTriggerGuard(
             claim_store=None,
@@ -2261,6 +2294,8 @@ async def _invoke_workflow_capability(
             )
         return result
 
+    if result_grant is not None and result_grant.invocation_id != decision.invocation_id:
+        return {"status": "rejected", "success": False, "error_code": "WORKFLOW_RESULT_INVOCATION_MISMATCH"}
     context_seed = _build_workflow_trigger_context(
         capability_id=capability_id,
         source_event=source_event,
@@ -2288,6 +2323,7 @@ async def _invoke_workflow_capability(
             context_variables=context_variables,
             trigger_meta=trigger_meta,
             session_router=None,
+            **({"workflow_result_grant": result_grant, "chat_id": result_grant.chat_id} if result_grant is not None else {}),
         )
     )
 
@@ -2335,15 +2371,16 @@ def _select_workflow_capability_route(
     source_event_type: str,
     routes: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
-    candidates = routes.get(capability_id) or []
-    for route in candidates:
-        event_type = route.get("event_type")
-        if event_type and event_type == source_event_type:
-            return route
-    for route in candidates:
-        if not route.get("event_type"):
-            return route
-    return candidates[0] if candidates else None
+    candidates = routes.get(capability_id, [])
+    matches = [route for route in candidates if route.get("event_type") == source_event_type]
+    if not matches:
+        matches = [route for route in candidates if route.get("event_type") is None]
+    if len(matches) > 1:
+        logger.warning(
+            "WORKFLOW_CAPABILITY_ROUTE_AMBIGUOUS: capability_id=%s event_type=%s workflows=%s",
+            capability_id, source_event_type, [route["workflow_id"] for route in matches],
+        )
+    return matches[0] if len(matches) == 1 else None
 
 
 def _build_workflow_trigger_context(
@@ -2481,14 +2518,25 @@ async def start_chat(
     force_new = str(data.get("force_new", "false")).lower() in {"1", "true", "yes", "on"}
     requested_context = data.get("context_variables") if isinstance(data.get("context_variables"), dict) else {}
     authorize_http_workflow_source_paths(requested_context, principal=principal)
-    context_variables = validate_context_for_workflow(workflow_name, requested_context)
+    try:
+        context_variables = validate_context_for_workflow(workflow_name, requested_context, writer_id=CALLER_INPUT_WRITER)
+    except ContextAuthorityError as exc:
+        raise HTTPException(status_code=400, detail={"code": "CONTEXT_AUTHORITY_REJECTED"}) from exc
     trigger_meta = data.get("trigger_meta") if isinstance(data.get("trigger_meta"), dict) else {}
 
-    # Studio's Factory build picker binds a model to a build session. Generic
-    # platform workflows keep their own provider configuration unchanged.
+    # Factory build sessions use their existing registry-bound model.
     studio_factory_start = (
         "studio" in getattr(getattr(getattr(request, "app", None), "state", None), "mozaiks_repo_host_bootstrap_hosts", set())
         and workflow_name in {"ValueEngine", "ExistingAppDiscovery"}
+    )
+    from mozaiksai.hosts.studio_model_policy import select_requested_run_model
+
+    run_model = await select_requested_run_model(
+        principal,
+        data.get("run_model"),
+        eligible=not studio_factory_start and not (
+            data.get("build_registry_id") or data.get("source_chat_id") or data.get("transport_purpose") == "ask_carrier"
+        ),
     )
     requested_model = None
     if studio_factory_start:
@@ -2523,9 +2571,11 @@ async def start_chat(
         if client_request_id:
             reused_doc = await coll.find_one(
                 {**base_query, "client_request_id": client_request_id},
-                {"chat_id": 1, "run_build_binding": 1},
+                {"chat_id": 1, "run_build_binding": 1, "workflow_run_model": 1},
             )
         if reused_doc:
+            if reused_doc.get("workflow_run_model") != run_model:
+                raise HTTPException(status_code=409, detail="This chat launch already uses a different model.")
             if studio_factory_start and requested_model is not None:
                 from mozaiksai.core.session.build_binding import RunBuildBinding
 
@@ -2619,6 +2669,7 @@ async def start_chat(
         build_registry_id=data.get("build_registry_id"),
         source_chat_id=data.get("source_chat_id"),
         session_fields=session_fields,
+        run_model=run_model,
     )
 
     try:

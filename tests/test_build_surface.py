@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from mozaiksai.core.runtime.app.auth_contract import APP_AUTH_COMPONENTS
@@ -58,7 +59,8 @@ def test_studio_host_exposes_build_endpoint_and_console_routes() -> None:
     assert '"path": "/apps/:appId/health"' in manifest_source
     assert '"path": "/apps/:appId/activity"' in manifest_source
     assert '"component": "AppBuildReviewPage"' in manifest_source
-    assert '"path": "/apps/:appId/billing"' not in manifest_source
+    assert '"path": "/apps/:appId/billing"' in manifest_source
+    assert '"path": "/apps/:appId/launch"' in manifest_source
     assert '"path": "/apps/:appId/hosting"' not in manifest_source
     assert '"path": "/apps/:appId/build"' not in manifest_source
     assert '"path": "/apps/:appId/deploy"' not in manifest_source
@@ -270,7 +272,12 @@ def test_workspace_layout_links_studio_and_hosting_sections() -> None:
     assert "Mozaiks Studio" not in source
     assert "App Studio" not in source
     assert '"label": "Users"' in manifest_source
-    assert '"label": "Billing"' not in manifest_source
+    subscription = next(
+        page for page in json.loads(manifest_source)["pages"] if page["path"] == "/apps/:appId/billing"
+    )
+    assert subscription["label"] == "Subscription"
+    assert subscription["component"] == "AppBillingPage"
+    assert '"label": "Launch"' in manifest_source
     assert '"label": "Health"' in manifest_source
     assert '"label": "Hosting"' not in manifest_source
     assert '"label": "Token Usage"' in manifest_source

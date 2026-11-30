@@ -361,6 +361,15 @@ their own end-user feature gates.
 5. `contracts/subscriptions.yaml` is not supported. Runtime rejects it so
   modules have one reaction-routing source of truth.
 
+For a workflow capability, the platform reads
+`workflows/{workflow_name}/orchestrator.yaml` in the same workspace. It first
+looks for a trigger with the reaction's `capability_id` and exact `event`.
+A unique `type: event` trigger with that ID and no event can serve as the
+default when no named event matches. A named event may omit the optional
+`type`. Other trigger families cannot receive module events. Missing matches
+and multiple matches at the same precedence leave the capability unresolved
+and create no workflow session.
+
 #### Canonical Example
 
 `app/modules/tasks/contracts/events.yaml`
@@ -553,6 +562,42 @@ reactions:
 Service adapters must not own durable module facts, public user actions,
 permissions, subscription state, wallet state, or hosted-product entitlement
 policy. Keep those in modules or the hosted product that owns them.
+
+#### Write a workflow result to the triggering record
+
+A module can authorize a workflow capability to fill specific fields on the private
+record created by its source action. Declare the binding on that action's event reaction.
+The runtime ownership and retry rules are recorded in [ADR 0028](../../adr/0028-workflow-results-on-private-records.md).
+
+```yaml
+schema_version: mozaiks.reactions.v1
+reactions:
+  - id: summarize_created_note
+    event_type: domain.notes.created
+    target:
+      kind: capability
+      capability_id: notes.summarize
+      result_write:
+        source_action: create_note
+        action: save_summary
+        collection: notes
+        record_key: note_id
+        fields: [summary]
+```
+
+Here `notes` declares the workflow capability and the `create_note` action lists
+`domain.notes.created` in `emits`. Its event schema requires a string `note_id`.
+The runtime compares that value with the record the source action actually inserted.
+Each source action can authorize one result-writing reaction. Its other event
+subscribers may still start workflows or react without writing a result.
+
+In `data/contract.json`, the module owns the named collection with `scope: app`
+and `tenancy: per_user`. It declares the record key, owner field, and result
+fields separately. The result action uses `api_surface: internal`, empty
+permissions and emits, and no entitlement gate. Its input JSON schema is an
+object that requires exactly the listed result fields and sets
+`additionalProperties: false`. In this example the workflow supplies only
+`summary`. The host binds the record and owner independently of workflow output.
 
 ### `contracts/notifications.yaml`
 

@@ -39,9 +39,11 @@ in the app's Studio menu:
 | Token Usage | `/apps/:appId/usage` | App chats, workflows, tokens, and cost. |
 | Health | `/apps/:appId/health` | What needs attention: the latest build's validation result, failed runs, and integrations that are missing a credential or failing their check. |
 | Integrations | `/apps/:appId/integrations` | The app's connections, credentials, and build requirements. |
+| Launch | `/apps/:appId/launch` | Download the selected app's current validated bundle for self-hosting. |
+| Billing | `/apps/:appId/billing` | Review the products, plans and prices declared in the selected app's current validated bundle. |
 | Support | `/apps/:appId/support` | App-scoped support threads and follow-up. |
 
-The default dashboard contract also declares Branding, Launch, Growth, Users
+The default dashboard contract also declares Branding, Growth, Users
 (access), and Settings portals. The first-party Studio has no page for them, so
 its `dashboard/dashboard.yaml` disables them; a host that mounts those pages
 enables them in its own manifest. A portal is never left enabled without a
@@ -50,6 +52,16 @@ manifest and route files.
 
 Apps may hide or extend portals through the dashboard manifest. Capability packs
 can contribute panels without taking over the whole dashboard.
+
+Billing shows the subscription catalog saved with the selected app's current
+validated build. Change plans in the app's subscription configuration and
+validate a new build to update this view. Revenue shows recorded financial
+activity separately.
+
+Launch offers a self-host download when both artifact and app validation pass.
+The download rechecks ownership and the current build when the owner clicks it.
+A host product can add managed hosting to this menu using its own deployment
+service.
 
 The generic factory `DashboardPortalPage` renders manifest-backed lanes such as
 Project. Mount it from `ui/route_manifest.json` with
@@ -138,3 +150,31 @@ This page is linked from other pages and is not listed in the menu.
 | Page | Route | Opens from |
 | --- | --- | --- |
 | Build review | `/apps/:appId/activity` | Overview and Project, to review a saved build and its version history |
+
+
+## Branding and customer subscriptions
+
+Branding's **Edit branding** and Subscription's **Edit subscription** use the
+existing Factory refinement entry. `/apps/:appId/billing` remains the Subscription
+URL. The plans shown there are **plans in the selected build**, including a
+validated draft; they are not a payment-provider activation or account invoice.
+
+The server resolves the owned dashboard to its Factory registry, selected build,
+app bundle, and exact input artifact. A change to the registered build or bundle
+makes the selection stale. Subscription also verifies the archive catalog against
+its pinned contract and approved compilation. A selected app bundle can be a
+validated draft; its preserved DesignDocs input must already be current and
+reviewed. Missing binding or unverifiable inputs leave the edit unavailable.
+
+The existing harness chooses the bounded registered sequence. Theme redesigns
+use `app_theme_revision` (ThemeCapture only), logos use `logo_revision`, catalog
+edits use `subscription_patch`, and workflow metering edits use
+`subscription_revision`. A broader route or unmet upstream dependency is refused
+here. Scoped color patches can change only the saved theme file.
+
+Cancel dismisses an unsent edit or atomically cancels its pending proposal. A
+started settings session offers **Pause edit**, which confirms background task
+completion before acknowledging pause, and **Resume edit**, which opens the saved
+chat without allocating another run. Chat's existing dashboard return resolves
+the same app and settings kind from server-persisted metadata. Candidate acceptance
+remains in the existing build review.
