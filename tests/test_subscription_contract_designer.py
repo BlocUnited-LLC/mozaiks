@@ -571,7 +571,6 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
     if price is not None:
         context["structured_output"]["subscription_config_file"]["plans"][1]["price"] = price
     if read_only:
-        from factory_app.workflows._shared import subscription_contract_context
         from tests.factory_export_fixture import summary_record
 
         payload = {
@@ -581,7 +580,9 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
         }
         design = summary_record("design_docs", payload, app="app_test", user="user_1")
         context.update(design_docs_artifact_version_id=design.id, experience_spec=payload["experience_spec"])
-        monkeypatch.setattr(subscription_contract_context, "get_artifact_store", lambda: SimpleNamespace(
+        # Loading another workflow's tools reloads the shared helpers, so a fresh import of
+        # subscription_contract_context can differ from the copy the save tool calls. Patch that copy.
+        monkeypatch.setitem(module.subscription_design_context.__globals__, "get_artifact_store", lambda: SimpleNamespace(
             get_build_record=AsyncMock(return_value=design)))
     reply = _designer_reply(context["structured_output"])
     assert reply.validation_passed, reply.error
