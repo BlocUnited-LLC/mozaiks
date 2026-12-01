@@ -12,10 +12,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial, wraps
-from typing import Any
+from typing import Annotated, Any, get_args, get_origin, get_type_hints
 
 from ag2 import Agent
 from ag2.middleware.builtin import RetryMiddleware
+from pydantic import Field
 
 from mozaiksai.core.adapters.llm_fallback import (
     llm_config_to_ag2_config,
@@ -444,22 +445,107 @@ def _compose_prompt_sections(sections: Sequence[dict[str, Any]] | dict[str, Any]
 # TOOL CONTEXT INJECTION
 # ------------------------------------------------------------------
 
+def _resolved_tool_annotations(fn: Callable, sig: inspect.Signature) -> dict[str, Any]:
+    """Return the tool's evaluated annotations, by name, including ``return``.
+
+    Tool modules commonly use ``from __future__ import annotations``, so their
+    annotations are strings until evaluated in the tool module's globals. One
+    unresolvable annotation (for example a ``TYPE_CHECKING``-only name) must
+    not stop the others from resolving, so a failure falls back to resolving
+    each annotation on its own. Anything still unresolved keeps its original
+    form.
+    """
+    try:
+        return get_type_hints(fn, include_extras=True)
+    except Exception:
+        pass
+
+    globalns = getattr(inspect.unwrap(fn), "__globals__", {})
+    annotations = {name: param.annotation for name, param in sig.parameters.items()}
+    annotations["return"] = sig.return_annotation
+    resolved: dict[str, Any] = {}
+    for name, annotation in annotations.items():
+        if annotation is inspect.Parameter.empty:
+            continue
+
+        def _holder() -> None:
+            return None
+
+        _holder.__annotations__ = {name: annotation}
+        try:
+            resolved[name] = get_type_hints(_holder, globalns=globalns, include_extras=True)[name]
+        except Exception:
+            continue
+    return resolved
+
+
+def _describe_with_field(annotation: Any) -> Any:
+    """Turn plain-text ``Annotated`` metadata into a pydantic ``Field`` description.
+
+    Tools describe a parameter as ``Annotated[T, "what it is"]``. AG2 builds a
+    tool's schema through fast_depends, which evaluates every string inside
+    ``Annotated`` as a forward reference, so any description that is not a
+    Python expression raises ``SyntaxError`` and the agent cannot be created.
+    ``Field(description=...)`` carries the same text into the tool schema.
+    """
+    if get_origin(annotation) is not Annotated:
+        return annotation
+    base, *metadata = get_args(annotation)
+    if not any(isinstance(item, str) for item in metadata):
+        return annotation
+    described = tuple(
+        Field(description=item) if isinstance(item, str) else item for item in metadata
+    )
+    return Annotated[(base, *described)]
+
+
+def _llm_tool_signature(fn: Callable, sig: inspect.Signature) -> tuple[inspect.Signature, bool]:
+    """Return the signature AG2 should build the tool schema from, and whether it changed."""
+    if not any(
+        param.annotation is not inspect.Parameter.empty for param in sig.parameters.values()
+    ):
+        return sig, False
+
+    resolved = _resolved_tool_annotations(fn, sig)
+    changed = False
+    params: list[inspect.Parameter] = []
+    for name, param in sig.parameters.items():
+        annotation = resolved.get(name, param.annotation)
+        described = _describe_with_field(annotation)
+        if described is not annotation:
+            changed = True
+            params.append(param.replace(annotation=described))
+        else:
+            params.append(param)
+    if not changed:
+        return sig, False
+    return sig.replace(parameters=params), True
+
+
 def _wrap_tool_with_context(fn: Callable, context_bridge: ContextVariablesBridge) -> Callable:
-    """Wrap a tool function so it receives a ContextVariablesBridge for its
-    ``context_variables`` parameter.  Functions that don't accept that
-    parameter are returned unchanged.
+    """Prepare a tool function for AG2.
+
+    A tool with a ``context_variables`` parameter is wrapped so it receives a
+    ContextVariablesBridge, and that parameter is hidden from the model. Any
+    plain-text ``Annotated`` parameter description is presented to AG2 as a
+    pydantic ``Field`` description (see ``_describe_with_field``). A function
+    that needs neither change is returned unchanged.
     """
     try:
         sig = inspect.signature(fn)
     except (ValueError, TypeError):
         return fn
 
+    llm_sig, described = _llm_tool_signature(fn, sig)
+
     if "context_variables" not in sig.parameters:
-        return fn
+        if not described:
+            return fn
+        return _with_signature(fn, llm_sig)
 
     # Hide context_variables from the schema exposed to the LLM.
-    new_params = [p for name, p in sig.parameters.items() if name != "context_variables"]
-    new_sig = sig.replace(parameters=new_params)
+    new_params = [p for name, p in llm_sig.parameters.items() if name != "context_variables"]
+    new_sig = llm_sig.replace(parameters=new_params)
 
     if inspect.iscoroutinefunction(fn):
         @wraps(fn)
@@ -487,6 +573,24 @@ def _wrap_tool_with_context(fn: Callable, context_bridge: ContextVariablesBridge
 
         sync_wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
         return sync_wrapper
+
+
+def _with_signature(fn: Callable, sig: inspect.Signature) -> Callable:
+    """Wrap ``fn`` without changing its behavior, so AG2 reads ``sig``."""
+    if inspect.iscoroutinefunction(fn):
+        @wraps(fn)
+        async def async_passthrough(*args, **kwargs):
+            return await fn(*args, **kwargs)
+
+        async_passthrough.__signature__ = sig  # type: ignore[attr-defined]
+        return async_passthrough
+
+    @wraps(fn)
+    def sync_passthrough(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    sync_passthrough.__signature__ = sig  # type: ignore[attr-defined]
+    return sync_passthrough
 
 
 def _structured_outputs_required(agent_config: Mapping[str, Any]) -> bool:
