@@ -71,8 +71,10 @@ so new keys are picked up without a restart:
 - The generic JWT adapter caches for `AUTH_JWKS_CACHE_TTL` seconds (default
   3600) and refetches at once on an unknown `kid`.
 - The Keycloak and Supabase adapters use PyJWT's `PyJWKClient`, which caches
-  the key set for 300 seconds and refetches on an unknown `kid` at most once
-  every 30 seconds. `AUTH_JWKS_CACHE_TTL` does not apply to them.
+  the key set for 300 seconds and refetches on an unknown `kid`. The project
+  allows `PyJWT>=2.8.0`; newer releases limit that refetch to once every 30
+  seconds, older ones refetch on every unknown `kid`. `AUTH_JWKS_CACHE_TTL`
+  does not apply to them.
 
 Keep the old key published until the tokens signed with it have expired.
 
