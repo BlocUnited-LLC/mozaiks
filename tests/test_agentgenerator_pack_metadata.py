@@ -285,3 +285,23 @@ def test_registry_archive_roundtrips_through_the_real_loader_and_records_digest(
     loaded = load_global_pack_graph(tmp_path / "restored")
     assert [entry.id for entry in loaded.workflows] == ["ResearchWorkflow", "DraftWorkflow"]
     assert loaded.journeys[0].steps[1].workflows == ["DraftWorkflow"]
+
+
+@pytest.mark.parametrize("pack_name", [None, 7])
+def test_missing_typed_pack_name_blocks_before_archive_or_artifact_writes(monkeypatch, tmp_path, pack_name):
+    import asyncio
+
+    payload, entries, inputs = _inputs()
+    registry = _compile(payload, entries, inputs)
+    context = _Context({**inputs, "workflow_registry": registry, "workflow_bundle_results": _make_bundle_results(entries),
+                        "pack_name": pack_name, "chat_id": "chat", "app_id": "host", "user_id": "owner"})
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    monkeypatch.setattr(generate_and_download_module, "use_ui_tool", AsyncMock())
+    monkeypatch.setattr(generate_and_download_module, "_register_workflow_bundle_artifact_version", AsyncMock())
+    result = asyncio.run(generate_and_download_module.generate_and_download(context_variables=context))
+    assert result["outcome"] == "blocked"
+    assert "approved pack_name" in result["message"]
+    assert context.get("workflow_bundle_validation_status") == "failed"
+    assert not (tmp_path / "generated").exists()
+    generate_and_download_module.use_ui_tool.assert_not_awaited()
+    generate_and_download_module._register_workflow_bundle_artifact_version.assert_not_awaited()

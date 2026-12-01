@@ -67,7 +67,7 @@ def _parse_workflow(name: str, files: dict[str, str]) -> dict[str, Any]:
 
     if "orchestrator.yaml" not in files:
         raise ValueError(f"Workflow {name!r} is missing required file: orchestrator.yaml")
-    config = _parse_file(files, "orchestrator.yaml", parse_orchestrator_config)
+    config: dict[str, Any] = _parse_file(files, "orchestrator.yaml", parse_orchestrator_config)
     if config["workflow_name"].lower() != name.lower():
         raise ValueError(f"Workflow {name!r} has mismatched workflow_name {config['workflow_name']!r}")
     for section, parser in {

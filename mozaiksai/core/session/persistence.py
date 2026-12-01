@@ -288,7 +288,9 @@ class SessionStateStore:
              "target_app_id": state.target_app_id, **expected},
             {"$set": updates}, upsert=False,
         )
-        return result.matched_count == 1
+        if result.matched_count == 1:
+            return True
+        return False
 
     async def consume_pending_harness_decision(self, state: SessionState, *, explanation: str) -> bool:
         """Clear precisely the decision read by this caller, once and without upsert."""

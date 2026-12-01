@@ -1,6 +1,7 @@
 """Repair merges use the declared tool lane and retain the full exported pack."""
 
 import sys
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -98,7 +99,8 @@ def runtime_tools(monkeypatch):
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(UnifiedWorkflowManager, "_instance", None)
     manager = UnifiedWorkflowManager(workflows_base_path=str(WORKFLOWS))
-    for module in (auto_tool_handler, tool_loader, structured):
+    manager_module = import_module("mozaiksai.core.workflow.workflow_manager")
+    for module in (auto_tool_handler, tool_loader, manager_module):
         monkeypatch.setattr(module, "workflow_manager", manager)
     for cache in ("_workflow_models", "_workflow_registries", "_workflow_structured_agents", "_provider_response_model_cache"):
         monkeypatch.setattr(structured, cache, {})

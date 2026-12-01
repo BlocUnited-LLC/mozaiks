@@ -120,7 +120,9 @@ class AppRegistryRepo:
         if "refinement_model" not in binding:
             query["run_build_binding.refinement_model"] = {"$exists": False}
         result = await coll.update_one(query, {"$set": {"trigger_meta.document_origin": origin}})
-        return result.matched_count == 1
+        if result.matched_count == 1:
+            return True
+        return False
 
     async def ensure_indexes(self) -> None:
         coll = await self._collection()

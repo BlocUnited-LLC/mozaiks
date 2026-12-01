@@ -91,9 +91,9 @@ async def load_artifact_workspace(
         from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
 
         try:
-            files = canonical_workflow_file_map(artifact)
+            workflow_files = canonical_workflow_file_map(artifact)
             entry = next(item for item in artifact.files_manifest if item.content_type == "application/zip")
-            file_map = {path: content for path, content in files.items()
+            file_map = {path: content for path, content in workflow_files.items()
                         if isinstance(content, str) and not _skip_artifact_workspace_path(path)}
             bundle_digest = f"sha256:{entry.sha256}"
             source = "verified_artifact_bundle"

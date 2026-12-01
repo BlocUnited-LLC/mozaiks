@@ -257,6 +257,8 @@ async def _record_context_and_artifacts(
     """Record workflow export context and artifacts for downstream chaining."""
     if not app_id:
         raise ValueError("app_id is required to record workflow artifacts")
+    if context_variables is None:
+        raise ValueError("Runtime context is required to record workflow artifacts")
 
     workflow_registry = validate_workflow_registry(
         detach(context_variables.get("workflow_registry")), bundle_entries=bundle_entries,
@@ -429,7 +431,7 @@ async def generate_and_download(
 
     wf_logger.info("🏗️ generate_and_download start (confirmation_only=%s) chat=%s", confirmation_only, chat_id)
 
-    if not chat_id or not app_id:
+    if context_variables is None or not chat_id or not app_id:
         return {"status": "error", "message": "chat_id and app_id are required"}
 
     # ------------------------------------------------------------------
@@ -485,6 +487,8 @@ async def generate_and_download(
         }
     bundle_entries = materialize_bundle_entries(bundle_entries, expected_workflows_from_context(context_variables))
     try:
+        if not isinstance(pack_name, str):
+            raise ValueError("Pack metadata requires the approved pack_name")
         workflow_registry = validate_workflow_registry(
             detach(context_variables.get("workflow_registry")), bundle_entries=bundle_entries,
             workflows_spec=detach(context_variables.get("workflows_spec")), pack_name=pack_name,

@@ -318,10 +318,11 @@ async def register_greenfield_app_context_version(
                 for source in source_index.app_context_graph.source_refs
             ):
                 raise ValueError("Additional context artifact source provenance does not match")
-        if any(declared.get(source.metadata.get("artifact_version_id")) !=
-               (source.metadata.get("artifact_kind"), source.metadata.get("artifact_key"))
-               for source in source_index.app_context_graph.source_refs):
-            raise ValueError("Source index contains an undeclared artifact")
+        for source in source_index.app_context_graph.source_refs:
+            source_version = source.metadata.get("artifact_version_id")
+            if (source_version is None or declared.get(source_version) !=
+                    (source.metadata.get("artifact_kind"), source.metadata.get("artifact_key"))):
+                raise ValueError("Source index contains an undeclared artifact")
     elif extra_refs:
         raise ValueError("Additional context artifacts require a verified source index")
     source_file_map = _greenfield_source_file_map_from_artifact(app_bundle_artifact) if source_index is None else {}

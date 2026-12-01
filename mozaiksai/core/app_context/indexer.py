@@ -269,7 +269,8 @@ def merge_app_context_indexes(
     by_version = {index.artifact_version_id: index for index in indexes}
     nodes = {}
     for node in union.nodes:
-        origin = origins.get(node.metadata.get("source_path") or node.metadata.get("path"))
+        source_path = node.metadata.get("source_path") or node.metadata.get("path")
+        origin = origins.get(source_path) if source_path is not None else None
         if origin is None and len(original_owners.get(node.node_id, [])) == 1:
             origin = original_owners[node.node_id][0]
         nodes[node.node_id] = node.model_copy(update={
@@ -278,13 +279,16 @@ def merge_app_context_indexes(
     nodes.update(provenance_nodes)
     edges = []
     for edge in union.edges:
-        origin = origins.get(edge.metadata.get("source_path"))
+        source_path = edge.metadata.get("source_path")
+        origin = origins.get(source_path) if source_path is not None else None
         if origin is None:
             source_node = nodes[edge.source_node_id]
-            origin = origins.get(source_node.metadata.get("source_path") or source_node.metadata.get("path"))
+            source_path = source_node.metadata.get("source_path") or source_node.metadata.get("path")
+            origin = origins.get(source_path) if source_path is not None else None
             if origin is None:
                 owner_node = nodes[edge.target_node_id] if edge.source_node_id in version_nodes else source_node
-                origin = by_version.get(owner_node.artifact_version_id)
+                owner_version = owner_node.artifact_version_id
+                origin = by_version.get(owner_version) if owner_version is not None else None
         updates = {}
         if origin is not None:
             updates = {"artifact_version_id": origin.artifact_version_id, "source_ref_id": origin.source_ref.source_ref_id}

@@ -11,7 +11,7 @@ import zipfile
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -605,7 +605,19 @@ def read_verified_workflow_archive(record: BuildRecord) -> bytes:
     return raw
 
 
-def canonical_workflow_file_map(record: BuildRecord, *, include_binary: bool = False) -> dict[str, str | bytes]:
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: Literal[False] = False) -> dict[str, str]: ...
+
+
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: Literal[True]) -> dict[str, str | bytes]: ...
+
+
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: bool) -> dict[str, str | bytes]: ...
+
+
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: bool = False) -> dict[str, str] | dict[str, str | bytes]:
     """Mount one verified workflow pack and its declared registry into a workspace."""
     from factory_app.workflows._shared.artifact_bundle import _unpack_bundle
     from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph

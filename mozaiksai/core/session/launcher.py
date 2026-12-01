@@ -586,6 +586,7 @@ async def launch_transition(
     # Keep the authenticated execution host separate from the build target used
     # to scope router state and artifact queries.
     host_app_id = app_id
+    caller_context = dict(context_variables or {})
     router = session_router or get_session_router()
     if source_chat_id is not None:
         router = await get_session_router_for_chat(
@@ -612,7 +613,7 @@ async def launch_transition(
         transition_id=transition_id,
         option_id=option_id,
         journey_id=journey_id,
-        context_seed=context_variables or {},
+        context_seed=caller_context,
     )
 
     if resolution.resolution_type == "transition":
@@ -650,13 +651,13 @@ async def launch_transition(
         app_id=host_app_id,
         user_id=user_id,
         trigger_source="transition",
-        context_variables=dict(context_variables or {}),
+        context_variables=caller_context,
         routing_contribution=TriggerRoutingContribution(
             workflow_id=route_decision.workflow_id, journey_id=route_decision.journey_id,
             context_seed={
                 **source_context,
                 **{key: value for key, value in resolution.context_seed.items()
-                   if key not in (context_variables or {}) or value != context_variables[key]},
+                   if key not in caller_context or value != caller_context[key]},
                 **dict(route_decision.context_seed),
             },
             explanation=route_decision.explanation, lifecycle_state=route_decision.lifecycle_state,
