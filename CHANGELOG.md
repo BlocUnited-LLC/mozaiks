@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Subscription token allowances no longer add up when a plan changes inside a
+  month. A change tops the wallet up to the new plan's allowance, and moving
+  down or back up again credits nothing, so switching plans cannot collect
+  several plans' allowances in one month. Months granted before this change are
+  not granted again.
 - Mobile navigation reads notification counts only when its effective items display that badge; visible badges retain their existing polling and event refreshes.
 - Config validation skips discarded StrictMode effect setups before starting its reads; the live overlay still validates and displays current config issues.
 - Route authorization keeps a page mounted when only undeclared query values change; declared inputs and authenticated scope still require a fresh check before rendering.
