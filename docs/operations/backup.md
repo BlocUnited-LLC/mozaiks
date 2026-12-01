@@ -78,8 +78,9 @@ docker compose --env-file .env -f infra/compose/docker-compose.yml start keycloa
 
 `infra/keycloak/export.sh` writes the realm settings to
 `factory_app/app/brand/realm-export.json`, the seed that Compose imports with
-`--import-realm`. That file holds no users, clients or credentials and is not
-a backup. See [Keycloak unreachable](runbooks/keycloak-unreachable.md).
+`--import-realm`. That file holds the realm settings and the `mozaiks-studio`
+and `mozaiks-api` client definitions without secrets, but no users or
+credentials. It is not a backup. See [Keycloak unreachable](runbooks/keycloak-unreachable.md).
 
 ## Files
 

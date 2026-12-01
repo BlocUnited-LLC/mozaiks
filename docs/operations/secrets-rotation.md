@@ -65,10 +65,16 @@ MongoDB and ignores any value in the env file.
 
 The runtime holds no token-signing secret. It only verifies tokens issued by
 the identity provider. Rotate signing keys in the provider. The runtime caches
-the provider's JWKS for `AUTH_JWKS_CACHE_TTL` seconds (default 3600), and it
-fetches the JWKS again at once when a token carries an unknown `kid`, so new
-keys are picked up without a restart. Keep the old key published until the
-tokens signed with it have expired.
+the provider's JWKS and fetches it again when a token carries an unknown `kid`,
+so new keys are picked up without a restart:
+
+- The generic JWT adapter caches for `AUTH_JWKS_CACHE_TTL` seconds (default
+  3600) and refetches at once on an unknown `kid`.
+- The Keycloak and Supabase adapters use PyJWT's `PyJWKClient`, which caches
+  the key set for 300 seconds and refetches on an unknown `kid` at most once
+  every 30 seconds. `AUTH_JWKS_CACHE_TTL` does not apply to them.
+
+Keep the old key published until the tokens signed with it have expired.
 
 `SUPABASE_JWT_SECRET` is read only by the Supabase adapter, for HS256
 validation.
