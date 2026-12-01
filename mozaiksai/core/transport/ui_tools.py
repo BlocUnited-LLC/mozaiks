@@ -77,10 +77,7 @@ def project_ui_tool_response_state(
         and not transport._is_tool_call_response_resolved(key)
     ):
         future = transport._resolve_tool_call_future(key)
-        available = bool(
-            future is not None and not future.done()
-            or key[1] in transport._input_request_registries.get(chat_id, {})
-        )
+        available = bool(future is not None and not future.done())
     return {**tool_call, "response_available": available}
 
 
@@ -518,7 +515,7 @@ class UIToolsMixin:
                 logger.debug("[UI_TOOL] Failed to emit ui.dismiss event for %s: %s", event_id, dismiss_err)
 
     def _tool_call_chat_id(self, event_id: str, *, chat_id: str | None = None) -> str | None:
-        """Resolve one server-owned chat binding, including composer requests.
+        """Resolve one server-owned chat binding.
 
         A caller that knows the chat gets it back only if that chat holds the event;
         without one, an event held by more than one chat resolves to nobody.
@@ -527,15 +524,10 @@ class UIToolsMixin:
             key = tool_call_key(chat_id, event_id)
             if key is None:
                 return None
-            bound = key in self._ui_tool_metadata or event_id in self._input_request_registries.get(chat_id, {})
-            return chat_id if bound else None
+            return chat_id if key in self._ui_tool_metadata else None
         if not isinstance(event_id, str) or not event_id:
             return None
-        chat_ids = {
-            registry_chat for registry_chat, registry in self._input_request_registries.items()
-            if event_id in registry
-        }
-        chat_ids.update(owner for owner, held in self._ui_tool_metadata if held == event_id)
+        chat_ids = {owner for owner, held in self._ui_tool_metadata if held == event_id}
         if len(chat_ids) != 1:
             return None
         owner = next(iter(chat_ids))
@@ -712,14 +704,6 @@ class UIToolsMixin:
         metadata = self._ui_tool_metadata.get(key)
         if future is not None or metadata is not None:
             return await self._accept_tool_call_response(key, response_data, metadata, future)
-        input_request_text = self._coerce_input_request_response_text(response_data)
-        if event_id in self._input_request_registries.get(key[0], {}):
-            logger.debug("[UI_TOOL] Routing response-required interaction through submit_user_input for %s", event_id)
-            submitted = await self.submit_user_input(event_id, input_request_text, chat_id=key[0])
-            if submitted:
-                self._ui_tool_metadata[key] = {"chat_id": key[0]}
-                self._mark_tool_call_response_resolved(key)
-            return submitted
 
         logger.warning("[UI_TOOL] No pending event found for %s", event_id)
         return False
@@ -769,34 +753,6 @@ class UIToolsMixin:
 
         task.add_done_callback(finished)
         return await asyncio.shield(task)
-
-    def _coerce_input_request_response_text(self, response_data: Any) -> str:
-        if isinstance(response_data, str):
-            return response_data
-        if isinstance(response_data, dict):
-            for key in ("user_input", "user_response", "text", "value"):
-                value = response_data.get(key)
-                if value is not None:
-                    return str(value)
-            nested = response_data.get("data")
-            if isinstance(nested, dict):
-                for key in ("user_input", "user_response", "text", "value"):
-                    value = nested.get(key)
-                    if value is not None:
-                        return str(value)
-            status = str(response_data.get("status") or "").strip().lower()
-            if status in {"cancelled", "skipped", "dismissed"}:
-                return ""
-            try:
-                return json.dumps(response_data)
-            except Exception:
-                return str(response_data)
-        if response_data is None:
-            return ""
-        try:
-            return json.dumps(response_data)
-        except Exception:
-            return str(response_data)
 
     # ==================================================================================
     # DERIVED CONTEXT MANAGER REGISTRY

@@ -25,7 +25,7 @@ export const BUILD_STEPS = [
  * `app_context_version`, `app_intelligence_snapshot`, `app_context_graph`,
  * `source_context_bundle` and `brownfield_registration` are left out.
  */
-export const PROJECT_DOCUMENTS = [
+const PROJECT_DOCUMENTS = [
   { family: 'concept', name: 'Idea & value' },
   { family: 'theme_capture', name: 'Look & feel' },
   { family: 'design_docs', name: 'Design' },

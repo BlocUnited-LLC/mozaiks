@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.runtime.composition.executor_registry import ExecutorRegistry
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
 from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
@@ -41,7 +40,6 @@ def signed_module_host(monkeypatch):
         "AUTH_JWKS_URL": "https://auth.test/jwks",
     }.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -100,7 +98,6 @@ def signed_module_host(monkeypatch):
         with TestClient(app) as client:
             yield SimpleNamespace(client=client, token=token, app=app, hooks=hooks)
     finally:
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
 
 

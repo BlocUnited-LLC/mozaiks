@@ -224,10 +224,6 @@ def get_workflow_entry(pack: GlobalPackGraph, workflow_id: str) -> WorkflowEntry
     return None
 
 
-def list_workflow_sequences(pack: GlobalPackGraph) -> list[GlobalJourney]:
-    return list(pack.journeys)
-
-
 def get_workflow_sequence(pack: GlobalPackGraph, sequence_id: str) -> GlobalJourney | None:
     sid = str(sequence_id or "").strip()
     if not sid:
@@ -241,11 +237,6 @@ def get_workflow_sequence(pack: GlobalPackGraph, sequence_id: str) -> GlobalJour
 def list_entrypoints(pack: GlobalPackGraph) -> list[WorkflowEntrypoint]:
     """Return workflow-owned shell entrypoints."""
     return list(pack.entrypoints)
-
-
-def list_transitions(pack: GlobalPackGraph) -> list[WorkflowTransition]:
-    """Return all transitions registered in the global pack graph."""
-    return list(pack.transitions)
 
 
 def get_transition(pack: GlobalPackGraph, transition_id: str) -> WorkflowTransition | None:
@@ -332,40 +323,19 @@ def compute_required_dependencies(pack: GlobalPackGraph, workflow_name: str) -> 
     return deduped
 
 
-def journey_next_step(journey: GlobalJourney, current_workflow: str) -> str | None:
-    groups = normalize_step_groups(journey.steps)
-    current = str(current_workflow or "").strip()
-    if not current or not groups:
-        return None
-
-    current_idx: int | None = None
-    for idx, group in enumerate(groups):
-        if current in group:
-            current_idx = idx
-            break
-    if current_idx is None or current_idx >= len(groups) - 1:
-        return None
-
-    next_group = groups[current_idx + 1]
-    return next_group[0] if next_group else None
-
-
 __all__ = [
     "get_global_pack_graph_path",
     "load_global_pack_graph",
     "DEFAULT_WORKFLOW_REGISTRY_EXTENDS",
     "list_workflow_ids",
     "get_workflow_entry",
-    "list_workflow_sequences",
     "get_workflow_sequence",
     "list_entrypoints",
     # Routing transitions
-    "list_transitions",
     "get_transition",
     # Journey helpers
     "infer_auto_workflow_sequence_for_start",
     "compute_required_dependencies",
-    "journey_next_step",
     "normalize_step_groups",
     "JourneyStepGroup",
 ]

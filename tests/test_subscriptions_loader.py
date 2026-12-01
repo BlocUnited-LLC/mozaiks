@@ -376,8 +376,6 @@ def test_load_add_on_products_for_pricing_catalog_groups(tmp_path: Path) -> None
     assert config.add_on_products[0].add_on_id == "hero_weekly"
     assert config.add_on_products[0].price is not None
     assert config.add_on_products[0].price.currency == "usd"
-    assert config.add_on_product_by_id("hero_weekly") is config.add_on_products[0]
-    assert config.add_on_products_for_group("marketing") == [config.add_on_products[0]]
 
 
 def test_add_on_products_reject_unknown_pricing_catalog_add_on_id() -> None:

@@ -342,14 +342,15 @@ That index operation creates:
   indexed, whether scan limits were hit, and whether parser fallback or
   sensitive-path skips require operator attention
 
-Studio exposes the same operation through:
+Studio exposes the same operation as a background job through:
 
 ```text
-POST /api/studio/apps/{app_id}/context/app-intelligence/index
+POST /api/studio/apps/{app_id}/context/source-import
 ```
 
-Both the CLI and Studio response include artifact ids, indexed file count,
-`scan_health`, and `health_report`. This gives the Refinement Engine a durable
+with `source_kind: local_workspace`. The CLI response and the completed Studio
+job (reported as `index_job` by `GET /api/studio/apps/{app_id}/context`) include
+artifact ids, indexed file count, `scan_health`, and `health_report`. This gives the Refinement Engine a durable
 `artifact_version_id` and current graph before scoped coding/refinement starts,
 while giving the operator an explicit signal when the graph is missing core
 code coverage.

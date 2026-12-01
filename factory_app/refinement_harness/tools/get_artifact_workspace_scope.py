@@ -5,7 +5,7 @@ from typing import Any
 from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.control_plane.file_contract_context import selected_file_contracts
 from mozaiksai.core.app_context.source_corpus import redact_source_text
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from ._artifact_workspace import (
     load_artifact_workspace,
@@ -22,7 +22,7 @@ _MAX_PREVIEW_FILES = 4
 async def get_artifact_workspace_scope(
     *,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     tool_context = normalize_context(context)
     app_id = str(tool_context.artifact_app_id or "").strip()

@@ -80,36 +80,6 @@ or test_context_graph_extraction_helpers.py:
     - different content → different checksum
     - key order in input irrelevant (sorted internally)
 
-  _short_text:
-    - None → None
-    - empty string → None
-    - whitespace-only → None
-    - normalises internal whitespace
-    - truncated at max_length
-
-  _string_list:
-    - non-list → []
-    - empty list → []
-    - deduplicates
-    - capped at max_items
-    - None items skipped
-    - whitespace collapsed in items
-
-  _annotation_node_id:
-    - dict with node_id → stripped string
-    - dict without node_id → None
-    - empty node_id → None
-    - non-dict → None
-
-  _normalize_semantic_annotation:
-    - valid risk_level preserved
-    - invalid risk_level → "unknown"
-    - confidence clamped 0.0–1.0
-    - non-numeric confidence → 0.0
-    - schema_version and source always present
-    - empty purpose/lists filtered by _clean_metadata
-
-
   _semantic_candidate_sort_key:
     - module_action_handler → priority 0
     - module_service_symbol / module_repo_symbol → priority 1
@@ -124,21 +94,17 @@ import hashlib
 import json
 
 from mozaiksai.core.app_context.context_graph import (
-    _annotation_node_id,
     _clean_metadata,
     _contract_path,
     _file_map_checksum,
     _first_text,
     _language_for_path,
-    _normalize_semantic_annotation,
     _safe_file_map,
     _safe_relpath,
     _semantic_candidate_sort_key,
     _sha256_json,
-    _short_text,
     _stable_id,
     _stable_token,
-    _string_list,
 )
 from mozaiksai.core.app_context.models import AppContextGraphNode, GraphNodeType
 from mozaiksai.core.utils.sequences import dedupe_strings
@@ -530,177 +496,6 @@ class TestFileMapChecksum:
 
     def test_empty_file_map_deterministic(self):
         assert _file_map_checksum({}) == _file_map_checksum({})
-
-
-# ---------------------------------------------------------------------------
-# 12. _short_text
-# ---------------------------------------------------------------------------
-
-class TestShortText:
-    def test_none_returns_none(self):
-        assert _short_text(None, max_length=100) is None
-
-    def test_empty_string_returns_none(self):
-        assert _short_text("", max_length=100) is None
-
-    def test_whitespace_only_returns_none(self):
-        assert _short_text("   ", max_length=100) is None
-
-    def test_normalises_internal_whitespace(self):
-        result = _short_text("hello\n  world", max_length=100)
-        assert result == "hello world"
-
-    def test_truncated_at_max_length(self):
-        result = _short_text("abcde", max_length=3)
-        assert result == "abc"
-
-    def test_within_max_length_returned_whole(self):
-        result = _short_text("hello", max_length=100)
-        assert result == "hello"
-
-    def test_non_string_converted(self):
-        result = _short_text(42, max_length=100)
-        assert result == "42"
-
-    def test_tab_normalised(self):
-        result = _short_text("a\tb", max_length=100)
-        assert result == "a b"
-
-
-# ---------------------------------------------------------------------------
-# 13. _string_list
-# ---------------------------------------------------------------------------
-
-class TestStringList:
-    def test_non_list_returns_empty(self):
-        assert _string_list("not_a_list", max_items=5) == []
-        assert _string_list(None, max_items=5) == []
-        assert _string_list({}, max_items=5) == []
-
-    def test_empty_list_returns_empty(self):
-        assert _string_list([], max_items=5) == []
-
-    def test_strings_returned(self):
-        result = _string_list(["a", "b", "c"], max_items=5)
-        assert result == ["a", "b", "c"]
-
-    def test_duplicates_removed(self):
-        result = _string_list(["a", "b", "a"], max_items=5)
-        assert result == ["a", "b"]
-
-    def test_capped_at_max_items(self):
-        result = _string_list(["a", "b", "c", "d"], max_items=2)
-        assert result == ["a", "b"]
-
-    def test_none_items_skipped(self):
-        result = _string_list([None, "a", None, "b"], max_items=5)
-        assert result == ["a", "b"]
-
-    def test_whitespace_collapsed(self):
-        result = _string_list(["hello  world"], max_items=5)
-        assert result == ["hello world"]
-
-
-# ---------------------------------------------------------------------------
-# 14. _annotation_node_id
-# ---------------------------------------------------------------------------
-
-class TestAnnotationNodeId:
-    def test_dict_with_node_id_returned(self):
-        assert _annotation_node_id({"node_id": "abc"}) == "abc"
-
-    def test_strips_whitespace(self):
-        assert _annotation_node_id({"node_id": "  abc  "}) == "abc"
-
-    def test_missing_node_id_returns_none(self):
-        assert _annotation_node_id({}) is None
-
-    def test_empty_node_id_returns_none(self):
-        assert _annotation_node_id({"node_id": ""}) is None
-
-    def test_none_node_id_returns_none(self):
-        assert _annotation_node_id({"node_id": None}) is None
-
-    def test_non_dict_returns_none(self):
-        assert _annotation_node_id("not_a_dict") is None  # type: ignore[arg-type]
-        assert _annotation_node_id(None) is None  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# 15. _normalize_semantic_annotation
-# ---------------------------------------------------------------------------
-
-class TestNormalizeSemanticAnnotation:
-    def _item(self, **kwargs):
-        return {
-            "risk_level": "low",
-            "confidence": 0.8,
-            **kwargs,
-        }
-
-    def test_valid_risk_level_preserved(self):
-        for level in ("low", "medium", "high", "unknown"):
-            result = _normalize_semantic_annotation(self._item(risk_level=level), annotated_at="2026-01-01")
-            assert result["risk_level"] == level
-
-    def test_invalid_risk_level_becomes_unknown(self):
-        result = _normalize_semantic_annotation(self._item(risk_level="critical"), annotated_at="2026-01-01")
-        assert result["risk_level"] == "unknown"
-
-    def test_missing_risk_level_becomes_unknown(self):
-        item = {"confidence": 0.5}
-        result = _normalize_semantic_annotation(item, annotated_at="2026-01-01")
-        assert result["risk_level"] == "unknown"
-
-    def test_confidence_preserved_within_bounds(self):
-        result = _normalize_semantic_annotation(self._item(confidence=0.5), annotated_at="2026-01-01")
-        assert result["confidence"] == 0.5
-
-    def test_confidence_clamped_above_one(self):
-        result = _normalize_semantic_annotation(self._item(confidence=2.0), annotated_at="2026-01-01")
-        assert result["confidence"] == 1.0
-
-    def test_confidence_clamped_below_zero(self):
-        result = _normalize_semantic_annotation(self._item(confidence=-0.5), annotated_at="2026-01-01")
-        assert result["confidence"] == 0.0
-
-    def test_non_numeric_confidence_becomes_zero(self):
-        result = _normalize_semantic_annotation(self._item(confidence="invalid"), annotated_at="2026-01-01")
-        assert result["confidence"] == 0.0
-
-    def test_schema_version_always_present(self):
-        result = _normalize_semantic_annotation({}, annotated_at="2026-01-01")
-        assert "schema_version" in result
-        assert result["schema_version"].startswith("mozaiks")
-
-    def test_source_is_llm_advisory(self):
-        result = _normalize_semantic_annotation({}, annotated_at="2026-01-01")
-        assert result["source"] == "llm_advisory"
-
-    def test_annotated_at_preserved(self):
-        result = _normalize_semantic_annotation({}, annotated_at="2026-06-12T00:00:00Z")
-        assert result["annotated_at"] == "2026-06-12T00:00:00Z"
-
-    def test_empty_purpose_filtered(self):
-        result = _normalize_semantic_annotation(self._item(purpose=""), annotated_at="2026-01-01")
-        assert "purpose" not in result
-
-    def test_purpose_included_when_present(self):
-        result = _normalize_semantic_annotation(self._item(purpose="Handles domain events"), annotated_at="2026-01-01")
-        assert result["purpose"] == "Handles domain events"
-
-    def test_empty_domain_concepts_filtered(self):
-        result = _normalize_semantic_annotation(self._item(domain_concepts=[]), annotated_at="2026-01-01")
-        assert "domain_concepts" not in result
-
-    def test_domain_concepts_included_when_present(self):
-        result = _normalize_semantic_annotation(
-            self._item(domain_concepts=["user", "event"]), annotated_at="2026-01-01"
-        )
-        assert result["domain_concepts"] == ["user", "event"]
-
-
-
 
 
 # ---------------------------------------------------------------------------

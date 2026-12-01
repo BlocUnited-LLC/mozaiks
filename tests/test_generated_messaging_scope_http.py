@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
 from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
@@ -94,7 +93,6 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("AUTH_PROVIDER", "jwt")
     monkeypatch.setenv("AUTH_AUDIENCE", "generated-messaging-test")
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -152,7 +150,6 @@ def runtime(tmp_path, monkeypatch):
 
     yield SimpleNamespace(client=TestClient(app, raise_server_exceptions=False), token=token,
                           hooks=hooks, threads=threads, rows=rows)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -233,7 +230,6 @@ def test_local_development_keeps_explicit_workspace_selection(runtime, monkeypat
     monkeypatch.setenv("AUTH_ENABLED", "false")
     monkeypatch.setenv("AUTH_ANON_ACCESS", "local")
     monkeypatch.delenv("AUTH_PROVIDER")
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     with TestClient(runtime.client.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000") as local:
         created = local.post("/api/modules/messages/create_thread", json={

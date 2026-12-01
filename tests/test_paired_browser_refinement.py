@@ -1053,7 +1053,7 @@ def test_accepted_board_refines_through_real_studio():
             env = live.clean_environment(runtime_env, {
                 **runtime_env, "MOZAIKS_HOST": "studio", "MOZAIKS_WORKFLOWS_PATH": str(ROOT / "factory_app/workflows"),
                 "MOZAIKS_APP_RUNTIME_IMAGE_ID": image_id, "MOZAIKS_APP_VALIDATION_STRATEGY": "docker",
-                "MOZAIKS_ARTIFACT_CONTENT_BACKEND": "gridfs", "MOZAIKS_BUNDLE_CONTENT_BACKEND": "gridfs",
+                "MOZAIKS_ARTIFACT_CONTENT_BACKEND": "gridfs",
                 "LOGS_BASE_DIR": str(private / "refinement-logs"),
             })
             def worker(mode):

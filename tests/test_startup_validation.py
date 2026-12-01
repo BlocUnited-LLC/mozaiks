@@ -685,17 +685,15 @@ def _configure_valid_jwt_provider(monkeypatch) -> None:
 
     AUTH_ENABLED=true now fails closed at startup unless the configured
     provider can validate tokens, so non-auth-focused checks configure a
-    valid provider explicitly. Caches are cleared so the adapter reads the
-    monkeypatched environment instead of a previously cached AuthConfig.
+    valid provider explicitly. The adapter cache is reset so the adapter reads
+    the monkeypatched environment instead of a previously cached adapter.
     """
     from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-    from mozaiksai.core.auth.config import clear_auth_config_cache
 
     monkeypatch.setenv("AUTH_PROVIDER", "jwt")
     monkeypatch.setenv("AUTH_JWKS_URL", "https://example.com/.well-known/jwks.json")
     monkeypatch.setenv("AUTH_ISSUER", "https://example.com")
     monkeypatch.setenv("AUTH_AUDIENCE", "example-api")
-    clear_auth_config_cache()
     reset_auth_adapter()
 
 
@@ -789,12 +787,9 @@ class TestAuthProviderCheck:
     @pytest.fixture(autouse=True)
     def _fresh_auth_caches(self):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _base_env(self, monkeypatch) -> None:
@@ -1215,12 +1210,9 @@ class TestProtectedEnvironmentStartupMatrix:
     @pytest.fixture(autouse=True)
     def _fresh_auth_caches(self):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _base_env(self, monkeypatch) -> None:

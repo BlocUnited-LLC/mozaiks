@@ -7,8 +7,7 @@ import { _isSensitivePath, _sanitizePaths } from './_carry_forward_redact.js'
 // CarryForwardReportSummary
 //
 // Compact inline carry-forward audit summary for use in build/revision
-// history entries. Shows module lists and key counts without the full
-// Panel wrapper used by CarryForwardReportPanel on the overview page.
+// history entries. Shows module lists and key counts.
 //
 // Props:
 //   report — the carry_forward_report object from

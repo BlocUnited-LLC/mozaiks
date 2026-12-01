@@ -97,19 +97,19 @@ class TestEmptyRegistry:
 
     def test_has_prereqs_false(self):
         reg = _fresh()
-        assert reg.has_prereqs is False
+        assert reg.summary()["chat_prereqs_hooks"] == 0
 
     def test_has_session_fields_false(self):
         reg = _fresh()
-        assert reg.has_session_fields is False
+        assert reg.summary()["chat_session_fields_hooks"] == 0
 
     def test_has_module_permission_resolver_false(self):
         reg = _fresh()
-        assert reg.has_module_permission_resolver is False
+        assert reg.summary()["module_permission_resolver_hooks"] == 0
 
     def test_has_startup_false(self):
         reg = _fresh()
-        assert reg.has_startup is False
+        assert reg.summary()["startup_hooks"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -120,22 +120,22 @@ class TestBundleRegistration:
     def test_register_from_dict_adds_hooks(self):
         hook = MagicMock()
         reg = _with_bundle({"on_startup": hook})
-        assert reg.has_startup is True
+        assert reg.summary()["startup_hooks"] > 0
 
     def test_register_from_object_with_attr_adds_hooks(self):
         class Bundle:
             on_startup = MagicMock()
         reg = _with_bundle(Bundle())
-        assert reg.has_startup is True
+        assert reg.summary()["startup_hooks"] > 0
 
     def test_non_callable_value_not_registered(self):
         reg = _with_bundle({"on_startup": "not_callable"})
-        assert reg.has_startup is False
+        assert reg.summary()["startup_hooks"] == 0
 
     def test_missing_key_not_registered(self):
         reg = _with_bundle({})
-        assert reg.has_startup is False
-        assert reg.has_prereqs is False
+        assert reg.summary()["startup_hooks"] == 0
+        assert reg.summary()["chat_prereqs_hooks"] == 0
 
     def test_multiple_bundles_stack_hooks(self):
         hook1 = MagicMock(return_value=(True, None))
@@ -155,10 +155,10 @@ class TestBundleRegistration:
             "workflow_name_resolver": MagicMock(return_value=None),
         }
         reg = _with_bundle(bundle)
-        assert reg.has_startup is True
-        assert reg.has_prereqs is True
-        assert reg.has_session_fields is True
-        assert reg.has_module_permission_resolver is True
+        assert reg.summary()["startup_hooks"] > 0
+        assert reg.summary()["chat_prereqs_hooks"] > 0
+        assert reg.summary()["chat_session_fields_hooks"] > 0
+        assert reg.summary()["module_permission_resolver_hooks"] > 0
 
 
 # ---------------------------------------------------------------------------

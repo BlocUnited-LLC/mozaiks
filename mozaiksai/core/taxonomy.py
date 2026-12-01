@@ -283,7 +283,6 @@ _CORE_EVENTS = (
     "build.started",
     "client.resume",
     "runtime.agent_output_validated",
-    "runtime.handoff",
     "runtime.process_completed",
     "runtime.reaction.dead_lettered",
     "runtime.workflow_paused",

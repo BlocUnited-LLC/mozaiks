@@ -25,10 +25,6 @@ def get_agent_outputs_dir() -> Path:
     return _resolve_dir("MOZAIKS_AGENT_OUTPUTS_DIR", "agent_outputs")
 
 
-def get_workflow_converter_logs_dir() -> Path:
-    return _resolve_dir("MOZAIKS_WORKFLOW_CONVERTER_LOG_DIR", "workflow_converter")
-
-
 def should_clear_runtime_artifacts_on_start() -> bool:
     return os.getenv("CLEAR_RUNTIME_ARTIFACTS_ON_START", "0").strip().lower() in _TRUTHY
 
@@ -36,18 +32,14 @@ def should_clear_runtime_artifacts_on_start() -> bool:
 def clear_runtime_artifacts(
     *,
     clear_agent_outputs: bool = True,
-    clear_workflow_converter: bool = True,
 ) -> dict[str, int]:
     cleared: dict[str, int] = {
         "agent_outputs": 0,
-        "workflow_converter": 0,
     }
 
     targets = []
     if clear_agent_outputs:
         targets.append(("agent_outputs", get_agent_outputs_dir()))
-    if clear_workflow_converter:
-        targets.append(("workflow_converter", get_workflow_converter_logs_dir()))
 
     for label, directory in targets:
         if not directory.exists():

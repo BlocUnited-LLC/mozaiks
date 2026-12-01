@@ -1217,20 +1217,6 @@ def _scan_mozaiks_cloud_connector_contract(
     return errors
 
 
-def _entitlement_gates_from_module_yaml(path: str, content: str) -> set[str]:
-    parsed, error = _load_yaml_mapping_from_file({path: content}, path)
-    if error or not isinstance(parsed, dict):
-        return set()
-    gates: set[str] = set()
-    for action in parsed.get("actions") or []:
-        if not isinstance(action, dict):
-            continue
-        gate = str(action.get("entitlement_gate") or "").strip()
-        if gate:
-            gates.add(gate)
-    return gates
-
-
 def _entitlement_gate_map_from_module_yaml(path: str, content: str) -> dict[str, str]:
     """Return {action_id: entitlement_gate} for every gated action in module.yaml."""
     parsed, error = _load_yaml_mapping_from_file({path: content}, path)
@@ -1272,14 +1258,6 @@ def _capability_ids_from_subscriptions_config(config: Any) -> set[str]:
                 str(cap).strip() for cap in (plan.capabilities or []) if str(cap).strip()
             )
     return capability_ids
-
-
-def _capability_ids_from_subscriptions_yaml(content: str) -> set[str]:
-    """Extract plan-granted capability_ids from canonical subscriptions parsing."""
-    config, error = _subscriptions_config_from_yaml("config/subscriptions.yaml", content)
-    if error or config is None:
-        return set()
-    return _capability_ids_from_subscriptions_config(config)
 
 
 def _scan_subscription_assignment_storage(files_map: dict[str, str]) -> list[str]:

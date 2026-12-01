@@ -12,6 +12,7 @@ from mozaiksai.control_plane import (
     load_refinement_harness,
     load_selected_refinement_harness,
 )
+from mozaiksai.control_plane.schema import AG2_CHECKPOINT_OUTPUT_CONTRACTS
 
 
 def test_load_default_factory_refinement_harness() -> None:
@@ -35,7 +36,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert request_intake is not None
     assert request_intake.mode == "ag2_structured_agent"
     assert request_intake.prompt_id == "change_classifier_system"
-    assert request_intake.output_contract == "ChangeClassifierResult"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[request_intake.event] == "ChangeClassifierResult"
     assert request_intake.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
@@ -54,7 +55,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert scope is not None
     assert scope.mode == "ag2_structured_agent"
     assert scope.prompt_id == "coding_scope_selection_system"
-    assert scope.output_contract == "ScopeProposal"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[scope.event] == "ScopeProposal"
     assert scope.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
@@ -70,7 +71,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert coding is not None
     assert coding.mode == "ag2_structured_agent"
     assert coding.prompt_id == "coding_refinement_system"
-    assert coding.output_contract == "CodingWorkerPlan"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[coding.event] == "CodingWorkerPlan"
     assert coding.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
@@ -104,7 +105,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert contract_surface_checkpoint is not None
     assert contract_surface_checkpoint.mode == "ag2_structured_agent"
     assert contract_surface_checkpoint.prompt_id == "contract_surface_selection_system"
-    assert contract_surface_checkpoint.output_contract == "ContractSurfaceClassification"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[contract_surface_checkpoint.event] == "ContractSurfaceClassification"
     assert contract_surface_checkpoint.tool_ids == [
         "get_contract_surface_context",
         "get_app_intelligence_context",

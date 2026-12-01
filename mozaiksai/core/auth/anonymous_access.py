@@ -397,7 +397,7 @@ async def anonymous_claims(
         raise ValueError("a refused request has no anonymous principal")
     try:
         claims = await adapter.validate_token("")
-    except Exception as exc:  # noqa: BLE001 - a custom no-auth adapter may refuse empty tokens
+    except Exception as exc:
         logger.debug("AUTH_ADAPTER_EMPTY_TOKEN_FAILED adapter=%s: %s", adapter.name, exc)
         claims = _fallback_claims()
     if grant.development_access:

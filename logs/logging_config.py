@@ -13,7 +13,6 @@ import os
 import re
 import traceback
 from collections.abc import Sequence
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -34,19 +33,6 @@ else:
     LOGS_DIR = Path(__file__).parent / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
-
-def get_ag2_runtime_log_path() -> Path:
-    """Resolve the AG2 runtime log file path, honoring overrides."""
-    custom = os.getenv("AG2_RUNTIME_LOG_FILE")
-    if custom:
-        path = Path(custom).expanduser()
-        if not path.is_absolute():
-            path = Path.cwd() / path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
-    path = LOGS_DIR / "ag2_runtime.log"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
 
 # Toggle file format via env: when true, file contents are JSON lines; otherwise, human-readable text.
 LOGS_AS_JSON = os.getenv("LOGS_AS_JSON", "").lower() in ("1", "true", "yes", "on")
@@ -315,7 +301,7 @@ class KeywordFilter(logging.Filter):
         self.ex = tuple(k.lower() for k in exclude_keywords)
         self.min = min_level
 
-    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401
+    def filter(self, record: logging.LogRecord) -> bool:
         if self.min and record.levelno < self.min:
             return False
         msg = record.getMessage().lower()
@@ -441,7 +427,7 @@ def setup_logging(
     # Optional clearing of existing log files
     cleared_files: list[str] = []
     clear_flag = os.getenv("CLEAR_LOGS_ON_START", "0").lower() in ("1","true","yes","on")
-    cleared_runtime_artifacts: dict[str, int] = {"agent_outputs": 0, "workflow_converter": 0}
+    cleared_runtime_artifacts: dict[str, int] = {"agent_outputs": 0}
     if clear_flag:
         # Build a list of known log artifacts to clear on startup in development
         to_clear: list[Path] = []
@@ -527,7 +513,6 @@ def setup_logging(
             "cleared_on_start": clear_flag,
             "cleared_files_count": len(cleared_files),
             "cleared_agent_outputs_count": cleared_runtime_artifacts["agent_outputs"],
-            "cleared_workflow_converter_count": cleared_runtime_artifacts["workflow_converter"],
         },
     )
     if clear_flag and cleared_files:
@@ -540,13 +525,6 @@ def setup_logging(
             extra={"cleared_runtime_artifacts": cleared_runtime_artifacts},
         )
     
-
-def reset_logging_state():
-    """Reset logging initialization state for testing purposes"""
-    global _logging_initialized
-    _close_logger_handlers(logging.getLogger())
-    _reset_named_logger_state("mozaiks.workflow.agent_messages")
-    _logging_initialized = False
 
 # Public getters -----------------------------------------------------
 # Enhanced core module loggers
@@ -572,7 +550,7 @@ def get_core_logger(module_name: str) -> logging.Logger:
             logger_name = f"core.observability.{module_name}"
         elif module_name in ['simple_transport']:
             logger_name = f"core.transport.{module_name}"
-        elif module_name in ['agents', 'agent_tools', 'context_variables', 'db_manager', 'handoffs', 
+        elif module_name in ['agents', 'agent_tools', 'context_variables', 'handoffs', 
                             'hooks_loader', 'llm_config', 'orchestration_patterns', 'structured_outputs',
                             'termination_handler', 'ui_tools', 'workflow_manager']:
             logger_name = f"core.workflow.{module_name}"
@@ -582,20 +560,6 @@ def get_core_logger(module_name: str) -> logging.Logger:
             logger_name = f"core.{module_name}"
     
     return logging.getLogger(logger_name)
-
-# Convenience functions for each core module
-def get_data_logger(name="data"):
-    return logging.getLogger(f"core.data.{name}")
-def get_events_logger(name="events"):
-    return logging.getLogger(f"core.events.{name}")  
-def get_observability_logger(name="observability"):
-    return logging.getLogger(f"core.observability.{name}")
-def get_transport_logger(name="transport"):
-    return logging.getLogger(f"core.transport.{name}")
-def get_workflow_logger_detailed(name="workflow"):
-    return logging.getLogger(f"core.workflow.{name}")
-def get_core_config_logger():
-    return logging.getLogger("core.core_config")
 
 # Context logger -----------------------------------------------------
 class ContextLogger:
@@ -632,8 +596,6 @@ class ContextLogger:
     def exception(self, msg, *args, exc_info=True, **extra):
         self._log(logging.ERROR, msg, *args, exc_info=exc_info, **extra)
 
-    def with_context(self, **more):
-        return ContextLogger(self._base, _filter_reserved_log_keys({**self._ctx, **more}))
 
 def get_workflow_logger(
     workflow_name: str | None = None,
@@ -648,240 +610,7 @@ def get_workflow_logger(
     logger = base_logger or logging.getLogger("mozaiks.workflow")
     return ContextLogger(logger, ctx)
 
-# Operation timing ---------------------------------------------------
-@contextmanager
-def log_operation(logger: ContextLogger | logging.Logger, operation_name: str, **context):
-    start = perf_counter()
-    op_ctx = {"operation": operation_name, **context}
-    if isinstance(logger, ContextLogger):
-        logger.info(f"Starting {operation_name}", **op_ctx)
-    else:
-        logging.getLogger(__name__).info(f"Starting {operation_name}", extra=op_ctx)
-    try:
-        yield logger
-        dur = perf_counter() - start
-        op_ctx_done = {**op_ctx, "duration_seconds": dur, "status": "success"}
-        if isinstance(logger, ContextLogger):
-            logger.info(f"Completed {operation_name}", **op_ctx_done)
-        else:
-            logging.getLogger(__name__).info(f"Completed {operation_name}", extra=op_ctx_done)
-    except Exception as e:
-        dur = perf_counter() - start
-        op_ctx_err = {**op_ctx, "duration_seconds": dur, "status": "error", "error_type": type(e).__name__}
-        if isinstance(logger, ContextLogger):
-            logger.error(f"Failed {operation_name}: {e}", **op_ctx_err)
-        else:
-            logging.getLogger(__name__).error(f"Failed {operation_name}: {e}", extra=op_ctx_err)
-        raise
-
 # Environment presets ------------------------------------------------
 def setup_production_logging(): setup_logging(chat_level="INFO", console_level="WARNING", max_file_size=50*1024*1024, backup_count=10)
 
 def setup_development_logging(): setup_logging(chat_level="DEBUG", console_level="INFO")
-
-
-# ----------------------------------------------------------------------
-# Consolidated Workflow Logging (replaces separate workflow_logging.py)
-# ----------------------------------------------------------------------
-class WorkflowLogger:
-    """Consolidated logging for AG2 workflows to reduce verbosity and duplication."""
-    
-    def __init__(self, workflow_name: str, chat_id: str | None = None):
-        self.workflow_name = workflow_name
-        self.chat_id = chat_id
-        # Use a namespaced logger so filters/handlers can target workflow logs specifically
-        self.logger = logging.getLogger(f"mozaiks.workflow.{workflow_name}")
-
-    # ------------------------------------------------------------------
-    # Standard logging interface (mirrors logging.Logger) so type checkers
-    # recognize attributes like .debug/.info/.warning used across codebase.
-    # Adds workflow/chat context automatically and performs redaction.
-    # ------------------------------------------------------------------
-    def _emit(self, level: int, msg: str, *args, exc_info=None, stack_info=False, extra: dict | None = None, **kw_extra):
-        if args:
-            msg = msg % args
-        base_extra = {"workflow_name": self.workflow_name}
-        if self.chat_id:
-            base_extra["chat_id"] = self.chat_id
-        if extra:
-            base_extra.update(extra)
-        if kw_extra:
-            base_extra.update(kw_extra)
-        # Redact sensitive values before emitting
-        safe_extra = _maybe_redact_mapping(base_extra)
-        self.logger.log(level, msg, exc_info=exc_info, stack_info=stack_info, extra=safe_extra)
-
-    def debug(self, msg: str, *args, **kwargs):
-        self._emit(logging.DEBUG, msg, *args, **kwargs)
-
-    def info(self, msg: str, *args, **kwargs):
-        self._emit(logging.INFO, msg, *args, **kwargs)
-
-    def warning(self, msg: str, *args, **kwargs):
-        self._emit(logging.WARNING, msg, *args, **kwargs)
-
-    def error(self, msg: str, *args, exc_info=None, **kwargs):
-        # Allow passing exc_info=True or an exception tuple
-        self._emit(logging.ERROR, msg, *args, exc_info=exc_info, **kwargs)
-
-    def critical(self, msg: str, *args, **kwargs):
-        self._emit(logging.CRITICAL, msg, *args, **kwargs)
-
-    def exception(self, msg: str, *args, **kwargs):
-        # Shortcut that forces exc_info=True
-        kwargs.setdefault("exc_info", True)
-        self.error(msg, *args, **kwargs)
-
-    def log(self, level: int, msg: str, *args, **kwargs):
-        self._emit(level, msg, *args, **kwargs)
-    
-    def log_agent_setup_summary(self, agents: dict, agent_tools: dict, hooks_count: int = 0):
-        """Log a consolidated summary of agent setup instead of verbose individual logs."""
-        total_tools = sum(len(tools) for tools in agent_tools.values())
-        agent_summary = []
-        
-        for name, _agent in agents.items():
-            tool_count = len(agent_tools.get(name, []))
-            agent_summary.append(f"{name}({tool_count})")
-        
-        summary = f"🏗️ [WORKFLOW_SETUP] {self.workflow_name}: agents=[{', '.join(agent_summary)}] hooks={hooks_count} total_tools={total_tools}"
-        
-        extra = {"workflow_name": self.workflow_name}
-        if self.chat_id:
-            extra["chat_id"] = self.chat_id
-        self.logger.info(summary, extra=extra)
-    
-    def log_execution_start(self, pattern_name: str, message_count: int, max_turns: int, is_resume: bool):
-        """Log AG2 execution start with key parameters."""
-        mode = "RESUME" if is_resume else "FRESH"
-        summary = f"🚀 [AG2_{mode}] {self.workflow_name}: pattern={pattern_name} messages={message_count} max_turns={max_turns}"
-        
-        extra = {"workflow_name": self.workflow_name, "pattern_name": pattern_name}
-        if self.chat_id:
-            extra["chat_id"] = self.chat_id
-        self.logger.info(summary, extra=extra)
-    
-    def log_execution_complete(self, duration_sec: float, event_count: int = 0):
-        """Log AG2 execution completion with metrics."""
-        summary = f"✅ [AG2_COMPLETE] {self.workflow_name}: duration={duration_sec:.2f}s events={event_count}"
-        
-        extra = {"workflow_name": self.workflow_name, "duration_seconds": duration_sec}
-        if self.chat_id:
-            extra["chat_id"] = self.chat_id
-        self.logger.info(summary, extra=extra)
-    
-    def log_tool_binding_summary(self, agent_name: str, tool_count: int, tool_names: list | None = None):
-        """Log tool binding results for debugging."""
-        tools_str = f"[{', '.join(tool_names)}]" if tool_names else f"({tool_count} tools)"
-        summary = f"🔧 [TOOLS] {agent_name}: {tools_str}"
-        
-        self.debug(summary, agent_name=agent_name)
-    
-    def log_hook_registration_summary(self, workflow_name: str, hook_count: int):
-        """Log hook registration summary."""
-        summary = f"🪝 [HOOKS] {workflow_name}: registered {hook_count} hooks"
-        self.info(summary)
-
-def get_workflow_session_logger(workflow_name: str, chat_id: str | None = None) -> WorkflowLogger:
-    """Factory function to create a WorkflowLogger instance."""
-    return WorkflowLogger(workflow_name, chat_id)
-
-# ----------------------------------------------------------------------
-# Lightweight AG2 runtime log summarizer (file-only, no pandas/sqlite)
-# ----------------------------------------------------------------------
-def summarize_autogen_runtime_file(  # pragma: no cover - utility
-    logging_session_id: str | None = None,
-    filename: str | None = None,
-    *,
-    limit: int | None = None,
-    emit_log: bool = True,
-    logger: logging.Logger | None = None,
-) -> dict[str, Any]:
-    """Summarize AG2 runtime logging (file mode) without pandas/sqlite.
-
-    Expects lines of JSON produced when AUTOGEN_RUNTIME_LOGGING=file was used:
-      runtime_logging.start(logger_type="file", config={"filename": "runtime.log"})
-
-    Returns dict with totals. If logging_session_id provided, adds per-session figures.
-
-    Parameters
-    ----------
-    logging_session_id: optional session id (string) to isolate per-session totals.
-    filename: path to runtime log file (defaults to AG2_RUNTIME_LOG_FILE or runtime.log).
-    limit: stop after processing N lines (for quick checks).
-    emit_log: if True, writes a one-line summary via provided logger (or root).
-    logger: optional logger (defaults to root if None).
-    """
-    import json
-    import os
-    path = filename or os.getenv("AG2_RUNTIME_LOG_FILE", "runtime.log")
-    stats = {
-        "file": path,
-        "records": 0,
-        "total_tokens": 0,
-        "total_cost": 0.0,
-        "session_tokens": 0,
-        "session_cost": 0.0,
-        "session_id": logging_session_id,
-    }
-    lg = logger or logging.getLogger("autogen.runtime.summary")
-    if not os.path.exists(path):
-        if emit_log:
-            lg.warning(f"Runtime log file not found: {path}")
-        return stats
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            for i, line in enumerate(f):
-                if limit and i >= limit:
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                stats["records"] += 1
-                # Extract cost if present
-                cost = rec.get("cost")
-                if isinstance(cost, (int, float)):
-                    stats["total_cost"] += float(cost)
-                # Parse response usage if present
-                resp = rec.get("response")
-                if isinstance(resp, str):
-                    try:
-                        resp_json = json.loads(resp)
-                    except Exception:
-                        resp_json = None
-                else:
-                    resp_json = resp if isinstance(resp, dict) else None
-                if isinstance(resp_json, dict):
-                    usage = resp_json.get("usage") or {}
-                    tks = usage.get("total_tokens")
-                    if isinstance(tks, (int, float)):
-                        stats["total_tokens"] += int(tks)
-                # Session-specific accumulation
-                if logging_session_id is not None:
-                    sid = rec.get("session_id") or rec.get("session") or rec.get("sid")
-                    if sid and str(sid) == str(logging_session_id):
-                        if isinstance(cost, (int, float)):
-                            stats["session_cost"] += float(cost)
-                        if isinstance(resp_json, dict):
-                            usage = resp_json.get("usage") or {}
-                            tks = usage.get("total_tokens")
-                            if isinstance(tks, (int, float)):
-                                stats["session_tokens"] += int(tks)
-        # Rounding for readability
-        stats["total_cost"] = round(stats["total_cost"], 6)
-        stats["session_cost"] = round(stats["session_cost"], 6)
-        if emit_log:
-            lg.info(
-                "AG2_RUNTIME_SUMMARY file=%s records=%s total_tokens=%s total_cost=%s session_id=%s session_tokens=%s session_cost=%s",
-                stats["file"], stats["records"], stats["total_tokens"], stats["total_cost"],
-                stats["session_id"], stats["session_tokens"], stats["session_cost"],
-            )
-    except Exception as e:  # pragma: no cover - defensive
-        if emit_log:
-            lg.error(f"Failed summarizing runtime log {path}: {e}")
-    return stats
-

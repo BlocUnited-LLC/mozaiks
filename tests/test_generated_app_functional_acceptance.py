@@ -579,10 +579,10 @@ class _FakeMongoClient:
     def __init__(self) -> None:
         self.admin = _FakeMongoAdmin()
 
-    def __getitem__(self, name: str) -> _FakeMongoClient:  # noqa: ARG002
+    def __getitem__(self, name: str) -> _FakeMongoClient:
         return self
 
-    def __getattr__(self, name: str) -> _FakeMongoClient:  # noqa: ARG002
+    def __getattr__(self, name: str) -> _FakeMongoClient:
         return self
 
     async def command(self, *_args: Any, **_kwargs: Any) -> dict[str, str]:

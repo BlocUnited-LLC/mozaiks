@@ -3,7 +3,6 @@ App bundle path helper unit tests (mozaiksai.core.runtime.app.paths).
 
 Covers:
   - normalize_app_path: strips leading ./ backslashes, whitespace
-  - is_data_migration_path: exactly 3 parts (data/migrations/xxx.json)
   - is_disallowed_legacy_app_path: exact and prefix matches
   - is_sensitive_app_config_path: detects secret-like tokens in config/ paths
   - is_canonical_app_config_path: non-config passes, canonical set passes,
@@ -18,7 +17,6 @@ from mozaiksai.core.runtime.app.paths import (
     APP_PROVENANCE_PATH,
     disallowed_legacy_app_paths,
     is_canonical_app_config_path,
-    is_data_migration_path,
     is_disallowed_legacy_app_path,
     is_sensitive_app_config_path,
     noncanonical_app_config_paths,
@@ -55,33 +53,6 @@ class TestNormalizeAppPath:
     def test_multiple_leading_dots_stripped(self):
         result = normalize_app_path("../../config/ai.json")
         assert not result.startswith(".")
-
-
-# ---------------------------------------------------------------------------
-# 2. is_data_migration_path
-# ---------------------------------------------------------------------------
-
-class TestIsDataMigrationPath:
-    def test_valid_migration_path(self):
-        assert is_data_migration_path("data/migrations/001_initial.json") is True
-
-    def test_invalid_wrong_root(self):
-        assert is_data_migration_path("app/migrations/001.json") is False
-
-    def test_invalid_too_few_parts(self):
-        assert is_data_migration_path("data/migrations") is False
-
-    def test_invalid_too_many_parts(self):
-        assert is_data_migration_path("data/migrations/sub/001.json") is False
-
-    def test_invalid_wrong_extension(self):
-        assert is_data_migration_path("data/migrations/001.yaml") is False
-
-    def test_invalid_empty_filename(self):
-        assert is_data_migration_path("data/migrations/.json") is False
-
-    def test_with_leading_dot_slash(self):
-        assert is_data_migration_path("./data/migrations/v1.json") is True
 
 
 # ---------------------------------------------------------------------------

@@ -35,12 +35,12 @@ class _FakeRepo:
         self.inserted: list[dict[str, Any]] = []
         self.last_query: dict[str, Any] | None = None
 
-    async def insert_findings(self, ctx: Any, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def insert_findings(self, ctx: Any, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.inserted.extend(findings)
         self.stored.extend(findings)
         return findings
 
-    async def list_findings(self, ctx: Any, *, query: dict[str, Any], limit: int) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def list_findings(self, ctx: Any, *, query: dict[str, Any], limit: int) -> list[dict[str, Any]]:
         self.last_query = query
         matches = [
             item
@@ -51,7 +51,7 @@ class _FakeRepo:
 
     async def update_status(
         self,
-        ctx: Any,  # noqa: ANN401
+        ctx: Any,
         *,
         query: dict[str, Any],
         status: str,

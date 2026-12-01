@@ -580,9 +580,9 @@ class RefinementTriggerRouteResolver:
         if not request.app_id or not artifact_app_id or not request.build_record_id:
             return []
         try:
-            from mozaiksai.core.artifacts.store import ArtifactStore
+            from mozaiksai.core.artifacts.store import BuildRecordStore
 
-            artifact = await ArtifactStore().get_build_record(
+            artifact = await BuildRecordStore().get_build_record(
                 app_id=artifact_app_id,
                 build_record_id=request.build_record_id,
             )
@@ -1427,9 +1427,9 @@ class RefinementTriggerRouteResolver:
             return None
         try:
             from mozaiksai.core.artifacts.store import (
-                ArtifactStore,  # local import avoids circular dep
+                BuildRecordStore,  # local import avoids circular dep
             )
-            store = ArtifactStore()
+            store = BuildRecordStore()
             stale = await store.get_stale_artifact_families(app_id=artifact_app_id)
         except Exception as exc:
             _logger.debug("STALE_ARTIFACT_LOOKUP_FAILED app=%s: %s", request.app_id, exc)
@@ -2042,22 +2042,4 @@ class RefinementTriggerRouteResolver:
             is_full_restart=decision.is_full_restart,
             lifecycle_state=SessionLifecycle.STALE if decision.is_full_restart else SessionLifecycle.ACTIVE,
         )
-
-    def supported_artifact_kinds(self) -> list[str]:
-        pack = self._load_pack()
-        configured = [artifact.build_family for artifact in pack.manifest.routing.artifacts]
-        return sorted(configured or [ArtifactKind.APP_BUNDLE.value])
-
-    def supported_change_classes(self) -> list[str]:
-        return sorted(change_class.value for change_class in ChangeClass)
-
-
-_resolver: RefinementTriggerRouteResolver | None = None
-
-
-def get_refinement_trigger_route_resolver() -> RefinementTriggerRouteResolver:
-    global _resolver
-    if _resolver is None:
-        _resolver = RefinementTriggerRouteResolver()
-    return _resolver
 

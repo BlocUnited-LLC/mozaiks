@@ -33,11 +33,9 @@ Usage Examples:
     metrics = dispatcher.get_metrics()
 """
 
-from .handoff_events import HANDOFF_EVENT_TYPE, emit_handoff_event
 from .unified_event_dispatcher import (
     BusinessLogEvent,
     BusinessLogHandler,
-    EventCategory,
     EventDispatchOutcome,
     # Event handlers
     EventHandler,
@@ -59,7 +57,6 @@ __all__ = [
     "get_event_dispatcher",
     
     # Event categories and types
-    "EventCategory", 
     "EventDispatchOutcome",
     "EventListenerOutcome",
     "EventType",
@@ -74,7 +71,5 @@ __all__ = [
     # Convenience functions
     "emit_business_event",
     "emit_tool_call_request",
-    "emit_handoff_event",
-    "HANDOFF_EVENT_TYPE",
 ]
 

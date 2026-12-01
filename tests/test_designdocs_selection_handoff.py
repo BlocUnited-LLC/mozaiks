@@ -26,6 +26,7 @@ from tests import test_design_access_policy as access_tests
 from tests import test_designdocs_capability_ownership as ownership
 from tests import test_designdocs_monetization_inventory as inventory
 from tests.test_designdocs_selected_pack_context import _prompt_runner
+from tests.workflow_module_isolation import preserved_workflow_modules
 
 persistence = inventory.persistence
 
@@ -39,30 +40,32 @@ def selector(monkeypatch, tmp_path):
     monkeypatch.setenv("MOZAIKS_WORKFLOWS_PATH", str(ROOT / "factory_app/workflows"))
     monkeypatch.setenv("MOZAIKS_BUILD_CONTEXT_PATH", str(tmp_path))
     saved = dict(workflow_manager.__dict__)
-    workflow_manager.workflows_base_path = ROOT / "factory_app/workflows"
-    workflow_manager._workflows = {}
-    workflow_manager._workflow_paths = {}
-    workflow_manager._config_cache = {}
-    structured.invalidate_all_workflow_structured_outputs()
-    info = workflow_manager.reload_workflow("DesignDocs")
-    assert not info.get("error"), info
-    declarations = yaml.safe_load((WORKFLOW / "context_variables.yaml").read_text())
-    policy = build_context_authority_policy(workflow_name="DesignDocs", definitions=declarations["definitions"])
-    initial = load_trusted_build_context(policy, build_context_root=tmp_path)
-    initial.update(workflow_name="DesignDocs", app_id="host", chat_id="chat", user_id="owner",
-                   run_build_binding={"target_app_id": "target", "build_registry_id": "registry",
-                                      "build_id": "genesis", "phase": "genesis"},
-                   pack_selection_outcome="blocked", pack_selection_attempts=0)
-    bridge = ContextVariablesBridge(initial, authority_policy=policy)
-    bridge._bind_run(("DesignDocs", "host", "chat"), policy)
-    handler = auto_tool_handler.AutoToolEventHandler()
-    monkeypatch.setattr(handler, "_emit_tool_call", AsyncMock())
-    monkeypatch.setattr(handler, "_emit_tool_result", AsyncMock())
-    monkeypatch.setattr(handler, "_persist_context_variables", AsyncMock())
-    yield handler, bridge
-    workflow_manager.__dict__.clear()
-    workflow_manager.__dict__.update(saved)
-    structured.invalidate_all_workflow_structured_outputs()
+    # Reloading workflows refreshes their tool modules; restore the module objects other tests imported.
+    with preserved_workflow_modules():
+        workflow_manager.workflows_base_path = ROOT / "factory_app/workflows"
+        workflow_manager._workflows = {}
+        workflow_manager._workflow_paths = {}
+        workflow_manager._config_cache = {}
+        structured.invalidate_all_workflow_structured_outputs()
+        info = workflow_manager.reload_workflow("DesignDocs")
+        assert not info.get("error"), info
+        declarations = yaml.safe_load((WORKFLOW / "context_variables.yaml").read_text())
+        policy = build_context_authority_policy(workflow_name="DesignDocs", definitions=declarations["definitions"])
+        initial = load_trusted_build_context(policy, build_context_root=tmp_path)
+        initial.update(workflow_name="DesignDocs", app_id="host", chat_id="chat", user_id="owner",
+                       run_build_binding={"target_app_id": "target", "build_registry_id": "registry",
+                                          "build_id": "genesis", "phase": "genesis"},
+                       pack_selection_outcome="blocked", pack_selection_attempts=0)
+        bridge = ContextVariablesBridge(initial, authority_policy=policy)
+        bridge._bind_run(("DesignDocs", "host", "chat"), policy)
+        handler = auto_tool_handler.AutoToolEventHandler()
+        monkeypatch.setattr(handler, "_emit_tool_call", AsyncMock())
+        monkeypatch.setattr(handler, "_emit_tool_result", AsyncMock())
+        monkeypatch.setattr(handler, "_persist_context_variables", AsyncMock())
+        yield handler, bridge
+        workflow_manager.__dict__.clear()
+        workflow_manager.__dict__.update(saved)
+        structured.invalidate_all_workflow_structured_outputs()
 
 
 async def dispatch(handler, bridge, payload, turn):

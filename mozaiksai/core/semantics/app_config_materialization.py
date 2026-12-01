@@ -59,20 +59,6 @@ APP_CONFIG_FAMILIES: frozenset[str] = frozenset(
     }
 )
 
-#: Output templates this implementation renders. ``config/ai.json`` and
-#: ``config/asset_manifest.json`` are not in this set; rendering them fails
-#: closed as explicit deferred-prerequisite boundaries.
-_RENDERED_TEMPLATES: frozenset[str] = frozenset(
-    {
-        "app.json",
-        "app/app.json",
-        "ui/route_manifest.json",
-        "config/integrations.yaml",
-        "security/secrets.yaml",
-    }
-)
-
-
 class AppConfigMaterializationError(ValueError):
     """The inputs violate the Slice 5D-0B2A application-family contract."""
 

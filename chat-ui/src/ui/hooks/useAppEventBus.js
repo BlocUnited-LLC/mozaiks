@@ -11,7 +11,6 @@
  *    { type: "ui.tool.<name>",       payload: <component push data> }
  *
  * 2. routing.* — workflow transition events (shell-level, client-side only)
- *    { type: "routing.transition.show",    payload: { transition_id: string } }
  *    { type: "routing.transition.resolve", payload: { transition_id: string, option_id: string, context_variables?: object } }
  *
  * 3. notification.* — platform notification signals (pushed via WebSocket, no content)
@@ -31,7 +30,7 @@ import { useEffect, useRef, useCallback } from 'react';
 
 // ---------------------------------------------------------------------------
 // In-process event bus — a simple pub/sub over a global Map.
-// Populated by the WebSocket bridge (below).
+// Populated by ingestEvent() (below).
 // ---------------------------------------------------------------------------
 
 const listeners = new Map(); // topic → Set<(payload) => void>
@@ -44,49 +43,6 @@ function subscribe(topic, fn) {
 
 function publish(topic, payload) {
   listeners.get(topic)?.forEach((fn) => fn(payload));
-}
-
-// ---------------------------------------------------------------------------
-// WebSocket bridge — connects the agent WebSocket to the in-process bus.
-// Mounted once per page via mountAppEventBridge().
-// ---------------------------------------------------------------------------
-
-let bridgeMounted = false;
-
-/**
- * Wire a WebSocket instance (or the core WS ref) into the app event bus.
- * Call once when the chat WebSocket connects — typically in App.jsx or a
- * top-level provider that holds the WS connection.
- *
- * @param {WebSocket} ws
- * @returns {() => void} cleanup function
- */
-export function mountAppEventBridge(ws) {
-  if (!ws) return () => {};
-
-  const handler = (event) => {
-    let data;
-    try { data = JSON.parse(event.data); } catch { return; }
-    if (typeof data?.type === 'string' && data.type.startsWith('ui.')) {
-      const payload = data.payload ?? {};
-      // Route to component-scoped topic: "ui.datatable.refresh:my-table-id"
-      // AND to the wildcard topic: "ui.datatable.refresh" (for primitives that use no id)
-      publish(data.type, payload);
-      if (payload.component_id) {
-        publish(`${data.type}:${payload.component_id}`, payload);
-      }
-      if (payload.modal_id) {
-        publish(`${data.type}:${payload.modal_id}`, payload);
-      }
-    }
-  };
-
-  ws.addEventListener('message', handler);
-  bridgeMounted = true;
-  return () => {
-    ws.removeEventListener('message', handler);
-    bridgeMounted = false;
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -166,29 +122,4 @@ export function useAppEventBus(eventType, handler) {
   }, [eventType]);
 }
 
-/**
- * Emit routing.transition.show to instruct the shell to mount a transition component.
- *
- * @param {string} transitionId
- */
-export function showTransition(transitionId) {
-  publish('routing.transition.show', { transition_id: transitionId });
-}
-
-/**
- * Emit routing.transition.resolve — called by transition components when the user picks an option.
- * The shell subscribes to this and executes the navigation.
- *
- * @param {string} transitionId
- * @param {string} optionId   — selected semantic option id
- * @param {object} contextVariables — optional runtime input from a custom transition component
- */
-export function resolveTransition(transitionId, optionId, contextVariables = {}) {
-  publish('routing.transition.resolve', {
-    transition_id: transitionId,
-    option_id: optionId,
-    context_variables: contextVariables,
-  });
-}
-
-export { subscribe as _subscribe, publish as _publish };
+export { publish as _publish };

@@ -1,8 +1,6 @@
 import json
 import logging
 import os
-import re
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Annotated, Any
@@ -102,17 +100,6 @@ from mozaiksai.core.workflow.ui_primitives import (
 
 _logger = logging.getLogger("tools.save_app_schema")
 
-PROMOTABLE_APP_ENTRIES = (
-    "app.json",
-    "provenance.yaml",
-    "ui",
-    "brand",
-    "config",
-    "data",
-    "security",
-    "services",
-)
-
 
 def _repo_root() -> Path:
     here = Path(__file__).resolve()
@@ -160,14 +147,6 @@ def _context_text(context_variables: Any | None, key: str) -> str | None:
         return None
     text = value.strip()
     return text or None
-
-
-def _safe_path_segment(value: Any, *, fallback: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        text = fallback
-    text = re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip(".-")
-    return text or fallback
 
 
 def _resolve_artifact_ids(
@@ -1329,44 +1308,6 @@ def _persist_to_filesystem(
     return written
 
 
-def _copy_entry(source: Path, target: Path) -> None:
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=True)
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
-
-
-def promote_generated_app(source_dir: str | Path, target_root: str | Path) -> dict[str, Any]:
-    """Explicitly promote a generated app bundle into an active app root."""
-    source = Path(source_dir).resolve()
-    target = Path(target_root).resolve()
-
-    if not source.is_dir():
-        raise ValueError(f"Generated app source_dir does not exist: {source}")
-    if source == target or source in target.parents:
-        raise ValueError("target_root must not be the generated source_dir or inside it")
-
-    copied: list[str] = []
-    target.mkdir(parents=True, exist_ok=True)
-    for entry in PROMOTABLE_APP_ENTRIES:
-        src = source / entry
-        if not src.exists():
-            continue
-        _copy_entry(src, target / entry)
-        copied.append(entry)
-
-    if not copied:
-        raise ValueError(f"No promotable app artifacts found in {source}")
-
-    return {
-        "status": "success",
-        "source_dir": str(source),
-        "target_root": str(target),
-        "copied": copied,
-    }
-
-
 def save_app_schema(
     *,
     agent_message: Annotated[
@@ -1775,6 +1716,6 @@ def save_app_schema(
     )
 
 
-__all__ = ["save_app_schema", "promote_generated_app"]
+__all__ = ["save_app_schema"]
 
 

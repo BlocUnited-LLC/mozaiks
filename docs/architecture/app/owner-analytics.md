@@ -77,8 +77,8 @@ of the previous month/quarter/year. No widget implements its own date math.
 **Nothing is fabricated.** A metric without recorded data is `None` end to
 end and renders as pending with an explanation of what will populate it.
 `PlanDef.price` (`config/subscriptions.yaml`) makes MRR deterministically
-computable — active assignments per plan × `price.monthly_amount_cents()` —
-and the billing system that grants assignments is expected to record the
+computable — active assignments per plan × `price.amount_cents` normalized to
+a month by `price.interval` — and the billing system that grants assignments is expected to record the
 resulting `kpi.mrr` snapshots.
 
 ## Funnels — schema-driven, app-specific

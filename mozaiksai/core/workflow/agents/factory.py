@@ -1209,29 +1209,8 @@ async def create_agents(
     return agents
 
 
-# ------------------------------------------------------------------
-# RUNTIME INSPECTION UTILITIES
-# ------------------------------------------------------------------
-
-def list_agent_middleware(agent: Any) -> dict[str, list[str]]:
-    """Return Mozaiks prompt middleware registered as AG2 1.0 middleware."""
-    out: dict[str, list[str]] = {}
-    middleware_functions = getattr(agent, "_mozaiks_prompt_middleware", [])
-    if middleware_functions:
-        out["prompt_middleware"] = [
-            getattr(fn, "__name__", repr(fn)) for fn in middleware_functions
-        ]
-    return out
-
-
-def list_middleware_for_workflow(agents: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
-    return {name: list_agent_middleware(agent) for name, agent in agents.items()}
-
-
 __all__ = [
     "create_agents",
     "ContextVariablesBridge",
     "llm_config_to_ag2_config",
-    "list_agent_middleware",
-    "list_middleware_for_workflow",
 ]

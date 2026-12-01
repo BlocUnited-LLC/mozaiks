@@ -6,8 +6,8 @@ from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.control_plane.loader import load_selected_refinement_harness
 from mozaiksai.control_plane.schema import LoadedControlPlanePack
 from mozaiksai.core.artifacts import (
-    ArtifactStore,
-    ArtifactVersionDoc,
+    BuildRecord,
+    BuildRecordStore,
     ChangeRequestDoc,
     extract_summary_payload,
     get_artifact_store,
@@ -21,7 +21,7 @@ def _load_pack(pack_loader: Any) -> LoadedControlPlanePack:
 
 
 def _artifact_summary(
-    artifact: ArtifactVersionDoc,
+    artifact: BuildRecord,
     *,
     source: str,
     input_artifacts: dict[str, Any] | None = None,
@@ -72,10 +72,10 @@ def _change_request_summary(change_request: ChangeRequestDoc) -> dict[str, Any]:
 
 async def _resolve_current_artifact(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
     context: ControlPlaneToolContext,
-) -> tuple[ArtifactVersionDoc | None, str]:
+) -> tuple[BuildRecord | None, str]:
     if context.build_record_id:
         artifact = await artifact_store.get_build_record(
             app_id=app_id,
@@ -97,9 +97,9 @@ async def _resolve_current_artifact(
 
 async def _resolve_input_artifacts(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
-    artifact: ArtifactVersionDoc,
+    artifact: BuildRecord,
 ) -> dict[str, Any]:
     resolved_inputs: dict[str, Any] = {}
     for raw_kind, raw_version_id in dict(artifact.canonical_inputs_version or {}).items():
@@ -194,7 +194,7 @@ async def assemble_revision_context(
     *,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
     session_store: SessionStateStore | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     pack_loader: Any = load_selected_refinement_harness,
 ) -> dict[str, Any]:
     tool_context = (
@@ -280,7 +280,7 @@ async def assemble_revision_context(
         if not build_family or build_family in tracked_build_families:
             continue
         tracked_build_families.add(build_family)
-        resolved_build_record: ArtifactVersionDoc | None = None
+        resolved_build_record: BuildRecord | None = None
         source = "latest_for_kind"
         session_version_id = None
         if session_state is not None:

@@ -74,15 +74,15 @@ logger = logging.getLogger(__name__)
 
 def _storage_name(collection: dict[str, Any]) -> Any:
     """The physical collection a contract row names, as the assignment store compiler resolves it."""
-    return collection.get("mongo_collection") or collection.get("collection") or collection.get("name")
+    return collection.get("mongo_collection") or collection.get("name")
 
 
 def _alias_identity(alias: Any) -> tuple[str, str] | None:
     """An alias row's name and target collection, or None when either is not a string."""
     if not isinstance(alias, dict):
         return None
-    name = alias.get("alias") or alias.get("data_alias")
-    target = alias.get("collection") or alias.get("mongo_collection")
+    name = alias.get("alias")
+    target = alias.get("collection")
     return (name, target) if isinstance(name, str) and isinstance(target, str) else None
 
 

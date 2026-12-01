@@ -18,7 +18,7 @@ export function statusTone(status) {
   return 'default'
 }
 
-export function connectorLifecycle(connector) {
+function connectorLifecycle(connector) {
   return connector?.lifecycle_status || (connector?.ready ? 'active' : null)
 }
 

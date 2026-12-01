@@ -28,7 +28,6 @@ from fastapi.testclient import TestClient
 from mozaiksai.core.account import AccountDataRegistry
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.events.unified_event_dispatcher import UnifiedEventDispatcher
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.composition.module_event_router import ModuleEventRouter
@@ -182,7 +181,6 @@ def host(tmp_path, monkeypatch):
     for name, value in {"ENV": "test", "ENVIRONMENT": "test", "AUTH_ENABLED": "true",
                         "AUTH_PROVIDER": "jwt", "AUTH_AUDIENCE": AUDIENCE}.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
@@ -284,7 +282,6 @@ def host(tmp_path, monkeypatch):
         app_root=app_root,
     )
     router.unregister()
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 

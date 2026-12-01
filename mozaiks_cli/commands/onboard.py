@@ -12,7 +12,6 @@ import yaml
 from mozaiks_cli.commands.init import (
     build_default_ai_config,
     build_default_refinement_policy_config,
-    build_default_shell_config,
     create_scaffold,
     default_app_id,
 )
@@ -64,12 +63,10 @@ def run(args) -> int:
 
     app_json_path = app_root / "app.json"
     ai_json_path = app_root / "config" / "ai.json"
-    shell_json_path = app_root / "config" / "shell.json"
     refinement_policy_path = app_root / "config" / "refinement_policy.yaml"
 
     app_config = _read_json(app_json_path)
     ai_config = _read_json(ai_json_path)
-    shell_config = _read_json(shell_json_path)
 
     default_name = app_config.get("appName") or workspace_root.name
     app_name = _prompt_text(
@@ -109,10 +106,6 @@ def run(args) -> int:
     print(f"Updated {ai_json_path.relative_to(workspace_root)}")
     _write_yaml(refinement_policy_path, refinement_policy_config)
     print(f"Updated {refinement_policy_path.relative_to(workspace_root)}")
-    refreshed_shell_config = _maybe_refresh_shell_config(shell_config, app_name)
-    if refreshed_shell_config is not None:
-        _write_json(shell_json_path, refreshed_shell_config)
-        print(f"Updated {shell_json_path.relative_to(workspace_root)}")
 
     from mozaiks_cli.commands.sync_agent_guidance import auto_sync_agent_guidance
     auto_sync_agent_guidance(workspace_root)
@@ -322,47 +315,3 @@ def _apply_refinement_policy_config(path: Path) -> dict:
             "remove inline capability llm_config."
         ) from None
     return merged
-
-
-def _maybe_refresh_shell_config(shell_config: dict, app_name: str) -> dict | None:
-    if not _is_legacy_shell_placeholder(shell_config):
-        return None
-    return build_default_shell_config(app_name)
-
-
-def _is_legacy_shell_placeholder(shell_config: dict) -> bool:
-    if not isinstance(shell_config, dict):
-        return False
-
-    header = shell_config.get("header") if isinstance(shell_config.get("header"), dict) else {}
-    logo = header.get("logo") if isinstance(header.get("logo"), dict) else {}
-    shortcuts = shell_config.get("shortcuts") if isinstance(shell_config.get("shortcuts"), dict) else {}
-    navigation = shell_config.get("navigation") if isinstance(shell_config.get("navigation"), dict) else {}
-    navigation_policy = navigation.get("policy") if isinstance(navigation.get("policy"), dict) else {}
-    chrome = shell_config.get("chrome") if isinstance(shell_config.get("chrome"), dict) else {}
-    notifications = shell_config.get("notifications") if isinstance(shell_config.get("notifications"), dict) else {}
-    footer = shell_config.get("footer") if isinstance(shell_config.get("footer"), dict) else {}
-    profile = shell_config.get("profile") if isinstance(shell_config.get("profile"), dict) else {}
-
-    return (
-        header.get("pages") == []
-        and header.get("actions") == []
-        and logo.get("src") is None
-        and logo.get("wordmark") is None
-        and isinstance(logo.get("alt"), str)
-        and logo.get("href") in {"/", None}
-        and shortcuts.get("profile") == ["profile", "signout"]
-        and shortcuts.get("mobile") == ["profile"]
-        and shortcuts.get("footer") == []
-        and shortcuts.get("footerHideOnMobile") is True
-        and navigation_policy.get("desktop", {}).get("global") == "header"
-        and navigation_policy.get("mobile", {}).get("global") == "bottomBar"
-        and chrome.get("defaultMode") == "standard"
-        and notifications.get("show") is False
-        and notifications.get("path") == "/notifications"
-        and notifications.get("emptyText") == "No notifications yet"
-        and footer.get("links") == []
-        and footer.get("visible") is True
-        and profile.get("show") in {False, None}
-        and profile.get("menu") in ([], None)
-    )

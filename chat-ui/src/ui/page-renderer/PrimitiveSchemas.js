@@ -17,7 +17,7 @@
  */
 
 /** Shared definitions referenced by multiple primitive schemas. */
-export const SHARED_DEFINITIONS = {
+const SHARED_DEFINITIONS = {
   action: {
     type: 'object',
     required: ['label', 'action_type'],
@@ -274,7 +274,6 @@ export const PRIMITIVE_SCHEMAS = {
     type: 'object',
     properties: {
       label: { type: 'string' },
-      message: { type: 'string', description: 'alias for label' },
     },
   },
 

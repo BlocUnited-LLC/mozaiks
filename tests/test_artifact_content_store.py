@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from mozaiksai.core.artifacts.content_store import (
+    ContentIntegrityError,
     ContentNotFoundError,
     GridFSArtifactContentStore,
     LocalArtifactContentStore,
@@ -51,7 +52,7 @@ def _make_zip_bytes(entries: dict[str, str]) -> bytes:
     return buf.getvalue()
 
 
-def _make_artifact_version(metadata: dict[str, Any]):
+def _make_build_record(metadata: dict[str, Any]):
     return BuildRecord(
         id="av_001", app_id="app1", build_family="app_bundle", build_key="app_bundle",
         version_number=1, lineage_root_id="av_001", commit_metadata={"metadata": metadata},
@@ -151,6 +152,59 @@ class TestLocalChecksum:
         assert _run_async(
             store.verify_checksum(str(tmp_path / "missing.zip"), "a" * 64)
         ) is False
+
+
+# ---------------------------------------------------------------------------
+# TestImmutableExactByteBlobs
+# ---------------------------------------------------------------------------
+
+class TestImmutableExactByteBlobs:
+    def test_put_get_and_duplicate_are_content_addressed(self, tmp_path):
+        store = LocalArtifactContentStore(root=tmp_path)
+        data = b"line one\r\nline two\r\n"
+        digest = hashlib.sha256(data).hexdigest()
+        assert _run_async(store.put_blob(data, expected_digest=digest)) == digest
+        assert _run_async(store.put_blob(data, expected_digest=digest)) == digest
+        assert _run_async(store.get_verified_blob(digest)) == data
+        assert _run_async(store.has_verified_blob(digest)) is True
+
+    def test_lf_and_crlf_remain_distinct_exact_content(self, tmp_path):
+        store = LocalArtifactContentStore(root=tmp_path)
+        lf = b"value\n"
+        crlf = b"value\r\n"
+        lf_digest = hashlib.sha256(lf).hexdigest()
+        crlf_digest = hashlib.sha256(crlf).hexdigest()
+        assert lf_digest != crlf_digest
+        _run_async(store.put_blob(lf, expected_digest=lf_digest))
+        _run_async(store.put_blob(crlf, expected_digest=crlf_digest))
+        assert _run_async(store.get_verified_blob(lf_digest)) == lf
+        assert _run_async(store.get_verified_blob(crlf_digest)) == crlf
+
+    def test_wrong_claim_and_modified_blob_fail_closed(self, tmp_path):
+        store = LocalArtifactContentStore(root=tmp_path)
+        data = b"trusted"
+        digest = hashlib.sha256(data).hexdigest()
+        with pytest.raises(ContentIntegrityError, match="expected_digest"):
+            _run_async(store.put_blob(data, expected_digest="f" * 64))
+
+        _run_async(store.put_blob(data, expected_digest=digest))
+        path = tmp_path / "sha256" / digest[:2] / digest
+        path.write_bytes(b"modified at same immutable location")
+        with pytest.raises(ContentIntegrityError, match="expected_digest"):
+            _run_async(store.get_verified_blob(digest))
+
+    def test_missing_blob_is_not_present(self, tmp_path):
+        store = LocalArtifactContentStore(root=tmp_path)
+        digest = "a" * 64
+        assert _run_async(store.has_verified_blob(digest)) is False
+        with pytest.raises(ContentNotFoundError):
+            _run_async(store.get_verified_blob(digest))
+
+    @pytest.mark.parametrize("digest", ["A" * 64, "a" * 63, f" {'a' * 64}"])
+    def test_malformed_digest_is_not_normalized(self, tmp_path, digest):
+        store = LocalArtifactContentStore(root=tmp_path)
+        with pytest.raises(ContentIntegrityError, match="lowercase SHA-256"):
+            _run_async(store.put_blob(b"content", expected_digest=digest))
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +309,7 @@ class TestArtifactWorkspaceContentRef:
         from factory_app.refinement_harness.tools._artifact_workspace import load_artifact_workspace
 
         if artifact_store is None:
-            artifact = _make_artifact_version(metadata)
+            artifact = _make_build_record(metadata)
             mock_store = AsyncMock()
             mock_store.get_build_record = AsyncMock(return_value=artifact)
             artifact_store = mock_store

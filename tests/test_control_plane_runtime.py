@@ -11,11 +11,7 @@ from mozaiksai.control_plane import (
     ControlPlaneToolExecutor,
     ControlPlaneToolsManifest,
     LoadedControlPlanePack,
-    OrchestrationControlHarness,
-    build_selected_control_plane_harness,
-    load_refinement_harness,
 )
-from mozaiksai.control_plane.implementations.dependency_graph_agent import DependencyGraphAgent
 
 
 def test_checkpoint_runtime_binds_and_caches_handlers(tmp_path: Path, monkeypatch) -> None:
@@ -69,17 +65,3 @@ def test_checkpoint_runtime_binds_and_caches_handlers(tmp_path: Path, monkeypatc
     assert runtime.get_checkpoint("route_requested") is bound
     assert runtime.has_checkpoint("route_requested") is True
     assert runtime.checkpoint_events() == ["route_requested"]
-
-
-def test_build_selected_control_plane_harness_uses_checkpoint_runtime_for_default_profile() -> None:
-    app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
-    pack = load_refinement_harness(app_root=app_root)
-
-    harness = build_selected_control_plane_harness(pack_loader=lambda: pack)
-
-    assert isinstance(harness, OrchestrationControlHarness)
-    assert harness._checkpoint_runtime is not None
-    assert harness._checkpoint_runtime.get_checkpoint("request_submitted") is harness._refinement_resolver._classifier
-    assert harness._checkpoint_runtime.get_checkpoint("scope_requested") is harness._scope_proposer
-    assert isinstance(harness._checkpoint_runtime.get_checkpoint("dependency_graph_requested"), DependencyGraphAgent)
-    assert harness._checkpoint_runtime.get_checkpoint("coding_requested") is harness._coding_worker

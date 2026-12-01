@@ -48,20 +48,6 @@ def _load_known_services() -> dict[str, Any]:
 # Category classification — deterministic, closed enum
 # ---------------------------------------------------------------------------
 
-FEATURE_CATEGORIES: frozenset[str] = frozenset({
-    "identity_access",
-    "social_community",
-    "payments_commerce",
-    "content_media",
-    "data_analytics",
-    "communication",
-    "infrastructure_ops",
-    "growth_marketing",
-    "ai_automation",
-    "integrations_platform",
-    "other",
-})
-
 # Keyword lists for each category (searched in label + connector text)
 _CATEGORY_KEYWORDS: dict[str, list[str]] = {
     "identity_access": [
@@ -894,7 +880,6 @@ __all__ = [
     "emit_app_intelligence_overview_card",
     "emit_app_intelligence_enriched_overview_card",
     "emit_repo_access_recovery_card",
-    "FEATURE_CATEGORIES",
     "_classify_category",
     "_normalize_features",
     "_build_graph",

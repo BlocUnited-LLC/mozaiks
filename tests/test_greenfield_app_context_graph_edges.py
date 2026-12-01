@@ -9,7 +9,7 @@ from mozaiksai.core.app_context.store import build_greenfield_app_context_from_a
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,8 +88,8 @@ module_ids:
     ]
 
 
-def _app_bundle() -> ArtifactVersionDoc:
-    return ArtifactVersionDoc(
+def _app_bundle() -> BuildRecord:
+    return BuildRecord(
         _id="av_app_bundle_edges",
         app_id="sample_app",
         build_family="app_bundle",

@@ -18,7 +18,7 @@ from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     ChangeClassification,
     ChangeIntentDoc,
     ChangeRequestDoc,
@@ -150,7 +150,7 @@ def _artifact_version(
     lifecycle_status: ArtifactLifecycleStatus = ArtifactLifecycleStatus.DRAFT,
     validation_status: ArtifactValidationStatus = ArtifactValidationStatus.PASSED,
     files_manifest: list[dict[str, object]] | None = None,
-) -> ArtifactVersionDoc:
+) -> BuildRecord:
     resolved_manifest = files_manifest
     if resolved_manifest is None:
         resolved_manifest = [{
@@ -159,14 +159,14 @@ def _artifact_version(
             "sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(),
             "content_type": "application/zip",
         }]
-    return ArtifactVersionDoc.model_validate(
+    return BuildRecord.model_validate(
         {
             "_id": artifact_version_id,
             "app_id": "app_1",
             "build_family": build_family,
             "build_key": build_key,
             "version_number": version_number,
-            "parent_version_id": parent_version_id,
+            "parent_build_record_id": parent_version_id,
             "lineage_root_id": parent_version_id or artifact_version_id,
             "source_workflow": "AppGenerator",
             "source_chat_id": "chat_1",
@@ -226,16 +226,16 @@ def _change_request_doc(*, artifact_version_id: str) -> ChangeRequestDoc:
 
 def _refinement_session_doc(
     *,
-    artifact_version_id: str,
-    result_artifact_version_id: str,
+    build_record_id: str,
+    result_build_record_id: str,
     status: RefinementSessionStatus = RefinementSessionStatus.VALIDATED,
 ) -> RefinementSessionDoc:
     return RefinementSessionDoc.model_validate(
         {
             "_id": "rs_review_1",
             "app_id": "app_1",
-            "artifact_version_id": artifact_version_id,
-            "result_artifact_version_id": result_artifact_version_id,
+            "build_record_id": build_record_id,
+            "result_build_record_id": result_build_record_id,
             "change_request_id": "cr_review_1",
             "provider": "control_plane_coding",
             "status": status.value,
@@ -280,7 +280,7 @@ def test_studio_trigger_endpoint_accepts_refinement_trigger_payload(monkeypatch,
             ),
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         order.append("launch")
         return SimpleNamespace(
             chat_id="chat_refine_1",
@@ -605,7 +605,7 @@ def test_studio_trigger_failed_workflow_launch_leaves_the_selected_build_valid(m
             ),
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         raise RuntimeError("chat session could not be created")
 
     class _ArtifactStore(_BaselineStore):
@@ -884,10 +884,10 @@ def test_studio_trigger_endpoint_can_short_circuit_to_coding_worker(
     persisted_changes: list[dict] = []
     persisted_sessions: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -1213,10 +1213,10 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
 
     persisted_changes: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -1230,7 +1230,7 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
         async def create_refinement_session(self, **kwargs):
             return SimpleNamespace(id="rs_code_auto_1")
 
-    async def _fake_propose(**kwargs):  # noqa: ANN003
+    async def _fake_propose(**kwargs):
         return ScopeProposal.model_validate(
             {
                 "resolution": "scoped_files",
@@ -1242,10 +1242,10 @@ def test_studio_trigger_endpoint_can_auto_scope_before_coding_worker(monkeypatch
             }
         )
 
-    async def _fake_materialize(**kwargs):  # noqa: ANN003
+    async def _fake_materialize(**kwargs):
         return {"app/ui/pages/Dashboard.jsx": "export default function Dashboard() {}"}
 
-    async def _fake_execute(request):  # noqa: ANN001
+    async def _fake_execute(request):
         assert request.files == {"app/ui/pages/Dashboard.jsx": "export default function Dashboard() {}"}
         assert request.usage_context.app_id == "factory"
         assert request.usage_context.user_id == "demo-user"
@@ -1371,10 +1371,10 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
     select_model = AsyncMock(return_value="openai")
     monkeypatch.setattr(studio_app, "select_studio_model", select_model)
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run for coding worker execution")
 
     class _ArtifactStore(_BaselineStore):
@@ -1389,7 +1389,7 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
         async def create_refinement_session(self, **kwargs):
             return SimpleNamespace(id="rs_scope_1")
 
-    async def _fake_propose(**kwargs):  # noqa: ANN003
+    async def _fake_propose(**kwargs):
         nonlocal proposal_count
         proposal_count += 1
         assert proposal_count == 1, "Approval must not authorize a freshly proposed scope"
@@ -1407,13 +1407,13 @@ def test_studio_trigger_endpoint_can_confirm_proposed_multi_file_scope(monkeypat
             }
         )
 
-    async def _fake_materialize(**kwargs):  # noqa: ANN003
+    async def _fake_materialize(**kwargs):
         return {
             "app/ui/pages/Dashboard.jsx": 'export default function Dashboard() { return "old"; }',
             "app/ui/components/ExportPanel.jsx": 'export function ExportPanel() { return "old"; }',
         }
 
-    async def _fake_execute(request):  # noqa: ANN001
+    async def _fake_execute(request):
         nonlocal execution_count
         execution_count += 1
         assert request.run_build_binding.refinement_model == "openai"
@@ -1711,10 +1711,10 @@ def test_studio_trigger_endpoint_returns_core_harness_decision_before_launch(mon
     reset_auth_adapter()
     from mozaiksai.hosts import studio as studio_app
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run before a core confirmation")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run before a core confirmation")
 
     persisted_invalidations: list[dict] = []
@@ -1831,7 +1831,7 @@ def test_a_core_restart_proposed_for_an_already_stale_build_is_confirmed(monkeyp
     })
     launched: list[str] = []
 
-    async def fake_prepare(**kwargs):  # noqa: ANN003
+    async def fake_prepare(**kwargs):
         return SimpleNamespace(
             workflow_id="ValueEngine",
             routing_decision=SimpleNamespace(
@@ -1841,7 +1841,7 @@ def test_a_core_restart_proposed_for_an_already_stale_build_is_confirmed(monkeyp
             journey_id=None,
         )
 
-    async def fake_launch(launch):  # noqa: ANN001
+    async def fake_launch(launch):
         launched.append(launch.workflow_id)
         return SimpleNamespace(
             chat_id="chat_value_1", workflow_id=launch.workflow_id, requested_workflow_id="ValueEngine",
@@ -1929,7 +1929,7 @@ def test_studio_trigger_endpoint_reuses_prelaunch_revision_intent_on_confirm(mon
             journey_id=None,
         )
 
-    async def fake_launch_prepared_workflow(launch):  # noqa: ANN001
+    async def fake_launch_prepared_workflow(launch):
         return SimpleNamespace(
             chat_id="chat_value_1",
             workflow_id=launch.workflow_id,
@@ -2066,13 +2066,13 @@ def test_app_review_revision_trigger_preserves_staged_bundle_context(monkeypatch
     captured_pending: dict = {}
     create_calls: list[dict] = []
 
-    async def fail_prepare(**kwargs):  # noqa: ANN003
+    async def fail_prepare(**kwargs):
         raise AssertionError("workflow launch should not run before AppReview core confirmation")
 
-    async def fail_launch(launch):  # noqa: ANN001
+    async def fail_launch(launch):
         raise AssertionError("workflow launch should not run before AppReview core confirmation")
 
-    async def fake_persist_revision_intent(*, trigger, decision, pending_harness_decision=None):  # noqa: ANN001
+    async def fake_persist_revision_intent(*, trigger, decision, pending_harness_decision=None):
         captured_pending.update(
             {
                 "trigger_source": trigger.trigger_source,
@@ -2175,8 +2175,8 @@ class _ReviewArtifactStore:
     def __init__(
         self,
         *,
-        parent_version: ArtifactVersionDoc,
-        child_version: ArtifactVersionDoc,
+        parent_version: BuildRecord,
+        child_version: BuildRecord,
         change_request: ChangeRequestDoc,
         session: RefinementSessionDoc,
     ) -> None:
@@ -2186,7 +2186,7 @@ class _ReviewArtifactStore:
         self.session = session
         self.update_calls: list[dict] = []
 
-    async def get_build_record(self, **kwargs):  # noqa: ANN003
+    async def get_build_record(self, **kwargs):
         build_record_id = kwargs.get("build_record_id")
         if build_record_id == self.child_version.id:
             return self.child_version
@@ -2194,20 +2194,20 @@ class _ReviewArtifactStore:
             return self.parent_version
         return None
 
-    async def list_refinement_sessions(self, **kwargs):  # noqa: ANN003
+    async def list_refinement_sessions(self, **kwargs):
         if kwargs.get("result_build_record_id") == self.child_version.id:
             return [self.session]
         return []
 
-    async def get_current_build_record_refs(self, *, app_id):  # noqa: ANN001
+    async def get_current_build_record_refs(self, *, app_id):
         """The accepted current record per build family, as the artifact store reports it."""
         return {
             version.build_family: version.id for version in (self.parent_version, self.child_version)
             if version.app_id == app_id and version.lifecycle_status == ArtifactLifecycleStatus.CURRENT
         }
 
-    async def list_build_records(  # noqa: ANN201
-        self, *, app_id, build_family=None, build_key=None, lifecycle_status=None, updated_since=None, limit=50, **_,  # noqa: ANN001
+    async def list_build_records(
+        self, *, app_id, build_family=None, build_key=None, lifecycle_status=None, updated_since=None, limit=50, **_,
     ):
         """The store's family, key, status and last-write filters, newest version first."""
         return sorted((
@@ -2217,23 +2217,23 @@ class _ReviewArtifactStore:
             and (updated_since is None or version.updated_at.replace(tzinfo=version.updated_at.tzinfo or UTC) >= updated_since)
         ), key=lambda version: version.version_number, reverse=True)[:limit]
 
-    async def get_change_request(self, **kwargs):  # noqa: ANN003
+    async def get_change_request(self, **kwargs):
         if kwargs.get("change_request_id") == self.change_request.id:
             return self.change_request
         return None
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         if kwargs.get("build_record_id") == self.parent_version.id:
             return [self.change_request]
         return []
 
-    async def accept_build_record(self, **kwargs):  # noqa: ANN003
+    async def accept_build_record(self, **kwargs):
         self.child_version = self.child_version.model_copy(
             update={"lifecycle_status": ArtifactLifecycleStatus.CURRENT}
         )
         return self.child_version
 
-    async def reject_artifact_version(self, **kwargs):  # noqa: ANN003
+    async def reject_artifact_version(self, **kwargs):
         self.child_version = self.child_version.model_copy(
             update={
                 "lifecycle_status": ArtifactLifecycleStatus.ARCHIVED,
@@ -2242,7 +2242,7 @@ class _ReviewArtifactStore:
         )
         return True
 
-    async def update_refinement_session(self, **kwargs):  # noqa: ANN003
+    async def update_refinement_session(self, **kwargs):
         self.update_calls.append(dict(kwargs))
         status = kwargs.get("status")
         ended_at = kwargs.get("ended_at")
@@ -2301,8 +2301,8 @@ def _build_review_store(
         else RefinementSessionStatus.VALIDATED
     )
     session = _refinement_session_doc(
-        artifact_version_id="av_parent_1",
-        result_artifact_version_id="av_child_1",
+        build_record_id="av_parent_1",
+        result_build_record_id="av_child_1",
         status=session_status,
     )
     return _ReviewArtifactStore(
@@ -2533,7 +2533,7 @@ def test_imported_genesis_uses_exact_review_route_and_blocks_generic_mutations(m
     store = _build_review_store(tmp_path, lifecycle_status=ArtifactLifecycleStatus.DRAFT)
     genesis_record_id = "av_" + "1" * 24
     store.child_version = store.child_version.model_copy(update={"id": genesis_record_id})
-    store.session = store.session.model_copy(update={"result_artifact_version_id": genesis_record_id})
+    store.session = store.session.model_copy(update={"result_build_record_id": genesis_record_id})
     store.child_version.commit_metadata.metadata["bundle_mode"] = "brownfield_genesis_import"
     monkeypatch.setattr(studio, "get_artifact_store", lambda: store)
     accepted = store.child_version.model_copy(update={"lifecycle_status": ArtifactLifecycleStatus.CURRENT})
@@ -2636,7 +2636,7 @@ def test_studio_artifact_promote_endpoint_restores_bundle_and_updates_session(mo
 
     store = _build_review_store(tmp_path, lifecycle_status=ArtifactLifecycleStatus.CURRENT)
     bundle_path = Path(store.child_version.commit_metadata.metadata["artifact_path"])
-    store.child_version = ArtifactVersionDoc.model_validate({
+    store.child_version = BuildRecord.model_validate({
         **store.child_version.model_dump(mode="python"),
         "app_validation_status": "passed",
         "files_manifest": [{
@@ -2696,7 +2696,7 @@ async def test_studio_index_failure_is_persisted_without_logging_failure(monkeyp
 def _async_classifier(
     *, change_class: str, rationale: str, confidence: float, signals: list[str], requires_workflow_revision: bool = False,
 ):
-    async def _run(**kwargs):  # noqa: ANN003
+    async def _run(**kwargs):
         return SimpleNamespace(
             change_class=change_class,
             rationale=rationale,
@@ -2778,7 +2778,7 @@ def test_app_chat_brand_workflow_uses_selected_build_theme(
 
 
 def _async_coding_worker(result: dict):
-    async def _run(request):  # noqa: ANN001
+    async def _run(request):
         result_id = result["metadata"]["build_record_id"]
         source = _BaselineStore.versions[request.build_record_id]
         # The worker's stored child: a draft of the selected build under the run's build id.
@@ -2877,7 +2877,7 @@ def test_studio_trigger_endpoint_invokes_surface_regeneration_for_feature_change
     _plan = ContractSurfacePlan(
         summary="Add export action to product module",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         confidence=0.92,
         surfaces=[
             ContractSurfaceUpdate(
@@ -3070,7 +3070,7 @@ def test_a_surface_plan_that_would_edit_only_template_owned_pack_files_is_refuse
     template_path = "app/modules/product/backend/handler.py"
     editable_path = "app/ui/pages/product_export.yaml"
     plan = ContractSurfacePlan(
-        summary="Add export action to product module", change_class="feature", artifact_kind="app_bundle",
+        summary="Add export action to product module", change_class="feature", build_family="app_bundle",
         confidence=0.92,
         surfaces=[ContractSurfaceUpdate(
             kind="module_action", target_id="product", target_kind="module",
@@ -3235,7 +3235,7 @@ def test_a_surface_plan_on_a_parent_whose_pack_ownership_cannot_be_verified_is_r
     from mozaiksai.hosts import studio as studio_app
 
     plan = ContractSurfacePlan(
-        summary="Add export action to product module", change_class="feature", artifact_kind="app_bundle",
+        summary="Add export action to product module", change_class="feature", build_family="app_bundle",
         confidence=0.92,
         surfaces=[ContractSurfaceUpdate(
             kind="module_action", target_id="product", target_kind="module",

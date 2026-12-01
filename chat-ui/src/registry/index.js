@@ -8,10 +8,6 @@ export {
   registerComponent,
   getComponent,
   hasComponent,
-  getRegisteredComponents,
-  getComponentMeta,
-  unregisterComponent,
-  clearRegistry
 } from './componentRegistry';
 
 // Export core component list

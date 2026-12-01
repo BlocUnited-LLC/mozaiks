@@ -39,38 +39,24 @@ def test_build_workflow_payload_anonymizes_build_id_and_clamps_metrics() -> None
     assert payload["timestamp"]
 
 
-def test_build_satisfaction_payload_anonymizes_build_id_and_clamps_rating() -> None:
-    with pytest.warns(PendingDeprecationWarning):
-        payload = telemetry.build_satisfaction_payload(
-            rating=99,
-            build_registry_id="raw-build-registry-id",
-            sequence_id="build",
-        )
-
-    serialized = json.dumps(payload)
-    assert payload["schema_version"] == "mozaiks.telemetry.v1"
-    assert payload["event"] == "build_satisfaction"
-    assert payload["rating"] == 5
-    assert payload["build_id_hash"] == _hash_build_id("raw-build-registry-id")
-    assert "raw-build-registry-id" not in serialized
-    assert payload["sequence_id"] == "build"
-
-
 def test_satisfaction_payload_is_not_generic_framework_telemetry() -> None:
-    with pytest.warns(PendingDeprecationWarning):
-        payload = telemetry.build_satisfaction_payload(
-            rating=4,
-            build_registry_id="raw-build-registry-id",
-            sequence_id="build",
-        )
+    payload = {
+        "schema_version": "mozaiks.telemetry.v1",
+        "event": "build_satisfaction",
+        "rating": 4,
+        "build_id_hash": _hash_build_id("raw-build-registry-id"),
+        "sequence_id": "build",
+        "mozaiks_version": "test-version",
+        "timestamp": "2026-01-01T00:00:00+00:00",
+    }
 
     sanitized = telemetry.sanitize_framework_telemetry_payload(payload)
 
     assert sanitized == {
         "schema_version": "mozaiks.telemetry.v1",
         "build_id_hash": _hash_build_id("raw-build-registry-id"),
-        "mozaiks_version": payload["mozaiks_version"],
-        "timestamp": payload["timestamp"],
+        "mozaiks_version": "test-version",
+        "timestamp": "2026-01-01T00:00:00+00:00",
     }
     assert "event" not in sanitized
     assert "rating" not in sanitized
@@ -144,7 +130,7 @@ async def test_emit_build_telemetry_noops_when_endpoint_is_unset(monkeypatch) ->
     monkeypatch.delenv("MOZAIKS_TELEMETRY_ENDPOINT", raising=False)
     monkeypatch.setenv("MOZAIKS_TELEMETRY_ENABLED", "true")
 
-    def fail_if_called(*args, **kwargs):  # noqa: ANN002, ANN003
+    def fail_if_called(*args, **kwargs):
         raise AssertionError("httpx.AsyncClient should not be constructed when telemetry endpoint is unset")
 
     monkeypatch.setattr(httpx, "AsyncClient", fail_if_called)
@@ -165,7 +151,7 @@ async def test_emit_build_telemetry_posts_hmac_signed_payload(monkeypatch) -> No
         async def __aenter__(self) -> FakeAsyncClient:
             return self
 
-        async def __aexit__(self, exc_type, exc, tb) -> None:  # noqa: ANN001
+        async def __aexit__(self, exc_type, exc, tb) -> None:
             return None
 
         async def post(self, url: str, *, content: bytes, headers: dict[str, str]) -> None:

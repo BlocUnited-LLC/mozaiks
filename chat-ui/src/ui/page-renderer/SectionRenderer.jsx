@@ -531,7 +531,7 @@ export function SectionRenderer({
       primitiveProps = {
         id: componentId,
         title: config.title,
-        description: config.description ?? config.message,
+        description: config.description,
         action,
       };
       break;
@@ -540,7 +540,6 @@ export function SectionRenderer({
       primitiveProps = {
         id: componentId,
         label: config.label,
-        message: config.message,
       };
       break;
     case 'ErrorState': {

@@ -439,11 +439,6 @@ const ChatPage = () => {
       return false;
     }
 
-    const directSeedKind = message._mozaiks_seed_kind || message.metadata?._mozaiks_seed_kind;
-    if (directSeedKind === 'initial_message' || directSeedKind === 'userdriven_trigger') {
-      return true;
-    }
-
     const workflowName = String(
       currentWorkflowNameRef.current || currentWorkflowName || activeWorkflowName || urlWorkflowName || ''
     ).trim();
@@ -553,16 +548,6 @@ const ChatPage = () => {
       || ''
     ).trim().toLowerCase();
     const role = String(event.role || '').trim().toLowerCase();
-    const seedKind = String(
-      event._mozaiks_seed_kind
-      || metadata?._mozaiks_seed_kind
-      || ''
-    ).trim().toLowerCase();
-
-    if (seedKind === 'initial_message' || seedKind === 'userdriven_trigger') {
-      return true;
-    }
-
     if (source === 'workflow_user') {
       return true;
     }
@@ -1937,30 +1922,11 @@ const ChatPage = () => {
     return false;
   }, []);
 
-  const getSeedKindFromEvent = useCallback((eventData) => {
-    if (!eventData || typeof eventData !== 'object') {
-      return null;
-    }
-    const directSeedKind = eventData._mozaiks_seed_kind || eventData.data?._mozaiks_seed_kind;
-    if (typeof directSeedKind === 'string' && directSeedKind.trim()) {
-      return directSeedKind.trim();
-    }
-    const metadata = eventData.metadata && typeof eventData.metadata === 'object'
-      ? eventData.metadata
-      : eventData.data?.metadata && typeof eventData.data.metadata === 'object'
-        ? eventData.data.metadata
-        : null;
-    const metadataSeedKind = metadata?._mozaiks_seed_kind;
-    return typeof metadataSeedKind === 'string' && metadataSeedKind.trim()
-      ? metadataSeedKind.trim()
-      : null;
-  }, []);
-
   const normalizeSeedComparableText = useCallback((value) => {
     return normalizeComparableText(value);
   }, []);
 
-  const shouldSuppressLegacyHiddenInitialReplay = useCallback((eventData) => {
+  const shouldSuppressHiddenSeedEvent = useCallback((eventData) => {
     if (!eventData || typeof eventData !== 'object') {
       return false;
     }
@@ -2014,13 +1980,6 @@ const ChatPage = () => {
       || source === 'workflow_user'
       || Boolean(metadata?.input_request_id);
   }, [activeWorkflowName, currentWorkflowName, normalizeSeedComparableText, urlWorkflowName, workflowConfig]);
-
-  const shouldSuppressHiddenSeedEvent = useCallback((eventData) => {
-    const seedKind = getSeedKindFromEvent(eventData);
-    return seedKind === 'initial_message'
-      || seedKind === 'userdriven_trigger'
-      || shouldSuppressLegacyHiddenInitialReplay(eventData);
-  }, [getSeedKindFromEvent, shouldSuppressLegacyHiddenInitialReplay]);
 
   const {
     generalSessionsLoading,
@@ -3563,12 +3522,6 @@ const ChatPage = () => {
         const mode = conversationModeRef.current;
         const chatId = mode === 'ask' ? activeGeneralChatIdRef.current : currentChatIdRef.current;
         setChatStatusUsage(current => applyChatUsageDelta(current, { mode, chatId }, usage));
-        return;
-      }
-      case 'usage_summary': {
-        if (showSystemMessages) {
-          setMessagesWithLogging(prev => [...prev, { id:`usage-${Date.now()}`, sender:'system', agentName:'System', content:`📊 Usage: tokens=${data.total_tokens} prompt=${data.prompt_tokens} completion=${data.completion_tokens}${data.cost?` cost=$${data.cost}`:''}`, isStreaming:false }]);
-        }
         return;
       }
       case 'workflow_batch_started': {

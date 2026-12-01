@@ -1894,7 +1894,7 @@ def _assignment_collection(contract: dict[str, Any] | None, alias: str) -> Mappi
     collections = [
         collection
         for _owner, _kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False)
-        if str(collection.get("mongo_collection") or collection.get("collection") or collection.get("name") or "") == name
+        if str(collection.get("mongo_collection") or collection.get("name") or "") == name
     ]
     if not collections:
         return None

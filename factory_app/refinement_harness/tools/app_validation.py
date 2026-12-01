@@ -4,7 +4,7 @@ from typing import Any
 
 from mozaiksai.control_plane.app_validation import run_current_app_source_validation
 from mozaiksai.control_plane.contracts import ControlPlaneToolContext
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
 from ._shared import normalize_context
 
@@ -17,7 +17,7 @@ async def run_app_source_validation(
     timeout_seconds: int = 120,
     confirm_execution: bool = False,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Run framework-aware validation for the current App Intelligence source."""
     tool_context = normalize_context(context)

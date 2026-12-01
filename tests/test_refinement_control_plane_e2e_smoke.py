@@ -25,7 +25,7 @@ class _FakeChangeClassifier:
             signals=signals or ["smoke_signal"],
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         self.calls.append(kwargs)
         return self._result
 

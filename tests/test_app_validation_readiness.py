@@ -117,6 +117,14 @@ def _detection(*commands):
     return {"validation_commands": [{"kind": kind, "command": command} for kind, command in commands]}
 
 
+def _run_subprocess(
+    argv: list[str], cwd: Path, timeout_seconds: int, env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, cwd=str(cwd), check=False, capture_output=True, text=True, timeout=timeout_seconds, env=env,
+    )
+
+
 def test_source_validation_runs_real_app_test_before_passing_with_injected_runner(tmp_path: Path):
     (tmp_path / "service.py").write_text("def total(values):\n    return sum(values)\n", encoding="utf-8")
     (tmp_path / "test_service.py").write_text(
@@ -125,7 +133,7 @@ def test_source_validation_runs_real_app_test_before_passing_with_injected_runne
     result = run_app_source_validation(
         app_id="reference-app", workspace_root=tmp_path,
         framework_detection=_detection(("test", "python -m pytest -q --no-cov")),
-        confirm_execution=True, command_runner=source_validation._run_subprocess_command,
+        confirm_execution=True, command_runner=_run_subprocess,
     )
     assert result.validation_status == "passed", result.model_dump()
     assert result.command_results[0].exit_code == 0

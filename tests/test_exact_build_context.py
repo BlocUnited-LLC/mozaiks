@@ -216,26 +216,15 @@ async def test_non_application_legacy_archive_remains_unverified(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("old,new", [
-    ("artifact_version_id", "build_record_id"), ("artifact_kind", "build_family"), ("artifact_key", "build_key"),
-])
-async def test_conflicting_context_aliases_rejected_before_storage(old, new):
+@pytest.mark.parametrize("retired_selector", ["artifact_version_id", "artifact_kind", "artifact_key"])
+async def test_retired_context_selectors_rejected_before_storage(retired_selector):
     store = _store(None)
     for tool in (load_context_graph_for_tool, get_context_graph_catalog, get_context_graph_scope,
                  get_contract_surface_context, search_app_source_context, read_app_source_file,
                  get_related_app_source_files, get_app_intelligence_context):
-        with pytest.raises(ValueError, match=f"conflicting_context_selectors:{new}"):
-            await tool(context=_context(**{old: "conflict"}), artifact_store=store)
+        with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+            await tool(context=_context(**{retired_selector: "build_a"}), artifact_store=store)
     store.get_build_record.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_matching_legacy_alias_does_not_mutate_callers_context(tmp_path):
-    context = _context(artifact_version_id="build_a")
-    before = dict(context)
-    result = await load_context_graph_for_tool(context=context, artifact_store=_store(_record(tmp_path)))
-    assert result["present"] is True
-    assert context == before
 
 
 @pytest.mark.asyncio
@@ -319,15 +308,16 @@ async def test_verified_context_requires_app_and_build_identity(context):
 
 
 @pytest.mark.asyncio
-async def test_verified_archive_keeps_source_above_legacy_80kb_limit(tmp_path):
+async def test_verified_archive_keeps_large_source_within_the_scan_policy_cap(tmp_path):
+    helpers = "def render():\n    return 1\n#" + "x" * 90_000 + "\n"
     record = _record(tmp_path, files={
         "app/src/report.py": "from .helpers import render\ndef report():\n    return render()\n",
-        "app/src/helpers.py": "def render():\n    return 1\n#" + "x" * 90_000 + "\n",
+        "app/src/helpers.py": helpers,
     })
     loaded = await load_context_graph_for_tool(context=_context(), artifact_store=_store(record), require_verified=True)
     assert loaded["present"] is True
     assert set(loaded["file_map"]) == {"app/src/report.py", "app/src/helpers.py"}
-    assert len(loaded["file_map"]["app/src/helpers.py"]) > 80_000
+    assert loaded["file_map"]["app/src/helpers.py"] == helpers
     assert loaded["workspace"]["scan_health"]["artifact_source_incomplete"] is False
 
 
@@ -350,13 +340,13 @@ async def test_omitted_supported_source_is_reported_to_specialist_and_graph_tool
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_kind", ["archive", "workspace"])
-async def test_legacy_source_read_limits_are_unchanged_but_report_incomplete(tmp_path, legacy_kind):
+@pytest.mark.parametrize("source_kind", ["archive", "workspace"])
+async def test_non_index_source_read_limit_is_unchanged_and_reports_incomplete(tmp_path, source_kind):
     record = _record(tmp_path, verified=False, files={
         "src/report.py": "def report(): pass",
         "src/helpers.py": "#" + "x" * 90_000,
     })
-    if legacy_kind == "workspace":
+    if source_kind == "workspace":
         workspace = tmp_path / "workspace"
         (workspace / "src").mkdir(parents=True)
         (workspace / "src/report.py").write_text("def report(): pass", encoding="utf-8")

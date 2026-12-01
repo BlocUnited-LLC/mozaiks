@@ -36,7 +36,7 @@ async def test_new_and_paused_session_remain_resumable(doc, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failure_write_is_scoped_fenced_and_clears_only_pending_input(monkeypatch):
+async def test_failure_write_is_scoped_fenced_and_leaves_workflow_ui_state(monkeypatch):
     pm = AG2PersistenceManager()
     coll = SimpleNamespace(
         find_one=AsyncMock(return_value={"status": 0, "created_at": datetime.now(UTC)}),
@@ -48,8 +48,7 @@ async def test_failure_write_is_scoped_fenced_and_clears_only_pending_input(monk
     assert query == {"_id": "chat", "app_id": "app", "status": 0}
     assert update["$set"]["status"] == 2
     assert "failed_at" in update["$set"] and "completed_at" not in update["$set"]
-    assert update["$set"]["workflow_ui_state.pending_input_request"] is None
-    assert "workflow_ui_state.last_artifact" not in update["$set"]
+    assert not [key for key in update["$set"] if key.startswith("workflow_ui_state")]
     assert update["$inc"] == {"session_version": 1}
     coll.find_one.return_value = {"status": 2}
     assert await pm.mark_chat_failed("chat", "app")
@@ -176,7 +175,7 @@ async def test_closed_failed_wal_cannot_open_another_channel_after_restart(resum
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [1, 2])
-@pytest.mark.parametrize("route", ["start", "resume", "live", "callback"])
+@pytest.mark.parametrize("route", ["start", "resume", "live"])
 async def test_terminal_input_refused_before_any_mutation(monkeypatch, status, route):
     from mozaiksai.core.ports.orchestration import RunStatus
     from tests.test_workflow_bridge import (
@@ -198,8 +197,6 @@ async def test_terminal_input_refused_before_any_mutation(monkeypatch, status, r
     live = _FakeLiveRun(result=_LiveRunResult(status=RunStatus.PAUSED))
     if route == "live":
         transport.register_live_ag2_workflow_run("chat", live)
-    elif route == "callback":
-        transport._input_request_registries["chat"] = {"request": object()}
     result = await transport.handle_user_input_from_api(
         chat_id="chat", user_id="user", app_id="app", workflow_name="DurabilitySmoke",
         message=None if route == "resume" else "Continue",
@@ -208,8 +205,8 @@ async def test_terminal_input_refused_before_any_mutation(monkeypatch, status, r
     assert result["error_code"] == "WORKFLOW_SESSION_TERMINAL"
     assert result["run_status"] == str(WorkflowStatus(status))
     assert adapter.run_requests == adapter.resume_requests == live.continued == []
-    assert pm.run_user_messages == pm.pending_clears == pm.persisted_context == []
-    assert transport.submitted_inputs == transport.persisted_messages == []
+    assert pm.run_user_messages == pm.persisted_context == []
+    assert transport.persisted_messages == []
     assert pm.failed == pm.completed == []
     mutate.assert_not_awaited()
 
@@ -252,21 +249,6 @@ async def test_failure_write_rejects_lost_lease_before_collection_access(monkeyp
     with pytest.raises(RuntimeError, match="lease lost"):
         await pm.mark_chat_failed("chat", "app")
     coll.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [0, 1, 2])
-async def test_status_projection_includes_in_progress_and_failed(monkeypatch, status):
-    pm = AG2PersistenceManager()
-    cursor = SimpleNamespace(to_list=AsyncMock(return_value=[{
-        "_id": "chat", "workflow_name": "DurabilitySmoke", "status": status,
-    }]))
-    cursor.sort = lambda *args: cursor
-    cursor.limit = lambda *args: cursor
-    coll = SimpleNamespace(find=lambda *args: cursor)
-    monkeypatch.setattr(pm, "_coll", AsyncMock(return_value=coll))
-    result = await pm.get_user_workflow_statuses(app_id="app", user_id="user")
-    assert result == {"DurabilitySmoke": {"chat_id": "chat", "status": str(WorkflowStatus(status))}}
 
 
 @pytest.mark.asyncio

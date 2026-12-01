@@ -2071,12 +2071,6 @@ models:
         - fix_and_retry
         - manual_review
         description: Recommended next step.
-  AppValidationOutput:
-    type: model
-    fields:
-      AppValidation:
-        type: AppValidation
-        description: App validation results.
   AppValidationRequest:
     type: model
     fields:
@@ -4872,12 +4866,6 @@ models:
         - str
         - 'null'
         description: Optional loading label.
-      message:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional message alias for label. Prefer label in new output.
 
   AppErrorStateConfig:
     type: model

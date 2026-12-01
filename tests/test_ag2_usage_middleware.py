@@ -120,7 +120,7 @@ def test_build_ag2_usage_middleware_returns_ag2_middleware():
 @pytest.mark.asyncio
 async def test_ag2_usage_middleware_checks_token_balance_before_llm_call(monkeypatch):
     class _DenyingGuard:
-        async def check_or_raise(self, **kwargs):  # noqa: ANN003
+        async def check_or_raise(self, **kwargs):
             raise TokenUsageDenied(
                 TokenUsageDecision(
                     allowed=False,
@@ -160,7 +160,7 @@ async def test_ag2_usage_middleware_uses_context_preflight_required_tokens(monke
     seen = {}
 
     class _AllowingGuard:
-        async def check_or_raise(self, **kwargs):  # noqa: ANN003
+        async def check_or_raise(self, **kwargs):
             seen.update(kwargs)
             return TokenUsageDecision(allowed=True, reason="sufficient_balance")
 
