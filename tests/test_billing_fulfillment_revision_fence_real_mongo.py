@@ -367,7 +367,9 @@ async def test_allowance_fence_permits_the_newest_revision(harness) -> None:
         harness.command("cmd_p2", plan_id="enterprise", subject_revision=2)
     )
     assert second.status == "applied"
-    assert await harness.balance() == 300, "the newer plan's allowance is additive"
+    assert await harness.balance() == 200, (
+        "the newer plan tops the period up to its own allowance"
+    )
 
 
 @pytest.mark.asyncio
@@ -388,15 +390,14 @@ async def test_concurrent_allowances_leave_no_stale_credit(harness) -> None:
     stored = await harness.assignment()
     assert stored["billing_revision"] == 5
     applied = [r for r in results if r.status == "applied"]
-    # Allowance idempotency is plan-and-period scoped, so repeated applications
-    # of the same plan within the period credit once. Every applied revision
-    # contributed its own plan's allowance and no superseded revision
-    # contributed anything.
+    # A period's allowance is topped up to the plan being applied, never added
+    # again, so the wallet ends at the largest allowance any applied revision
+    # reached. No superseded revision contributed anything.
     plans = {
         "pro" if int(r.effects[0].details["subject_revision"]) % 2 else "enterprise"
         for r in applied
     }
-    expected = sum(100 if plan == "pro" else 200 for plan in plans)
+    expected = max(100 if plan == "pro" else 200 for plan in plans)
     assert await harness.balance() == expected
 
 
@@ -551,7 +552,7 @@ async def test_commands_without_revisions_are_untouched(harness) -> None:
     stored = await harness.assignment()
     assert stored["plan_id"] == "enterprise", "unfenced writes stay last-writer-wins"
     assert "billing_revision" not in stored
-    assert await harness.balance() == 300
+    assert await harness.balance() == 200
 
 
 @pytest.mark.asyncio
@@ -881,17 +882,18 @@ async def test_revision_field_null_disables_assignment_and_wallet_fences(
     harness,
 ) -> None:
     """Half-fenced is the bug: assignment took the older revision while the
-    wallet refused its allowance as stale."""
+    wallet refused its allowance as stale. The older revision is the larger
+    plan, so only an unfenced wallet tops the period up to it."""
     service = harness.service(revision_field=None)
 
     newer = await service.apply(
-        harness.command("cmd_b9", plan_id="enterprise", subject_revision=9)
+        harness.command("cmd_b9", plan_id="pro", subject_revision=9)
     )
     assert newer.status == "applied"
-    assert await harness.balance() == 200
+    assert await harness.balance() == 100
 
     older = await service.apply(
-        harness.command("cmd_a1", plan_id="pro", subject_revision=1)
+        harness.command("cmd_a1", plan_id="enterprise", subject_revision=1)
     )
     assert older.status == "applied", "opted-out stores keep last-writer-wins"
     index_names = await harness.assignments.index_information()
@@ -899,9 +901,9 @@ async def test_revision_field_null_disables_assignment_and_wallet_fences(
         "an opted-out config must not acquire fenced-mode index requirements"
     )
     stored = await harness.assignment()
-    assert stored["plan_id"] == "pro"
+    assert stored["plan_id"] == "enterprise"
     assert "billing_revision" not in stored
-    assert await harness.balance() == 300, (
+    assert await harness.balance() == 200, (
         "the wallet must not fence when the store opted out"
     )
     balances, _entries = await harness.ledger._collections()
