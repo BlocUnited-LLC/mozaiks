@@ -104,7 +104,7 @@ function buildWorkflowGroups(usage, demoRuns = []) {
   }).sort((a, b) => b.totalTokens - a.totalTokens)
 }
 
-function WorkflowGroupRow({ group, expanded, onToggle }) {
+function WorkflowGroupRow({ group, expanded, onToggle, costUnavailable }) {
   return (
     <>
       <tr onClick={onToggle} className="border-b border-border cursor-pointer hover:bg-muted/25 transition-colors">
@@ -119,8 +119,8 @@ function WorkflowGroupRow({ group, expanded, onToggle }) {
         <td className={COL_CELL}>{formatCompactNumber(group.outputTokens, '0')}</td>
         <td className={COL_CELL}>{formatCompactNumber(group.totalTokens, '0')}</td>
         <td className={COL_CELL}>{formatCompactNumber(Math.round(group.avgTokens), '0')}</td>
-        <td className={COL_CELL}>{formatCurrencyValue(group.cost, '$0.00')}</td>
-        <td className={COL_CELL}>{formatCurrencyValue(group.avgCost, '$0.0000')}</td>
+        <td className={COL_CELL}>{formatCurrencyValue(costUnavailable ? null : group.cost, 'Unavailable')}</td>
+        <td className={COL_CELL}>{formatCurrencyValue(costUnavailable ? null : group.avgCost, 'Unavailable')}</td>
         <td className={COL_CELL}>{formatCompactNumber(group.llmCalls, '0')}</td>
       </tr>
       {expanded && group.sessions.map((session) => (
@@ -135,7 +135,7 @@ function WorkflowGroupRow({ group, expanded, onToggle }) {
           <td className={COL_CELL}>{formatCompactNumber(session.outputTokens, '0')}</td>
           <td className={COL_CELL}>{formatCompactNumber(session.totalTokens, '0')}</td>
           <td className={COL_CELL}>-</td>
-          <td className={COL_CELL}>{formatCurrencyValue(session.cost, '$0.00')}</td>
+          <td className={COL_CELL}>{formatCurrencyValue(costUnavailable ? null : session.cost, 'Unavailable')}</td>
           <td className={COL_CELL}>-</td>
           <td className={COL_CELL}>{formatCompactNumber(session.llmCalls, '0')}</td>
         </tr>
@@ -166,20 +166,27 @@ function SelectedAppUsage({ appId }) {
   if (error || !data) return <StudioErrorState title="Token Usage Unavailable" message={error || 'No usage data returned.'} />
 
   const snapshot = getAppStudioSnapshot(appId, data, dataMode)
-  const usageTotals = snapshot.usage?.totals || {}
+  const usageTotals = snapshot.usage?.totals
+  if (!usageTotals) {
+    return <StudioErrorState title="App Token Usage Unavailable" message="Token usage records could not be loaded for this app." />
+  }
   const workflowGroups = buildWorkflowGroups(snapshot.usage, dataMode === 'demo' ? snapshot.runs : [])
   const totalInputTokens = Number(usageTotals.prompt_tokens || 0)
   const totalOutputTokens = Number(usageTotals.completion_tokens || 0)
   const totalTokens = Number(usageTotals.total_tokens || 0) || totalInputTokens + totalOutputTokens
   const totalCost = Number(usageTotals.estimated_cost_usd || 0)
-  const totalRuns = Number(snapshot.stats.tracked_chats || 0)
+  const totalRuns = snapshot.stats.tracked_chats == null ? undefined : Number(snapshot.stats.tracked_chats)
   const totalLlmCalls = Number(usageTotals.llm_calls || 0)
+  const costSource = snapshot.usage?.cost_source
+  const pricingHealth = snapshot.usage?.pricing_health
+  const costUnavailable = pricingHealth?.status === 'unpriced_models'
+    || (costSource === 'not_configured' && totalLlmCalls > 0)
   const usageRows = getUsageRows(snapshot.usage, dataMode === 'demo' ? snapshot.runs : [])
   const trendData = buildUsageTrendSeries(usageRows, chartMetric).map((point) => ({
     ...point,
     extras: [
       { label: 'Date', value: point.detail || point.label },
-      { label: 'Cost', value: formatCurrencyValue(point.cost, '$0.0000') },
+      { label: 'Cost', value: formatCurrencyValue(costUnavailable ? null : point.cost, 'Unavailable') },
       { label: 'Tokens', value: formatCompactNumber(point.tokens, '0') },
       { label: 'Chats', value: String(point.runs) },
     ],
@@ -188,8 +195,6 @@ function SelectedAppUsage({ appId }) {
     ? Math.round(sumBy(snapshot.runs, (run) => run.runtime_sec || 0) / snapshot.runs.length)
     : null
 
-  const costSource = snapshot.usage?.cost_source
-  const pricingHealth = snapshot.usage?.pricing_health
   const costDetail = pricingHealth?.status === 'ready'
     ? 'Catalog priced'
     : pricingHealth?.status === 'unpriced_models'
@@ -203,7 +208,7 @@ function SelectedAppUsage({ appId }) {
   const chartConfig = {
     cost: {
       label: 'Total spend',
-      value: formatCurrencyValue(totalCost),
+      value: formatCurrencyValue(costUnavailable ? null : totalCost, 'Unavailable'),
       detail: costDetail,
       formatPointValue: (value) => formatCurrencyValue(value, '$0.00'),
     },
@@ -215,7 +220,7 @@ function SelectedAppUsage({ appId }) {
     },
     runs: {
       label: 'Chats',
-      value: formatCompactNumber(totalRuns, '0'),
+      value: formatCompactNumber(totalRuns, 'Unavailable'),
       detail: 'Tracked chats',
       formatPointValue: (value) => formatCompactNumber(value, '0'),
     },
@@ -251,7 +256,7 @@ function SelectedAppUsage({ appId }) {
         metricLabel={chartConfig.label}
         metricValue={chartConfig.value}
         metricDetail={chartConfig.detail}
-        data={trendData}
+        data={costUnavailable && chartMetric === 'cost' ? [] : trendData}
         sideItems={sideItems}
         formatPointValue={chartConfig.formatPointValue}
         action={(
@@ -264,10 +269,10 @@ function SelectedAppUsage({ appId }) {
         )}
       />
 
-      {costSource === 'not_configured' && totalCost === 0 && (
+      {costUnavailable && (
         <Alert
           variant="warning"
-          message="Cost estimates show $0.00 because one or more models are not priced. Refresh the provider catalog or set a pricing override."
+          message="Cost is unavailable because one or more recorded models are not priced. Refresh the provider catalog or set a pricing override."
         />
       )}
 
@@ -301,6 +306,7 @@ function SelectedAppUsage({ appId }) {
                   <WorkflowGroupRow
                     key={group.workflow}
                     group={group}
+                    costUnavailable={costUnavailable}
                     expanded={expandedWorkflows.has(group.workflow)}
                     onToggle={() => toggleExpand(group.workflow)}
                   />

@@ -54,6 +54,14 @@ execution scope, and runs before later host permission narrowing. Other active
 app roots, including copied workspace overrides and mounted defaults, retain
 their own host policy; loading a module alone still grants nothing.
 
+Studio pages keep unavailable runtime metering distinct from measured zero.
+A successful owned-app summary does not authorize instance-admin token usage:
+when that usage is absent, selected-app Usage shows an unavailable state rather
+than zero spend or activity. Missing chat totals also remain unavailable when
+token totals exist. Unpriced model activity keeps its token counts but marks
+cost unavailable in totals and breakdowns. The instance-admin API permission
+boundary is unchanged.
+
 The Studio `user_onboarding.get_onboarding_status` response includes
 `completed_at: null` while the tour is incomplete, including after dismissal.
 Completing every step sets an ISO timestamp string; repeated status reads and
