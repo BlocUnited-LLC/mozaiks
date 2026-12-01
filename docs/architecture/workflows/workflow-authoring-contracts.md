@@ -25,6 +25,35 @@ prompt middleware.
 
 `a2a.yaml` is optional.
 
+### Static validation API
+
+Cross-repository consumers validate the workflow plane with
+`mozaiksai.core.validation.validate_generated_workflow_bundle` and
+`GeneratedWorkflowValidationRequest(files=...)`. Paths are workspace-relative:
+`workflows/{workflow_name}/...`, including the optional
+`workflows/extended_orchestration/extension_registry.json`. An empty workflow
+plane is valid. The result provides `passed` and canonical `ValidationIssue`
+diagnostics with `gate_id: generated_workflow`.
+
+This facade delegates to runtime YAML parsers, context and declared input
+contracts, the AG2 transition graph compiler, structured model construction,
+and the existing static Python/tool checks. Registry overlays use the runtime
+loader's explicit `mozaiks.default_workflow_registry` contract. Unknown source
+paths, unsafe paths, missing referenced workflow sources, and unresolved
+bindings fail validation. The existing archive file-count and byte bounds apply.
+
+The facade never imports candidate Python, executes tools or agents, repairs a
+plan, or grants approval to promote an artifact. Runtime-optional sections stay
+optional; Factory generation's stricter completeness and quality gates remain
+separate. App validation still receives only app-relative files; workspace
+consumers validate both planes before using the complete source snapshot.
+
+The finite layout registry also classifies the runtime-supported workflow
+`__init__.py`, optional `a2a.yaml`, and generated workflow `ui/index.js` barrel.
+The Python package initializer is syntax-checked, never imported during this
+preflight. Initializers and the UI barrel remain preserved source; these rows
+do not introduce new compiler tasks or a generic arbitrary-file escape hatch.
+
 ## Canonical Directory
 
 ```text

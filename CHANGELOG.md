@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Completed Factory builds and explicit Studio promotion carry the exact pinned
+  workflow archive into a standalone workspace beside `app/`, preserving binary
+  assets. Hosting consumers can validate the workflow source statically through
+  the public validation facade before materializing that workspace.
 - Workflow journeys pass declared producer outputs through verified input
   snapshots and claim phase advancement once. Historical chat views preserve
   the active cursor, and explicit initial entries can start a new instance.

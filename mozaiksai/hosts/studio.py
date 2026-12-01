@@ -42,8 +42,10 @@ from factory_app.app.modules.app_registry.backend.schemas import GenesisImportCl
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.artifact_bundle import (
     APP_BUNDLE_MAX_FILE_BYTES,
+    APP_BUNDLE_MAX_FILES,
     APP_BUNDLE_MAX_TOTAL_BYTES,
     add_preview_workflow_files,
+    compose_pinned_workflow_workspace,
     read_artifact_bundle,
 )
 from factory_app.workflows._shared.platform.genesis_import import (
@@ -348,6 +350,37 @@ def _zipinfo_is_symlink(info: zipfile.ZipInfo) -> bool:
     return mode == stat.S_IFLNK
 
 
+def _registered_restore_source(path: str) -> bool:
+    """Classify verified workspace metadata/source through the layout registry."""
+    from mozaiksai.core.runtime.app.layout_registry import (
+        ArtifactKind,
+        PathScope,
+        SecurityClass,
+        validate_registered_path,
+    )
+
+    if PurePosixPath(path).suffix.lower() in APP_BINARY_ASSET_SUFFIXES:
+        return True
+    relative, scope = path, PathScope.DEPLOYMENT_DERIVED
+    if path.startswith("app/"):
+        relative, scope = path[4:], PathScope.APP_BUNDLE_ROOT
+    elif path.startswith("workflows/"):
+        parts = path.split("/", 2)
+        if len(parts) != 3:
+            return False
+        relative, scope = parts[2], PathScope.WORKFLOW_RELATIVE
+    try:
+        family = validate_registered_path(relative, None, scope).family
+    except ValueError:
+        return False
+    return family.security_class in {SecurityClass.EXECUTABLE_STUB, SecurityClass.DEPLOYMENT_METADATA} or family.kind in {
+        ArtifactKind.WORKFLOW_MANIFEST, ArtifactKind.WORKFLOW_MODULE_INTERFACE,
+        ArtifactKind.WORKFLOW_CONFIG, ArtifactKind.WORKFLOW_TASK_BATCH,
+        ArtifactKind.MODULE_MANIFEST, ArtifactKind.MODULE_CONTRACT,
+        ArtifactKind.MODULE_RUNTIME_EXTENSIONS, ArtifactKind.APP_UI_PAGE_SCHEMA,
+    }
+
+
 
 
 _EntryT = TypeVar("_EntryT")
@@ -578,6 +611,8 @@ def _resolve_bundle_restore_target(version) -> Path:  # noqa: ANN001
     target_id = TypeAdapter(BuildIdentity).validate_python(version.app_id)
     version_id = TypeAdapter(BuildIdentity).validate_python(version.id)
     workspace_root = Path(os.getenv("MOZAIKS_WORKSPACES_PATH", ".local/workspaces")).resolve()
+    if contains_symlink_component(workspace_root, f"{target_id}/{version_id}"):
+        raise HTTPException(status_code=409, detail="Build promotion target contains a symlinked component")
     target = (workspace_root / target_id / version_id).resolve()
     active_root = resolve_app_root().resolve()
     if (
@@ -589,26 +624,41 @@ def _resolve_bundle_restore_target(version) -> Path:  # noqa: ANN001
     return target
 
 
-def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspace_layout: bool = False) -> dict[str, list[str]]:
+def _restore_bundle_to_target(
+    *, bundle_bytes: bytes, target_dir: Path, workspace_layout: bool = False, exact_workspace: bool = False,
+) -> dict[str, list[str]]:
     restored: list[str] = []
     skipped: list[str] = []
-    target_dir.mkdir(parents=True, exist_ok=True)
+    if contains_symlink_component(target_dir, "."):
+        raise HTTPException(status_code=400, detail="Restore target contains a symlinked component")
     target_root = target_dir.resolve()
 
     with zipfile.ZipFile(io.BytesIO(bundle_bytes), "r") as archive:
         planned: list[tuple[zipfile.ZipInfo, str]] = []
+        total_bytes = 0
         for info in archive.infolist():
             if info.is_dir():
                 continue
             if _zipinfo_is_symlink(info):
+                if exact_workspace:
+                    raise HTTPException(status_code=400, detail="Pinned workspace contains a symlink")
                 skipped.append(info.filename)
                 continue
             safe_name, reason = _restore_entry_name(info.filename)
             if safe_name is None:
                 raise HTTPException(status_code=400, detail=f"Unsafe artifact archive entry: {info.filename} ({reason})")
             if reason is not None:
+                if exact_workspace and reason == "Secret-sensitive paths are not restored." and _registered_restore_source(safe_name):
+                    reason = None
+            if reason is not None:
+                if exact_workspace:
+                    raise HTTPException(status_code=400, detail=f"Pinned workspace contains a non-restorable file: {safe_name}")
                 skipped.append(safe_name)
                 continue
+            total_bytes += info.file_size
+            if (len(planned) >= APP_BUNDLE_MAX_FILES or info.file_size > APP_BUNDLE_MAX_FILE_BYTES
+                    or total_bytes > APP_BUNDLE_MAX_TOTAL_BYTES):
+                raise HTTPException(status_code=400, detail="Artifact exceeds workspace restore limits")
             if is_secret_contract_path(safe_name):
                 try:
                     validate_secret_contract_text(archive.read(info.filename))
@@ -625,6 +675,8 @@ def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspac
             raise HTTPException(status_code=400, detail="Artifact bundle did not contain any restorable files.")
 
         restore_names = _strip_app_bundle_root_prefix([safe_name for _, safe_name in planned])
+        payloads: dict[str, bytes] = {}
+        folded_names: set[str] = set()
         for info, safe_name in planned:
             safe_name = restore_names.get(safe_name, safe_name)
             if workspace_layout:
@@ -642,8 +694,44 @@ def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspac
                     status_code=400,
                     detail=f"Refusing to write through a symlinked target path: {safe_name}",
                 )
+            if safe_name.casefold() in folded_names:
+                raise HTTPException(status_code=400, detail="Artifact contains conflicting workspace paths")
+            folded_names.add(safe_name.casefold())
+            payloads[safe_name] = archive.read(info)
+
+        expected_dirs = {str(parent) for name in payloads for parent in PurePosixPath(name).parents if str(parent) != "."}
+        if folded_names.intersection(parent.casefold() for parent in expected_dirs):
+            raise HTTPException(status_code=400, detail="Artifact contains a file/directory path conflict")
+        if exact_workspace and target_root.exists():
+            if not target_root.is_dir():
+                raise HTTPException(status_code=409, detail="Promotion target is not a workspace directory")
+            actual: dict[str, bytes] = {}
+            directories = [target_root]
+            occupied = False
+            while directories:
+                for entry in directories.pop().iterdir():
+                    occupied = True
+                    name = entry.relative_to(target_root).as_posix()
+                    if contains_symlink_component(target_root, name):
+                        raise HTTPException(status_code=409, detail="Promotion target contains a link or reparse point")
+                    if entry.is_dir():
+                        if name not in expected_dirs:
+                            raise HTTPException(status_code=409, detail="Promotion target contains files outside this exact artifact pair")
+                        directories.append(entry)
+                    elif entry.is_file() and name in payloads and entry.stat().st_size == len(payloads[name]):
+                        actual[name] = entry.read_bytes()
+                    else:
+                        raise HTTPException(status_code=409, detail="Promotion target contains files outside this exact artifact pair")
+            if occupied and actual != payloads:
+                raise HTTPException(status_code=409, detail="Promotion target differs from this exact artifact pair")
+            if occupied:
+                return {"restored": sorted(payloads), "skipped": sorted(skipped)}
+
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for safe_name, content in payloads.items():
+            destination = target_root / safe_name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(archive.read(info.filename))
+            destination.write_bytes(content)
             restored.append(safe_name)
 
     return {"restored": sorted(restored), "skipped": sorted(skipped)}
@@ -3558,9 +3646,22 @@ async def promote_build_artifact_version(
         app_id=app_id, version=version, artifact_store=artifact_store,
     )
     bundle_bytes = verified_bundle_snapshots[version.id]
+    from mozaiksai.core.validation.compilation_inputs import resolve_pinned_workflow_bundle
+
+    try:
+        pinned = await resolve_pinned_workflow_bundle(
+            version, app_id=app_id, owner_user_id=user_id,
+            build_registry_id=promotion_build_registry_id or "", artifact_store=artifact_store,
+        )
+        if pinned is not None:
+            bundle_bytes = await to_thread(compose_pinned_workflow_workspace, version, bundle_bytes, *pinned)
+    except (OSError, ValueError, ContentNotFoundError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=422, detail="Pinned workflow workspace is unavailable or failed integrity validation") from exc
     target_dir = _resolve_bundle_restore_target(version)
     try:
-        restore_summary = _restore_bundle_to_target(bundle_bytes=bundle_bytes, target_dir=target_dir, workspace_layout=True)
+        restore_summary = _restore_bundle_to_target(
+            bundle_bytes=bundle_bytes, target_dir=target_dir, workspace_layout=True, exact_workspace=pinned is not None,
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -3571,7 +3672,7 @@ async def promote_build_artifact_version(
             app_registry_result = await app_registry_service.promote_build(
                 build_registry_id=promotion_build_registry_id,
                 promoted_by=user_id,
-                bundle_path=str(target_dir / "app"),
+                bundle_path=str(target_dir),
                 expected_build_id=metadata["build_id"],
                 expected_artifact_version_id=artifact_version_id,
             )

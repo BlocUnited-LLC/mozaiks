@@ -13,9 +13,6 @@ _UNION_ORIGINS = (Union, _types.UnionType) if hasattr(_types, "UnionType") else 
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ..llm_config import get_llm_config
-from ..workflow_manager import workflow_manager
-
 # Workflow-specific model cache
 _workflow_models: dict[str, dict[str, type[BaseModel]]] = {}
 _workflow_registries: dict[str, dict[str, type[BaseModel]]] = {}
@@ -539,6 +536,8 @@ def build_models_from_config(
 
 def load_workflow_structured_outputs(workflow_name: str) -> tuple[dict[str, type[BaseModel]], dict[str, type[BaseModel]]]:
     """Load structured outputs configuration for a workflow."""
+    from ..workflow_manager import workflow_manager
+
     if workflow_name in _workflow_models:
         # Ensure structured agents cache is initialized before returning cached models.
         if workflow_name not in _workflow_structured_agents:
@@ -758,6 +757,7 @@ async def get_llm_for_workflow(
     extra_config: dict | None = None,
 ) -> tuple:
     """Create LLM config for an agent with optional structured response model."""
+    from ..llm_config import get_llm_config
     
     try:
         structured_registry = get_structured_outputs_for_workflow(workflow_name)

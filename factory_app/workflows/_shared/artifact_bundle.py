@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import stat
 import zipfile
 from pathlib import PurePosixPath
@@ -11,7 +12,8 @@ from typing import Any, Literal, overload
 from mozaiksai.control_plane.contracts import safe_artifact_relpath
 from mozaiksai.core.artifacts.content_store import read_verified_artifact_bundle
 from mozaiksai.core.artifacts.models import BuildRecord, validate_canonical_bundle_name
-from mozaiksai.core.runtime.app.paths import APP_BINARY_ASSET_SUFFIXES
+from mozaiksai.core.runtime.app.paths import APP_BINARY_ASSET_SUFFIXES, app_bundle_workspace_path
+from mozaiksai.core.semantics.archive import ArchiveEntry, build_deterministic_archive
 
 APP_BUNDLE_MAX_FILE_BYTES = 8_000_000
 APP_BUNDLE_MAX_TOTAL_BYTES = 64_000_000
@@ -50,7 +52,13 @@ def add_preview_workflow_files(
     files: dict[str, str | bytes], record: BuildRecord, metadata: dict[str, Any],
 ) -> None:
     """Mount the exact registered pack at the standalone workspace's workflow root."""
-    from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
+    from factory_app.workflows._shared.workflow_integration import (
+        canonical_workflow_file_map,
+        is_approved_empty_workflow_partition,
+    )
+
+    if is_approved_empty_workflow_partition(record):
+        return
 
     names = [validate_canonical_bundle_name(item["workflow_name"]) for item in metadata["workflows"]]
     distinct = {name.casefold() for name in names}
@@ -73,6 +81,39 @@ def add_preview_workflow_files(
             sum(len(item.encode("utf-8")) if isinstance(item, str) else len(item) for item in composed.values()) > APP_BUNDLE_MAX_TOTAL_BYTES):
         raise ValueError("Composed preview exceeds bundle limits")
     files.update(mounted)
+
+
+def compose_pinned_workflow_workspace(
+    app_record: BuildRecord, verified_app_bytes: bytes, workflow: BuildRecord, metadata: dict[str, Any],
+) -> bytes:
+    """Compose verified source artifacts into a standalone transport envelope."""
+    from factory_app.workflows._shared.workflow_integration import (
+        require_workflow_bundle_provenance,
+    )
+
+    require_workflow_bundle_provenance(workflow)
+    files, diagnostics = _unpack_bundle(
+        verified_app_bytes, roots={validate_canonical_bundle_name(app_record.commit_metadata.metadata["bundle_name"]): ""},
+        include_binary=True,
+    )
+    if any(item["blocking"] for item in diagnostics):
+        raise ValueError("App archive contains unsafe or oversized workspace files")
+    workspace: dict[str, str | bytes] = {}
+    for name, content in files.items():
+        destination = app_bundle_workspace_path(name)
+        if destination in workspace:
+            raise ValueError("App workspace contains conflicting paths")
+        workspace[destination] = content
+    manifest = json.loads(workspace.get("app/app.json", "null"))
+    if not isinstance(manifest, dict) or manifest.get("appId") != app_record.app_id:
+        raise ValueError("App workspace identity differs from its selected artifact")
+    if any(path.casefold().startswith("app/workflows/") for path in workspace):
+        raise ValueError("App workflows must be siblings of app/")
+    add_preview_workflow_files(workspace, workflow, metadata)
+    return build_deterministic_archive(
+        ArchiveEntry(path=path, content=content.encode("utf-8") if isinstance(content, str) else content)
+        for path, content in workspace.items()
+    )
 
 
 def _unpack_bundle(

@@ -27,6 +27,7 @@ from mozaiksai.core.runtime.app.module_loader import (
     CANONICAL_EVENT_PREFIXES,
     ModuleReactionResultWrite,
 )
+from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     MISSING_FEATURE_SELECTION_MESSAGE,
@@ -556,6 +557,29 @@ def workflow_integration_metadata_from_artifact(artifact: Any) -> dict[str, Any]
     return metadata
 
 
+def require_workflow_bundle_provenance(record: BuildRecord) -> RunBuildBinding:
+    """Validate one executable Factory export, including historical exact pins."""
+    from mozaiksai.core.validation.compilation_inputs import record_build_binding
+
+    binding = record_build_binding(record)
+    if (record.build_family != "workflow_bundle" or record.source_workflow != "AgentGenerator"
+            or not record.source_chat_id or record.commit_metadata.source_workflow != record.source_workflow
+            or record.commit_metadata.source_chat_id != record.source_chat_id
+            or not record.commit_metadata.author_user_id or binding.target_app_id != record.app_id
+            or record.lifecycle_status not in {"draft", "current", "superseded", "stale"}
+            or record.validation_status == "failed"):
+        raise ValueError("Workflow context source has no valid export provenance")
+    return binding
+
+
+def is_approved_empty_workflow_partition(record: BuildRecord) -> bool:
+    metadata = record.commit_metadata.metadata
+    catalog = metadata.get("workflow_integration_metadata") or {}
+    return (not record.files_manifest and metadata.get("workflow_registry") is None and metadata.get("workflow_registry_sha256") is None
+            and catalog.get("workflows") == [] and catalog.get("primary_workflow") is None
+            and (metadata.get("workflow_plan_review") or {}).get("status") in {"approved", "not_required"})
+
+
 def read_verified_workflow_archive(record: BuildRecord) -> bytes:
     """Read this workflow pack's single, manifest-bound archive."""
     from factory_app.workflows._shared.artifact_bundle import APP_BUNDLE_MAX_TOTAL_BYTES
@@ -785,8 +809,10 @@ __all__ = [
     "canonical_workflow_file_map",
     "extract_workflow_integration_metadata_from_bundle_entries",
     "hydrate_workflow_integration_context_from_latest_artifact",
+    "is_approved_empty_workflow_partition",
     "normalize_workflow_integration_metadata",
     "read_verified_workflow_archive",
+    "require_workflow_bundle_provenance",
     "validate_pricing_workflow_features",
     "workflow_integration_metadata_from_artifact",
     "workflow_integration_source_error",
