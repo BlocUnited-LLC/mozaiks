@@ -340,21 +340,20 @@ async def test_omitted_supported_source_is_reported_to_specialist_and_graph_tool
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unverified_kind", ["archive", "workspace"])
-async def test_unverified_source_reads_share_the_scan_policy_cap(tmp_path, unverified_kind):
-    large = "#" + "x" * 90_000
-    oversized = "#" + "x" * default_context_graph_scan_policy().max_file_bytes
-    files = {"src/report.py": "def report(): pass", "src/large.py": large, "src/helpers.py": oversized}
-    record = _record(tmp_path, verified=False, files=files)
-    if unverified_kind == "workspace":
+@pytest.mark.parametrize("source_kind", ["archive", "workspace"])
+async def test_non_index_source_read_limit_is_unchanged_and_reports_incomplete(tmp_path, source_kind):
+    record = _record(tmp_path, verified=False, files={
+        "src/report.py": "def report(): pass",
+        "src/helpers.py": "#" + "x" * 90_000,
+    })
+    if source_kind == "workspace":
         workspace = tmp_path / "workspace"
         (workspace / "src").mkdir(parents=True)
-        for path, content in files.items():
-            (workspace / path).write_text(content, encoding="utf-8")
+        (workspace / "src/report.py").write_text("def report(): pass", encoding="utf-8")
+        (workspace / "src/helpers.py").write_text("#" + "x" * 90_000, encoding="utf-8")
         record.commit_metadata.metadata["workspace_dir"] = str(workspace)
     loaded = await load_context_graph_for_tool(context=_context(), artifact_store=_store(record))
     assert loaded["present"] is True
-    assert loaded["file_map"]["src/large.py"] == large
     assert "src/helpers.py" not in loaded["file_map"]
     assert loaded["workspace"]["scan_health"]["artifact_source_incomplete"] is True
     assert loaded["provenance"]["verified"] is False

@@ -1387,20 +1387,20 @@ Minimum records:
 
 - `change_request_id`
 - `app_id`
-- `artifact_kind`
-- `artifact_version_id`
+- `build_family`
+- `build_record_id`
 - `raw_user_request`
 - `classification`
 - `scope`
 - `router_decision`
 - `created_at`
 
-### `ArtifactVersion`
+### `BuildRecord`
 
-- `artifact_version_id`
+- `build_record_id`
 - `app_id`
-- `artifact_kind`
-- `parent_version_id`
+- `build_family`
+- `parent_build_record_id`
 - `source_workflow`
 - `canonical_inputs_version`
 - `files_manifest`
@@ -1410,7 +1410,7 @@ Minimum records:
 ### `RefinementSession`
 
 - `session_id`
-- `artifact_version_id`
+- `build_record_id`
 - `sandbox_id`
 - `change_request_id`
 - `status`
@@ -1619,7 +1619,7 @@ routing is determined and `_build_context_seed()` runs.
    `file_map`.
 3. Calls `extract_module_inventory(file_map)` to produce a structured
    `ModuleInventoryEntry` list.
-4. Returns `{ modules, count, source_artifact_version_id, warnings }`.
+4. Returns `{ modules, count, source_build_record_id, warnings }`.
 
 **What it does NOT do:**
 

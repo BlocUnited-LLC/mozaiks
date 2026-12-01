@@ -25,6 +25,10 @@ from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
 from mozaiksai.core.artifacts.store import BuildRecordStore
 from mozaiksai.core.session.build_binding import BuildIdentity
 
+# Files read from a build archive or workspace directory that is not an App
+# Intelligence workspace index keep this cap; workspace-index archives use the
+# context-graph scan policy's larger cap.
+_NON_INDEX_MAX_FILE_BYTES = 80_000
 _IMPORT_EXTENSIONS = (
     "",
     ".js",
@@ -197,7 +201,7 @@ def read_workspace_dir(root: Path, *, coverage: dict[str, bool] | None = None) -
                 continue
             if not file_path.is_file():
                 continue
-            if file_path.stat().st_size > policy.max_file_bytes:
+            if file_path.stat().st_size > _NON_INDEX_MAX_FILE_BYTES:
                 _mark_omitted_source(rel, coverage)
                 continue
             try:
@@ -214,7 +218,9 @@ def _read_from_archive(
     coverage: dict[str, bool] | None = None,
     workspace_index: bool = False,
 ) -> dict[str, str]:
-    max_file_bytes = default_context_graph_scan_policy().max_file_bytes
+    max_file_bytes = (
+        default_context_graph_scan_policy().max_file_bytes if workspace_index else _NON_INDEX_MAX_FILE_BYTES
+    )
     raw_entries: list[tuple[str, str]] = []
     seen_paths: set[str] = set()
     for info in sorted(archive.infolist(), key=lambda item: item.filename):
