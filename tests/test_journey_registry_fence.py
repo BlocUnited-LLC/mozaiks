@@ -48,10 +48,10 @@ def test_registry_digest_is_canonical_and_tracks_topology_and_input_contracts():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_drift_or_unpinned_legacy_journey_cannot_advance_or_rebind(monkeypatch, legacy):
+@pytest.mark.parametrize("unpinned", [False, True])
+async def test_changed_or_unpinned_journey_cannot_advance_or_rebind(monkeypatch, unpinned):
     _, pack, _, state, docs = fixture()
-    if legacy:
+    if unpinned:
         state.journey_registry_digest = None
     else:
         pack.workflows[-1].inputs[0].source.context_key = "another_result"
@@ -76,10 +76,10 @@ async def test_drift_or_unpinned_legacy_journey_cannot_advance_or_rebind(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_explicit_initial_workflow_starts_a_fresh_pinned_journey(monkeypatch, legacy):
+@pytest.mark.parametrize("unpinned", [False, True])
+async def test_explicit_initial_workflow_starts_a_fresh_pinned_journey(monkeypatch, unpinned):
     _, pack, _, state, docs = fixture()
-    state.journey_registry_digest = None if legacy else "old-registry"
+    state.journey_registry_digest = None if unpinned else "old-registry"
     router, store, sessions = await router_for(monkeypatch, pack, state, docs)
     await router.route_trigger(TriggerInput(
         app_id=state.app_id, user_id=state.user_id, workflow_id="Start",

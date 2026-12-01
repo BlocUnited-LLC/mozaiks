@@ -4086,7 +4086,11 @@ async def _verified_retry_predecessor(
         raise ValueError("The failed stage does not belong to the active refinement journey")
 
     pack = load_global_pack_graph()
-    journey = get_workflow_sequence(pack, journey_id) if pack is not None else None
+    if pack is None or snapshot.get("journey_registry_digest") != pack.registry_digest():
+        from mozaiksai.core.session.model import JourneyRegistryMismatchError
+
+        raise JourneyRegistryMismatchError()
+    journey = get_workflow_sequence(pack, journey_id)
     position = source.get("journey_position")
     if (journey is None or type(position) is not int or not 0 < position < len(journey.steps)
             or any(len(step.workflows) != 1 for step in journey.steps[:position + 1])
