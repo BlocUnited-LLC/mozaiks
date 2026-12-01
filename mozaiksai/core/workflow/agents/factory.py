@@ -446,26 +446,23 @@ def _compose_prompt_sections(sections: Sequence[dict[str, Any]] | dict[str, Any]
 # ------------------------------------------------------------------
 
 def _resolved_tool_annotations(fn: Callable, sig: inspect.Signature) -> dict[str, Any]:
-    """Return the tool's evaluated annotations, by name, including ``return``.
+    """Return the evaluated parameter annotations of ``sig``, by name.
 
-    Tool modules commonly use ``from __future__ import annotations``, so their
-    annotations are strings until evaluated in the tool module's globals. One
-    unresolvable annotation (for example a ``TYPE_CHECKING``-only name) must
-    not stop the others from resolving, so a failure falls back to resolving
-    each annotation on its own. Anything still unresolved keeps its original
-    form.
+    ``sig`` is the signature AG2 reads, so annotations come from it, never from
+    ``fn.__annotations__``: a decorator may declare a different signature than
+    the function it wraps, and that signature's constraints must survive.
+
+    Tool modules commonly use ``from __future__ import annotations``, so string
+    annotations are evaluated in the tool module's globals, the namespace AG2
+    itself uses. Each is evaluated on its own, so one unresolvable annotation
+    (for example a ``TYPE_CHECKING``-only name) does not stop the others; it is
+    left as written. Annotations that are already objects are used as they are.
     """
-    try:
-        return get_type_hints(fn, include_extras=True)
-    except Exception:
-        pass
-
     globalns = getattr(inspect.unwrap(fn), "__globals__", {})
-    annotations = {name: param.annotation for name, param in sig.parameters.items()}
-    annotations["return"] = sig.return_annotation
     resolved: dict[str, Any] = {}
-    for name, annotation in annotations.items():
-        if annotation is inspect.Parameter.empty:
+    for name, param in sig.parameters.items():
+        annotation = param.annotation
+        if not isinstance(annotation, str):
             continue
 
         def _holder() -> None:

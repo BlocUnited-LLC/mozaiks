@@ -127,6 +127,56 @@ def test_existing_field_metadata_is_kept() -> None:
     assert prop["minimum"] == 1
 
 
+def test_declared_signature_wins_over_the_wrapped_function(tool_module: Any) -> None:
+    """A decorator's ``__signature__`` is what AG2 validates against; keep it.
+
+    ``functools.wraps`` copies the original ``__annotations__``, which here
+    carry no constraint. The runtime's own logging wrapper sits on top.
+    """
+    from functools import wraps
+
+    from mozaiksai.core.workflow.agents.tools import _wrap_with_validation
+
+    def original(count: Annotated[int, "How many posts"], label: str) -> int:
+        return count
+
+    @wraps(original)
+    def declared(*args: Any, **kwargs: Any) -> int:
+        return original(*args, **kwargs)
+
+    declared.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [
+            inspect.Parameter(
+                "count",
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=Annotated[int, Field(gt=0, description="Positive count")],
+            ),
+            inspect.Parameter(
+                "label",
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=Annotated[str, "Label text"],
+            ),
+        ],
+        return_annotation=int,
+    )
+    logged = _wrap_with_validation(
+        workflow_name="Example",
+        agent_name="Agent",
+        tool_name="declared",
+        func=declared,
+        enforce_schema=False,
+    )
+
+    wrapped = factory._wrap_tool_with_context(logged, object())  # type: ignore[arg-type]
+    properties = _schema(wrapped)["properties"]
+
+    # AG2 builds this schema from the pydantic model that validates each call.
+    assert properties["count"]["exclusiveMinimum"] == 0
+    assert properties["count"]["description"] == "Positive count"
+    assert properties["label"]["description"] == "Label text"
+    assert wrapped(3, "x") == 3
+
+
 def test_one_unresolvable_annotation_does_not_block_the_others(tool_module: Any) -> None:
     fn = tool_module.partly_unresolvable
     sig, changed = factory._llm_tool_signature(fn, inspect.signature(fn))
