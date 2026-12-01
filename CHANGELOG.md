@@ -567,6 +567,14 @@ This project follows a practical pre-1.0 changelog format:
   `legacy_optional_updated_at_reads` is now `revision_optional_updated_at_reads`
   and `bind_legacy_read_timestamps` is now `bind_revision_read_timestamps`; the
   AppGenerator context variable of the same name follows.
+- The docs site navigation now lists every decision record (ADR 0000-0028). It also lists the Owner Analytics, Entitlement Dispatch, Workspace Integrations, Register an Existing App and Refinement Live Coding Worker pages, which were previously unreachable. `mkdocs build --strict` passes.
+- `docs/operations/` now describes only what the runtime does:
+  - Monitoring and Alerting covers the health probes, JSON logs, the log events to alert on and optional OpenTelemetry traces.
+  - Backup lists the real MongoDB databases and the Keycloak Postgres volume.
+  - Secrets Rotation reflects Gemini as the default provider.
+  - Deploying a New Version states that a restart interrupts in-flight runs.
+- The self-hosting guide's monitoring section matches this.
+- The Helm chart passes `GEMINI_API_KEY`, the default provider's key, from its secret.
 
 ### Fixed
 
@@ -1199,6 +1207,33 @@ This project follows a practical pre-1.0 changelog format:
   `entity_name`; the data-contract loader already rejected that key.
 - The page renderer's `InlineEmptyState` fallback from `config.message` to
   `description`; page validation already rejected `message` there.
+- Scripts that nothing ran, documented or tested:
+  - `scripts/bootstrap-builder.sh`. Its documented entry was removed in July, and `scripts/bootstrap-builder.ps1` remains the documented bootstrap.
+  - `scripts/capture-logs.ps1`
+  - `scripts/run_connector_vault_smoke.py`. `tests/test_connector_vault_real_mongo.py` covers the vault.
+  - `scripts/smoke_appplan_mozaikspay.py`. The hosted product keeps its own maintained copy, and recorded live plans in `tests/fixtures/appplan_review_live_*.json` cover MozaiksPay planning.
+  - `scripts/test_e2b_connection.py`
+  - `scripts/validate-ui-primitive-usage.js`, a shim for `web_shell/scripts/validate-ui-primitive-usage.cjs`.
+  - `scripts/validate_openai_usage_pricing.py`. `scripts/update_usage_pricing_catalog.py` maintains the catalog.
+  - `scripts/validate_pattern_examples.py`, which targeted the absent `docs/pattern_examples`.
+- Tests that could never run in CI:
+  - `tests/test_appplanagent_managed_wallet_live_smoke.py` and its `scripts/smoke_appplan_managed_wallet.py`. The replay fixture was never committed, so all 28 tests skipped on every run.
+  - `tests/test_marketplace_page_contract.py`, which checks a hosted-product page that is not in this repository.
+- The unregistered refinement-harness tools `get_bundle_workspace_catalog` and `get_bundle_workspace_scope`, and their loader `factory_app/refinement_harness/tools/_bundle_workspace.py` (`load_bundle_workspace`, `read_bundle_zip`, `read_bundle_zip_bytes`). They were older twins of the registered `get_artifact_workspace_catalog` / `get_artifact_workspace_scope` tools and `_artifact_workspace.py`, which remain.
+- The unused Studio brand asset `factory_app/app/brand/assets/chat_bg_template.png`. Studio's theme sets no chat background.
+- Docs that no page linked to and that described superseded designs, finished reviews or agent handoffs:
+  - `docs/capability-pack-extension-pattern.md`
+  - `docs/guides/entitlement/infra-scaffold-templates.md`
+  - `docs/reference/index.md`
+  - `docs/runtime-failed-run-durability.md`
+  - four dated `docs/reviews/` snapshots. Their still-open findings moved to #1170.
+- Operations material for metrics the runtime never produced:
+  - `docs/operations/scaling.md`
+  - `docs/operations/runbooks/llm-api-down.md`
+  - `infra/grafana/mozaiks-dashboard.json`, which charted `mozaiks_*` Prometheus metrics that do not exist
+  - the dated `docs/enterprise-readiness-report.md`
+  - the Helm chart's `prometheus.io/*` pod annotations, which pointed at a `/metrics` endpoint the runtime does not serve
+- The Helm chart's unread `ARTIFACT_STORE_BACKEND` setting and the unread `JWT_SECRET_KEY` secret key.
 
 ### Security
 

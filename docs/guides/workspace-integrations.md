@@ -1,7 +1,6 @@
 # Workspace Integrations Implementation
 
 **Status:** Current implementation reference
-**Last updated:** 2026-07-24
 **Scope:** Factory workflow, workspace module, Studio workspace page, app integrations page
 
 For the user-facing guide, see
@@ -52,6 +51,7 @@ Main actions:
 | `set_integration_note` | Save an operator note. |
 | `save_workspace_connector` | Save a workspace-scoped connector and vault secret reference. |
 | `list_workspace_connectors` | Return saved workspace connectors with health metadata. |
+| `check_workspace_connector_health` | Run the registered server-side health check for a workspace connector; returns frontend-safe status and never secret values. |
 | `delete_workspace_connector` | Delete a saved workspace connector and vault secret. |
 | `declare_app_integration_needs` | Persist build-produced app requirements. |
 | `upsert_app_integration_need` | Create or update one app requirement. |
