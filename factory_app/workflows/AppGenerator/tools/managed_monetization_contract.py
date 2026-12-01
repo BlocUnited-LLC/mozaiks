@@ -9,7 +9,6 @@ ManagedMonetizationProvider = Literal["mozaiks_pay", "entitlement_dispatch"]
 MOZAIKS_PAY_PROVIDER_ID = "mozaiks_pay"
 SELF_MANAGED_PROVIDER_ID = "entitlement_dispatch"
 MOZAIKSPAY_PACK_ID = "mozaikspay"
-SUBSCRIPTION_WRITE_PATH_CAPABILITY = "subscription_write_path"
 MANAGED_MONETIZATION_PROVIDER_IDS: frozenset[str] = frozenset(
     {MOZAIKS_PAY_PROVIDER_ID, SELF_MANAGED_PROVIDER_ID}
 )
@@ -25,14 +24,6 @@ def selected_pack_ids(capability_packs: list[dict[str, Any]] | None) -> frozense
         for pack in capability_packs or []
         if isinstance(pack, dict) and pack_id_from_descriptor(pack)
     )
-
-
-def is_mozaikspay_pack(pack: dict[str, Any]) -> bool:
-    return pack_id_from_descriptor(pack) == MOZAIKSPAY_PACK_ID
-
-
-def is_managed_pack(pack: dict[str, Any]) -> bool:
-    return str(pack.get("capability_source") or "").strip() == "managed_capability"
 
 
 def normalize_monetization_provider(value: Any) -> str | None:
@@ -51,10 +42,7 @@ __all__ = [
     "MOZAIKS_PAY_PROVIDER_ID",
     "MOZAIKSPAY_PACK_ID",
     "SELF_MANAGED_PROVIDER_ID",
-    "SUBSCRIPTION_WRITE_PATH_CAPABILITY",
     "ManagedMonetizationProvider",
-    "is_managed_pack",
-    "is_mozaikspay_pack",
     "normalize_monetization_provider",
     "pack_id_from_descriptor",
     "selected_pack_ids",

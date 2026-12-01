@@ -58,11 +58,6 @@ logger = get_core_logger("auth.websocket")
 # Used for all auth failures to indicate the connection violates server policy
 WS_CLOSE_POLICY_VIOLATION = 1008
 
-# Named auth close codes. All auth failures use 1008.
-WS_CLOSE_AUTH_REQUIRED = 1008
-WS_CLOSE_AUTH_INVALID = 1008
-WS_CLOSE_ACCESS_DENIED = 1008
-
 # Bounded refusal reason for a credential whose *encoding* is malformed. Kept distinct
 # from "Missing access_token" so an invalid wire representation is never reported — or
 # diagnosed — as an absent credential. It names no credential material.
@@ -456,36 +451,6 @@ def verify_user_owns_resource(
     if not token_user_id or not resource_user_id:
         return False
     return str(token_user_id) == str(resource_user_id)
-
-
-async def require_resource_ownership(
-    websocket: WebSocket,
-    resource_user_id: str,
-) -> bool:
-    """
-    Verify resource ownership and close connection if denied.
-
-    Usage:
-        user = await authenticate_websocket(websocket)
-        if not user:
-            return
-
-        chat = await get_chat(chat_id)
-        if not await require_resource_ownership(websocket, chat.user_id):
-            return  # Already closed with 1008
-
-        await accept_websocket(websocket)
-    """
-    token_user_id = getattr(websocket.state, "user_id", None)
-
-    if not verify_user_owns_resource(token_user_id, resource_user_id):  # type: ignore[arg-type]
-        logger.warning(
-            "WebSocket access denied: token user %s tried to access resource owned by %s",
-            token_user_id, resource_user_id)
-        await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Access denied")
-        return False
-
-    return True
 
 
 async def authenticate_websocket_with_path_user(

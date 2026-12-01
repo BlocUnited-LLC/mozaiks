@@ -49,40 +49,15 @@ const APP_LIFECYCLE_META = {
   },
 }
 
-export const APP_STATUS_TONES = Object.fromEntries(
-  Object.entries(APP_LIFECYCLE_META).map(([status, meta]) => [status, meta.tone]),
-)
-
-export const APP_STATUS_LABELS = Object.fromEntries(
+const APP_STATUS_LABELS = Object.fromEntries(
   Object.entries(APP_LIFECYCLE_META).map(([status, meta]) => [status, meta.label]),
 )
 
-export const APP_BUILD_STATUSES = new Set(
+const APP_BUILD_STATUSES = new Set(
   Object.entries(APP_LIFECYCLE_META)
     .filter(([, meta]) => meta.primaryAction === 'build')
     .map(([status]) => status),
 )
-
-export const APP_READY_STATUSES = new Set(['deploying', 'active', 'archived'])
-
-const RUNTIME_READINESS_LABELS = {
-  no_workflows: 'No workflows configured',
-  workflows_present_no_entry_point: 'Workflow entry point still needs setup',
-  entry_point_configured: 'Runtime entry point configured',
-}
-
-const PLAN_STATE_LABELS = {
-  not_started: 'Not started',
-  draft_saved: 'Draft saved',
-  plan_ready: 'Review ready',
-}
-
-const APPROVAL_STATE_LABELS = {
-  not_started: 'Not started',
-  pending: 'Pending',
-  approved: 'Approved',
-  rejected: 'Rejected',
-}
 
 const GENERIC_APP_NAMES = new Set(['new app', 'untitled app', 'untitled'])
 const DEFAULT_DRAFT_DESCRIPTION = 'Capture the first app brief, then keep the app moving from the Studio overview.'
@@ -92,13 +67,13 @@ export function normalizeAppStatus(status) {
   return APP_LIFECYCLE_META[normalized] ? normalized : 'draft'
 }
 
-export function formatAppShortId(appId) {
+function formatAppShortId(appId) {
   if (!appId) return 'Draft'
   const compact = String(appId).trim().split('-').filter(Boolean).pop() || String(appId).trim()
   return compact.slice(0, 6).toUpperCase()
 }
 
-export function isGenericAppName(name) {
+function isGenericAppName(name) {
   if (!name) return true
   return GENERIC_APP_NAMES.has(String(name).trim().toLowerCase())
 }
@@ -122,7 +97,7 @@ export function getAppDisplayDescription(app) {
   return description
 }
 
-export function getAppLifecycleMeta(status, explicitLabel = null) {
+function getAppLifecycleMeta(status, explicitLabel = null) {
   const normalized = normalizeAppStatus(status)
   const meta = APP_LIFECYCLE_META[normalized]
   return {
@@ -132,10 +107,6 @@ export function getAppLifecycleMeta(status, explicitLabel = null) {
     primaryAction: meta.primaryAction,
     primaryActionLabel: meta.primaryActionLabel,
   }
-}
-
-export function getAppStatusTone(status) {
-  return getAppLifecycleMeta(status).tone
 }
 
 export function getAppLifecycleLabel(status, explicitLabel = null) {
@@ -149,19 +120,7 @@ export function isAppInBuild(status) {
   return APP_BUILD_STATUSES.has(normalizeAppStatus(status))
 }
 
-export function isAppReady(status) {
-  return APP_READY_STATUSES.has(normalizeAppStatus(status))
-}
-
-export function isAppPreparingDeploy(status) {
-  return ['review', 'configuring', 'deploying'].includes(normalizeAppStatus(status))
-}
-
-export function isAppDeployReady(status) {
-  return ['review', 'configuring', 'deploying', 'active'].includes(normalizeAppStatus(status))
-}
-
-export function getAppStudioDestination(app) {
+function getAppStudioDestination(app) {
   const currentBuildRun = app?.current_build_run || {}
   const appId = encodeURIComponent(app?.app_id || app?.id || '')
   const lifecycle = normalizeAppStatus(app?.lifecycle_state || app?.status)
@@ -197,23 +156,7 @@ export function getAppPrimaryAction(app) {
   }
 }
 
-export function getControlPlaneStatusLabel(controlPlane) {
-  return controlPlane?.enabled ? 'Enabled' : 'Disabled'
-}
-
-export function getRuntimeReadinessLabel(value) {
-  return RUNTIME_READINESS_LABELS[String(value || '').trim()] || 'Runtime readiness pending'
-}
-
-export function getPlanStateLabel(value) {
-  return PLAN_STATE_LABELS[String(value || '').trim()] || 'Draft saved'
-}
-
-export function getApprovalStateLabel(value) {
-  return APPROVAL_STATE_LABELS[String(value || '').trim()] || 'Not started'
-}
-
-export function getDeploymentHealthLabel(status) {
+function getDeploymentHealthLabel(status) {
   const normalized = normalizeAppStatus(status)
   if (normalized === 'active') return 'Live'
   if (normalized === 'deploying') return 'Deploying'
@@ -222,21 +165,13 @@ export function getDeploymentHealthLabel(status) {
   return 'Pre-deploy'
 }
 
-export function getHostingStateLabel(status) {
+function getHostingStateLabel(status) {
   const normalized = normalizeAppStatus(status)
   if (normalized === 'active') return 'Managed'
   if (normalized === 'deploying') return 'Provisioning'
   if (normalized === 'archived') return 'Archived'
   if (normalized === 'review' || normalized === 'configuring') return 'Pending setup'
   return 'Not assigned'
-}
-
-export function getRuntimeHealthLabel(status, totalErrors = null) {
-  const normalized = normalizeAppStatus(status)
-  if (normalized === 'archived') return 'Archived'
-  if (normalized !== 'active') return 'Not live yet'
-  if (typeof totalErrors === 'number' && totalErrors > 0) return 'Needs attention'
-  return 'Healthy'
 }
 
 export function getLifecycleGuidance(status) {
@@ -265,55 +200,7 @@ export function getLifecycleGuidance(status) {
   return 'This app is live. Use Users, Usage, Billing, Hosting, and Integrations to manage the running experience.'
 }
 
-export function getAppSectionMessage(status, section) {
-  const normalized = normalizeAppStatus(status)
-  const area = String(section || '').trim()
-
-  if (area === 'usage') {
-    return isAppInBuild(normalized)
-      ? 'Usage reporting will expand as this app moves closer to production.'
-      : normalized === 'archived'
-        ? 'Archived apps keep their latest usage context available in App Studio.'
-        : 'Open App Studio for detailed token, cost, and runtime usage.'
-  }
-
-  if (area === 'operations') {
-    return isAppInBuild(normalized)
-      ? 'Use Overview and Hosting to resolve pending readiness, rollout, or configuration work.'
-      : normalized === 'archived'
-        ? 'Open App Studio to review archived operational history and prior incidents.'
-        : 'Open Hosting or Usage from App Studio for runtime posture and production detail.'
-  }
-
-  if (area === 'billing') {
-    return isAppInBuild(normalized)
-      ? 'Billing signals become more useful as the app moves through review and hosting readiness.'
-      : normalized === 'archived'
-        ? 'Archived apps remain visible here so billing history stays traceable.'
-        : 'Use Billing and Hosting together to manage commercial readiness and production posture.'
-  }
-
-  if (area === 'settings') {
-    return isAppInBuild(normalized)
-      ? 'Use Integrations, Billing, and Hosting to keep the current production setup visible as work progresses.'
-      : 'Open App Studio to review the production-facing controls that are already live for this app.'
-  }
-
-  return getLifecycleGuidance(normalized)
-}
-
-export function formatStudioDate(
-  value,
-  fallback = 'Not available',
-  options = { month: 'short', day: 'numeric', year: 'numeric' },
-) {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return parsed.toLocaleDateString(undefined, options)
-}
-
-export function formatStudioDateTime(value, fallback = 'Not available') {
+function formatStudioDateTime(value, fallback = 'Not available') {
   if (!value) return fallback
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return fallback

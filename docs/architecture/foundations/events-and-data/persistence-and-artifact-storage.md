@@ -63,7 +63,6 @@ Current implemented workflow-run persistence contract:
 - Reconnectable workflow UI state lives under `ChatSessions.workflow_ui_state` with:
   - `schema_version`
   - `last_artifact`
-  - `pending_input_request`
   - `tool_calls`
 - One-way artifact tools may call `emit_ui_surface(..., require_persistence=True)`
   to require a confirmed save in `workflow_ui_state.last_artifact`. Runtime-owned
@@ -89,7 +88,7 @@ Current implemented workflow-run persistence contract:
 - The chat transcript deduplicates ordinary repeated agent text separately from
   tool calls. Distinct review event IDs retain separate cards even when their
   text is identical or empty; replay of one event updates that event's card.
-- On startup, the runtime backfills pre-migration top-level workflow UI fields such as `last_artifact` and `pending_input_request` into `workflow_ui_state` and removes the old top-level fields. Runtime readers should not depend on those pre-migration top-level fields.
+- On startup, the runtime backfills pre-migration top-level workflow UI fields such as `last_artifact` into `workflow_ui_state` and removes the old top-level fields. Runtime readers should not depend on those pre-migration top-level fields.
 - The current source of truth for this runtime contract is `mozaiksai/core/data/persistence/persistence_manager.py`, `mozaiksai/core/workflow/execution/run_bootstrap.py`, `mozaiksai/core/transport/run_replay.py`, `mozaiksai/hosts/runtime.py`, `mozaiksai/hosts/platform.py`, and the focused tests `tests/test_persistence_initial_messages.py`, `tests/test_orchestration_seed_persistence.py`, `tests/test_run_replay.py`, `tests/test_runtime_websocket_contract.py`, and `tests/test_platform_chat_meta_contract.py`.
 
 #### AG2 virtual-file storage
@@ -155,7 +154,6 @@ Runtime usage surfaces:
 Framework-owned pipeline artifacts produced and consumed by `factory_app`:
 
 - `BuilderConcepts`
-- `BuilderBuildPlans`
 - `DesignDocuments`
 - `ThemeCaptures`
 - `DataContracts`

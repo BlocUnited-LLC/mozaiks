@@ -42,15 +42,6 @@ def test_experience_policy_keeps_the_existing_surface_vocabulary() -> None:
     assert ui_surface_taxonomy.get_ui_surface_ids() == (
         "declarative_page", "custom_react_page", "agent_tool", "transition",
     )
-    assert ui_surface_taxonomy.validate_ui_surface_ids(
-        ["declarative_page", "custom_react_page", "declarative_page"], context="fidelity",
-    ) == ["declarative_page", "custom_react_page"]
-
-
-@pytest.mark.parametrize("invented", ["editorial_page", "canvas_page", "nextgen_page", True])
-def test_experience_policy_does_not_make_styles_runtime_surface_types(invented) -> None:
-    with pytest.raises(ValueError, match="unsupported UI surfaces"):
-        ui_surface_taxonomy.validate_ui_surface_ids([invented], context="fidelity")
 
 
 @pytest.mark.parametrize("dimension", [

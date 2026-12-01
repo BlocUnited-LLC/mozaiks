@@ -244,7 +244,7 @@ for you:
 | Port | Contract | Ships with |
 |---|---|---|
 | `EntitlementPort` | is this capability granted for this scope? | no-op + config-driven adapters |
-| `ArtifactStore` | read/write named artifact blobs | local filesystem + S3 |
+| `ArtifactContentStore` | read/write build bundle bytes | local filesystem + MongoDB GridFS |
 | `AppBackendPort` | runtime to backend request/emit/health | generic HTTP adapter |
 | `SandboxPort` | isolated execution sessions | Docker adapter |
 

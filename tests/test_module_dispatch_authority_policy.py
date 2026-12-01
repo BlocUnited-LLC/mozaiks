@@ -22,7 +22,7 @@ class _Handler:
     def __init__(self) -> None:
         self.called = False
 
-    async def run(self, ctx, **params):  # noqa: ANN001, ANN003
+    async def run(self, ctx, **params):
         self.called = True
         return {
             "ok": True,
@@ -235,7 +235,7 @@ async def test_trusted_dispatch_requires_explicit_server_owned_authority(monkeyp
 
 
 def _async_return(value):
-    async def _inner(*args, **kwargs):  # noqa: ANN002, ANN003
+    async def _inner(*args, **kwargs):
         return value
 
     return _inner

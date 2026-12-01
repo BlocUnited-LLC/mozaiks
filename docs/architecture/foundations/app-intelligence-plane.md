@@ -299,21 +299,19 @@ Completed jobs store `import_result` (public payload, redacted), `app_intelligen
 
 ## Studio API Surface
 
-Studio exposes four endpoints for App Intelligence management:
+Studio exposes App Intelligence indexing through these endpoints:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/studio/apps/{app_id}/context/app-intelligence/index` | Start a `local_workspace` index job |
 | `POST` | `/api/studio/apps/{app_id}/context/source-import` | Start a `git_repository` or `local_workspace` import + index job |
-| `GET` | `/api/studio/apps/{app_id}/context/app-intelligence/index/latest` | Poll the latest job (public payload) |
-| `GET` | `/api/studio/apps/{app_id}/context/app-intelligence/index/{job_id}` | Fetch a specific job by ID |
-| `POST` | `/api/studio/apps/{app_id}/context/validation/run` | Run source validation against the current App Intelligence context |
+| `GET` | `/api/studio/apps/{app_id}/context` | Report current context, graph status, readiness, and the latest index job as `index_job` |
 
 The `source-import` endpoint accepts a `SourceImportRequest` body (source kind,
-workspace root or repo URL, branch, monorepo path, ignored paths). The
-`app-intelligence/index` endpoint is a shorthand for local workspace indexing
-that does not require a body. Both start a background job and return `202
-Accepted` with the job document.
+workspace root or repo URL, branch, monorepo path, ignored paths), starts a
+background job, and returns `202 Accepted` with the job document. Promoting a
+build artifact also starts a `local_workspace` index job for the promoted
+workspace. Source validation runs through the refinement harness
+`run_app_source_validation` tool, not a Studio route.
 
 Public job payloads produced by these endpoints redact `workspace_root` and
 `selected_root` (replaced with `workspace_root_present` / `selected_root_present`

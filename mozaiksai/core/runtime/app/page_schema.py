@@ -388,7 +388,6 @@ class AppInlineEmptyStateConfig(PageContractModel):
 
 class AppLoadingStateConfig(PageContractModel):
     label: str | None = None
-    message: str | None = None
 
 
 class AppErrorStateConfig(PageContractModel):

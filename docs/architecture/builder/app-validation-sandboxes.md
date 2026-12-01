@@ -92,9 +92,11 @@ without declared defaults fail the smoke instead of receiving invented values.
 Restore and activation read the owned artifact through the canonical content store,
 verify its archive identity and SHA-256, and consume those same verified bytes.
 Records without this identity must be validated and saved as a new canonical
-artifact before activation. There is currently no persisted-draft revalidation
-endpoint; the build workflow must produce that new artifact. Source checks on a
-refinement alone do not certify the whole app build.
+artifact before activation. A saved inline refinement draft can be revalidated
+with `POST /api/studio/build/artifacts/{artifact_version_id}/revalidate`, which
+verifies its archive identity and reruns validation; any other record needs the
+build workflow to produce that new artifact. Source checks on a refinement alone
+do not certify the whole app build.
 One-shot validation always terminates its sandbox and returns `preview_url: null`.
 For Docker, a caller may supply a unique 32-character lowercase hexadecimal
 `allocation_id` in sandbox metadata. The adapter validates it and labels the

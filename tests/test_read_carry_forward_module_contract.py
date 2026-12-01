@@ -1,7 +1,7 @@
 """
 Tests for read_carry_forward_module_contract control-plane / AppGenerator tool (Phase 4).
 
-All tests use synthetic data or mocks — no real ArtifactStore, no real
+All tests use synthetic data or mocks — no real BuildRecordStore, no real
 filesystem, no real LLM calls.
 
 Coverage:

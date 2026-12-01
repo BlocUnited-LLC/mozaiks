@@ -16,7 +16,6 @@ _EXPORTS = {
     "get_workflow_handler": ".workflow_manager",
     "get_workflow_transport": ".workflow_manager",
     "workflow_status_summary": ".workflow_manager",
-    "get_workflow_tools": ".workflow_manager",
 }
 
 # Subpackages exposed as lazy attributes so dotted imports like

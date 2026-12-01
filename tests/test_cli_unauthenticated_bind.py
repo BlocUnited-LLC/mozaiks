@@ -36,7 +36,6 @@ from mozaiksai.core.auth.anonymous_access import (
     OPEN_ACCESS_WARNING,
     STUDIO_PUBLIC_MESSAGE,
 )
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from tests.test_cli_serve_first_run import _VALID_CONTRACT, _workspace
 
 _REFUSED = "Error: the server was not started"
@@ -63,7 +62,6 @@ _OPEN_NO_AUTH = {**_LOCAL_NO_AUTH, "AUTH_ANON_ACCESS": "open"}
 @pytest.fixture(autouse=True)
 def _auth_caches():
     yield
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 

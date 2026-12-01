@@ -15,7 +15,6 @@ collision points where an LLM or contributor will most likely confuse them.
 | **Build key** | The variant namespace within a build family, e.g. `"primary"`. Defaults to the family name when omitted. | `BuildRecord.build_key` |
 | **Build record ID** | The stable identifier for one build record instance (`av_…`). Used for lineage, direct invalidation, and re-entry seeding. | `BuildRecord.build_record_id` (stored as `_id` in MongoDB) |
 | **Build record store** | The MongoDB-backed store for build records. Methods: `create_build_record`, `get_build_record`, `list_build_records`, `invalidate_artifact_version_refs`, etc. | `mozaiksai/core/artifacts/store.py` — `BuildRecordStore` |
-| **Blob / object storage port** | Protocol for storing and retrieving large binary blobs (bundle ZIPs, generated files) on disk or cloud. Methods: `write`, `read`, `delete`, `exists`, `url_for`. Completely separate from build records. | `mozaiksai/core/ports/artifact_store.py` — `ArtifactStore` Protocol |
 | **Bundle content store** | Protocol for storing and retrieving generated app bundle ZIPs specifically. Returns a `content_ref` (opaque backend handle). | `mozaiksai/core/artifacts/content_store.py` — `ArtifactContentStore` |
 | **Builder metadata store** | MongoDB store for factory pipeline intermediate artifacts: concepts, build plans, design docs, theme captures. NOT versioned build output. | `mozaiksai/core/data/persistence/artifact_store.py` — `BuilderArtifactStore` |
 | **UI artifact** | A transient display surface emitted by a workflow tool during a chat session. Rendered in the right-side panel (`display="artifact"`) or inline in chat (`display="inline"`). No persistent identity in MongoDB; lifecycle is session-scoped. | `chat-ui/src/pages/hooks/useArtifacts.js`; `ArtifactPanel.jsx` |
@@ -27,26 +26,21 @@ collision points where an LLM or contributor will most likely confuse them.
 
 ## Three Collision Points
 
-### 1. Build record store vs. blob storage port — same class name
+### 1. Build record store vs. bundle content store
 
-**`ArtifactStore` appears twice with completely different semantics:**
-
-| Location | What it is | Methods |
-|---|---|---|
-| `mozaiksai/core/ports/artifact_store.py` | Protocol for binary blob I/O (disk/S3) | `write`, `read`, `delete`, `exists`, `url_for` |
-| `mozaiksai/core/artifacts/store.py:1167` | Retained alias for `BuildRecordStore` | `create_build_record`, `get_build_record`, `list_build_records`, … |
-
-These have no overlapping methods. Importing `ArtifactStore` without the full
-module path produces code that calls the wrong object.
+**`BuildRecordStore`** in `mozaiksai/core/artifacts/store.py` persists build
+records. It is not a blob storage port. Bundle ZIP bytes go through
+`ArtifactContentStore` in `mozaiksai/core/artifacts/content_store.py`, which
+returns an opaque `content_ref`.
 
 **Rules:**
-- Use `BuildRecordStore` for build record operations. Do not use the `ArtifactStore` alias.
-- Use the `ArtifactStore` Protocol from `core/ports/artifact_store.py` for blob/object storage injection only.
+- Use `BuildRecordStore` for build record operations.
+- Use `ArtifactContentStore` for bundle content bytes only.
 - When reading existing code, always resolve the import before assuming what the object does.
 
 ---
 
-### 2. Build family (routing key) vs. storage `artifact_kind` (blob path component)
+### 2. Build family (routing key) vs. routing config entry
 
 The string values are often identical (`"app_bundle"`, `"workflow_bundle"`) but
 they serve entirely different purposes:
@@ -54,13 +48,11 @@ they serve entirely different purposes:
 | Usage | What it means |
 |---|---|
 | `BuildRecord.build_family` | Semantic category of a version record. Used by the dependency graph, staleness propagation, and routing table dispatch. |
-| `ArtifactStore.write(..., artifact_kind=…)` | Directory or path prefix used to organize blobs in local filesystem or S3. An implementation detail of the blob backend, not a semantic routing key. |
 | `ControlPlaneArtifactRoutingManifest.build_family` | Configuration entry in `harness.yaml` declaring which workflow_sequences handle this family. Read-only routing config; not a runtime state property. |
 
 Changing which workflow handles `"app_bundle"` is a routing config change.
 Looking up stale `"app_bundle"` records is a build record store query.
-Storing a bundle ZIP under `app_bundle/` in S3 is a blob storage path.
-These are three operations on three separate systems that happen to share a
+These are two operations on two separate systems that happen to share a
 string value.
 
 ---
@@ -85,22 +77,22 @@ operation and the results are not interchangeable.
 
 ## Renamed Fields Still Accepted
 
-The `BuildRecord` model and its callers are partway through a rename. The table
-below shows which old names are still present and where they live.
+The `BuildRecord` rename is not finished everywhere. The table below shows
+which old names are still present and where they live.
 
 | Old name | New canonical name | Status |
 |---|---|---|
-| `artifact_kind` | `build_family` | Remapped by `model_validator(mode="before")` in `BuildRecord`, `RefinementRequest`, `CodingWorkerRequest`, `ContractSurfacePlan`. Prior-api `@property` aliases remain for prior-API compat. |
-| `artifact_key` | `build_key` | Same remapping pattern. |
-| `artifact_version_id` | `build_record_id` | Same remapping pattern. |
-| `ArtifactVersionDoc` | `BuildRecord` | `ArtifactVersionDoc = BuildRecord` alias in `models.py`. These are the same class. Do not write migration code between them. |
-| `ArtifactStore` | `BuildRecordStore` | Alias at `store.py:1167`. Prefer `BuildRecordStore` in new code. |
-| `get_stale_artifact_families()` | `get_stale_build_families()` | Both exist in `store.py`. Prefer `get_stale_build_families()` in new code. |
+| `artifact_kind` | `build_family` | Remapped by `model_validator(mode="before")` in `RefinementRequest`. `BuildRecord`, `RefinementSessionDoc`, `ControlPlaneToolContext` and `CodingWorkerRequest` accept only the canonical names. |
+| `artifact_key` | `build_key` | Same as `artifact_kind`. |
+| `artifact_version_id` | `build_record_id` | Same as `artifact_kind`. |
+| `ArtifactLifecycleStatus`, `ArtifactValidationStatus` | `BuildRecordStatus`, `BuildRecordValidationStatus` | Aliases in `models.py`, kept until the Studio and Factory callers that open PRs also edit are switched. Use the canonical names in new code. |
+| `get_artifact_store()` | `get_build_record_store()` | Same as the status aliases. |
+| `get_stale_artifact_families()` | `get_stale_build_families()` | Both exist in `store.py`, and they are not interchangeable: the old method reads the retired `artifact_kind` key, so it finds no stale family on current records and the router's stale route and the `get_stale_artifact_families` harness tool never fire. Switching them to the canonical method makes that routing live and is an owner decision, not a rename. |
 | `default_artifact_kind` | `default_build_family` | Harness routing YAML and schema; remapped by `model_validator`. |
 
-The field-name remappers mean old field names in incoming payloads and
-MongoDB documents still parse correctly. They do not mean old names are the
-right choice in new code.
+Stored build records use only the canonical field names
+(`parent_build_record_id`, `invalidated_by_build_record_id`); there is no read
+remap for the old `parent_version_id` / `invalidated_by_version_id` keys.
 
 ---
 
@@ -128,7 +120,6 @@ These uses of "artifact" are intentional and must not be changed:
 | Name | Why it stays |
 |---|---|
 | `display="artifact"` (UI display mode) | Protocol value in the chat tool event system. Changing it breaks the frontend rendering pipeline. |
-| `ArtifactStore` Protocol (`core/ports/artifact_store.py`) | This is the blob storage port name. The collision is with the `BuildRecordStore` alias, not with this Protocol. |
 | `artifact_type: "core.media.generated_asset"` | Typed event discriminator in the media system. Changing it is a media event contract break. |
 | `workflow_review_artifacts` (MongoDB collection name) | Stored collection name. Changing it is a data migration. |
 | `artifact_dependency_graph` in `extension_registry.json` | Declared graph field name loaded by `GlobalPackGraph`. Changing it is a breaking schema change. |

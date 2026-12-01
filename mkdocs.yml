@@ -18,7 +18,6 @@ exclude_docs: |
   reviews/**
   operations/**
   prism/**
-  enterprise-readiness-report.md
   yc-alignment.md
   mozaiks-framework-analysis.md
   architecture/mozaiksai/cash-to-token-loop-0-1-10.md
@@ -121,6 +120,7 @@ nav:
           - App Provenance: guides/configs/provenance.md
           - AI Startup: guides/configs/ai-startup.md
           - Subscriptions: guides/configs/subscriptions.md
+          - Entitlement Dispatch: guides/entitlement/entitlement-dispatch-archetype.md
           - Refinement: guides/configs/refinement.md
           - Module Contracts: guides/configs/module-contracts.md
       - Context & Refinement:
@@ -137,6 +137,7 @@ nav:
       - Workspace Pages: studio/workspace-pages.md
       - App Dashboard: studio/app-dashboard.md
       - Interface Conventions: studio/ui-ux-primitives.md
+      - Register an Existing App: studio/existing-app-factory-target.md
 
   - CLI Reference: cli-reference.md
 
@@ -192,6 +193,10 @@ nav:
               - Tenant Auth & Scope: architecture/app/tenant-auth-and-scope.md
               - Generated Action Protection: architecture/app/generated-action-protection.md
               - App-Local Refinement Harness: architecture/app/refinement-harness.md
+              - Evidence Core: architecture/app/evidence-core.md
+              - Owner Analytics: architecture/app/owner-analytics.md
+              - Workspace Integrations: guides/workspace-integrations.md
+              - Managed Integration Setup UX: architecture/app/managed-integration-setup-ux.md
           - Module System:
               - architecture/modules-systems/index.md
               - Module System: architecture/modules-systems/module-system.md
@@ -244,6 +249,7 @@ nav:
           - Lifecycle Tools: architecture/mozaiksai/lifecycle-tools.md
           - Monetization Contract: architecture/mozaiksai/monetization-contract.md
           - Core Monetization Scope: architecture/mozaiksai/core-monetization-scope.md
+          - Subscription Pricing Catalog: architecture/mozaiksai/subscription-pricing-catalog.md
           - Token Management: architecture/mozaiksai/token-management.md
           - API Reference Notes: architecture/mozaiksai/api-reference.md
 
@@ -296,6 +302,7 @@ nav:
           - Integration Readiness: manual-smoke-tests/integration-readiness.md
           - Refinement Classifier: manual-smoke-tests/refinement-classifier.md
           - Refinement Dry Run: manual-smoke-tests/refinement-dry-run.md
+          - Refinement Live Coding Worker: manual-smoke-tests/refinement-live-coding-worker.md
       - AI Coding Agents:
           - AI Policy: contributing/ai-policy.md
           - Agent Bootstrap Prompt: agent-bootstrap-prompt.md
@@ -306,11 +313,25 @@ nav:
           - Trigger Mechanisms: architecture/verified/trigger-mechanisms.md
 
   - Decisions:
+      - ADR Template: adr/0000-one-way-door-template.md
       - adr/0001-public-architecture-and-oss-strategy-boundary.md
       - adr/0002-appgenerator-baseline-strategy-oss.md
       - adr/0003-pre-1-0-oss-proprietary-boundary-freeze.md
       - adr/0004-mozaiks-mcp-contract-surface.md
+      - adr/0004-mozaikspay-first-commercialization-boundary.md
       - adr/0005-reference-factory-and-proprietary-build-intelligence-boundary.md
       - adr/0006-provider-neutral-bounded-multi-workflow-journey-execution.md
       - adr/0007-generalized-semantic-compiler.md
       - adr/0008-deterministic-engineering-context.md
+      - adr/0009-factory-execution-and-build-target-identity.md
+      - adr/0010-agent-and-app-sandbox-execution-boundary.md
+      - adr/0011-factory-bounded-task-recovery.md
+      - adr/0013-multisurface-applications-and-managed-delivery.md
+      - adr/0014-authenticated-workflow-outcome-feedback.md
+      - adr/0016-existing-app-factory-build-target.md
+      - adr/0020-generated-app-contained-runtime-acceptance-scope.md
+      - adr/0022-scoped-imported-genesis-app-root-acceptance.md
+      - adr/0023-approved-role-grants-for-generated-apps.md
+      - adr/0025-authenticated-journal-replay-and-app-data-transactions.md
+      - adr/0026-build-scoped-reviewed-pack-selection.md
+      - adr/0028-workflow-results-on-private-records.md

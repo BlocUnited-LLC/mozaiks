@@ -35,7 +35,7 @@ from mozaiksai.core.app_context.models import (
 from mozaiksai.core.app_context.scan_policy import safe_scan_relpath
 from mozaiksai.core.app_context.source_corpus import classify_source_role
 from mozaiksai.core.artifacts.models import BuildRecordStatus
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.usage.context import AuxiliaryUsageContext, resolve_auxiliary_usage_context
 from mozaiksai.core.utils.sequences import dedupe_strings
@@ -60,7 +60,7 @@ class DependencyGraphAgent:
         agent_runner: AG2StructuredAgentRunner | None = None,
         config_loader: Any = load_control_plane_config,
         pack_loader: Any = load_selected_refinement_harness,
-        artifact_store: ArtifactStore | None = None,
+        artifact_store: BuildRecordStore | None = None,
     ) -> None:
         self._agent_runner = agent_runner or AG2StructuredAgentRunner()
         self._config_loader = config_loader

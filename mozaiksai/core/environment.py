@@ -25,9 +25,9 @@ workflows, deployment templates, docs, and tests):
 - ``staging`` — deployment provisioning template default
 - ``production`` — generated Dockerfile template, production guards
 
-``dev``/``prod``/``stage`` are accepted only as unambiguous aliases of
-``development``/``production``/``staging`` and normalize to them before any
-comparison.
+Only these full names are recognized. Short spellings such as ``dev`` or
+``prod`` are not aliases: like any other unrecognized value they classify as an
+unknown deployment and never permit unauthenticated operation.
 """
 
 from __future__ import annotations
@@ -46,13 +46,6 @@ EnvironmentClassification = Literal[
     "unknown_deployment",
 ]
 
-# Unambiguous spelling aliases normalized before classification.
-_ENVIRONMENT_ALIASES: dict[str, str] = {
-    "dev": "development",
-    "prod": "production",
-    "stage": "staging",
-}
-
 # The finite allowlist. Only these recognized local/development/test
 # environments may run without authentication.
 LOCAL_ENVIRONMENTS: frozenset[str] = frozenset({"development", "local", "test"})
@@ -67,14 +60,11 @@ class EnvironmentConfigError(ValueError):
 
 
 def _normalize(raw: str | None) -> str:
-    """Trim, lowercase, and alias-normalize one environment value.
+    """Trim and lowercase one environment value.
 
     Whitespace-only and empty values are absence, not an environment.
     """
-    value = (raw or "").strip().lower()
-    if not value:
-        return ""
-    return _ENVIRONMENT_ALIASES.get(value, value)
+    return (raw or "").strip().lower()
 
 
 def _classify(name: str) -> EnvironmentClassification:
@@ -123,7 +113,7 @@ def resolve_environment(*, environ: Mapping[str, str] | None = None) -> Resolved
 
     1. Both values are trimmed first; whitespace-only is absence.
     2. A blank ``ENV`` never masks a non-blank ``ENVIRONMENT``.
-    3. Recognized aliases normalize before comparison.
+    3. Values compare case-insensitively.
     4. If both are non-blank and semantically conflict, that is a
        configuration error — the runtime refuses to silently pick one. Two
        declarations conflict when they classify differently (for example a

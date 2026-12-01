@@ -52,7 +52,7 @@ async def test_model_catalog_and_selection_are_scoped_and_only_return_public_fie
         assert actual == {**options, "selected": selected}
         coll.update_one.assert_awaited_with(
             {**scope, "status": 0, "run_build_binding.refinement_model": None,
-             "workflow_run_model": None, "workflow_ui_state.pending_input_request": None},
+             "workflow_run_model": None},
             {"$set": {"workflow_model": selected, "workflow_model_rebind_pending": False}},
         )
 
@@ -94,15 +94,11 @@ async def test_removed_unlisted_and_pinned_models(room):
 
 
 @pytest.mark.asyncio
-async def test_input_requests_and_active_turns_cannot_change_model(room, monkeypatch):
+async def test_active_turns_cannot_change_model(room, monkeypatch):
     coll, args = room
-    transport = SimpleNamespace(_input_request_registries={"chat-1": {"request-1": object()}}, get_live_ag2_workflow_run=lambda _: None)
+    transport = SimpleNamespace(get_live_ag2_workflow_run=lambda _: None)
     monkeypatch.setattr(chat.runtime_app, "simple_transport", transport)
     choice = chat.WorkflowModelSelection(model="ollama:local")
-    with pytest.raises(HTTPException) as exc:
-        await chat._workflow_model_options(*args, choice)
-    assert exc.value.status_code == 409
-    transport._input_request_registries.clear()
     monkeypatch.setenv("DISTRIBUTED_LOCK_MAX_RETRIES", "0")
     async with chat_execution_lease(app_id="app-1", chat_id="chat-1"):
         with pytest.raises(HTTPException) as exc:
@@ -148,7 +144,7 @@ async def test_put_checks_durable_and_local_position_before_mutating(room, monke
     monkeypatch.setattr(chat.runtime_app.persistence_manager, "chat_has_resumable_run", AsyncMock(return_value=started))
     live = SimpleNamespace(can_rebind_model=AsyncMock(return_value=live_idle)) if live_idle is not None else None
     monkeypatch.setattr(chat.runtime_app, "simple_transport", SimpleNamespace(
-        get_live_ag2_workflow_run=lambda _: live, _input_request_registries={},
+        get_live_ag2_workflow_run=lambda _: live,
     ))
     if accepted:
         response = await chat._workflow_model_options(*args, chat.WorkflowModelSelection(model=None))

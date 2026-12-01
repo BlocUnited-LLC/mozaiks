@@ -13,7 +13,6 @@ Environment (optional)
 ----------------------
 LLM_CONFIG_CACHE_TTL   Seconds to keep raw provider list (default 300)
 DEFAULT_LLM_MODEL      Override fallback model name (default gemini-3.8-flash)
-OPENAI_MODEL_FALLBACK  OpenAI model order when LLM_PRIMARY_MODEL is absent
 LLM_PRIMARY_API_TYPE  Selected provider: google (default), openai, anthropic, ollama
 LLM_PRIMARY_MODEL     Explicit model for the selected provider
 LLM_MAX_TOKENS        Optional positive output limit, mapped to the selected API
@@ -208,20 +207,15 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
 
         if not config_list:
             api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
-            legacy_models = [model.strip() for model in os.getenv("OPENAI_MODEL_FALLBACK", "").split(",") if model.strip()] if api_type == "openai" else []
-            primary_model = os.getenv("LLM_PRIMARY_MODEL", "").strip()
-            if not primary_model:
-                primary_model = (legacy_models[0] if legacy_models else os.getenv("DEFAULT_LLM_MODEL", "").strip())
-            if not primary_model:
-                primary_model = DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+            primary_model = (
+                os.getenv("LLM_PRIMARY_MODEL", "").strip()
+                or os.getenv("DEFAULT_LLM_MODEL", "").strip()
+                or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+            )
             if not primary_model:
                 raise ValueError("LLM_PRIMARY_MODEL is required for the selected provider")
-            fallback_models = None
-            if legacy_models and not os.getenv("LLM_FALLBACK_MODELS"):
-                fallback_models = [model for model in legacy_models if model != primary_model]
             config_list = build_fallback_config_list(
                 primary_model=primary_model, primary_api_type=api_type,
-                fallback_models=fallback_models,
             )
             if api_type == "openai":
                 raw_responses = os.getenv("LLM_USE_RESPONSES_API", "").strip().lower()

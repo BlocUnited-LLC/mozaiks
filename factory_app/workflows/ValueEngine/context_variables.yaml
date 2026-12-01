@@ -418,12 +418,6 @@ definitions:
     source:
       type: computed
       default: null
-  feature_decomposition:
-    type: object
-    description: Semantic feature decomposition produced by GapAnalysisAgent for downstream build planning context.
-    source:
-      type: computed
-      default: null
   concept_overview:
     type: string
     description: The 6-12 sentence concept overview usable by downstream workflows (AgentGenerator, AppGenerator).
@@ -436,12 +430,6 @@ definitions:
     source:
       type: computed
       default: []
-  generation_status:
-    type: object
-    description: Status of multi-pass feature generation (features_total, features_completed, current_feature, errors).
-    source:
-      type: computed
-      default: null
   surface_candidate_hints:
     type: array
     description: Coarse realization hints carried from the approved concept into downstream planning.
@@ -582,5 +570,3 @@ agents:
     - concept_blueprint
     - concept_overview
     - api_endpoints
-    - feature_decomposition
-    - generation_status

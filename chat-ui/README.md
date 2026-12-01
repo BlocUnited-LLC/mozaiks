@@ -20,7 +20,6 @@ chat-ui/
 
 src/
 ├── index.js           Full web entrypoint (`@mozaiks/chat-ui`): app shell, chat components, page renderer, auth adapter and pages, providers, hooks
-├── runtimeBridge.js   Runtime WebSocket URL and auth-protocol helpers for host apps
 ├── main.jsx           Standalone demo entry (onboarding tour with no-op callbacks)
 ├── demo.css           Tailwind stylesheet that nothing imports; the demo does not use it
 ├── @chat-workflows/   Workflow UI registry fed by the host (see Workflow UI Components below)
@@ -47,9 +46,8 @@ src/
 ├── state/             uiSurfaceReducer (surface FSM)
 ├── styles/            Theme system, design tokens, shell CSS
 ├── theme/             Brand loading and BrandProvider
-├── types/             TypeScript declarations
 ├── ui/                Web UI primitives, page renderer, screens (`@mozaiks/chat-ui/ui`)
-├── utils/             Small helpers (debug flags, workflow resolution, support links)
+├── utils/             Small helpers (workflow resolution, support links)
 ├── widget/            GlobalChatWidgetWrapper
 └── workspace/         WorkspaceLayout (`@mozaiks/chat-ui/workspace`)
 ```

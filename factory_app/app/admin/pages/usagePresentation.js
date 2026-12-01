@@ -18,25 +18,25 @@ export function getUsageRows(usage, fallbackRows = []) {
   return Array.isArray(fallbackRows) ? fallbackRows : [];
 }
 
-export function readUsageInputTokens(row) {
+function readUsageInputTokens(row) {
   return readNumber(row?.prompt_tokens, row?.input_tokens, row?.inputTokens);
 }
 
-export function readUsageOutputTokens(row) {
+function readUsageOutputTokens(row) {
   return readNumber(row?.completion_tokens, row?.output_tokens, row?.outputTokens);
 }
 
-export function readUsageTotalTokens(row) {
+function readUsageTotalTokens(row) {
   const explicitTotal = readNumber(row?.total_tokens, row?.tokens_used, row?.totalTokens);
   if (explicitTotal > 0) return explicitTotal;
   return readUsageInputTokens(row) + readUsageOutputTokens(row);
 }
 
-export function readUsageCost(row) {
+function readUsageCost(row) {
   return readNumber(row?.estimated_cost_usd, row?.cost, row?.llm_cost_usd, row?.total_cost);
 }
 
-export function readUsageRunCount(row) {
+function readUsageRunCount(row) {
   const count = readNumber(row?.chats, row?.chat_count, row?.runs, row?.count, row?.workflow_runs, row?.run_count);
   return count > 0 ? count : 1;
 }

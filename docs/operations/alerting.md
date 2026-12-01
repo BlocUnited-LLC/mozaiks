@@ -1,139 +1,104 @@
-# Alerting Configuration
+# Monitoring and Alerting
 
-Recommended alert thresholds for Mozaiks runtime observability. Wire these into
-your alerting system (Prometheus Alertmanager, Grafana, Datadog, PagerDuty, etc.).
+This page lists what the runtime exposes for health checks, logs and traces.
 
----
+The runtime exports no Prometheus metrics. It serves no scrape endpoint and
+defines no `mozaiks_*` metric.
 
-## Prometheus Alert Rules
+## Health Probes
 
-If using Prometheus + Alertmanager, add to `prometheus/rules/mozaiks.yml`:
+These endpoints are unauthenticated. The runtime, platform and Studio hosts all
+serve them.
 
-```yaml
-groups:
-  - name: mozaiks_runtime
-    interval: 30s
-    rules:
+| Endpoint | Checks | Returns 503 when |
+|---|---|---|
+| `GET /api/health/live` | Nothing beyond the process answering | Never |
+| `GET /api/health/readiness` (alias `/api/health/ready`) | MongoDB ping, transport initialised, app startup not degraded | Any check fails |
+| `GET /api/health` | MongoDB ping; also returns workflow counts and transport state | The MongoDB client is not initialised or the ping fails |
+| `GET /health` (platform and Studio hosts) | App startup not degraded | Module loading degraded at startup |
 
-      # ---- Availability ----
+A healthy readiness response is
+`{"status": "ready", "checks": {"mongodb": "ok", "transport": "ok", "app_startup": "ok"}}`.
+A failing one has `"status": "degraded"`, and adds `failed_module_count` when
+modules failed to load.
 
-      - alert: MozaiksInstanceDown
-        expr: up{job="mozaiks"} == 0
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Mozaiks instance {{ $labels.instance }} is down"
-          description: "The Mozaiks runtime has been unreachable for more than 1 minute."
+Use `/api/health/live` for liveness and `/api/health/readiness` for readiness,
+as the Helm chart does. The Dockerfile and Compose healthchecks call
+`/api/health`.
 
-      - alert: MozaiksHighWorkflowFailureRate
-        expr: |
-          rate(mozaiks_workflows_failed_total[5m]) /
-          (rate(mozaiks_workflows_started_total[5m]) + 0.001) > 0.05
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Mozaiks workflow failure rate > 5%"
-          description: "More than 5% of workflow runs are failing over the last 5 minutes."
+## Authenticated Status Endpoints
 
-      - alert: MozaiksWorkflowFailureRateCritical
-        expr: |
-          rate(mozaiks_workflows_failed_total[5m]) /
-          (rate(mozaiks_workflows_started_total[5m]) + 0.001) > 0.20
-        for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Mozaiks workflow failure rate > 20%"
-          description: "Critical workflow failure rate — check LLM API and app backend."
+Each instance reports only its own process.
 
-      # ---- Capacity ----
+- `GET /health/active-runs` (any signed-in principal) returns
+  `{"active_count": N, "runs": [...]}` for the background workflow tasks held
+  in this process.
+- `GET /api/events/metrics` (any signed-in principal) returns the in-process
+  event dispatcher counters and `handler_count`.
 
-      - alert: MozaiksWorkflowQueueSaturated
-        expr: mozaiks_active_workflows >= 18
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Workflow concurrency near limit"
-          description: "Active workflows approaching max concurrency ({{ $value }}). Scale out."
+## Logs
 
-      # ---- Circuit Breakers ----
+- Everything is written to `mozaiks.log` under `LOGS_BASE_DIR`. Without
+  `LOGS_BASE_DIR` the directory is `logs/logs/` beside the installed `logs`
+  package, which in a source checkout is `<repo>/logs/logs/`. The image sets
+  `LOGS_BASE_DIR=/app/logs`, and `infra/compose/docker-compose.prod.yml` binds
+  `/app/logs` to `<repo>/logs`.
+- `LOGS_AS_JSON=true` writes that file as JSON lines with `ts`, `level`,
+  `logger`, `msg` and `extra` fields. Console output, which is what
+  `docker logs` and `kubectl logs` show, stays human-readable. The Helm chart
+  sets `LOGS_AS_JSON=true`.
+- `CLEAR_LOGS_ON_START=1` deletes the log file at startup. Leave it at `0` in
+  production.
 
-      - alert: MozaiksCircuitBreakerOpen
-        expr: increase(mozaiks_circuit_breaker_opens_total[5m]) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "Circuit breaker opened: {{ $labels.circuit_name }}"
-          description: "The {{ $labels.circuit_name }} circuit is open — downstream service is failing."
+### Log Events To Alert On
 
-      - alert: MozaiksCircuitBreakerRejections
-        expr: rate(mozaiks_circuit_breaker_rejections_total[5m]) > 1
-        labels:
-          severity: warning
-        annotations:
-          summary: "Circuit breaker rejecting requests: {{ $labels.circuit_name }}"
-          description: "Requests are being rejected because the circuit is open."
+| Message prefix | Level | Meaning |
+|---|---|---|
+| `AUTH_FAILED` | WARNING | A bearer token failed validation. `extra.event` is `AUTH_FAILED`, with `provider` and `status`. WebSocket failures log `AUTH_FAILED (websocket)`. |
+| `CIRCUIT_OPEN name=app_backend` | WARNING | The circuit breaker around the external app backend client opened after repeated failures. This is the only circuit breaker; LLM calls have none. |
+| `BACKEND_CIRCUIT_OPEN` | WARNING | An app backend request was refused while that circuit was open. The caller receives `backend_circuit_open`. |
+| `data_migrations_NOT_APPLIED` | WARNING | App data migrations failed during platform startup. With `MOZAIKS_DATABASE_STARTUP_POLICY=required` the host then refuses to start. |
 
-      # ---- Auth ----
+The app backend circuit opens after `CIRCUIT_BREAKER_FAILURE_THRESHOLD`
+consecutive failures (default 5). It probes again after
+`CIRCUIT_BREAKER_RECOVERY_TIMEOUT` seconds (default 30) and closes after
+`CIRCUIT_BREAKER_SUCCESS_THRESHOLD` successful probes (default 2). Circuit
+state is per process.
 
-      - alert: MozaiksAuthFailureSpike
-        expr: rate(mozaiks_auth_failures_total[5m]) > 10
-        for: 2m
-        labels:
-          severity: warning
-        annotations:
-          summary: "High authentication failure rate"
-          description: "More than 10 auth failures per second — possible brute force or misconfiguration."
+## Traces (Optional)
 
-      # ---- Module Actions ----
+Set `AG2_OTEL_ENABLED=true` to configure OpenTelemetry once at host startup and
+attach AG2 `TelemetryMiddleware` to every agent. Spans carry
+`mozaiks.workflow.name`, `mozaiks.agent.name`, `mozaiks.app.id`,
+`mozaiks.chat.id` and `mozaiks.user.id`.
 
-      - alert: MozaiksModuleErrorRate
-        expr: |
-          rate(mozaiks_module_action_errors_total[5m]) /
-          (rate(mozaiks_module_actions_total[5m]) + 0.001) > 0.05
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Module action error rate > 5%"
-          description: "Module {{ $labels.module_id }} action {{ $labels.action_id }} error rate is high."
-```
+| Variable | Default | Effect |
+|---|---|---|
+| `AG2_OTEL_EXPORTER` | `console` | `console` prints spans to stdout; `otlp` sends them over gRPC |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | Collector endpoint for `otlp` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | empty | Comma-separated `key=value` headers for `otlp` |
+| `AG2_OTEL_SERVICE_NAME` | `mozaiks-runtime` | `service.name` on every span |
+| `AG2_OTEL_CAPTURE_MESSAGES` | `false` | Include message content in spans |
 
----
+`otlp` needs the OTLP gRPC exporter (`pip install "mozaiks[tracing]"`).
+Without it, the runtime logs a warning and falls back to `console`. Without the
+OpenTelemetry SDK, `AG2_OTEL_ENABLED` has no effect. Alert rules on traces
+belong in your tracing backend; the repository ships none.
 
-## Key Metrics Reference
+## AG2 Counters (Optional)
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `mozaiks_workflows_started_total` | Counter | Workflow runs started (label: `workflow_name`) |
-| `mozaiks_workflows_completed_total` | Counter | Workflow runs completed (label: `workflow_name`) |
-| `mozaiks_workflows_failed_total` | Counter | Workflow runs failed (label: `workflow_name`) |
-| `mozaiks_active_workflows` | Gauge | Currently executing workflows |
-| `mozaiks_module_actions_total` | Counter | Module dispatches (labels: `module_id`, `action_id`, `outcome`) |
-| `mozaiks_module_action_errors_total` | Counter | Module errors (labels: `module_id`, `action_id`) |
-| `mozaiks_tokens_input_total` | Counter | Input tokens consumed (label: `workflow_name`) |
-| `mozaiks_tokens_output_total` | Counter | Output tokens generated (label: `workflow_name`) |
-| `mozaiks_auth_failures_total` | Counter | Auth failures (label: `provider`) |
-| `mozaiks_circuit_breaker_opens_total` | Counter | Circuit breaker openings (label: `circuit_name`) |
-| `mozaiks_circuit_breaker_rejections_total` | Counter | Rejected requests (label: `circuit_name`) |
-| `mozaiks_http_requests_total` | Counter | HTTP requests (labels: `method`, `path`, `status`) |
-| `mozaiks_uptime_seconds` | Gauge | Process uptime in seconds |
+`GET /api/admin/metrics/runtime` (admin only, platform and Studio hosts)
+returns JSON totals for agent turns, LLM calls and their duration, LLM tokens
+and tool calls, read from AG2's `MetricsMiddleware`. It returns
+`{"available": false}` unless all of these hold:
 
-Metrics endpoint: `GET /metrics` (Prometheus text format)
-Authentication: set `PROMETHEUS_METRICS_TOKEN` env var to protect with Bearer token.
+- `AG2_METRICS_ENABLED=true`;
+- `prometheus_client` and AG2's metrics middleware are installed (neither is a
+  declared dependency of `mozaiks`);
+- at least one agent has been built in this process.
 
----
+The counters are per process and reset on restart.
 
-## Grafana Dashboard
+## Runbooks
 
-Import the pre-built dashboard from `infra/grafana/mozaiks-dashboard.json`.
-
-Panel layout:
-- **Workflow Health**: started/completed/failed rates, active count
-- **Module Health**: action rates, error rates by module
-- **Token Usage**: input/output tokens per hour, cost estimate
-- **Auth**: failure rate, failures by provider
-- **Infrastructure**: circuit breaker status, uptime
+- [Keycloak unreachable](runbooks/keycloak-unreachable.md)

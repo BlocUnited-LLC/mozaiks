@@ -177,16 +177,6 @@ class TestManagedInternalsNotCopied:
             # This is a conceptual check; actual tests would parse generated Python
             assert term  # Just verify term exists for documentation
 
-    def test_facade_module_delegates_to_adapter_only(self):
-        """Facade module service.py should import and delegate to adapter, not re-implement."""
-        # This is validated by the generator, not here, but we document the pattern
-        # Example facade service.py pattern:
-        # from services.integrations.managed_analytics_client import ManagedAnalyticsClient
-        # async def get_summary(...):
-        #     client = ManagedAnalyticsClient(ctx.app_id)
-        #     return await client.fetch_summary(...)
-        pass
-
     def test_facade_module_contracts_are_app_owned(self):
         """Façade module contracts (module.yaml, events.yaml) are app-owned."""
         # Facade contracts are NOT managed-capability manifests

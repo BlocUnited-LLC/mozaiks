@@ -63,7 +63,7 @@ class FakeMongoCollection:
 
 class FakeMotorCollectionWithCallableSubcollection(FakeMongoCollection):
     @property
-    def ensure_indexes(self):  # noqa: ANN201
+    def ensure_indexes(self):
         return self
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:

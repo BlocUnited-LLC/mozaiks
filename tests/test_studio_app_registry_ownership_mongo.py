@@ -63,15 +63,8 @@ async def registry_host(monkeypatch):
     signing_key = uuid4().hex + uuid4().hex
     monkeypatch.setenv("SUPABASE_JWT_SECRET", signing_key)
     reset_auth_adapter()
-    import mozaiksai.core.usage as usage
     from mozaiksai.hosts import studio
 
-    purged = []
-
-    async def purge(*, app_id):
-        purged.append(app_id)
-
-    monkeypatch.setattr(usage, "get_runtime_usage_ledger", lambda: SimpleNamespace(purge_usage_for_app=purge))
     monkeypatch.setattr(studio, "_get_app_registry_service", lambda: service)
 
     def headers(user):
@@ -85,7 +78,7 @@ async def registry_host(monkeypatch):
 
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=studio.app), base_url="http://test") as http:
-            yield SimpleNamespace(http=http, service=service, collection=collection, headers=headers, purged=purged)
+            yield SimpleNamespace(http=http, service=service, collection=collection, headers=headers)
     finally:
         reset_auth_adapter()
         assert database_name.startswith("registry_ownership_")
@@ -265,11 +258,6 @@ async def test_real_mongo_imported_genesis_blocks_generic_store_mutations(regist
         await store.accept_build_record(
             app_id=record.app_id, build_record_id=record.id, commit_metadata=replacement,
         )
-    assert not await store.set_validation_status(
-        app_id=record.app_id, build_record_id=record.id,
-        validation_status=ArtifactValidationStatus.PASSED,
-        lifecycle_status=ArtifactLifecycleStatus.CURRENT, commit_metadata=replacement,
-    )
     assert not await store.set_validation_status_for_build_record(
         app_id=record.app_id, build_record_id=record.id,
         validation_status=ArtifactValidationStatus.PASSED,
@@ -284,9 +272,6 @@ async def test_real_mongo_imported_genesis_blocks_generic_store_mutations(regist
     )
     assert not await store.mark_build_record_stale(
         app_id=record.app_id, build_record_id=record.id, reason="generic invalidation",
-    )
-    assert not await store.mark_artifact_version_stale(
-        app_id=record.app_id, artifact_version_id=record.id, reason="generic invalidation",
     )
     assert await store.invalidate_build_family(
         app_id=record.app_id, build_family="app_bundle", build_key="app_bundle",
@@ -632,7 +617,6 @@ async def test_other_owner_and_anonymous_cannot_mutate_or_purge(registry_host, m
     response = await host.http.request(method, path, json=payload, headers=host.headers("bob"))
     assert response.status_code == 404
     assert await host.collection.find_one({"_id": record["build_registry_id"]}) == before
-    assert host.purged == []
 
 
 async def test_owner_can_create_distinct_apps_and_delete_record(registry_host):
@@ -648,7 +632,6 @@ async def test_owner_can_create_distinct_apps_and_delete_record(registry_host):
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["success"] is True
     assert await host.collection.count_documents({}) == 1
-    assert host.purged == []
 
 
 async def test_concurrent_new_app_requests_allocate_distinct_targets(registry_host):

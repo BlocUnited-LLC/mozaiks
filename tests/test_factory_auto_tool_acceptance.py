@@ -30,11 +30,9 @@ import pytest
 from pydantic import BaseModel
 
 from mozaiksai.core.events import auto_tool_handler as _auto_tool_mod
-from mozaiksai.core.workflow.context.structured_output_overlay import (
-    STRUCTURED_OUTPUT_KEY,
-)
 from mozaiksai.core.workflow.outputs import structured as _so
 from mozaiksai.core.workflow.outputs.runtime_events import emit_validated_agent_output
+from mozaiksai.core.workflow.reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
 FACTORY_WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
@@ -278,10 +276,10 @@ async def test_theme_capture_auto_tool_succeeds_through_real_runtime_path(
     assert pattern.data.get("captured_theme_config") == expected_theme_config
 
     # The projection never became pattern/workflow state or persisted state.
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"], "context persistence did not run"
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
 
 
 @pytest.mark.parametrize(("workflow", "interview_agent", "ready_agent"), [
@@ -334,10 +332,10 @@ async def test_typed_interview_readiness_reaches_chat_and_routes_through_auto_to
     assert calls[0]["awaiting_response"] is False
     assert pattern.data["interview_outcome"] == outcome
     assert pattern.data["interview_attempts"] == 1
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"]
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
     from mozaiksai.core.workflow.execution.network_graph import (
         compile_transition_rules_to_graph,
         resolve_next_agent,
@@ -396,10 +394,10 @@ async def test_agentgenerator_interview_message_reaches_chat_through_auto_tool_b
     results = [event for event in events if event["kind"] == "tool_response"]
     assert len(results) == 1
     assert results[0]["success"] is True
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"]
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
 
     from mozaiksai.core.workflow.execution.network_graph import (
         compile_transition_rules_to_graph,
@@ -576,7 +574,7 @@ async def test_short_assembly_reply_preserves_tasks_repair_overlay_and_deletion(
         assert context.get("app_validation_status") == "pending"
         assert context.get("app_bundle_acceptance_status") == "pending"
         assert not context.get("integration_tests_passed")
-        assert STRUCTURED_OUTPUT_KEY not in context.snapshot()
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in context.snapshot()
 
     # Do not start contained workers in this test or fabricate their success.
     # The real acceptance gate must still reject this intentionally incomplete app.

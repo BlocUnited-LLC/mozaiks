@@ -223,7 +223,7 @@ def cycle(monkeypatch, tmp_path):
 
     store = MemoryBuildRecords()
     monkeypatch.setattr(records_module, "_build_record_store", store)
-    monkeypatch.setattr(records_module, "ArtifactStore", lambda: store)
+    monkeypatch.setattr(records_module, "BuildRecordStore", lambda: store)
     monkeypatch.setattr(content_store, "get_artifact_content_store", lambda: LocalArtifactContentStore())
     monkeypatch.setattr(SessionStateStore, "load", AsyncMock(return_value=None))
     monkeypatch.setattr(refinement_tracking, "_get_collection", lambda: None)

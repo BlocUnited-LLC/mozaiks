@@ -67,17 +67,3 @@ An app can link this returned identity to its own scoped record after another
 owner/tenant/workspace compare and swap. Subsequent source import, baseline
 acceptance, refinement approval, workflow launch, and publication each retain
 their own validation and authorization gates.
-
-## App Zero activation prerequisite
-
-App Zero's current bootstrap writes a Factory target with
-`app_id=mozaiks-platform-app-zero` and `chat_app_id=mozaiks-platform`. This
-self-registration API instead uses the running host's validated `appId` for
-both fields. Calling it as is would create a second Factory target, not reopen
-the existing one. Before enabling the App Zero caller, reconcile the existing
-Factory row and its commercial `factory_binding` to one canonical target and
-confirm that the designated Factory owner is the owner of the scoped App Zero
-record. The App Zero action must recheck that record's `app_zero`, `app_id`,
-`owner_id`, `tenant_id`, and `workspace_id` before dispatch and before linking
-the returned identity. Registration alone does not perform that reconciliation
-or establish a brownfield baseline.

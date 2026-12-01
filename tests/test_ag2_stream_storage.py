@@ -10,19 +10,19 @@ from mozaiksai.core.adapters.ag2_stream_storage import MongoAG2StreamStorage, st
 
 
 class _FakeCursor:
-    def __init__(self, docs):  # noqa: ANN001
+    def __init__(self, docs):
         self._docs = list(docs)
 
-    def sort(self, key, direction):  # noqa: ANN001
+    def sort(self, key, direction):
         reverse = int(direction or 1) < 0
         self._docs.sort(key=lambda item: item.get(key, 0), reverse=reverse)
         return self
 
-    def limit(self, n):  # noqa: ANN001
+    def limit(self, n):
         self._docs = self._docs[:n]
         return self
 
-    async def to_list(self, length=None):  # noqa: ANN001
+    async def to_list(self, length=None):
         if length is None:
             return list(self._docs)
         return list(self._docs)[:length]
@@ -33,18 +33,18 @@ class _FakeEventsCollection:
         self.docs: list[dict] = []
         self.index_calls: list[tuple] = []
 
-    async def create_index(self, keys, **kwargs):  # noqa: ANN001
+    async def create_index(self, keys, **kwargs):
         self.index_calls.append((keys, kwargs))
         return None
 
-    async def insert_one(self, doc):  # noqa: ANN001
+    async def insert_one(self, doc):
         self.docs.append(dict(doc))
 
-    async def insert_many(self, docs):  # noqa: ANN001
+    async def insert_many(self, docs):
         for doc in docs:
             self.docs.append(dict(doc))
 
-    def find(self, query, projection=None):  # noqa: ANN001
+    def find(self, query, projection=None):
         matched = []
         for doc in self.docs:
             include = True
@@ -56,7 +56,7 @@ class _FakeEventsCollection:
                 matched.append(dict(doc))
         return _FakeCursor(matched)
 
-    async def delete_many(self, query):  # noqa: ANN001
+    async def delete_many(self, query):
         kept = []
         for doc in self.docs:
             if all(doc.get(key) == value for key, value in query.items()):
@@ -71,7 +71,7 @@ class _FakeHeadsCollection:
         self.find_one_and_update_calls: list[tuple] = []
 
     @staticmethod
-    def _assert_no_operator_conflicts(update):  # noqa: ANN001
+    def _assert_no_operator_conflicts(update):
         update = update or {}
         operator_keys = {
             name: set((update.get(name) or {}).keys())
@@ -85,10 +85,10 @@ class _FakeHeadsCollection:
         if conflicts:
             raise AssertionError(f"conflicting Mongo update operators for keys: {sorted(conflicts)}")
 
-    async def create_index(self, keys, **kwargs):  # noqa: ANN001
+    async def create_index(self, keys, **kwargs):
         return None
 
-    async def find_one_and_update(self, query, update, upsert=False, return_document=None):  # noqa: ANN001
+    async def find_one_and_update(self, query, update, upsert=False, return_document=None):
         self._assert_no_operator_conflicts(update)
         self.find_one_and_update_calls.append((dict(query), update, upsert, return_document))
         stream_id = str(query.get("stream_id"))
@@ -103,7 +103,7 @@ class _FakeHeadsCollection:
         self.docs[stream_id] = current
         return dict(current)
 
-    async def update_one(self, query, update, upsert=False):  # noqa: ANN001
+    async def update_one(self, query, update, upsert=False):
         self._assert_no_operator_conflicts(update)
         stream_id = str(query.get("stream_id"))
         current = dict(self.docs.get(stream_id) or {})
@@ -114,7 +114,7 @@ class _FakeHeadsCollection:
             current[key] = value
         self.docs[stream_id] = current
 
-    async def delete_one(self, query):  # noqa: ANN001
+    async def delete_one(self, query):
         self.docs.pop(str(query.get("stream_id")), None)
 
 

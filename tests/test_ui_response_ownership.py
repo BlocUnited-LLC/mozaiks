@@ -29,10 +29,8 @@ class _Transport(UIToolsMixin):
         self._ui_tool_metadata = {}
         self._resolved_tool_call_ids = {}
         self._derived_context_managers = {}
-        self._input_request_registries = {}
         self.connections = {}
         self._finalize_tool_call_response = AsyncMock()
-        self.submit_user_input = AsyncMock(return_value=True)
         self._send_ws_error = AsyncMock()
 
     def _get_conn_meta(self, chat_id):
@@ -62,12 +60,9 @@ def harness(monkeypatch):
 
 def _pending(harness, kind="future"):
     transport = harness.transport
-    if kind == "input":
-        transport._input_request_registries["chat-owner"] = {"evt-owned": Mock()}
-    else:
-        transport._ui_tool_metadata[("chat-owner", "evt-owned")] = {
-            "chat_id": "chat-owner", "tool_name": "ApprovalCard", "display": "artifact",
-        }
+    transport._ui_tool_metadata[("chat-owner", "evt-owned")] = {
+        "chat_id": "chat-owner", "tool_name": "ApprovalCard", "display": "artifact",
+    }
     if kind == "future":
         transport.pending_tool_call_responses[("chat-owner", "evt-owned")] = asyncio.get_running_loop().create_future()
 
@@ -79,17 +74,15 @@ async def _http(harness, *, event_id="evt-owned", **extra):
         })
 
 
-def _unchanged(transport, metadata, registries):
+def _unchanged(transport, metadata):
     assert all(not future.done() for future in transport.pending_tool_call_responses.values())
     assert transport._ui_tool_metadata == metadata
-    assert transport._input_request_registries == registries
     assert transport._buffered_tool_call_responses == {}
     assert transport._resolved_tool_call_ids == {}
     transport._finalize_tool_call_response.assert_not_awaited()
-    transport.submit_user_input.assert_not_awaited()
 
 
-@pytest.mark.parametrize("kind", ["future", "early", "input"])
+@pytest.mark.parametrize("kind", ["future", "early"])
 @pytest.mark.parametrize("fault", ["foreign_user", "foreign_app", "foreign_chat", "missing_session", "missing_owner", "missing_app"])
 async def test_http_denies_unowned_event_without_mutation(harness, kind, fault):
     _pending(harness, kind)
@@ -106,15 +99,14 @@ async def test_http_denies_unowned_event_without_mutation(harness, kind, fault):
     else:
         harness.session.pop("app_id")
     metadata = deepcopy(harness.transport._ui_tool_metadata)
-    registries = {chat: dict(reg) for chat, reg in harness.transport._input_request_registries.items()}
 
     response = await _http(harness, chat_id="chat-owner", user_id="owner", app_id="app-owner")
 
     assert response.status_code == 404
-    _unchanged(harness.transport, metadata, registries)
+    _unchanged(harness.transport, metadata)
 
 
-@pytest.mark.parametrize("kind", ["future", "early", "input"])
+@pytest.mark.parametrize("kind", ["future", "early"])
 async def test_http_owner_can_submit_and_retry_without_reapplying(harness, kind):
     _pending(harness, kind)
     first = await _http(harness)
@@ -123,11 +115,9 @@ async def test_http_owner_can_submit_and_retry_without_reapplying(harness, kind)
     assert first.json() == {"status": "success"}
     if kind == "future":
         assert harness.transport.pending_tool_call_responses[("chat-owner", "evt-owned")].result() == {"action": "approve"}
-    elif kind == "early":
-        assert harness.transport._buffered_tool_call_responses == {("chat-owner", "evt-owned"): {"action": "approve"}}
     else:
-        harness.transport.submit_user_input.assert_awaited_once()
-    assert harness.transport._finalize_tool_call_response.await_count == (0 if kind == "input" else 1)
+        assert harness.transport._buffered_tool_call_responses == {("chat-owner", "evt-owned"): {"action": "approve"}}
+    assert harness.transport._finalize_tool_call_response.await_count == 1
 
     harness.principal = _principal("attacker")
     assert (await _http(harness)).status_code == 404
@@ -139,7 +129,7 @@ async def test_http_rejects_missing_or_ambiguous_event_binding(harness, kind):
         harness.transport.pending_tool_call_responses[("chat-owner", "evt-owned")] = asyncio.get_running_loop().create_future()
     elif kind == "ambiguous":
         _pending(harness)
-        harness.transport._input_request_registries["other-chat"] = {"evt-owned": Mock()}
+        harness.transport._ui_tool_metadata[("other-chat", "evt-owned")] = {"chat_id": "other-chat"}
     response = await _http(harness)
     assert response.status_code == 404
     assert all(not future.done() for future in harness.transport.pending_tool_call_responses.values())
@@ -205,7 +195,7 @@ async def test_http_waits_for_owner_lookup_before_mutation(harness):
     request = asyncio.create_task(_http(harness))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
-        _unchanged(harness.transport, metadata, {})
+        _unchanged(harness.transport, metadata)
     finally:
         release.set()
         response = await asyncio.wait_for(request, timeout=2)
@@ -224,7 +214,7 @@ def test_resolved_event_owner_bindings_share_the_bounded_retry_registry():
     assert transport._ui_tool_metadata[("chat-owner", "evt-1024")] == {"chat_id": "chat-owner"}
 
 
-@pytest.mark.parametrize("kind", ["future", "early", "input"])
+@pytest.mark.parametrize("kind", ["future", "early"])
 @pytest.mark.parametrize("fault", ["foreign_user", "other_socket_chat", "missing_principal", "wrong_app", "stale_socket", "connection_user"])
 async def test_websocket_cannot_answer_another_session(harness, monkeypatch, kind, fault):
     _pending(harness, kind)
@@ -244,7 +234,6 @@ async def test_websocket_cannot_answer_another_session(harness, monkeypatch, kin
         harness.transport.connections[chat_id]["user_id"] = "other-user"
     monkeypatch.setattr(input_handlers.session_registry, "get_active_workflow", lambda _: None)
     metadata = deepcopy(harness.transport._ui_tool_metadata)
-    registries = {chat: dict(reg) for chat, reg in harness.transport._input_request_registries.items()}
 
     await input_handlers.handle_tool_call_response(harness.transport, {
         "tool_call_id": "evt-owned", "response": {"action": "approve"},
@@ -253,7 +242,7 @@ async def test_websocket_cannot_answer_another_session(harness, monkeypatch, kin
 
     assert not any(call.args[0].get("data", {}).get("status") == "accepted"
                    for call in websocket.send_json.await_args_list)
-    _unchanged(harness.transport, metadata, registries)
+    _unchanged(harness.transport, metadata)
 
 
 async def test_websocket_anonymous_local_identity_still_requires_session_ownership(harness, monkeypatch):
@@ -270,7 +259,7 @@ async def test_websocket_anonymous_local_identity_still_requires_session_ownersh
         "tool_call_id": "evt-owned", "response": {"action": "approve"},
     }, "chat-owner", websocket)
     assert websocket.send_json.await_args.args[0]["data"]["status"] == "rejected"
-    _unchanged(harness.transport, metadata, {})
+    _unchanged(harness.transport, metadata)
 
 
 @pytest.mark.parametrize("switched", [False, True])

@@ -49,11 +49,11 @@ def test_module_http_preserves_typed_token_denial(
     expected_error: str,
 ) -> None:
     class Handler:
-        async def generate(self, ctx):  # noqa: ANN001
+        async def generate(self, ctx):
             raise TokenUsageDenied(decision)
 
     class AuditLogger:
-        async def log_module_action(self, **kwargs):  # noqa: ANN003
+        async def log_module_action(self, **kwargs):
             return None
 
     monkeypatch.setenv("AUTH_ENABLED", "false")

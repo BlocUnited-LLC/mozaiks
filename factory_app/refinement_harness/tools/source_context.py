@@ -10,9 +10,10 @@ from mozaiksai.core.app_context import (
     read_source_file_from_bundle,
     search_source_corpus,
 )
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
-from ._context_graph import load_context_graph_for_tool, normalize_graph_context
+from ._context_graph import load_context_graph_for_tool
+from ._shared import normalize_context
 
 
 async def search_app_source_context(
@@ -20,10 +21,10 @@ async def search_app_source_context(
     query: str | None = None,
     max_results: int = 12,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Search the requested build, or current AppContext for standalone discovery."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     bundle_result = await _load_source_bundle(tool_context=tool_context, artifact_store=artifact_store)
     if not bundle_result.get("present"):
         return {**bundle_result, "results": []}
@@ -54,10 +55,10 @@ async def read_app_source_file(
     path: str | None = None,
     max_chars: int = 24_000,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Read an indexed file from the requested build or standalone AppContext."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     resolved_path = str(path or tool_context.extra.get("source_path") or tool_context.extra.get("path") or "").strip()
     if not resolved_path:
         return {"present": False, "reason": "missing_path", "path": ""}
@@ -86,10 +87,10 @@ async def get_related_app_source_files(
     path: str | None = None,
     max_results: int = 16,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return files related to an indexed source path for refinement context."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     resolved_path = str(path or tool_context.extra.get("source_path") or tool_context.extra.get("path") or "").strip()
     if not resolved_path:
         return {"present": False, "reason": "missing_path", "path": "", "files": []}
@@ -115,7 +116,7 @@ async def get_related_app_source_files(
 async def _load_source_bundle(
     *,
     tool_context: ControlPlaneToolContext,
-    artifact_store: ArtifactStore | None,
+    artifact_store: BuildRecordStore | None,
 ) -> dict[str, Any]:
     app_id = str(tool_context.artifact_app_id or "").strip()
     if not app_id:

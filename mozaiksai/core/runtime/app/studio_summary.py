@@ -453,14 +453,10 @@ async def build_integrations_summary(*, app_id: str | None = None) -> dict:
     auth_jwks_url = os.getenv("AUTH_JWKS_URL", "")
     azure_kv_name = os.getenv("AZURE_KEY_VAULT_NAME", "")
 
-    legacy_models = [model.strip() for model in os.getenv("OPENAI_MODEL_FALLBACK", "").split(",") if model.strip()] if api_type == "openai" else []
     default_model = (
-        os.getenv("LLM_PRIMARY_MODEL") or (legacy_models[0] if legacy_models else None)
-        or os.getenv("DEFAULT_LLM_MODEL") or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+        os.getenv("LLM_PRIMARY_MODEL") or os.getenv("DEFAULT_LLM_MODEL") or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
     )
     fallback_models = [model.strip() for model in os.getenv("LLM_FALLBACK_MODELS", "").split(",") if model.strip()]
-    if not fallback_models:
-        fallback_models = [model for model in legacy_models if model != default_model]
 
     mongo_llm_configured = False
     if not model_configured and model_key and model_key.source == "missing" and mongo_config.configured:
@@ -820,10 +816,6 @@ def _list_workflows(app_root: Path) -> list[str]:
     return sorted(discovered, key=str.lower)
 
 
-def _count_workflows(app_root: Path) -> int:
-    return len(_list_workflows(app_root))
-
-
 def _count_schema_pages(app_root: Path) -> int:
     pages_dir = app_root / "ui" / "pages"
     if not pages_dir.exists():
@@ -892,9 +884,6 @@ def _recommend_next_step(
             "refinement_harness/config/harness.yaml startup before starting runtime workflow sessions."
         )
     return "Review the current workspace state and make the next approved build request from the app overview."
-
-
-_summarize_control_plane = _summarize_refinement_policy
 
 
 def _format_studio_timestamp_label(value: object, *, fallback: str) -> str:

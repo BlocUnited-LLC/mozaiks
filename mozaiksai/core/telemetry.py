@@ -23,7 +23,6 @@ import hmac
 import json
 import logging
 import os
-import warnings
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -112,36 +111,6 @@ def build_workflow_payload(
     }
 
 
-def build_satisfaction_payload(
-    *,
-    rating: int,
-    build_registry_id: str = "",
-    sequence_id: str = "",
-) -> dict[str, Any]:
-    """Return the prior satisfaction payload shape for external caller migration.
-
-    Satisfaction and feedback are Operator Intelligence, not generic OSS
-    framework telemetry. New framework code should use ``build_workflow_payload``
-    for structural build outcomes and route feedback through an app/operator
-    owned endpoint.
-    """
-    warnings.warn(
-        "build_satisfaction_payload is retained for external caller migration; "
-        "route feedback through app/operator-owned telemetry instead.",
-        PendingDeprecationWarning,
-        stacklevel=2,
-    )
-    return {
-        "schema_version": _SCHEMA_VERSION,
-        "event": "build_satisfaction",
-        "rating": max(1, min(5, int(rating))),
-        "build_id_hash": _anonymize_build_id(build_registry_id) if build_registry_id else "",
-        "sequence_id": sequence_id,
-        "mozaiks_version": _get_mozaiks_version(),
-        "timestamp": _iso_now(),
-    }
-
-
 def sanitize_framework_telemetry_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Return the bounded OSS framework telemetry shape sent over the network."""
     raw = payload if isinstance(payload, dict) else {}
@@ -180,7 +149,7 @@ async def emit_build_telemetry(payload: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "X-Mozaiks-Signature": _sign(payload_bytes)}
         async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
             await client.post(_endpoint(), content=payload_bytes, headers=headers)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("Telemetry emit failed (non-blocking): %s", exc)
 
 
@@ -195,7 +164,7 @@ def emit_build_telemetry_sync(payload: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "X-Mozaiks-Signature": _sign(payload_bytes)}
         with httpx.Client(timeout=_TIMEOUT_S) as client:
             client.post(_endpoint(), content=payload_bytes, headers=headers)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("Telemetry emit failed (non-blocking): %s", exc)
 
 

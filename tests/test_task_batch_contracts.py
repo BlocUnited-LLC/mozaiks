@@ -32,7 +32,6 @@ from mozaiksai.core.workflow.task_batches import (
     load_task_batches_config,
     parse_task_batches_config,
     resolve_path_value,
-    workflow_has_task_batches,
 )
 
 
@@ -473,7 +472,6 @@ batches:
 
     assert config is not None
     assert config.batches[0].id == "document_reviews"
-    assert workflow_has_task_batches("TaskBatchWorkflow", workflows_root=tmp_path) is True
 
 
 def test_resolve_path_value_reads_context_variable_paths() -> None:
@@ -748,7 +746,7 @@ async def test_execute_task_batches_rejects_cyclic_dependencies_before_worker_ex
     )
 
     class _UnexpectedAgent:
-        async def ask(self, message, **kwargs):  # noqa: ARG002
+        async def ask(self, message, **kwargs):
             raise AssertionError("cyclic dependencies must fail before worker execution")
 
     with pytest.raises(ValueError, match="unresolved or cyclic dependencies"):

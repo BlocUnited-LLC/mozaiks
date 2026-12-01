@@ -471,13 +471,6 @@ def load_task_batches_config(
     return config
 
 
-def workflow_has_task_batches(workflow_name: str, workflows_root: Path | None = None) -> bool:
-    """Return true when a workflow declares at least one task batch."""
-
-    config = load_task_batches_config(workflow_name, workflows_root)
-    return bool(config and config.batches)
-
-
 def resolve_path_value(payload: Any, path: str) -> Any:
     """Resolve a dot-separated path from dict/list/BaseModel payloads."""
 
@@ -2171,5 +2164,4 @@ __all__ = [
     "task_inventory_digest",
     "execute_task_batches_for_trigger",
     "resolve_path_value",
-    "workflow_has_task_batches",
 ]

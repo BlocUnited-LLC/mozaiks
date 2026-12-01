@@ -1656,7 +1656,7 @@ class _ChannelProgressListener:
     def __init__(self) -> None:
         self._latest: dict[str, _ChannelProgress] = {}
 
-    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:  # noqa: ARG002
+    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:
         event_type = str(getattr(envelope, "event_type", "") or "")
         if event_type in _PROGRESS_EVENT_TYPES:
             self._latest[str(envelope.channel_id)] = _ChannelProgress(

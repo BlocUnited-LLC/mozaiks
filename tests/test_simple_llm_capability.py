@@ -28,7 +28,7 @@ class _FakeClient:
         self.calls: list[dict] = []
         self.is_closed = False
 
-    async def post(self, url, *, headers=None, json=None):  # noqa: ANN001
+    async def post(self, url, *, headers=None, json=None):
         self.calls.append({"url": url, "headers": headers, "json": json})
         return _FakeResponse(self.payload)
 
@@ -37,7 +37,7 @@ class _FakeClient:
 
 
 class _DenyingGuard:
-    async def check_or_raise(self, **kwargs):  # noqa: ANN003
+    async def check_or_raise(self, **kwargs):
         raise TokenUsageDenied(
             TokenUsageDecision(
                 allowed=False,
@@ -173,7 +173,7 @@ async def test_generate_chat_completion_checks_token_balance_before_http_call() 
     assert service._client.calls == []
 
 
-async def _fake_select_provider(llm_config=None):  # noqa: ANN001
+async def _fake_select_provider(llm_config=None):
     return {
         **(llm_config or {}),
         "model": (llm_config or {}).get("model") or "gpt-5-nano",

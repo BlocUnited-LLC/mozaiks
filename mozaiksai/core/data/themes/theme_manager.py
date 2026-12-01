@@ -5,16 +5,13 @@
 
 from __future__ import annotations
 
-import asyncio
-import copy
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from logs.logging_config import get_workflow_logger
-from mozaiksai.core.data.persistence.persistence_manager import PersistenceManager
 
 logger = get_workflow_logger("theme_manager")
 
@@ -231,112 +228,7 @@ DEFAULT_THEME: dict[str, Any] = {
 }
 
 
-def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(base)
-    for key, value in overrides.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = value
-    return result
-
-
-class ThemeManager:
-    def __init__(self, persistence: PersistenceManager):
-        self._persistence = persistence
-        self._collection = None
-        self._init_lock = asyncio.Lock()
-
-    async def _get_collection(self):
-        if self._collection is not None:
-            return self._collection
-        async with self._init_lock:
-            if self._collection is not None:
-                return self._collection
-            await self._persistence._ensure_client()
-            if self._persistence.client is None:
-                raise RuntimeError("Mongo client not initialized")
-#################################################################################
-            db = self._persistence.client["mozaiksai"]
-            self._collection = db["Themes"]
-            # _id is the canonical key; keep secondary indexes non-unique to avoid
-            # unique-null collisions when optional fields are absent.
-            await self._collection.create_index("app_id")
-            return self._collection
-################################################################################
-
-    async def get_theme(self, app_id: str) -> ThemeResponse:
-        app_id = app_id.strip() or "default"
-
-        coll = await self._get_collection()
-        doc = await coll.find_one({"_id": app_id})
-
-        if not doc:
-            logger.debug("Theme fallback to default", extra={"app_id": app_id})
-            theme = ThemeConfig.parse_obj(DEFAULT_THEME)
-            return ThemeResponse(
-                app_id=app_id,
-                theme=theme,
-                source="default",
-                updatedAt=None,
-                updatedBy=None,
-            )
-
-        merged = _deep_merge(DEFAULT_THEME, doc.get("theme", {}))
-        theme = ThemeConfig.parse_obj(merged)
-        return ThemeResponse(
-            app_id=app_id,
-            theme=theme,
-            source="custom",
-            updatedAt=doc.get("updated_at"),
-            updatedBy=doc.get("updated_by"),
-        )
-
-    async def upsert_theme(self, app_id: str, payload: ThemeUpdateRequest) -> ThemeResponse:
-        app_id = app_id.strip() or "default"
-
-        coll = await self._get_collection()
-        existing_doc = await coll.find_one({"_id": app_id})
-        base_theme = DEFAULT_THEME if not existing_doc else _deep_merge(DEFAULT_THEME, existing_doc.get("theme", {}))
-
-        overrides = payload.theme.model_dump(exclude_none=True)
-        merged = _deep_merge(base_theme, overrides)
-        theme = ThemeConfig.parse_obj(merged)
-
-        now = datetime.now(UTC)
-        updated_by = payload.updated_by.strip() if payload.updated_by else None
-        version = int(existing_doc.get("version", 0)) + 1 if existing_doc else 1
-
-        doc = {
-            "_id": app_id,
-            "app_id": app_id,
-            "theme": theme.dict(),
-            "updated_at": now,
-            "updated_by": updated_by,
-            "version": version,
-        }
-
-        await coll.replace_one({"_id": app_id}, doc, upsert=True)
-        logger.info(
-            "Theme updated",
-            extra={
-                "app_id": app_id,
-                "updated_by": updated_by,
-                "version": version,
-            },
-        )
-
-        return ThemeResponse(
-            app_id=app_id,
-            theme=theme,
-            source="custom",
-            updatedAt=now,
-            updatedBy=updated_by,
-        )
-
-
 __all__ = [
-    "ThemeManager",
     "ThemeResponse",
     "ThemeUpdateRequest",
     "DEFAULT_THEME",

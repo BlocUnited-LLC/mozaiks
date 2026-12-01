@@ -290,5 +290,3 @@ export const mapSurfaceEventToAction = (event) => {
 
   return null;
 };
-
-export { SURFACE_MODES, ARTIFACT_STATUS };

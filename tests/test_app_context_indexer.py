@@ -13,9 +13,7 @@ from mozaiksai.core.app_context import (
     APP_CONTEXT_INDEX_SCHEMA_VERSION,
     APP_INTELLIGENCE_ARTIFACT_KIND,
     SOURCE_CONTEXT_ARTIFACT_KIND,
-    default_context_graph_scan_policy,
     index_file_map,
-    index_workspace_root,
     persist_app_context_index,
     persist_app_context_payload_artifact,
 )
@@ -23,17 +21,17 @@ from mozaiksai.core.artifacts.content_store import LocalArtifactContentStore
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self.created: list[ArtifactVersionDoc] = []
+        self.created: list[BuildRecord] = []
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         artifact_id = f"av_{len(self.created) + 1}"
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=artifact_id,
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
@@ -105,27 +103,6 @@ def test_index_file_map_reports_incomplete_source_parsing() -> None:
     assert "context_graph_source_parse_incomplete" in indexed.health_report["warnings"]
 
 
-def test_index_workspace_root_respects_scan_policy_and_source_ref(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "main.py").write_text(
-        "def run():\n    return 'ok'\n",
-        encoding="utf-8",
-    )
-    (tmp_path / ".env").write_text("IGNORED_ENV_VALUE=must-not-index\n", encoding="utf-8")
-
-    indexed = index_workspace_root(
-        app_id="app_2",
-        workspace_root=tmp_path,
-        artifact_version_id="av_workspace",
-        scan_policy=default_context_graph_scan_policy({"max_files": 20}),
-    )
-
-    assert indexed.scan_health["selected_file_count"] == 1
-    assert "src/main.py" in indexed.safe_file_map
-    assert ".env" not in indexed.safe_file_map
-    assert indexed.source_ref.uri == "artifact-version://av_workspace"
-
-
 @pytest.mark.asyncio
 async def test_persist_app_context_index_creates_source_and_graph_artifacts() -> None:
     indexed = index_file_map(
@@ -194,7 +171,7 @@ async def test_large_app_context_refresh_preserves_historical_content(
         artifact_version_id=f"{family}-{key}",
     )
 
-    async def save(payload: dict[str, str]) -> ArtifactVersionDoc:
+    async def save(payload: dict[str, str]) -> BuildRecord:
         return await persist_app_context_payload_artifact(
             store=store,
             app_id="app_large",

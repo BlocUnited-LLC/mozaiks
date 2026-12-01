@@ -25,7 +25,7 @@ The resolver validates that the path exists and is a directory, then selects
 the workspace root (applying `monorepo_path` if provided).
 
 Use this when Studio is running on the same machine as the app workspace.
-The two Studio HTTP indexing routes accept caller-supplied local paths only
+The Studio HTTP source-import route accepts caller-supplied local paths only
 when authentication is explicitly disabled and the request has development
 access. Public visitors and authenticated Studio callers cannot
 submit a server filesystem path, even for an app they own: app ownership does
@@ -220,7 +220,7 @@ phase. If `workspace_root` is absent, it falls back to
 | Public payload redaction | `mozaiksai/control_plane/source_import.py` — `public_source_import_result()` |
 | Path safety helper | `mozaiksai/core/app_context/__init__.py` — `safe_scan_relpath()` |
 | Index job record | `mozaiksai/control_plane/app_intelligence_jobs.py` — `AppIntelligenceIndexJob` |
-| Studio handler | `mozaiksai/hosts/studio.py` — source import and index endpoints |
+| Studio handler | `mozaiksai/hosts/studio.py` — source-import endpoint and post-promotion index job |
 | Tests | `tests/test_source_import.py` |
 
 ---

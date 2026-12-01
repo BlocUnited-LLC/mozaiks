@@ -68,7 +68,7 @@ function fixedAdapter(user, routes) {
   };
 }
 
-export function validateAuthBootstrap(authConfig) {
+function validateAuthBootstrap(authConfig) {
   const runtime = authConfig?.runtime;
   if (!runtime || typeof runtime.enabled !== 'boolean'
       || typeof runtime.local_development !== 'boolean' || typeof runtime.provider !== 'string' || !runtime.provider.trim()) {

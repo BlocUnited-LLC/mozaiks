@@ -751,9 +751,9 @@ factory_app/refinement_harness/
     coding_scope_selection_system.yaml
     contract_surface_selection_system.yaml
   tools/
-    get_artifact_summary.py
     get_artifact_workspace_catalog.py
     get_artifact_workspace_scope.py
+    get_build_record_summary.py
     get_carry_forward_candidates.py
     get_context_graph_catalog.py
     get_context_graph_scope.py
@@ -995,7 +995,7 @@ tools:
   - id: get_artifact_summary
     kind: context_tool
     description: Load artifact lineage and version metadata.
-    entrypoint: factory_app.refinement_harness.tools.get_artifact_summary:get_artifact_summary
+    entrypoint: factory_app.refinement_harness.tools.get_build_record_summary:get_build_record_summary
     available_to:
       - request_submitted
       - route_requested

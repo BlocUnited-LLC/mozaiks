@@ -154,7 +154,7 @@ async def test_submit_revision_request_records_and_emits_refinement_payload(
         async def send_event_to_ui(self, event: dict[str, Any], chat_id: str | None = None) -> None:
             events.append((event, chat_id))
 
-    async def _get_instance(cls) -> _Transport:  # noqa: ANN001
+    async def _get_instance(cls) -> _Transport:
         return _Transport()
 
     monkeypatch.setattr(SimpleTransport, "get_instance", classmethod(_get_instance))

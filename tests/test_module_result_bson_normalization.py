@@ -407,7 +407,7 @@ def test_top_level_wrapper_never_leaks_and_only_raises_typed_error() -> None:
         MEMBER = "ok"
 
         @property
-        def value(self):  # noqa: PLR0206 - deliberate hostile property
+        def value(self):
             raise RuntimeError("SECRET-ENUM-CONTENT")
 
     with pytest.raises(ModuleResultNormalizationError) as excinfo:

@@ -340,7 +340,7 @@ def _build_runnable_module() -> types.ModuleType:
     fake_close_mongo = MagicMock()  # synchronous, no args
 
     class _DummyService:
-        async def run_test_tick(self, ctx: Any) -> dict:  # noqa: ANN001
+        async def run_test_tick(self, ctx: Any) -> dict:
             return {"errors": []}
 
     _installed: list[str] = []
@@ -365,7 +365,7 @@ def _build_runnable_module() -> types.ModuleType:
 
     try:
         code = compile(source, str(CRON_TICK_TEMPLATE), "exec")
-        exec(code, fake_module.__dict__)  # noqa: S102
+        exec(code, fake_module.__dict__)
     finally:
         for mod_name in _installed:
             sys.modules.pop(mod_name, None)
@@ -412,7 +412,7 @@ def _make_mock_module_with_service(tick_return: dict) -> types.ModuleType:
     mod = _build_runnable_module()
 
     class _MockService:
-        async def run_test_tick(self, ctx: Any) -> dict:  # noqa: ANN001
+        async def run_test_tick(self, ctx: Any) -> dict:
             return tick_return
 
     mod.TestService = _MockService  # type: ignore[attr-defined]

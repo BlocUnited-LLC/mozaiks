@@ -1043,10 +1043,6 @@ def build_default_refinement_policy_config() -> dict:
     return deepcopy(_load_factory_refinement_policy_config())
 
 
-def build_default_control_plane_config() -> dict:
-    return build_default_refinement_policy_config()
-
-
 def build_default_shell_config(app_name: str) -> dict:
     """Build the canonical app-level shell config from the first-party Studio contract."""
     factory_shell = _load_factory_shell_config()

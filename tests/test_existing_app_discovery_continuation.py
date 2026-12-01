@@ -43,8 +43,9 @@ from tests.test_existing_app_discovery_app_context_persistence import (
     _FakeArtifactStore,
     save_module,
 )
+from tests.workflow_module_isolation import preserved_workflow_modules
 
-WORKFLOW = Path(__file__).resolve().parents[1] / "factory_app/workflows/ExistingAppDiscovery"
+WORKFLOW =Path(__file__).resolve().parents[1] / "factory_app/workflows/ExistingAppDiscovery"
 
 
 def _config(name: str) -> dict[str, Any]:
@@ -331,7 +332,8 @@ def test_plan_writers_preserve_canonical_schema_and_reject_stale_completion() ->
 
     from mozaiksai.core.workflow.agents.tools import load_agent_tool_functions
 
-    tools = load_agent_tool_functions("ExistingAppDiscovery")
+    with preserved_workflow_modules():
+        tools = load_agent_tool_functions("ExistingAppDiscovery")
     assert any(t.__name__ == "record_adoption_plan" for t in tools["IntegrationPlannerAgent"])
     assert any(t.__name__ == "record_module_decomposition" for t in tools["ModuleDecomposerAgent"])
     context = _context()

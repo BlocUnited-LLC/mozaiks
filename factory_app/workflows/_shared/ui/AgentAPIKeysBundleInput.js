@@ -133,9 +133,7 @@ const normalizeServices = (payload = {}, componentId) => {
         toTitle(identifier);
       const fields = normalizeFields(rawService, displayName);
       const allowedLanes = normalizeLaneIds(rawService.allowed_setup_lanes);
-      const legacyLanes = normalizeLaneIds(rawService.setup_lanes);
-      const explicitLanes = allowedLanes.length > 0 ? allowedLanes : legacyLanes;
-      const lanes = explicitLanes.length > 0 ? explicitLanes : ['bring_your_own_key'];
+      const lanes = allowedLanes.length > 0 ? allowedLanes : ['bring_your_own_key'];
       const preferredLane = normalizeLaneId(rawService.preferred_setup_lane);
       const activeLane = preferredLane && lanes.includes(preferredLane) ? preferredLane : lanes[0];
 

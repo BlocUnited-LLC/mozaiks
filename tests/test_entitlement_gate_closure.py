@@ -45,7 +45,6 @@ import pytest
 from pydantic import ValidationError
 
 from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (
-    _capability_ids_from_subscriptions_yaml,
     _entitlement_gate_map_from_module_yaml,
     _scan_entitlement_gate_capability_alignment,
     scan_generated_bundle,
@@ -174,39 +173,6 @@ def _bundle(*, subs: str | None = None, modules: dict[str, str] | None = None) -
     for path, content in (modules or {}).items():
         files[path] = content
     return files
-
-
-# ---------------------------------------------------------------------------
-# Unit: _capability_ids_from_subscriptions_yaml
-# ---------------------------------------------------------------------------
-
-
-class TestCapabilityIdsFromSubscriptionsYaml:
-    def test_v1_extracts_capabilities_from_all_plans(self) -> None:
-        caps = _capability_ids_from_subscriptions_yaml(_SUBS_V1_WITH_STORE)
-        assert caps == {"tasks.create", "tasks.delete", "analytics.view"}
-
-    def test_v1_free_plan_with_no_capabilities_returns_empty(self) -> None:
-        subs = textwrap.dedent("""\
-            schema_version: mozaiks.subscriptions.v1
-            label: App
-            default_plan_id: free
-            plans:
-              - plan_id: free
-                label: Free
-                capabilities: []
-        """)
-        assert _capability_ids_from_subscriptions_yaml(subs) == set()
-
-    def test_v2_extracts_capabilities_from_product_plans(self) -> None:
-        caps = _capability_ids_from_subscriptions_yaml(_SUBS_V2_WITH_STORE)
-        assert caps == {"tasks.create", "tasks.delete"}
-
-    def test_invalid_yaml_returns_empty_set(self) -> None:
-        assert _capability_ids_from_subscriptions_yaml(": }{bad yaml") == set()
-
-    def test_empty_string_returns_empty_set(self) -> None:
-        assert _capability_ids_from_subscriptions_yaml("") == set()
 
 
 class TestEntitlementGateMapFromModuleYaml:

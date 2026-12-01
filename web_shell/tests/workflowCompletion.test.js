@@ -34,6 +34,7 @@ const compiled = await build({
 const module = { exports: {} };
 new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(module, module.exports, createRequire(import.meta.url));
 const render = props => renderToStaticMarkup(createElement(module.exports.default, props));
+const renderSummary = summary => render({ transition: { context: { summary } } });
 
 test('a summary whose every field is empty renders no Run Summary panel', () => {
   // The exact shape ChatPage used to emit when the run reported no metrics.
@@ -42,11 +43,11 @@ test('a summary whose every field is empty renders no Run Summary panel', () => 
 });
 
 test('an empty object summary renders no Run Summary panel', () => {
-  assert.doesNotMatch(render({ summary: {} }), /Run Summary/);
+  assert.doesNotMatch(renderSummary({}), /Run Summary/);
 });
 
 test('a whitespace-only string summary renders no Run Summary panel', () => {
-  assert.doesNotMatch(render({ summary: '   ' }), /Run Summary/);
+  assert.doesNotMatch(renderSummary('   '), /Run Summary/);
 });
 
 test('a summary with one real field renders that field', () => {
@@ -58,11 +59,11 @@ test('a summary with one real field renders that field', () => {
 });
 
 test('zero files generated is a real value, not an absent one', () => {
-  const html = render({ summary: { filesGenerated: 0 } });
+  const html = renderSummary({ filesGenerated: 0 });
   assert.match(html, /Files Generated/);
   assert.match(html, /0/);
 });
 
 test('a string summary still renders as prose', () => {
-  assert.match(render({ summary: 'Generated 12 modules.' }), /Generated 12 modules\./);
+  assert.match(renderSummary('Generated 12 modules.'), /Generated 12 modules\./);
 });

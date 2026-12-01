@@ -4,7 +4,7 @@ Tests the write → read contract between the entitlement_dispatch module archet
 and ConfiguredEntitlementAdapter.  Uses FakeCollection (no real MongoDB).
 
 The write side is represented by direct dict construction matching the schema
-defined in factory_app/build_context/AppGenerator/entitlement_dispatch_archetype.md.
+defined in docs/guides/entitlement/entitlement-dispatch-archetype.md.
 The read side is the live ConfiguredEntitlementAdapter from the OSS runtime.
 
 This test verifies that a correctly-written assignment record is readable by the

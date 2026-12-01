@@ -4,7 +4,6 @@ Routes:
     GET  /api/transitions/{transition_id}  — fetch a single transition by id
     POST /api/transitions/resolve          — resolve and launch a transition
     GET  /api/session/state                — current session snapshot
-    POST /api/session/decisions/pending    — mark a pending harness decision
     POST /api/session/decisions/resolve    — resolve a pending harness decision
 """
 from __future__ import annotations
@@ -51,37 +50,6 @@ class TransitionResolveRequest(BaseModel):
     build_registry_id: BuildIdentity | None = None
     source_chat_id: BuildIdentity | None = None
     refinement_model: RefinementModel | None = None
-
-
-class PendingDecisionActionPayload(BaseModel):
-    action_id: str
-    label: str
-    action_type: str = "run_workflow"
-    workflow_id: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class SessionPendingDecisionRequest(BaseModel):
-    decision_id: str
-    decision_type: str
-    message: str
-    rationale: str
-    confidence: float = 0.0
-    recommended_workflow_id: str | None = None
-    selected_paths: list[str] = Field(default_factory=list)
-    clarification_question: str | None = None
-    change_request_id: str | None = None
-    revision_id: str | None = None
-    requires_confirmation: bool = False
-    trigger_source: str = "refinement"
-    requested_workflow_id: str | None = None
-    journey_id: str | None = None
-    context_variables: dict[str, Any] = Field(default_factory=dict)
-    trigger_payload: dict[str, Any] = Field(default_factory=dict)
-    actions: list[PendingDecisionActionPayload] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    workflow_id: str | None = None
-    chat_id: str | None = None
 
 
 class SessionPendingDecisionResolveRequest(BaseModel):
@@ -241,64 +209,6 @@ async def get_session_state(
     snapshot = await session_router.get_session_snapshot(
         app_id=scoped_app_id,
         user_id=scoped_user_id,
-    )
-    return {"session_state": snapshot}
-
-
-@router.post("/api/session/decisions/pending")
-async def mark_session_pending_decision(
-    body: SessionPendingDecisionRequest,
-    principal: UserPrincipal = Depends(require_user_scope),
-):
-    from mozaiksai.core.session import (
-        PendingDecisionAction,
-        PendingHarnessDecision,
-        get_session_router,
-        get_session_router_for_chat,
-    )
-
-    session_router = get_session_router()
-    if body.chat_id is not None:
-        try:
-            session_router = await get_session_router_for_chat(
-                app_id=principal.app_id, user_id=principal.user_id, chat_id=body.chat_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail="Workflow session is not available") from exc
-    snapshot = await session_router.mark_pending_harness_decision(
-        app_id=principal.app_id,
-        user_id=principal.user_id,
-        pending_decision=PendingHarnessDecision(
-            decision_id=body.decision_id,
-            decision_type=body.decision_type,
-            message=body.message,
-            rationale=body.rationale,
-            confidence=body.confidence,
-            recommended_workflow_id=body.recommended_workflow_id,
-            selected_paths=list(body.selected_paths or []),
-            clarification_question=body.clarification_question,
-            change_request_id=body.change_request_id,
-            revision_id=body.revision_id,
-            requires_confirmation=body.requires_confirmation,
-            trigger_source=body.trigger_source,
-            requested_workflow_id=body.requested_workflow_id,
-            journey_id=body.journey_id,
-            context_variables=dict(body.context_variables or {}),
-            trigger_payload=dict(body.trigger_payload or {}),
-            actions=[
-                PendingDecisionAction(
-                    action_id=action.action_id,
-                    label=action.label,
-                    action_type=action.action_type,
-                    workflow_id=action.workflow_id,
-                    metadata=dict(action.metadata or {}),
-                )
-                for action in body.actions
-            ],
-            metadata=dict(body.metadata or {}),
-        ),
-        workflow_id=body.workflow_id,
-        chat_id=body.chat_id,
     )
     return {"session_state": snapshot}
 

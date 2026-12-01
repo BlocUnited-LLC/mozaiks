@@ -780,8 +780,8 @@ Layer responsibilities:
 Runtime app loading behavior:
 
 - missing `data/contract.json` is allowed for non-persistent apps.
-- valid `data/contract.json` is loaded and indexed by
-  `(module_id, entity_name)`.
+- valid `data/contract.json` is loaded and indexed by owning surface and
+  `entity`.
 - invalid JSON or invalid shape fails app load.
 - declared indexes are applied idempotently and verified against materialized
   Mongo metadata before startup reports readiness.

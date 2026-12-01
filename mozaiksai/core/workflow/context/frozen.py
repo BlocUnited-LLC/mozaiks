@@ -84,7 +84,7 @@ def freeze(value: Any, *, _seen: set[int] | None = None) -> Any:
             _seen.remove(value_id)
     # Pydantic models — detach via model_dump (plain dicts, serializable)
     try:
-        from pydantic import BaseModel  # noqa: PLC0415
+        from pydantic import BaseModel
         if isinstance(value, BaseModel):
             _seen.add(value_id)
             try:
@@ -150,7 +150,7 @@ def detach(value: Any, *, _seen: set[int] | None = None) -> Any:
         finally:
             _seen.remove(value_id)
     try:
-        from pydantic import BaseModel  # noqa: PLC0415
+        from pydantic import BaseModel
         if isinstance(value, BaseModel):
             _seen.add(value_id)
             try:

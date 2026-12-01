@@ -147,12 +147,4 @@ export const PRIMITIVE_CATALOG = {
 
 };
 
-export const DEFAULT_PAGE_RECIPE = [
-  'PageHeader',
-  'ResourceTable or Form',
-  'Empty or InlineEmptyState',
-  'SummaryStrip only when metrics are explicitly useful',
-  'Panel only for one purposeful supporting section',
-];
-
 export default PRIMITIVE_CATALOG;

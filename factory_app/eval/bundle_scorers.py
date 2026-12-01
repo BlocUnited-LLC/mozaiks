@@ -371,7 +371,7 @@ def score_bundle(root: Path) -> list[Feedback]:
     for fn in all_scorers():
         try:
             results.append(fn(bundle))
-        except Exception as exc:  # noqa: BLE001 - deliberate, see docstring
+        except Exception as exc:
             results.append(
                 Feedback(
                     key=getattr(fn, "__name__", "unknown"),

@@ -25,10 +25,6 @@
 from __future__ import annotations
 
 import contextvars
-import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
 # Core context variable
@@ -67,26 +63,6 @@ def get_trace_id() -> str:
     return _TRACE_ID.get()
 
 
-def get_span_id() -> str:
-    """Return the current span ID, or an empty string if none is set."""
-    return _SPAN_ID.get()
-
-
-def get_workflow_name() -> str:
-    """Return the workflow name bound to this trace context, if any."""
-    return _WORKFLOW_NAME.get()
-
-
-def get_chat_id() -> str:
-    """Return the chat ID bound to this trace context, if any."""
-    return _CHAT_ID.get()
-
-
-def get_app_id() -> str:
-    """Return the app ID bound to this trace context, if any."""
-    return _APP_ID.get()
-
-
 def bind_trace_id(
     trace_id: str,
     *,
@@ -111,105 +87,7 @@ def bind_trace_id(
         _APP_ID.set(app_id)
 
 
-# ---------------------------------------------------------------------------
-# Snapshot dataclass for log enrichment
-# ---------------------------------------------------------------------------
-
-@dataclass
-class TraceContext:
-    """Snapshot of all trace fields at a point in time."""
-
-    trace_id: str = field(default_factory=get_trace_id)
-    span_id: str = field(default_factory=get_span_id)
-    workflow_name: str = field(default_factory=get_workflow_name)
-    chat_id: str = field(default_factory=get_chat_id)
-    app_id: str = field(default_factory=get_app_id)
-
-    def as_log_extra(self) -> dict[str, str]:
-        """Return a dict suitable for ``logger.info(..., extra=ctx.as_log_extra())``."""
-        extra: dict[str, str] = {}
-        if self.trace_id:
-            extra["trace_id"] = self.trace_id
-        if self.span_id:
-            extra["span_id"] = self.span_id
-        if self.workflow_name:
-            extra["workflow"] = self.workflow_name
-        if self.chat_id:
-            extra["chat_id"] = self.chat_id
-        if self.app_id:
-            extra["app_id"] = self.app_id
-        return extra
-
-    def as_headers(self) -> dict[str, str]:
-        """Return trace headers for outbound HTTP calls."""
-        headers: dict[str, str] = {}
-        if self.trace_id:
-            headers["X-Trace-ID"] = self.trace_id
-        if self.span_id:
-            headers["X-Span-ID"] = self.span_id
-        return headers
-
-
-# ---------------------------------------------------------------------------
-# Context manager for scoped trace binding
-# ---------------------------------------------------------------------------
-
-@contextmanager
-def trace_context(
-    trace_id: str | None = None,
-    *,
-    span_id: str | None = None,
-    workflow_name: str | None = None,
-    chat_id: str | None = None,
-    app_id: str | None = None,
-) -> Generator[TraceContext, None, None]:
-    """Context manager that binds a trace ID for the duration of a block.
-
-    Automatically generates a UUID trace ID when none is provided. Restores
-    the previous values on exit so nested usage is safe.
-
-    Usage::
-
-        with trace_context(workflow_name="AppGenerator", chat_id=chat_id) as ctx:
-            logger.info("Starting workflow trace_id=%s", ctx.trace_id)
-            ...
-    """
-    resolved_trace_id = trace_id or str(uuid.uuid4())
-
-    # Save tokens so we can restore on exit
-    token_trace = _TRACE_ID.set(resolved_trace_id)
-    token_span = _SPAN_ID.set(span_id or "") if span_id is not None else None
-    token_workflow = _WORKFLOW_NAME.set(workflow_name or "") if workflow_name is not None else None
-    token_chat = _CHAT_ID.set(chat_id or "") if chat_id is not None else None
-    token_app = _APP_ID.set(app_id or "") if app_id is not None else None
-
-    try:
-        yield TraceContext(
-            trace_id=resolved_trace_id,
-            span_id=span_id or "",
-            workflow_name=workflow_name or "",
-            chat_id=chat_id or "",
-            app_id=app_id or "",
-        )
-    finally:
-        _TRACE_ID.reset(token_trace)
-        if token_span is not None:
-            _SPAN_ID.reset(token_span)
-        if token_workflow is not None:
-            _WORKFLOW_NAME.reset(token_workflow)
-        if token_chat is not None:
-            _CHAT_ID.reset(token_chat)
-        if token_app is not None:
-            _APP_ID.reset(token_app)
-
-
 __all__ = [
-    "TraceContext",
     "bind_trace_id",
     "get_trace_id",
-    "get_span_id",
-    "get_workflow_name",
-    "get_chat_id",
-    "get_app_id",
-    "trace_context",
 ]

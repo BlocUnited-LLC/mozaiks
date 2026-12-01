@@ -32,7 +32,7 @@ class _ExampleAuthAdapter(BaseAuthAdapter):
     name = "canonical-example"
     app_id = "canonical-example"
 
-    async def validate_token(self, token: str) -> UserClaims:  # noqa: ARG002
+    async def validate_token(self, token: str) -> UserClaims:
         return UserClaims(
             user_id="example-user",
             email="example@example.test",
@@ -66,8 +66,8 @@ class _Collection:
         query: dict[str, Any] | None = None,
         *,
         limit: int = 50,
-        sort: Any = None,  # noqa: ARG002
-        projection: Any = None,  # noqa: ARG002
+        sort: Any = None,
+        projection: Any = None,
     ) -> list[dict[str, Any]]:
         criteria = query or {}
         return [
@@ -79,7 +79,7 @@ class _Collection:
     async def find_one(
         self,
         query: dict[str, Any],
-        projection: Any = None,  # noqa: ARG002
+        projection: Any = None,
     ) -> dict[str, Any] | None:
         rows = await self.find_many(query, limit=1)
         return rows[0] if rows else None

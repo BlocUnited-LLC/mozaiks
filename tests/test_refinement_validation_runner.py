@@ -91,7 +91,7 @@ def _stage_workspace(
     return source, plan, staging_result
 
 
-def _item(result, name: str):  # noqa: ANN001
+def _item(result, name: str):
     for item in result.items:
         if item.name == name:
             return item

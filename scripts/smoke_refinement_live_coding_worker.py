@@ -57,7 +57,7 @@ from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -102,10 +102,10 @@ class _SmokeContentStore:
 
 class _SmokeArtifactStore:
     def __init__(self) -> None:
-        self.created_versions: list[ArtifactVersionDoc] = []
+        self.created_versions: list[BuildRecord] = []
         self.calls: list[dict[str, Any]] = []
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.calls.append(dict(kwargs))
         version_id = "av_refinement_live_worker_smoke_persisted"
         validation_status = kwargs.get("validation_status") or ArtifactValidationStatus.PENDING
@@ -117,7 +117,7 @@ class _SmokeArtifactStore:
         commit_metadata = kwargs.get("commit_metadata") or {}
         if not isinstance(commit_metadata, ArtifactCommitMetadata):
             commit_metadata = ArtifactCommitMetadata.model_validate(commit_metadata)
-        version = ArtifactVersionDoc.model_validate(
+        version = BuildRecord.model_validate(
             {
                 "_id": version_id,
                 "app_id": kwargs.get("app_id") or APP_ID,
@@ -142,7 +142,7 @@ class _SmokeArtifactStore:
         self.created_versions.append(version)
         return version
 
-    async def get_build_record(self, **kwargs):  # noqa: ANN003
+    async def get_build_record(self, **kwargs):
         build_record_id = str(kwargs.get("build_record_id") or "")
         app_id = str(kwargs.get("app_id") or "")
         for version in self.created_versions:
@@ -151,7 +151,7 @@ class _SmokeArtifactStore:
         # The smoke scenarios own these pack-free baselines before any child is saved.
         for spec in _scenario_specs():
             if spec.artifact_version_id == build_record_id and spec.app_id == app_id:
-                return ArtifactVersionDoc(
+                return BuildRecord(
                     id=spec.artifact_version_id, app_id=spec.app_id,
                     build_family="app_bundle", build_key="app_bundle",
                     version_number=1, lineage_root_id=spec.artifact_version_id,
@@ -159,10 +159,10 @@ class _SmokeArtifactStore:
                 )
         return None
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         return list(self.created_versions)
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         return []
 
 
@@ -394,9 +394,9 @@ def _build_worker_request(*, spec: SmokeScenarioSpec, plan: RefinementExecutionP
     return CodingWorkerRequest(
         app_id=spec.app_id,
         user_id=user_id,
-        artifact_kind=spec.artifact_kind,
-        artifact_key=spec.artifact_key,
-        artifact_version_id=spec.artifact_version_id,
+        build_family=spec.artifact_kind,
+        build_key=spec.artifact_key,
+        build_record_id=spec.artifact_version_id,
         requested_workflow_id=spec.requested_workflow_id,
         raw_user_request=spec.request_text,
         source_surface=spec.source_surface,
@@ -475,9 +475,9 @@ class _SmokeControlPlaneToolExecutor:
             "user_id": tool_context.user_id or None,
             "requested_workflow_id": tool_context.requested_workflow_id,
             "source_surface": tool_context.source_surface,
-            "artifact_kind": tool_context.artifact_kind,
-            "artifact_key": tool_context.artifact_key,
-            "artifact_version_id": tool_context.artifact_version_id,
+            "artifact_kind": tool_context.build_family,
+            "artifact_key": tool_context.build_key,
+            "artifact_version_id": tool_context.build_record_id,
             "routing": {
                 "default_artifact_kind": "app_bundle",
                 "known_artifact_kinds": ["app_bundle"],
@@ -528,7 +528,7 @@ class _SmokeControlPlaneToolExecutor:
                 "request_id": self._request_id,
                 "request_text": self._request_text,
             },
-            "artifact_kind_requested": tool_context.artifact_kind,
+            "artifact_kind_requested": tool_context.build_family,
         }
 
     def _workspace_scope(self, tool_context: ControlPlaneToolContext) -> dict[str, Any]:
@@ -558,7 +558,7 @@ class _SmokeControlPlaneToolExecutor:
 
 
 def _build_manual_validation_runner():
-    async def _manual_validation_runner(**kwargs):  # noqa: ANN003
+    async def _manual_validation_runner(**kwargs):
         return {
             "success": True,
             "validation_status": "skipped",
@@ -822,7 +822,7 @@ async def _run_scenario(
 
             scenario_record["status"] = "success"
             scenario_record["source_file_unchanged"] = True
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             scenario_record["failure_detail"] = str(exc)
             scenario_record["failure_category"] = _scenario_failure_category(
                 exc=exc,
@@ -888,7 +888,7 @@ async def _run_smoke(*, run_live: bool, scenario_name: str, save_fixture: bool, 
         if not isinstance(control_plane_config, ControlPlaneConfig):
             control_plane_config = ControlPlaneConfig.model_validate(control_plane_config)
         worker_config = _redact(control_plane_config.resolve_capability_llm_config("coding"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Skipping live coding-worker smoke: control-plane config unavailable: {exc}")
         return 0
 
@@ -983,7 +983,7 @@ def main() -> int:
             )
         )
         return exit_code
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Live coding-worker smoke failed: {exc}", file=sys.stderr)
         return 1
 

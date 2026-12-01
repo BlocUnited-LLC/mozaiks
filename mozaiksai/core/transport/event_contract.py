@@ -6,15 +6,12 @@ and UI layer import from this module. Wire-format strings are stable.
 """
 from __future__ import annotations
 
-import uuid
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
-# Deterministic event ID namespace
-NAMESPACE_MOZAIKS = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")  # uuid.NAMESPACE_URL
 EVENT_ENVELOPE_SCHEMA_VERSION: Literal["mozaiks.ui.event.v1"] = "mozaiks.ui.event.v1"
 
 
@@ -45,7 +42,6 @@ class MozaiksEventType(StrEnum):
     CHAT_CUSTOM_EVENT = "chat.custom_event"
     # ── Outbound: Usage / token budget events ─────────────────────────────────
     CHAT_USAGE_DELTA = "chat.usage_delta"
-    CHAT_USAGE_SUMMARY = "chat.usage_summary"
     CHAT_TOKEN_BUDGET_ALERT = "chat.token_budget_alert"
     # ── Outbound: Workflow state events ───────────────────────────────────────
     CHAT_WORKFLOW_STARTED = "chat.workflow_started"
@@ -66,21 +62,6 @@ class MozaiksEventType(StrEnum):
     UI_RENDER = "ui.render"
     UI_UPDATE = "ui.update"
     UI_DISMISS = "ui.dismiss"
-
-
-def compute_event_id(
-    tenant_id: str,
-    run_id: str | None,
-    session_id: str | None,
-    sequence_number: int,
-    event_type: MozaiksEventType,
-) -> str:
-    """Deterministic event ID for replay and deduplication."""
-    scope = run_id or session_id or "global"
-    return uuid.uuid5(
-        NAMESPACE_MOZAIKS,
-        f"{tenant_id}:{scope}:{sequence_number}:{event_type}",
-    ).hex
 
 
 class MozaiksEventEnvelope(BaseModel):
@@ -117,11 +98,9 @@ async def send_event_envelope(websocket: Any, envelope: Mapping[str, Any]) -> No
 
 
 __all__ = [
-    "NAMESPACE_MOZAIKS",
     "EVENT_ENVELOPE_SCHEMA_VERSION",
     "MozaiksEventType",
     "MozaiksEventEnvelope",
-    "compute_event_id",
     "send_event_envelope",
     "validate_event_envelope_schema_version",
 ]

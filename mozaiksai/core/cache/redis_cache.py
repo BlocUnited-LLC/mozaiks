@@ -55,11 +55,6 @@ class _MemoryCache:
     def delete(self, key: str) -> None:
         self._store.pop(key, None)
 
-    def clear_prefix(self, prefix: str) -> None:
-        to_delete = [k for k in self._store if k.startswith(prefix)]
-        for k in to_delete:
-            del self._store[k]
-
 
 _memory_cache = _MemoryCache()
 
@@ -154,45 +149,9 @@ class RedisCache:
         except Exception as exc:
             logger.debug("Redis DELETE failed key=%s: %s", key, exc)
 
-    async def invalidate_prefix(self, prefix: str) -> None:
-        """Invalidate all keys matching a prefix (use sparingly — SCAN-based)."""
-        _memory_cache.clear_prefix(prefix)
-        if not self._available or self._client is None:
-            return
-        try:
-            full_prefix = self._key(prefix)
-            cursor = 0
-            while True:
-                cursor, keys = await self._client.scan(cursor=cursor, match=full_prefix + "*", count=100)
-                if keys:
-                    await self._client.delete(*keys)
-                if cursor == 0:
-                    break
-        except Exception as exc:
-            logger.debug("Redis invalidate_prefix failed prefix=%s: %s", prefix, exc)
-
     @property
     def is_available(self) -> bool:
         return self._available
-
-    # ------------------------------------------------------------------
-    # Named cache helpers for common use cases
-    # ------------------------------------------------------------------
-
-    async def get_jwks(self, issuer: str) -> Any | None:
-        return await self.get(f"jwks:{issuer}")
-
-    async def set_jwks(self, issuer: str, jwks: Any, ttl: int = 3600) -> None:
-        await self.set(f"jwks:{issuer}", jwks, ttl)
-
-    async def get_app_context(self, app_id: str) -> Any | None:
-        return await self.get(f"app_ctx:{app_id}")
-
-    async def set_app_context(self, app_id: str, context: Any, ttl: int = 60) -> None:
-        await self.set(f"app_ctx:{app_id}", context, ttl)
-
-    async def invalidate_app_context(self, app_id: str) -> None:
-        await self.delete(f"app_ctx:{app_id}")
 
 
 # ---------------------------------------------------------------------------

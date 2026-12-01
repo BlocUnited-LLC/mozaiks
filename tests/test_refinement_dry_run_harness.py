@@ -118,7 +118,7 @@ def test_no_generated_files_are_written() -> None:
 
 
 def test_live_classifier_is_not_used_by_default(monkeypatch) -> None:
-    def fail_classifier(*args, **kwargs):  # noqa: ANN002, ANN003
+    def fail_classifier(*args, **kwargs):
         raise AssertionError("Live classifier should not be instantiated by default")
 
     monkeypatch.setattr(dry_run, "LLMChangeClassifier", fail_classifier)
