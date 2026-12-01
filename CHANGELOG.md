@@ -989,6 +989,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- Mobile build templates lock the patched `glob` 14.0.6 dependency for
+  [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c).
 - AI usage larger than the remaining token balance now takes the rest of the
   balance and stops further calls. It was refused and left the balance unchanged,
   so a small balance admitted calls without limit. Usage is also charged when an
