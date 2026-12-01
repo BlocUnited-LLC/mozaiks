@@ -540,7 +540,7 @@ async def validate_wiring(
     ask_context_failures = _ask_context_binding_errors(
         ask_pages, action_contracts,
     )
-    workflow_names = generated_workflow_names(contract_files, context_variables)
+    workflow_names = generated_workflow_names(contract_files, context_variables, for_page_launch=True)
     workflow_sequences = generated_workflow_sequences(contract_files, context_variables)
     route_files = [{"filename": path, "content": content} for path, content in contract_files.items()]
     if not has_file_snapshot:

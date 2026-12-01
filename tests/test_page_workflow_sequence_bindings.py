@@ -52,7 +52,7 @@ def page(journey_id, workflow_id="Brief"):
     if journey_id is not None:
         action["journey_id"] = journey_id
     return {"schema_version": "mozaiks.app_page.v1", "name": "marketing", "route": "/marketing",
-            "title": "Marketing", "page_kind": "dashboard", "sections": [
+            "title": "Marketing", "page_type": "analytics_dashboard", "layout": "grid", "sections": [
                 {"id": "header", "primitive": "PageHeader", "config": {"title": "Marketing", "actions": [action]}},
             ]}
 
@@ -154,6 +154,31 @@ def test_artifact_metadata_cannot_make_an_actual_backend_only_workflow_page_laun
     )
     with pytest.raises(ValueError, match="workflow_id 'Support' is not present"):
         compile_page(page(None, "Support"), build_context)
+
+
+def test_direct_schema_save_accepts_a_valid_named_sequence_and_keeps_backend_only_pages_blocked(tmp_path, monkeypatch):
+    from tests.test_appgenerator_save_app_schema import _Context, save_app_schema_module
+
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path))
+    build_context = _Context(context("artifact"))
+    manifest = {"app_name": "Marketing", "version": "1.0.0", "default_route": "/marketing",
+                "pages": ["marketing"], "custom_routes": []}
+    result = save_app_schema_module.save_app_schema(
+        manifest=manifest, pages=[page("brief_only")], context_variables=build_context,
+    )
+    assert "rejected" not in result, result
+    assert build_context.get("app_schema_ready") is True
+    saved = build_context.get("app_pages")[0]["sections"][0]["config"]["actions"][0]
+    assert saved["workflow_id"] == "Brief" and saved["journey_id"] == "brief_only"
+    blocked_context = context("artifact")
+    blocked_context["workflow_integration_metadata"]["workflows"][-1]["startup_mode"] = "BackendOnly"
+    graph = blocked_context["workflow_registry"]
+    graph["workflows"][-1]["startup_mode"] = "BackendOnly"
+    graph["workflow_sequences"].pop()
+    with pytest.raises(ValueError, match="workflow_id 'Support' is not present"):
+        save_app_schema_module.save_app_schema(
+            manifest=manifest, pages=[page(None, "Support")], context_variables=_Context(blocked_context),
+        )
 
 
 @pytest.mark.asyncio

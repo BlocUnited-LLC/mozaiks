@@ -166,7 +166,7 @@ def _apply_planned_page_contracts(
 
     file_map = {str(f["filename"]): str(f["content"]) for f in code_files if f.get("filename") and f.get("content") is not None}
     modules = module_action_index(file_map)
-    workflows = generated_workflow_names(file_map, context_variables)
+    workflows = generated_workflow_names(file_map, context_variables, for_page_launch=True)
     sequences = generated_workflow_sequences(file_map, context_variables)
     # Typed page output is re-materialized here from the worker's structured
     # answer, so the same contract-determined constructions the worker's compile

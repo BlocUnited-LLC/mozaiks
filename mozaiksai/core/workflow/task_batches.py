@@ -1808,7 +1808,7 @@ def _normalize_owned_page_files_from_plan(
             planned_by_stem.setdefault(stem, page)
 
     modules = module_action_index_from_context(base_context)
-    workflows = workflow_names_from_context(base_context)
+    workflows = workflow_names_from_context(base_context, for_page_launch=True)
     sequences = workflow_sequences_from_context(base_context)
     data_contract = detach(base_context.get("data_contract"))
     surface_map = detach(base_context.get("design_surface_map"))

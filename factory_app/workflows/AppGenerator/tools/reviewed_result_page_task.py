@@ -206,7 +206,7 @@ async def reviewed_result_page_task_output(
         content = normalize_planned_page_content(
             yaml.safe_dump(document, sort_keys=False, allow_unicode=True), path=path, modules=modules,
             data_contract=detach(base_context.get("data_contract")), design_surface_map=detach(base_context.get("design_surface_map")),
-            workflow_names=workflow_names_from_context(task_context),
+            workflow_names=workflow_names_from_context(task_context, for_page_launch=True),
             workflow_sequences=workflow_sequences_from_context(task_context),
         )
         # The normal compiler can also construct controls for unrelated eligible

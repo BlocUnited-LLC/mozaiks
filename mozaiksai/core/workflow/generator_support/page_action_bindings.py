@@ -19,8 +19,10 @@ PAGE_ACTION_FIELDS = ("action", "submit_action", "cancel_action", "plan_action",
 _MAX_ARRAY_LENGTH = 2**32 - 1
 
 
-def generated_workflow_names(files: dict[str, str], context: Any = None) -> set[str]:
-    """Read page-launchable workflow files or the artifact-backed projection, never a plan."""
+def generated_workflow_names(
+    files: dict[str, str], context: Any = None, *, for_page_launch: bool = False,
+) -> set[str]:
+    """Read implemented workflows, optionally excluding event-only page-launch targets."""
     names: set[str] = set()
     backend_only: set[str] = set()
     for path, content in files.items():
@@ -46,7 +48,7 @@ def generated_workflow_names(files: dict[str, str], context: Any = None) -> set[
                 names.add(name)
                 if workflow.get("startup_mode") == "BackendOnly":
                     backend_only.add(name)
-    return names - backend_only
+    return names - backend_only if for_page_launch else names
 
 
 def generated_workflow_sequences(files: dict[str, str], context: Any = None) -> dict[str, set[str]]:

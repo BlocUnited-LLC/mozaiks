@@ -70,7 +70,7 @@ def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None
             update_agent_section(agent, "[AVAILABLE PAGE WORKFLOWS]", (
                 "Only these artifact-backed workflows may be launched by page actions. "
                 "An empty list means every create/edit interaction must use a typed module action.\n"
-                + yaml.safe_dump(sorted(workflow_names_from_context(context)))
+                + yaml.safe_dump(sorted(workflow_names_from_context(context, for_page_launch=True)))
             ))
         logger.info("[%s] Injected shipped page primitive catalog", agent_name)
     except Exception as exc:

@@ -591,8 +591,8 @@ def module_action_index_from_context(context: Any, *, authored_files: dict[str, 
     }
 
 
-def workflow_names_from_context(context: Any) -> set[str]:
-    return generated_workflow_names(_page_reference_files(context), context)
+def workflow_names_from_context(context: Any, *, for_page_launch: bool = False) -> set[str]:
+    return generated_workflow_names(_page_reference_files(context), context, for_page_launch=for_page_launch)
 
 
 
@@ -750,7 +750,7 @@ def compile_authored_page_files(
         if match:
             modules.pop(match[1], None)
     workflow_files = {**_page_reference_files(context), **files}
-    workflows = generated_workflow_names(workflow_files, context)
+    workflows = generated_workflow_names(workflow_files, context, for_page_launch=True)
     sequences = generated_workflow_sequences(workflow_files, context)
     data_contract = detach(context.get("data_contract"))
     surface_map = detach(context.get("design_surface_map"))
