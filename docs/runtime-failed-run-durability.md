@@ -21,8 +21,8 @@ contradiction or new state owner was required.
 
 - `ChatSessions.status`: `0` in progress (including paused), `1` completed,
   `2` failed. Failure records `failed_at`, duration, and session version before
-  failure hooks and terminal UI delivery. Pending input is cleared; artifacts
-  and immutable run/build identity remain intact.
+  failure hooks and terminal UI delivery. Artifacts and immutable run/build
+  identity remain intact.
 - The existing persistence owner performs a scoped, lease-checked transition
   from `0`. Repeating the same terminal outcome is idempotent; changing one
   terminal outcome into another is rejected. Storage errors are not silently

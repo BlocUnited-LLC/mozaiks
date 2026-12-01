@@ -17,7 +17,6 @@ class _FakeCollection:
             "workflow_ui_state": {
                 "schema_version": 1,
                 "last_artifact": {"tool_name": "RenderPlan"},
-                "pending_input_request": None,
                 "tool_calls": {},
             },
         }

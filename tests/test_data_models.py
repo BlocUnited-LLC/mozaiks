@@ -10,11 +10,6 @@ Covers:
   WorkflowUIArtifactState:
     - all fields optional, default None
 
-  WorkflowUIPendingInputState:
-    - display defaults to "composer"
-    - interaction_type defaults to "input_request"
-    - password defaults to False
-
   WorkflowUIToolCallState:
     - message_index must be >= 0
     - awaiting_response defaults to False
@@ -22,7 +17,7 @@ Covers:
 
   WorkflowUIState:
     - schema_version defaults to 1
-    - last_artifact, pending_input_request default None
+    - last_artifact defaults None
     - tool_calls defaults to empty dict
 """
 from __future__ import annotations
@@ -33,7 +28,6 @@ from pydantic import ValidationError
 from mozaiksai.core.data.models import (
     WorkflowStatus,
     WorkflowUIArtifactState,
-    WorkflowUIPendingInputState,
     WorkflowUIState,
     WorkflowUIToolCallState,
 )
@@ -81,38 +75,6 @@ class TestWorkflowUIArtifactState:
 
 
 # ---------------------------------------------------------------------------
-# 4. WorkflowUIPendingInputState
-# ---------------------------------------------------------------------------
-
-class TestWorkflowUIPendingInputState:
-    def test_valid_construction(self):
-        state = WorkflowUIPendingInputState(
-            request_id="req-1",
-            agent="Coordinator",
-            prompt="Enter name:",
-        )
-        assert state.request_id == "req-1"
-
-    def test_display_defaults_to_composer(self):
-        state = WorkflowUIPendingInputState(
-            request_id="req-1", agent="A", prompt="p"
-        )
-        assert state.display == "composer"
-
-    def test_interaction_type_defaults(self):
-        state = WorkflowUIPendingInputState(
-            request_id="req-1", agent="A", prompt="p"
-        )
-        assert state.interaction_type == "input_request"
-
-    def test_password_defaults_to_false(self):
-        state = WorkflowUIPendingInputState(
-            request_id="req-1", agent="A", prompt="p"
-        )
-        assert state.password is False
-
-
-# ---------------------------------------------------------------------------
 # 5. WorkflowUIToolCallState
 # ---------------------------------------------------------------------------
 
@@ -149,10 +111,6 @@ class TestWorkflowUIState:
     def test_last_artifact_defaults_none(self):
         state = WorkflowUIState()
         assert state.last_artifact is None
-
-    def test_pending_input_request_defaults_none(self):
-        state = WorkflowUIState()
-        assert state.pending_input_request is None
 
     def test_tool_calls_defaults_empty_dict(self):
         state = WorkflowUIState()

@@ -893,51 +893,6 @@ async def test_update_tool_call_state_updates_workflow_ui_state(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pending_input_request_persists_inside_workflow_ui_state(monkeypatch):
-    manager = AG2PersistenceManager()
-    doc = {
-        "_id": "chat-1",
-        "app_id": "app-1",
-        "workflow_ui_state": {
-            "schema_version": 1,
-            "last_artifact": None,
-            "pending_input_request": None,
-            "tool_calls": {},
-        },
-    }
-    coll = _FakeCollection(doc)
-
-    async def _fake_coll():
-        return coll
-
-    monkeypatch.setattr(manager, "_coll", _fake_coll)
-
-    await manager.save_pending_input_request(
-        chat_id="chat-1",
-        app_id="app-1",
-        request_id="req-1",
-        agent="InterviewAgent",
-        prompt="Tell me more.",
-        component_type="UserInputRequest",
-        workflow_name="AppGenerator",
-        tool_name="UserInputRequest",
-        raw_payload={"resume_ui_kind": "awaiting_reply"},
-    )
-
-    pending = doc["workflow_ui_state"]["pending_input_request"]
-    assert pending["request_id"] == "req-1"
-    assert pending["agent"] == "InterviewAgent"
-    assert pending["workflow_name"] == "AppGenerator"
-    assert pending["raw_payload"] == {"resume_ui_kind": "awaiting_reply"}
-
-    loaded = await manager.get_pending_input_request(chat_id="chat-1", app_id="app-1")
-    assert loaded == pending
-
-    await manager.clear_pending_input_request(chat_id="chat-1", app_id="app-1")
-    assert doc["workflow_ui_state"]["pending_input_request"] is None
-
-
-@pytest.mark.asyncio
 async def test_update_last_artifact_persists_inside_workflow_ui_state(monkeypatch):
     manager = AG2PersistenceManager()
     doc = {
@@ -946,7 +901,6 @@ async def test_update_last_artifact_persists_inside_workflow_ui_state(monkeypatc
         "workflow_ui_state": {
             "schema_version": 1,
             "last_artifact": None,
-            "pending_input_request": None,
             "tool_calls": {},
         },
     }

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 IMAGE_MIME_TYPES: frozenset[str] = frozenset({
     "image/png",
@@ -12,13 +12,6 @@ IMAGE_MIME_TYPES: frozenset[str] = frozenset({
     "image/gif",
     "image/webp",
     "image/svg+xml",
-})
-
-AG2_IMAGE_INPUT_MIME_TYPES: frozenset[str] = frozenset({
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
 })
 
 AUDIO_MIME_TYPES: frozenset[str] = frozenset({
@@ -74,10 +67,6 @@ DOCUMENT_MIME_TYPES: frozenset[str] = frozenset({
 
 CHAT_ATTACHMENT_MIME_TYPES: frozenset[str] = (
     IMAGE_MIME_TYPES | DOCUMENT_MIME_TYPES
-)
-
-AG2_INPUT_MIME_TYPES: frozenset[str] = (
-    AG2_IMAGE_INPUT_MIME_TYPES | AUDIO_MIME_TYPES | VIDEO_MIME_TYPES | DOCUMENT_MIME_TYPES
 )
 
 
@@ -157,10 +146,6 @@ def media_kind_from_mime(media_type: str | None) -> MediaKind | None:
     return None
 
 
-def is_ag2_input_media_type(media_type: str | None) -> bool:
-    return normalize_media_type(media_type) in AG2_INPUT_MIME_TYPES
-
-
 def extension_for_media_type(media_type: str | None, default: str = "bin") -> str:
     normalized = normalize_media_type(media_type)
     return {
@@ -190,46 +175,6 @@ def extension_for_media_type(media_type: str | None, default: str = "bin") -> st
         "video/webm": "webm",
         "video/x-matroska": "mkv",
     }.get(normalized, default)
-
-
-class MediaInputRef(BaseModel):
-    """Provider-neutral reference to media a workflow can pass to an agent."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: MediaKind
-    media_type: str
-    source: MediaSource = MediaSource.UPLOADED
-    filename: str | None = None
-    url: str | None = None
-    path: str | None = None
-    file_id: str | None = None
-    content_ref: str | None = None
-    attachment_id: str | None = None
-    data: bytes | None = Field(default=None, repr=False, exclude=True)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    vendor_metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _validate_reference(self) -> MediaInputRef:
-        normalized_type = normalize_media_type(self.media_type)
-        if not normalized_type:
-            raise ValueError("media_type is required")
-        inferred_kind = media_kind_from_mime(normalized_type)
-        if inferred_kind is not None and inferred_kind != self.kind:
-            raise ValueError(f"media_type {normalized_type!r} does not match kind {self.kind!s}")
-        has_ref = any([
-            bool(self.url),
-            bool(self.path),
-            bool(self.file_id),
-            bool(self.content_ref),
-            bool(self.attachment_id),
-            self.data is not None,
-        ])
-        if not has_ref:
-            raise ValueError("one of url, path, file_id, content_ref, attachment_id, or data is required")
-        self.media_type = normalized_type
-        return self
 
 
 class GeneratedMediaAsset(BaseModel):

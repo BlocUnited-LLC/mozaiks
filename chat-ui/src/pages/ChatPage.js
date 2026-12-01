@@ -3524,12 +3524,6 @@ const ChatPage = () => {
         setChatStatusUsage(current => applyChatUsageDelta(current, { mode, chatId }, usage));
         return;
       }
-      case 'usage_summary': {
-        if (showSystemMessages) {
-          setMessagesWithLogging(prev => [...prev, { id:`usage-${Date.now()}`, sender:'system', agentName:'System', content:`📊 Usage: tokens=${data.total_tokens} prompt=${data.prompt_tokens} completion=${data.completion_tokens}${data.cost?` cost=$${data.cost}`:''}`, isStreaming:false }]);
-        }
-        return;
-      }
       case 'workflow_batch_started': {
         const payload = data.data || {};
         const count = Number(data.count ?? payload.count ?? 0);

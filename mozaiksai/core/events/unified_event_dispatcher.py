@@ -31,7 +31,6 @@ from mozaiksai.core.events.runtime_events import (
     RUNTIME_AGENT_OUTPUT_VALIDATED,
     RUNTIME_PROCESS_COMPLETED,
 )
-from mozaiksai.core.events.usage_ingest import get_usage_ingest_client
 from mozaiksai.core.ports.orchestration import DomainEvent
 from mozaiksai.core.taxonomy import SemanticCategory, validate_registered_identifier
 from mozaiksai.core.transport.event_contract import (
@@ -39,7 +38,6 @@ from mozaiksai.core.transport.event_contract import (
     MozaiksEventType,
     validate_event_envelope_schema_version,
 )
-from mozaiksai.core.workflow.runtime_signals import SYSTEM_RESUME_SIGNAL
 from mozaiksai.core.workflow.startup_messages import matches_hidden_initial_message
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
@@ -184,14 +182,10 @@ class UnifiedEventDispatcher:
         from mozaiksai.core.workflow.pack.journey_orchestrator import JourneyOrchestrator
         self._auto_tool_handler = AutoToolEventHandler()
         self._journey_orchestrator = JourneyOrchestrator()
-        # Advisory-only usage ingest (measurement signals only; no billing mutations).
-        self._usage_ingest = get_usage_ingest_client()
         self._setup_default_handlers()
         self.register_runtime_handler(RUNTIME_AGENT_OUTPUT_VALIDATED, self._auto_tool_handler.handle_tool_dispatch)
         # Journey auto-advance
         self.register_runtime_handler(RUNTIME_PROCESS_COMPLETED, self._journey_orchestrator.handle_run_complete)
-        # Best-effort control-plane notification; must never block execution.
-        self.register_handler("chat.usage_summary", self._usage_ingest.handle_usage_summary)
         from mozaiksai.core.usage import get_runtime_usage_ledger
 
         self._runtime_usage_ledger = get_runtime_usage_ledger()
@@ -449,17 +443,6 @@ class UnifiedEventDispatcher:
         if base_kind in ('text', 'print') and workflow_name:
             agent_name = event_dict.get('agent') or event_dict.get('sender')
             content = event_dict.get('content', '')
-            
-            # Check 0: System resume signals (always suppress)
-            if isinstance(content, str) and SYSTEM_RESUME_SIGNAL in content:
-                event_dict['_mozaiks_hide'] = True
-                logger.debug("[SYSTEM_SIGNAL] Suppressing internal resume signal from %s", agent_name)
-                return {
-                    "type": f"chat.{base_kind}",
-                    "data": event_dict,
-                    "chat_id": chat_id,
-                    "timestamp": timestamp
-                }
 
             suppression_key = (str(chat_id), str(workflow_name))
             if (
@@ -581,7 +564,7 @@ class UnifiedEventDispatcher:
         ns_map = {
             'print': MozaiksEventType.CHAT_PRINT, 'text': MozaiksEventType.CHAT_TEXT, 'input_ack': MozaiksEventType.CHAT_INPUT_ACK,
             'input_timeout': MozaiksEventType.CHAT_INPUT_TIMEOUT, 'select_speaker': MozaiksEventType.CHAT_SELECT_SPEAKER, 'resume_boundary': MozaiksEventType.CHAT_RESUME_BOUNDARY,
-            'usage_delta': MozaiksEventType.CHAT_USAGE_DELTA, 'usage_summary': MozaiksEventType.CHAT_USAGE_SUMMARY, 'run_complete': MozaiksEventType.CHAT_RUN_COMPLETE, 'error': MozaiksEventType.CHAT_ERROR, 'tool_call': MozaiksEventType.CHAT_TOOL_CALL, 'tool_response': MozaiksEventType.CHAT_TOOL_RESPONSE,
+            'usage_delta': MozaiksEventType.CHAT_USAGE_DELTA, 'run_complete': MozaiksEventType.CHAT_RUN_COMPLETE, 'error': MozaiksEventType.CHAT_ERROR, 'tool_call': MozaiksEventType.CHAT_TOOL_CALL, 'tool_response': MozaiksEventType.CHAT_TOOL_RESPONSE,
             'tool_progress': MozaiksEventType.CHAT_TOOL_PROGRESS,
             'token_budget_alert': MozaiksEventType.CHAT_TOKEN_BUDGET_ALERT,
             'agent_output_validated': MozaiksEventType.CHAT_AGENT_OUTPUT_VALIDATED, 'run_start': MozaiksEventType.CHAT_RUN_START, 'tool_call_dismiss': MozaiksEventType.CHAT_TOOL_CALL_DISMISS,

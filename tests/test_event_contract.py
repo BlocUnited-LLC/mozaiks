@@ -32,7 +32,7 @@ def test_all_ns_map_kinds_covered():
     expected_outbound = {
         "chat.print", "chat.text", "chat.input_ack", "chat.input_timeout",
         "chat.select_speaker", "chat.resume_boundary", "chat.usage_delta",
-        "chat.usage_summary", "chat.run_complete", "chat.error", "chat.tool_call",
+        "chat.run_complete", "chat.error", "chat.tool_call",
         "chat.tool_response", "chat.tool_progress", "chat.token_budget_alert",
         "chat.agent_output_validated", "chat.run_start", "chat.tool_call_dismiss",
         "chat.awaiting_reply", "chat.activity", "chat.attachment_uploaded",

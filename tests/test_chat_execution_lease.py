@@ -314,13 +314,6 @@ async def test_confirmed_loss_guards_all_session_ui_mutation_seams(monkeypatch) 
         manager.update_tool_call_state(
             chat_id="chat-1", app_id="app-1", event_id="event-1", status="completed"
         ),
-        manager.save_pending_input_request(
-            chat_id="chat-1",
-            app_id="app-1",
-            request_id="request-1",
-            agent="agent",
-            prompt="prompt",
-        ),
     )
     for call in calls:
         with pytest.raises(dl.ChatLeaseLostError):
@@ -336,16 +329,7 @@ class _FakePersistenceManager:
         pass
 
     def __init__(self) -> None:
-        self.pending_lookups: list[dict[str, str]] = []
-        self.pending_clears: list[dict[str, str]] = []
         self.run_user_messages: list[dict[str, object]] = []
-
-    async def get_pending_input_request(self, **kwargs):
-        self.pending_lookups.append(kwargs)
-        return None
-
-    async def clear_pending_input_request(self, **kwargs):
-        self.pending_clears.append(kwargs)
 
     async def append_run_user_message(self, **kwargs):
         self.run_user_messages.append(kwargs)
@@ -370,7 +354,6 @@ class _FakeAdapter:
 
 class _DummyTransport(WorkflowBridgeMixin):
     def __init__(self, persistence_manager: _FakePersistenceManager) -> None:
-        self._input_request_registries = {}
         self._workflow_spawn_semaphore = None
         self._background_tasks = {}
         self.connections = {}
@@ -433,8 +416,6 @@ async def test_bridge_busy_loser_performs_no_mutation(monkeypatch) -> None:
     assert loser_result["route"] == "chat_lock_busy"
     assert loser.errors == [{"error_code": "CHAT_LOCK_BUSY", "chat_id": "chat-1"}]
     # The loser performed no session, workflow, or WAL mutation.
-    assert loser_pm.pending_lookups == []
-    assert loser_pm.pending_clears == []
     assert loser_pm.run_user_messages == []
     assert loser.persisted_messages == []
     assert len(adapter.run_requests) == 1
@@ -459,8 +440,6 @@ async def test_bridge_fails_closed_when_authority_unavailable(monkeypatch) -> No
     assert result["route"] == "chat_lock_unavailable"
     assert transport.errors == [{"error_code": "CHAT_LOCK_UNAVAILABLE", "chat_id": "chat-1"}]
     # Rejected before any session/WAL mutation or orchestration launch.
-    assert pm.pending_lookups == []
-    assert pm.pending_clears == []
     assert pm.run_user_messages == []
     assert transport.persisted_messages == []
     assert adapter.run_requests == []

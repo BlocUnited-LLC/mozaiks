@@ -21,7 +21,6 @@ class _FakeTransport(UIToolsMixin):
         self._ui_tool_metadata = {}
         self._resolved_tool_call_ids = {}
         self._derived_context_managers = {}
-        self._input_request_registries = {}
         self.connections = {}
         self.sent_events = []
 

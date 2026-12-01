@@ -54,21 +54,6 @@ class WorkflowUIArtifactState(BaseModel):
     updated_at: str | None = None
 
 
-class WorkflowUIPendingInputState(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: str
-    agent: str
-    prompt: str
-    component_type: str | None = None
-    workflow_name: str | None = None
-    tool_name: str | None = None
-    display: str = "composer"
-    interaction_type: str = "input_request"
-    password: bool = False
-    raw_payload: dict[str, Any] = Field(default_factory=dict)
-    created_at: str | None = None
-
-
 class WorkflowUIToolCallState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tool_call_id: str
@@ -91,7 +76,6 @@ class WorkflowUIState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: int = 1
     last_artifact: WorkflowUIArtifactState | None = None
-    pending_input_request: WorkflowUIPendingInputState | None = None
     tool_calls: dict[str, WorkflowUIToolCallState] = Field(default_factory=dict)
     # Typed evidence is validated at the authenticated UI submission boundary.
     # Session ownership and lifecycle govern retention of these private receipts.

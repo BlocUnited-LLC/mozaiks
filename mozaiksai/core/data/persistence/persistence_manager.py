@@ -112,11 +112,6 @@ def extract_last_artifact(chat_doc: Any) -> dict[str, Any] | None:
     return artifact if isinstance(artifact, dict) else None
 
 
-def extract_pending_input_request(chat_doc: Any) -> dict[str, Any] | None:
-    pending = extract_workflow_ui_state(chat_doc).get("pending_input_request")
-    return pending if isinstance(pending, dict) else None
-
-
 def _context_authority_policy_for_workflow(workflow_name: str):
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
     from mozaiksai.core.workflow.workflow_manager import get_workflow_manager
@@ -542,7 +537,6 @@ class AG2PersistenceManager:
                     "workflow_model",
                     "workflow_model_rebind_pending",
                     "last_artifact",
-                    "pending_input_request",
                 }
                 for k, v in list(extra_fields.items()):
                     if not isinstance(k, str) or not k.strip():
@@ -654,7 +648,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         extra: dict[str, Any] = {}
         for k, v in doc.items():
@@ -765,7 +758,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         candidate_updates: dict[str, Any] = {}
         for key, value in variables.items():
@@ -1076,7 +1068,6 @@ class AG2PersistenceManager:
                 # Mongo can return naive datetimes when tz_aware=False; treat them as UTC.
                 created_at = created_at.replace(tzinfo=UTC)
             dur = float((now - created_at).total_seconds()) if isinstance(created_at, datetime) else 0.0
-            # Use dot-path write so unrecognized workflow_ui_state fields are preserved.
             res = await coll.update_one({
                 "_id": chat_id, **build_app_scope_filter(resolved_app_id),
                 "status": int(WorkflowStatus.IN_PROGRESS),
@@ -1086,7 +1077,6 @@ class AG2PersistenceManager:
                     "failed_at" if status is WorkflowStatus.FAILED else "completed_at": now,
                     "last_updated_at": now,
                     "duration_sec": dur,
-                    "workflow_ui_state.pending_input_request": None,
                 },
                 "$inc": {"session_version": 1},
             })
@@ -2047,122 +2037,6 @@ class AG2PersistenceManager:
                     event_id, chat_id)
         except Exception as e:
             logger.error("[TOOL_CALL_STATE] Failed to update tool_call state for %s: %s", chat_id, e, exc_info=True)
-
-    # Pending Input Request Persistence ------------------------------------
-    async def save_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-        request_id: str,
-        agent: str,
-        prompt: str,
-        component_type: str | None = None,
-        workflow_name: str | None = None,
-        tool_name: str | None = None,
-        display: str = "composer",
-        interaction_type: str = "input_request",
-        password: bool = False,
-        raw_payload: dict[str, Any] | None = None,
-    ) -> None:
-        """Save pending input request state to the chat document.
-
-        When an input_request is issued, we persist its metadata so that
-        on resume, the UI can be notified that user input is still needed.
-
-        Args:
-            chat_id: Chat session identifier
-            app_id: App identifier
-            request_id: The input request ID
-            agent: The agent that requested input
-            prompt: The prompt text shown to the user
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": {
-                            "request_id": request_id,
-                            "agent": agent,
-                            "prompt": prompt,
-                            "component_type": component_type,
-                            "workflow_name": workflow_name,
-                            "tool_name": tool_name,
-                            "display": display,
-                            "interaction_type": interaction_type,
-                            "password": bool(password),
-                            "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
-                            "created_at": datetime.now(UTC).isoformat(),
-                        },
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Saved pending input request %s for chat %s", request_id, chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to save pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def clear_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> None:
-        """Clear pending input request state from the chat document.
-
-        Called when user provides input or the workflow completes.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": None,
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Cleared pending input request for chat %s", chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to clear pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def get_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Get pending input request state from the chat document.
-
-        Returns:
-            The pending input request dict if exists, None otherwise.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            return None
-        try:
-            coll = await self._coll()
-            doc = await coll.find_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {"workflow_ui_state.pending_input_request": 1}
-            )
-            return extract_pending_input_request(doc)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to get pending input request for %s: %s", chat_id, e, exc_info=True)
-            return None
 
 
 #############################################

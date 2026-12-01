@@ -54,7 +54,6 @@ class _FakeTransport(WorkflowBridgeMixin):
         self.api_calls: list[dict] = []
         self.ui_events: list[tuple[dict, str]] = []
         self._background_tasks: dict[str, object] = {}
-        self._input_request_registries = {}
         self.errors = []
 
     def _get_or_create_persistence_manager(self):

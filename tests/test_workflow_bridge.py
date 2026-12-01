@@ -19,7 +19,6 @@ WorkflowBridgeMixin = _bridge_mod.WorkflowBridgeMixin
 @pytest.fixture
 def background_run(monkeypatch):
     persistence = _FakePersistenceManager()
-    persistence.pending_input_request = None
     transport = _DummyTransport(persistence)
     transport._workflow_spawn_semaphore = asyncio.Semaphore(1)
     adapter = _FakeAdapter()
@@ -118,22 +117,6 @@ async def test_background_execution_error_is_not_completion(background_run):
     background_run.completed.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_background_callback_submission_does_not_complete_execution(background_run):
-    background_run.transport._input_request_registries["chat-1"] = {"req-pending": object()}
-
-    result = await background_run.run()
-
-    assert result["status"] == "success"
-    assert result["route"] == "existing_session"
-    assert background_run.transport.submitted_inputs == [
-        {"request_id": "req-pending", "user_input": "Continue"},
-    ]
-    background_run.dispatcher.emit.assert_not_awaited()
-    background_run.completed.assert_not_called()
-    background_run.adapter.run.assert_not_awaited()
-
-
 class _LiveRunResult:
     def __init__(self, *, status: object) -> None:
         self.status = status
@@ -166,9 +149,6 @@ class _FakeLiveRun:
 
 class _FakePersistenceManager:
     def __init__(self) -> None:
-        self.pending_lookups: list[dict[str, str]] = []
-        self.pending_clears: list[dict[str, str]] = []
-        self.pending_input_request: dict[str, str] | None = {"request_id": "req-1"}
         self.run_user_messages: list[dict[str, object]] = []
         self.run_assistant_messages: list[dict[str, object]] = []
         self.persisted_context: list[dict[str, object]] = []
@@ -196,13 +176,6 @@ class _FakePersistenceManager:
         self.failed.append({"chat_id": chat_id, "app_id": app_id})
         self.status = 2
         return True
-
-    async def get_pending_input_request(self, **kwargs):
-        self.pending_lookups.append(kwargs)
-        return self.pending_input_request
-
-    async def clear_pending_input_request(self, **kwargs):
-        self.pending_clears.append(kwargs)
 
     async def append_run_user_message(self, **kwargs):
         self.run_user_messages.append(kwargs)
@@ -234,7 +207,6 @@ class _FakeAdapter:
 
 class _DummyTransport(WorkflowBridgeMixin):
     def __init__(self, persistence_manager: _FakePersistenceManager) -> None:
-        self._input_request_registries = {}
         self._workflow_spawn_semaphore = None
         self._background_tasks = {}
         self.connections = {}
@@ -243,7 +215,6 @@ class _DummyTransport(WorkflowBridgeMixin):
         self.persisted_messages: list[dict[str, str | None]] = []
         self.errors: list[dict[str, str | None]] = []
         self.sent_ui_events: list[dict[str, object]] = []
-        self.submitted_inputs: list[dict[str, str]] = []
         self._live_ag2_workflow_runs: dict[str, object] = {}
 
     def _get_or_create_persistence_manager(self):
@@ -287,13 +258,6 @@ class _DummyTransport(WorkflowBridgeMixin):
         if event.get("kind") == "run_complete" and chat_id:
             self.connections.setdefault(chat_id, {})["ui_run_complete_sent"] = True
 
-    async def submit_user_input(self, request_id: str, user_input: str, *, chat_id: str | None = None) -> bool:
-        self.submitted_inputs.append({"request_id": request_id, "user_input": user_input})
-        return True
-
-    def _build_resume_signal(self, chat_id: str, request_id: str) -> str:
-        return f"resume:{chat_id}:{request_id}"
-
     def register_live_ag2_workflow_run(self, chat_id: str, live_run: object) -> None:
         self._live_ag2_workflow_runs[chat_id] = live_run
 
@@ -305,7 +269,7 @@ class _DummyTransport(WorkflowBridgeMixin):
 
 
 @pytest.mark.asyncio
-async def test_handle_user_input_from_api_clears_persisted_pending_input_before_new_run(monkeypatch) -> None:
+async def test_handle_user_input_from_api_starts_new_run_and_persists_user_message(monkeypatch) -> None:
     persistence_manager = _FakePersistenceManager()
     adapter = _FakeAdapter()
     transport = _DummyTransport(persistence_manager)
@@ -326,8 +290,6 @@ async def test_handle_user_input_from_api_clears_persisted_pending_input_before_
     )
 
     assert result["status"] == "success"
-    assert persistence_manager.pending_lookups == [{"chat_id": "chat-1", "app_id": "app-1"}]
-    assert persistence_manager.pending_clears == [{"chat_id": "chat-1", "app_id": "app-1"}]
     assert len(adapter.run_requests) == 1
     assert adapter.resume_requests == []
     assert transport.persisted_messages == [
@@ -353,7 +315,6 @@ async def test_handle_user_input_from_api_clears_persisted_pending_input_before_
 @pytest.mark.parametrize("model_change", [False, "warm", "cold"], ids=["restart", "change-model", "restart-after-change"])
 async def test_handle_user_input_from_api_resumes_persisted_session_after_restart(monkeypatch, model_change) -> None:
     persistence_manager = _FakePersistenceManager()
-    persistence_manager.pending_input_request = None
     persistence_manager.resumable_run = True
     adapter = _FakeAdapter()
     transport = _DummyTransport(persistence_manager)
@@ -438,7 +399,6 @@ async def test_unsafe_model_switch_keeps_original_channel_and_does_not_run(monke
     assert not adapter.run_requests
     assert adapter.resume.await_count == (0 if rebuild_ok else 1)
     assert not transport.persisted_messages
-    assert not persistence.pending_clears
     assert not persistence.failed
 
 
@@ -480,7 +440,6 @@ async def test_background_model_rejection_leaves_journey_and_input_untouched(bac
 @pytest.mark.parametrize("recovery_status", [RunStatus.FAILED, RunStatus.COMPLETED, RunStatus.PAUSED])
 async def test_recovery_without_waiting_channel_refuses_new_message(monkeypatch, recovery_status) -> None:
     persistence = _FakePersistenceManager()
-    persistence.pending_input_request = None
     persistence.resumable_run = True
     transport = _DummyTransport(persistence)
     adapter = _FakeAdapter()
@@ -508,7 +467,6 @@ async def test_recovery_without_waiting_channel_refuses_new_message(monkeypatch,
 @pytest.mark.asyncio
 async def test_explicit_recovery_without_text_does_not_deliver_input(monkeypatch) -> None:
     persistence = _FakePersistenceManager()
-    persistence.pending_input_request = None
     transport = _DummyTransport(persistence)
     adapter = _FakeAdapter()
     adapter.resume = AsyncMock(return_value=SimpleNamespace(status=RunStatus.PAUSED))
@@ -529,47 +487,8 @@ async def test_explicit_recovery_without_text_does_not_deliver_input(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_handle_user_input_from_api_persists_existing_session_user_reply_to_run_stream(monkeypatch) -> None:
-    persistence_manager = _FakePersistenceManager()
-    persistence_manager.pending_input_request = None
-    transport = _DummyTransport(persistence_manager)
-    transport._input_request_registries["chat-1"] = {"req-pending": object()}
-
-    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
-
-    result = await transport.handle_user_input_from_api(
-        chat_id="chat-1",
-        user_id="user-1",
-        workflow_name="ValueEngine",
-        message="launch demand maybe",
-        app_id="app-1",
-    )
-
-    assert result["status"] == "success"
-    assert result["route"] == "existing_session"
-    assert transport.submitted_inputs == [{"request_id": "req-pending", "user_input": "launch demand maybe"}]
-    assert persistence_manager.run_user_messages == [
-        {
-            "chat_id": "chat-1",
-            "app_id": "app-1",
-            "content": "launch demand maybe",
-            "metadata": {"source": "workflow_user", "user_id": "user-1"},
-        }
-    ]
-    assert transport.persisted_messages == [
-        {
-            "chat_id": "chat-1",
-            "user_id": "user-1",
-            "content": "launch demand maybe",
-            "source": "http",
-        }
-    ]
-
-
-@pytest.mark.asyncio
 async def test_handle_user_input_from_api_prefers_live_ag2_network_channel(monkeypatch) -> None:
     persistence_manager = _FakePersistenceManager()
-    persistence_manager.pending_input_request = None
     transport = _DummyTransport(persistence_manager)
     live_run = _FakeLiveRun(result=_LiveRunResult(status=RunStatus.PAUSED))
     transport.register_live_ag2_workflow_run("chat-1", live_run)
@@ -760,61 +679,6 @@ async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_alre
     adapter = _FakeAdapter()
     transport = _DummyTransport(persistence_manager)
     transport.connections["chat-1"] = {"ui_run_complete_sent": True}
-
-    async def _noop_apply_context_updates(**_kwargs):
-        return {}
-
-    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
-    monkeypatch.setattr(_ag2_mod, "get_ag2_adapter", lambda: adapter)
-    monkeypatch.setattr(transport, "_apply_user_text_context_updates", _noop_apply_context_updates)
-
-    result = await transport.handle_user_input_from_api(
-        chat_id="chat-1",
-        user_id="user-1",
-        workflow_name="AppGenerator",
-        message="Proceed with the refinement.",
-        app_id="app-1",
-    )
-
-    assert result["status"] == "success"
-    assert transport.sent_ui_events == []
-
-
-@pytest.mark.asyncio
-async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_pending_registry_exists(monkeypatch) -> None:
-    persistence_manager = _FakePersistenceManager()
-    persistence_manager.pending_input_request = None
-    adapter = _FakeAdapter()
-    transport = _DummyTransport(persistence_manager)
-    transport.connections["chat-1"] = {"app_id": "app-1"}
-    transport._input_request_registries["chat-1"] = {"req-pending": object()}
-
-    async def _noop_apply_context_updates(**_kwargs):
-        return {}
-
-    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _workflow_name: {})
-    monkeypatch.setattr(_ag2_mod, "get_ag2_adapter", lambda: adapter)
-    monkeypatch.setattr(transport, "_apply_user_text_context_updates", _noop_apply_context_updates)
-
-    result = await transport.handle_user_input_from_api(
-        chat_id="chat-1",
-        user_id="user-1",
-        workflow_name="AppGenerator",
-        message="Proceed with the refinement.",
-        app_id="app-1",
-    )
-
-    assert result["status"] == "success"
-    assert transport.sent_ui_events == []
-
-
-@pytest.mark.asyncio
-async def test_handle_user_input_from_api_skips_synthetic_run_complete_when_persisted_pending_input_exists(monkeypatch) -> None:
-    persistence_manager = _FakePersistenceManager()
-    persistence_manager.pending_input_request = {"request_id": "req-pending"}
-    adapter = _FakeAdapter()
-    transport = _DummyTransport(persistence_manager)
-    transport.connections["chat-1"] = {"app_id": "app-1"}
 
     async def _noop_apply_context_updates(**_kwargs):
         return {}

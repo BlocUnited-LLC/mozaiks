@@ -63,12 +63,6 @@ class _FakePersistence:
         if self.status:
             raise ChatSessionTerminalError(WorkflowStatus(self.status))
 
-    async def get_pending_input_request(self, **kwargs):
-        return None
-
-    async def clear_pending_input_request(self, **kwargs) -> None:
-        return None
-
     async def append_run_user_message(self, **kwargs) -> None:
         return None
 

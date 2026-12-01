@@ -4,14 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
 
 from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
 from mozaiksai.core.media.ag2 import (
-    attachment_to_media_input_ref,
     build_ag2_image_generation_tools,
     image_generation_enabled,
-    media_input_ref_to_ag2_input,
     prepare_llm_config_for_media,
     provider_api_type,
 )
@@ -24,7 +21,6 @@ from mozaiksai.core.media.store import (
 )
 from mozaiksai.core.media.types import (
     CHAT_ATTACHMENT_MIME_TYPES,
-    MediaInputRef,
     MediaKind,
     MediaPromotionTarget,
     media_kind_from_mime,
@@ -109,22 +105,11 @@ def test_chat_attachment_policy_uses_shared_media_mime_set() -> None:
     assert "text/markdown" in CHAT_ATTACHMENT_MIME_TYPES
 
 
-def test_media_input_ref_requires_source_reference() -> None:
-    with pytest.raises(ValidationError, match="one of url"):
-        MediaInputRef(kind=MediaKind.IMAGE, media_type="image/png")
-
-
-def test_media_input_ref_rejects_kind_mismatch() -> None:
-    with pytest.raises(ValidationError, match="does not match"):
-        MediaInputRef(kind=MediaKind.DOCUMENT, media_type="image/png", url="https://example.test/a.png")
-
-
-def test_agent_spec_accepts_multimodal_and_image_generation_options() -> None:
+def test_agent_spec_accepts_image_generation_options() -> None:
     spec = AgentSpec.model_validate({
         "name": "BrandDesigner",
         "structured_outputs_required": False,
         "system_message": "Design brand media.",
-        "multimodal_inputs_enabled": True,
         "image_generation": {
             "quality": "high",
             "size": "1024x1024",
@@ -134,7 +119,6 @@ def test_agent_spec_accepts_multimodal_and_image_generation_options() -> None:
         },
     })
 
-    assert spec.multimodal_inputs_enabled is True
     assert spec.image_generation_enabled is True
     assert spec.image_generation is not None
     assert spec.image_generation.size == "1024x1024"
@@ -191,37 +175,6 @@ def test_llm_config_to_ag2_config_can_use_openai_responses_config() -> None:
 
     assert isinstance(base_config, OpenAICompletionsConfig)
     assert isinstance(responses_config, OpenAIResponsesConfig)
-
-
-def test_media_input_ref_to_ag2_input_converts_binary_image() -> None:
-    ag2_input = media_input_ref_to_ag2_input(
-        MediaInputRef(
-            kind=MediaKind.IMAGE,
-            media_type="image/png",
-            data=b"png-bytes",
-            metadata={"detail": "low"},
-            vendor_metadata={"detail": "low"},
-        )
-    )
-
-    assert ag2_input.media_type == "image/png"
-    assert ag2_input.data == b"png-bytes"
-    assert ag2_input.vendor_metadata == {"detail": "low"}
-
-
-def test_attachment_to_media_input_ref_uses_stored_path() -> None:
-    ref = attachment_to_media_input_ref({
-        "attachment_id": "att_1",
-        "filename": "logo.png",
-        "stored_path": "C:/tmp/logo.png",
-        "content_type": "image/png",
-        "intent": "context",
-    })
-
-    assert ref is not None
-    assert ref.kind is MediaKind.IMAGE
-    assert ref.path == "C:/tmp/logo.png"
-    assert ref.attachment_id == "att_1"
 
 
 @pytest.mark.asyncio

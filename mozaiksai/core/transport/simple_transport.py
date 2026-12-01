@@ -37,7 +37,6 @@ from mozaiksai.core.transport.ws_protocol import WebSocketProtocolMixin
 
 # Session manager for multi-workflow navigation
 from mozaiksai.core.workflow import session_manager
-from mozaiksai.core.workflow.runtime_signals import SYSTEM_RESUME_SIGNAL
 
 # Import workflow configuration for agent visibility filtering
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
@@ -121,8 +120,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         # Core structures
         self.connections: dict[str, dict[str, Any]] = {}
 
-        # AG2-aligned input request callback registry
-        self._input_request_registries: dict[str, dict[str, Any]] = {}
         self._ws_id_counter: int = 0
         self._ws_id_lock = threading.Lock()
 
@@ -198,7 +195,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
 
             dispatcher = get_event_dispatcher()
             dispatcher.register_handler("chat.usage_delta", self._handle_usage_delta_event)
-            dispatcher.register_handler("chat.usage_summary", self._handle_usage_summary_event)
             dispatcher.register_handler("chat.token_budget_alert", self._handle_token_budget_alert_event)
         except Exception:
             logger.debug("Usage event handler registration skipped", exc_info=True)
@@ -278,15 +274,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         except Exception:
             logger.debug("Failed to forward usage_delta to UI", exc_info=True)
 
-    async def _handle_usage_summary_event(self, payload: dict[str, Any]) -> None:
-        chat_id = payload.get("chat_id")
-        if not chat_id:
-            return
-        try:
-            await self.send_event_to_ui({"kind": "usage_summary", **payload}, str(chat_id))
-        except Exception:
-            logger.debug("Failed to forward usage_summary to UI", exc_info=True)
-
     async def _handle_token_budget_alert_event(self, payload: dict[str, Any]) -> None:
         chat_id = payload.get("chat_id")
         if not chat_id:
@@ -359,114 +346,6 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
             })
         except RuntimeError:
             logger.debug("Skipping websocket error frame because the socket is already closed")
-
-    # ==================================================================================
-    # USER INPUT COLLECTION (Production-Ready)
-    # ==================================================================================
-    
-    async def submit_user_input(
-        self, input_request_id: str, user_input: str, *, chat_id: str | None = None, acknowledge_request: bool = True,
-    ) -> bool:
-        """
-        Submit user input response for a pending input request.
-
-        A caller that checked who may answer names that chat: another chat may hold
-        a request with the same id.
-        """
-        # First try orchestration registry respond callback(s)
-        handled = False
-        ack_chat_id = None
-        answerable = chat_id
-        for chat_id, reg in list(self._input_request_registries.items()):
-            if answerable is not None and chat_id != answerable:
-                continue
-            respond_cb = reg.get(input_request_id)
-            if respond_cb:
-                try:
-                    if user_input and user_input != SYSTEM_RESUME_SIGNAL:
-                        try:
-                            pm = self._get_or_create_persistence_manager()
-                            app_id, workflow_name = await self._resolve_chat_context(chat_id, pm=pm)
-                            await self._apply_user_text_context_updates(
-                                chat_id=chat_id,
-                                workflow_name=workflow_name,
-                                app_id=app_id,
-                                user_input=user_input,
-                            )
-                        except Exception as trigger_err:
-                            logger.debug("[INPUT_SUBMIT] user_text trigger update skipped for %s: %s", chat_id, trigger_err)
-                    logger.debug("INPUT_SUBMIT invoking callback request_id=%s chat=%s", input_request_id, chat_id)
-                    # Support both async and sync lambdas assigned by AG2
-                    result = respond_cb(user_input)
-                    if asyncio.iscoroutine(result):
-                        await result
-                    handled = True
-                    ack_chat_id = chat_id
-                    logger.debug("INPUT_SUBMIT callback invoked request_id=%s chat=%s", input_request_id, chat_id)
-                except Exception as e:
-                    logger.error("[INPUT] Respond callback failed %s: %s", input_request_id, e, exc_info=True)
-                finally:
-                    # Remove after use
-                    try:
-                        del reg[input_request_id]
-                    except Exception:
-                        pass
-                break
-        if handled:
-            # Clear pending input request from persistence
-            if ack_chat_id:
-                try:
-                    pm = self._get_or_create_persistence_manager()
-                    app_id, _workflow_name = await self._resolve_chat_context(
-                        ack_chat_id,
-                        pm=pm,
-                    )
-                    if app_id:
-                        await pm.clear_pending_input_request(
-                            chat_id=ack_chat_id,
-                            app_id=app_id,
-                        )
-                except Exception as e:
-                    logger.debug("Failed to clear pending input request: %s", e)
-            # Emit chat.input_ack for B9/B10 protocol compliance
-            if ack_chat_id and acknowledge_request:
-                try:
-                    await self.send_event_to_ui({
-                        'kind': 'input_ack',
-                        'request_id': input_request_id,
-                        'corr': input_request_id,
-                    }, ack_chat_id)
-                except Exception as e:
-                    logger.warning("Failed to emit input_ack: %s", e)
-            return True
-        
-        logger.warning("[INPUT] No active request found for %s", input_request_id)
-        return False
-
-    # ------------------------------------------------------------------
-    # Orchestration registry integration
-    # ------------------------------------------------------------------
-    def register_input_request(self, chat_id: str, request_id: str, respond_cb: Any) -> str:
-        normalized_id = str(request_id) if request_id is not None else ""
-        if not normalized_id or normalized_id.lower() == "none":
-            normalized_id = uuid.uuid4().hex
-            logger.debug("Generated fallback input request id %s for chat %s", normalized_id, chat_id)
-        if chat_id not in self._input_request_registries:
-            self._input_request_registries[chat_id] = {}
-        self._input_request_registries[chat_id][normalized_id] = respond_cb
-        logger.debug("Registered input request %s for chat %s", normalized_id, chat_id)
-        return normalized_id
-
-    def _build_resume_signal(self, chat_id: str, request_id: str) -> str:
-        """Produce a non-empty fallback message when resuming pending input requests.
-
-        Ensures downstream ChatCompletion payloads always contain valid user content even when
-        lifecycle tools resume execution without explicit text input.
-        
-        Note: This is an internal coordination signal for AG2 continuation. It should never
-        be persisted to the database or shown in the UI as it has no semantic meaning to users.
-        """
-        return SYSTEM_RESUME_SIGNAL
 
     def get_background_run_summary(self) -> dict[str, Any]:
         """Return the current in-memory background workflow task snapshot."""
@@ -1657,11 +1536,7 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
                     await stale_ws.close(code=1001)
                 except Exception:
                     pass
-            # This is a takeover, not a departure: a workflow may be mid-run on
-            # this chat and waiting on the user. Release the dead socket, but
-            # leave the execution's pending input callbacks armed for the
-            # replacement connection.
-            await self._cleanup_connection(chat_id, execution_continues=True)
+            await self._cleanup_connection(chat_id)
 
         self.connections[chat_id] = {
             "websocket": websocket,

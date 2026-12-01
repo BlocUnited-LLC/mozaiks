@@ -42,7 +42,6 @@ class MozaiksEventType(StrEnum):
     CHAT_CUSTOM_EVENT = "chat.custom_event"
     # ── Outbound: Usage / token budget events ─────────────────────────────────
     CHAT_USAGE_DELTA = "chat.usage_delta"
-    CHAT_USAGE_SUMMARY = "chat.usage_summary"
     CHAT_TOKEN_BUDGET_ALERT = "chat.token_budget_alert"
     # ── Outbound: Workflow state events ───────────────────────────────────────
     CHAT_WORKFLOW_STARTED = "chat.workflow_started"

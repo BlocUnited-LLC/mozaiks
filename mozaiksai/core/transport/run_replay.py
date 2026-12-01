@@ -77,7 +77,6 @@ class WorkflowRunReplayer:
             await self._replay_pending_tool_calls(
                 chat_id=chat_id, app_id=app_id, send_event=send_event, chat_status=status,
             )
-            await self._replay_pending_input(chat_id=chat_id, app_id=app_id, send_event=send_event, chat_status=status)
             return None
 
         replay_result = await self._replay_messages(
@@ -152,7 +151,6 @@ class WorkflowRunReplayer:
             await self._replay_pending_tool_calls(
                 chat_id=chat_id, app_id=app_id, send_event=send_event, chat_status=status,
             )
-            await self._replay_pending_input(chat_id=chat_id, app_id=app_id, send_event=send_event, chat_status=status)
             return summary
 
         replay_result = await self._replay_messages(
@@ -305,59 +303,7 @@ class WorkflowRunReplayer:
             },
         )
 
-        await self._replay_pending_input(chat_id=chat_id, app_id=app_id, send_event=send_event, chat_status=chat_status)
         return {"last_index": last_index, "replayed_messages": len(replayed_messages)}
-
-    async def _replay_pending_input(
-        self, *, chat_id: str, app_id: str | None, send_event: SendEventFunc, chat_status: Any,
-    ) -> None:
-        """Restore the active composer even when the client already has the complete transcript."""
-        if not app_id or str(chat_status).lower() not in {"0", "in_progress"}:
-            return
-        try:
-            pm = self._get_persistence_manager()
-            if pm:
-                pending = await pm.get_pending_input_request(
-                    chat_id=chat_id,
-                    app_id=app_id,
-                )
-                if pending:
-                    self.logger.debug(
-                        "[RUN_REPLAY] Re-emitting pending input request: %s (chat=%s)",
-                        pending.get("request_id"),
-                        chat_id,
-                    )
-                    input_event = self._build_input_request_event(
-                        request_id=pending.get("request_id", ""),
-                        agent=pending.get("agent", "Agent"),
-                        prompt=pending.get("prompt", ""),
-                        chat_id=chat_id,
-                        component_type=pending.get("component_type"),
-                        workflow_name=pending.get("workflow_name"),
-                        tool_name=pending.get("tool_name"),
-                        display=pending.get("display") or "inline",
-                        interaction_type=pending.get("interaction_type") or "input_request",
-                        password=bool(pending.get("password", False)),
-                        raw_payload=pending.get("raw_payload") if isinstance(pending.get("raw_payload"), dict) else None,
-                    )
-                    if self._project_ui_tool_response_state is not None:
-                        input_event = self._project_ui_tool_response_state(
-                            input_event, chat_id=chat_id,
-                        ) or input_event
-                    await send_event(input_event, chat_id)
-                    raw_payload = pending.get("raw_payload") if isinstance(pending.get("raw_payload"), dict) else {}
-                    if raw_payload.get("resume_ui_kind") == "awaiting_reply":
-                        await send_event(
-                            self._build_awaiting_reply_event(
-                                agent=pending.get("agent", "Agent"),
-                                prompt=pending.get("prompt", ""),
-                                chat_id=chat_id,
-                                workflow_name=pending.get("workflow_name"),
-                            ),
-                            chat_id,
-                        )
-        except Exception as e:
-            self.logger.debug("[RUN_REPLAY] Failed to check pending input request: %s", e)
 
     async def _replay_pending_tool_calls(
         self, *, chat_id: str, app_id: str | None, send_event: SendEventFunc,
@@ -672,83 +618,6 @@ class WorkflowRunReplayer:
                 exc,
             )
             return None
-
-    def _build_input_request_event(
-        self,
-        *,
-        request_id: str,
-        agent: str,
-        prompt: str,
-        chat_id: str,
-        component_type: str | None = None,
-        workflow_name: str | None = None,
-        tool_name: str | None = None,
-        display: str = "composer",
-        interaction_type: str = "input_request",
-        password: bool = False,
-        raw_payload: dict[str, Any] | None = None,
-        ) -> dict[str, Any]:
-        """Build a response-required tool_call payload for UI resume."""
-        resolved_component = component_type or "UserInputRequest"
-        resolved_tool_name = tool_name or component_type or resolved_component
-        resolved_display = display or "composer"
-        payload = {
-            **(raw_payload if isinstance(raw_payload, dict) else {}),
-            "input_request_id": request_id,
-            "request_id": request_id,
-            "prompt": prompt,
-            "password": bool(password),
-            "workflow_name": workflow_name,
-            "component_type": resolved_component,
-            "display": resolved_display,
-            "mode": resolved_display,
-            "interaction_type": interaction_type or "input_request",
-        }
-        return {
-            "kind": "tool_call",
-            "tool_call_id": request_id,
-            "corr": request_id,
-            "tool_name": resolved_tool_name,
-            "component_type": resolved_component,
-            "workflow_name": workflow_name,
-            "interaction_type": interaction_type or "input_request",
-            "awaiting_response": True,
-            "display": resolved_display,
-            "display_type": resolved_display,
-            "agent": agent,
-            "chat_id": chat_id,
-            "payload": payload,
-            "replay": True,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "metadata": {
-                "source": "resume_pending_input",
-            },
-        }
-
-    def _build_awaiting_reply_event(
-        self,
-        *,
-        agent: str,
-        prompt: str,
-        chat_id: str,
-        workflow_name: str | None,
-    ) -> dict[str, Any]:
-        return {
-            "kind": "awaiting_reply",
-            "agent": agent or "Agent",
-            "chat_id": chat_id,
-            "workflow_name": workflow_name,
-            "display": "composer",
-            "interaction_type": "input_request",
-            "reason": "awaiting_user_reply",
-            "prompt": prompt or "",
-            "source_agent": agent or "Agent",
-            "replay": True,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "metadata": {
-                "source": "resume_pending_input",
-            },
-        }
 
 
 __all__ = ["WorkflowRunReplayer"]
