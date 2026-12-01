@@ -43,6 +43,7 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     normalize_planned_page_content,
     validate_planned_page,
     workflow_names_from_context,
+    workflow_sequences_from_context,
 )
 
 
@@ -206,6 +207,7 @@ async def reviewed_result_page_task_output(
             yaml.safe_dump(document, sort_keys=False, allow_unicode=True), path=path, modules=modules,
             data_contract=detach(base_context.get("data_contract")), design_surface_map=detach(base_context.get("design_surface_map")),
             workflow_names=workflow_names_from_context(task_context),
+            workflow_sequences=workflow_sequences_from_context(task_context),
         )
         # The normal compiler can also construct controls for unrelated eligible
         # mutations. This offer only covers the two owner-reviewed public actions.

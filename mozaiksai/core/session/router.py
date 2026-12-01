@@ -17,6 +17,7 @@ from mozaiksai.core.workflow.pack.config import (
     list_workflow_ids,
     load_global_pack_graph,
     normalize_step_groups,
+    require_workflow_sequence_member,
 )
 
 from .model import (
@@ -111,8 +112,8 @@ class SessionRouter:
         pack = load_global_pack_graph()
         if pack is not None and requested_workflow_id not in set(list_workflow_ids(pack)):
             raise ValueError(f"Unknown workflow_id '{requested_workflow_id}'")
-        if pack is not None and explicit_journey_id and get_workflow_sequence(pack, explicit_journey_id) is None:
-            raise ValueError(f"Unknown journey_id '{explicit_journey_id}'")
+        if explicit_journey_id:
+            require_workflow_sequence_member(pack, explicit_journey_id, requested_workflow_id)
 
         resolved_workflow_id = requested_workflow_id
         unmet_dependency: UnmetDependency | None = None
@@ -135,6 +136,11 @@ class SessionRouter:
                     journey_id=explicit_journey_id,
                     workflow_id=resolved_workflow_id,
                 ):
+                    if trigger.journey_id and not (route_contribution and route_contribution.require_exact_route):
+                        raise ValueError(
+                            f"Journey '{explicit_journey_id}' cannot run unmet dependency "
+                            f"'{resolved_workflow_id}' outside its selected sequence"
+                        )
                     explicit_journey_id = None
                 if not explanation:
                     explanation = (
@@ -167,7 +173,8 @@ class SessionRouter:
         if pack is not None:
             sequence = get_workflow_sequence(pack, explicit_journey_id) if explicit_journey_id else infer_auto_workflow_sequence_for_start(pack, resolved_workflow_id)
             if sequence is not None:
-                group = next((step.workflows for step in sequence.steps if resolved_workflow_id in step.workflows), [])
+                group = next((group for group in normalize_step_groups(sequence.steps, pack=pack)
+                              if resolved_workflow_id in group), [])
                 if len(group) > 1 and trigger.trigger_source != "run_complete":
                     raise ValueError("Parallel workflow phases must start through journey advancement, not an individual initial launch")
             entry = get_workflow_entry(pack, resolved_workflow_id)
@@ -178,7 +185,8 @@ class SessionRouter:
                     raise ValueError("Declared workflow inputs require the existing producer journey")
                 if state.sequence_status == SequenceStatus.COMPLETED:
                     raise ValueError("This input journey is complete; start a new journey rather than reusing completed inputs")
-                position = next(index for index, step in enumerate(sequence.steps) if resolved_workflow_id in step.workflows)
+                position = next(index for index, group in enumerate(normalize_step_groups(sequence.steps, pack=pack))
+                                if resolved_workflow_id in group)
                 if not _journey_advance_preflight and not state.pending_transition_id:
                     if position != state.journey_position or trigger.trigger_source != "run_complete":
                         raise ValueError("Declared inputs require the current journey handoff; resume the existing consumer or start a new journey")
@@ -188,7 +196,10 @@ class SessionRouter:
                     raise ValueError("Workflow input snapshot conflicts with the completed producer bindings")
                 decision.context_seed.update(prepared)
         if persist:
-            await self._persist_state(trigger=trigger, decision=decision)
+            await self._persist_state(
+                trigger=trigger, decision=decision,
+                fresh_entry=trigger.trigger_source not in {"run_complete", "transition"} and route_contribution is None,
+            )
         return decision
 
     async def _input_context(self, pack, sequence, state, workflow_id, *, expected_binding=None):
@@ -205,7 +216,8 @@ class SessionRouter:
             from .build_binding import RunBuildBinding
 
             producer = entry.inputs[0].workflow
-            position = next(index for index, step in enumerate(sequence.steps) if producer in step.workflows)
+            position = next(index for index, group in enumerate(normalize_step_groups(sequence.steps, pack=pack))
+                            if producer in group)
             anchors = await sessions.find({"user_id": state.user_id, **self._chat_scope(state.app_id),
                                            "session_router_session_id": state.session_id,
                                            "journey_instance_id": state.journey_instance_id, "journey_key": sequence.id,
@@ -438,7 +450,7 @@ class SessionRouter:
         if journey is None:
             return None
 
-        groups = normalize_step_groups(journey.steps)
+        groups = normalize_step_groups(journey.steps, pack=pack)
         if not groups:
             return None
 
@@ -840,7 +852,9 @@ class SessionRouter:
         await self._store.upsert(state)
         return self._serialize_state(state)
 
-    async def _persist_state(self, *, trigger: TriggerInput, decision: RoutingDecision) -> None:
+    async def _persist_state(
+        self, *, trigger: TriggerInput, decision: RoutingDecision, fresh_entry: bool,
+    ) -> None:
         app_id = str(trigger.app_id)
         user_id = str(trigger.user_id)
         now = datetime.now(UTC)
@@ -853,7 +867,7 @@ class SessionRouter:
             workflow_id=decision.workflow_id,
             journey_id=decision.journey_id,
             journey_position=None,
-            fresh_entry=trigger.trigger_source not in {"run_complete", "transition"},
+            fresh_entry=fresh_entry,
         )
         self._apply_revision_state(
             state=state,
@@ -940,7 +954,7 @@ class SessionRouter:
                 state.current_chat_id = None
         self._require_journey_registry(state, pack)
         state.journey_key = journey.id
-        groups = normalize_step_groups(journey.steps)
+        groups = normalize_step_groups(journey.steps, pack=pack)
         state.journey_total_steps = len(groups)
         if journey_position is not None:
             state.journey_position = int(journey_position)
@@ -964,7 +978,7 @@ class SessionRouter:
             resolved_journey = get_workflow_sequence(pack, explicit_journey_id)
             if resolved_journey is None:
                 raise ValueError(f"Unknown journey_id '{explicit_journey_id}'")
-            groups = normalize_step_groups(resolved_journey.steps)
+            groups = normalize_step_groups(resolved_journey.steps, pack=pack)
             resolved_index = self._resolve_group_index_for_workflow(
                 groups=groups,
                 workflow_id=workflow_id,
@@ -979,7 +993,7 @@ class SessionRouter:
         elif state.journey_key:
             active_journey = get_workflow_sequence(pack, state.journey_key)
             if active_journey is not None:
-                groups = normalize_step_groups(active_journey.steps)
+                groups = normalize_step_groups(active_journey.steps, pack=pack)
                 resolved_index = self._resolve_group_index_for_workflow(
                     groups=groups,
                     workflow_id=workflow_id,
@@ -994,7 +1008,7 @@ class SessionRouter:
             if resolved_journey is None:
                 return
             if journey_position is None:
-                groups = normalize_step_groups(resolved_journey.steps)
+                groups = normalize_step_groups(resolved_journey.steps, pack=pack)
                 resolved_index = self._resolve_group_index_for_workflow(
                     groups=groups,
                     workflow_id=workflow_id,
@@ -1003,7 +1017,9 @@ class SessionRouter:
 
         restart_entry = fresh_entry and journey_position == 0 and (
             state.sequence_status == SequenceStatus.COMPLETED
-            or state.journey_instance_id and state.journey_registry_digest != pack.registry_digest()
+            or state.journey_instance_id and (
+                explicit_journey_id or state.journey_registry_digest != pack.registry_digest()
+            )
         )
         reset_instance = (resolved_journey.id != state.journey_key and journey_position == 0) or restart_entry
         self._apply_journey_metadata_to_state(
@@ -1080,7 +1096,7 @@ class SessionRouter:
         journey = get_workflow_sequence(pack, journey_id)
         if journey is None:
             return False
-        for group in normalize_step_groups(journey.steps):
+        for group in normalize_step_groups(journey.steps, pack=pack):
             if workflow_id in group:
                 return True
         return False
@@ -1113,7 +1129,7 @@ class SessionRouter:
         if state.journey_key:
             active_journey = get_workflow_sequence(pack, state.journey_key)
             if active_journey is not None:
-                groups = normalize_step_groups(active_journey.steps)
+                groups = normalize_step_groups(active_journey.steps, pack=pack)
                 if any(workflow_id in group for group in groups):
                     return active_journey
         return infer_auto_workflow_sequence_for_start(pack, workflow_id)

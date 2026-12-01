@@ -84,7 +84,7 @@ def project_document_routes(build_family: str) -> list[ProjectDocumentRoute]:
         routes.append(ProjectDocumentRoute.model_validate({
             "change_class": change_class,
             "workflow_sequence": sequence.id,
-            "workflows": [workflow for group in normalize_step_groups(sequence.steps) for workflow in group],
+            "workflows": [workflow for group in normalize_step_groups(sequence.steps, pack=registry) for workflow in group],
             "affected_declarative_families": sequence.affected_declarative_families,
         }))
     return routes

@@ -13,8 +13,8 @@ from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_source_pin,
 )
 from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.pack.config import compose_global_pack_graph
 from mozaiksai.core.workflow.pack.registry_context import project_registry_context
-from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph
 
 SECTION_HEADER = "[WORKFLOW INTEGRATION CONTRACT]"
 
@@ -73,13 +73,15 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         blocks.append(block)
     registry = detach(context.get("workflow_registry"))
     registry_source = context.get("workflow_registry_source_artifact_version_id")
-    if isinstance(registry, dict) and registry_source == (metadata or {}).get("source_artifact_version_id"):
-        graph = parse_global_pack_graph(registry)
+    if isinstance(registry, dict) and registry_source and registry_source == (metadata or {}).get("source_artifact_version_id"):
+        graph = compose_global_pack_graph(registry)
         projection = project_registry_context(graph, sequence_ids=[sequence.id for sequence in graph.journeys])
         blocks.append("\n".join([
             "Declared workflow topology from the pinned bundle:",
             json.dumps(projection, sort_keys=True),
             "Persistent pages own navigation and resource views. Bind workflow launches using the declared page action contract.",
+            "For a named workflow sequence, set action_type: workflow with workflow_id and optional journey_id equal to a listed sequence id containing that workflow. Carry the same journey_id in the approved workflow touchpoint.",
+            "Keep journey_id beside workflow_id, outside context_variables. Omit journey_id to use existing default routing. Each control may select a different declared sequence without implementing sequence order.",
             "Resume links use the saved authorized chat identity. Refinement routes and downstream execution remain server-owned.",
             "Do not copy sequence order or dependency policy into page code, a UI pill, or a second registry.",
         ]))

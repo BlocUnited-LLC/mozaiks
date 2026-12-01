@@ -701,17 +701,19 @@ class GlobalPackGraph(BaseModel):
                     "is not a known workflow or transition id"
                 )
         workflow_entries = {workflow.id: workflow for workflow in self.workflows}
-        sequenced_workflows = {name for journey in self.journeys for step in journey.steps for name in step.workflows}
+        sequenced_workflows = {name for journey in self.journeys
+                               for group in normalize_step_groups(journey.steps, pack=self) for name in group}
         if any(entry.inputs and entry.id not in sequenced_workflows for entry in self.workflows):
             raise ValueError("Declared workflow inputs require an explicit producer/consumer workflow sequence")
         for journey in self.journeys:
             group_index_by_workflow: dict[str, int] = {}
+            groups = normalize_step_groups(journey.steps, pack=self)
             for index, group in enumerate(journey.steps):
                 if group.transition and group.transition not in transition_id_set:
                     raise ValueError(
                         f"journey '{journey.id}' references unknown transition '{group.transition}'"
                     )
-                for workflow_id in group.workflows:
+                for workflow_id in groups[index]:
                     if workflow_id not in workflow_entries:
                         raise ValueError(
                             f"journey '{journey.id}' references unknown workflow '{workflow_id}'"
@@ -745,8 +747,8 @@ class GlobalPackGraph(BaseModel):
         backend_only_ids = {w.id for w in self.workflows if w.startup_mode == "BackendOnly"}
         if backend_only_ids:
             for journey in self.journeys:
-                for group in journey.steps:
-                    for wf_id in group.workflows:
+                for workflow_group in normalize_step_groups(journey.steps, pack=self):
+                    for wf_id in workflow_group:
                         if wf_id in backend_only_ids:
                             raise ValueError(
                                 f"journey '{journey.id}' includes BackendOnly workflow '{wf_id}' — "
@@ -763,13 +765,27 @@ class GlobalPackGraph(BaseModel):
         return self
 
 
-def normalize_step_groups(steps: list[JourneyStepGroup]) -> list[list[str]]:
-    """Normalize GlobalJourney steps to grouped execution layers.
-
-    Transition checkpoint steps are represented as empty groups so journey
-    positions remain aligned with the authored step index.
-    """
-    return [list(step.workflows) for step in steps]
+def normalize_step_groups(
+    steps: list[JourneyStepGroup], *, pack: GlobalPackGraph | None = None,
+) -> list[list[str]]:
+    """Resolve workflow phases while preserving authored transition positions."""
+    transitions = {transition.id: transition for transition in pack.transitions} if pack else {}
+    workflow_ids = {workflow.id for workflow in pack.workflows} if pack else set()
+    groups: list[list[str]] = []
+    for index, step in enumerate(steps):
+        if step.workflows:
+            groups.append(list(step.workflows))
+            continue
+        transition = transitions.get(step.transition or "")
+        target = transition.route_to if transition and transition.transition_type == "chat_session" else None
+        if target is None or target not in workflow_ids:
+            groups.append([])
+            continue
+        # An adjacent explicit single-workflow phase is the existing gate pattern.
+        # Other duplicate targets remain visible to canonical sequence validation.
+        next_workflows = steps[index + 1].workflows if index + 1 < len(steps) else []
+        groups.append([] if next_workflows == [target] else [target])
+    return groups
 
 
 def parse_global_pack_graph(raw: dict[str, Any]) -> GlobalPackGraph:

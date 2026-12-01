@@ -88,6 +88,7 @@ from .generator_support.page_plan_utils import (
     validate_planned_custom_routes,
     validate_planned_page,
     workflow_names_from_context,
+    workflow_sequences_from_context,
 )
 from .path_ownership import detect_owned_path_collisions, normalize_owned_paths
 from .paths import resolve_workflow_path
@@ -1808,6 +1809,7 @@ def _normalize_owned_page_files_from_plan(
 
     modules = module_action_index_from_context(base_context)
     workflows = workflow_names_from_context(base_context)
+    sequences = workflow_sequences_from_context(base_context)
     data_contract = detach(base_context.get("data_contract"))
     surface_map = detach(base_context.get("design_surface_map"))
     # Validate every owned page before rejecting, so one correction sees it all.
@@ -1830,7 +1832,8 @@ def _normalize_owned_page_files_from_plan(
             else:
                 file_map[path] = normalize_planned_page_content(
                     file_map[path], path=path, modules=modules, reject_api_endpoints=reject_api_endpoints,
-                    workflow_names=workflows, data_contract=data_contract, design_surface_map=surface_map,
+                    workflow_names=workflows, workflow_sequences=sequences,
+                    data_contract=data_contract, design_surface_map=surface_map,
                 )
             validate_planned_page(file_map[path], planned, path)
             validate_required_page_writes(file_map[path], planned["route"], required_writes, path, identity_validated=True)

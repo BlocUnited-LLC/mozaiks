@@ -35,6 +35,7 @@ from .module_action_inventory import (
 )
 from .page_action_bindings import (
     generated_workflow_names,
+    generated_workflow_sequences,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
 )
@@ -594,6 +595,11 @@ def workflow_names_from_context(context: Any) -> set[str]:
     return generated_workflow_names(_page_reference_files(context), context)
 
 
+
+def workflow_sequences_from_context(context: Any) -> dict[str, set[str]]:
+    return generated_workflow_sequences(_page_reference_files(context), context)
+
+
 def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[str, Any]]) -> int:
     """Fill the canonical list envelope when its declared shape is unambiguous."""
     changed = 0
@@ -630,6 +636,7 @@ def compile_page_data_sources(
     *,
     reject_api_endpoints: bool = False,
     workflow_names: set[str] | None = None,
+    workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
     path: str | None = None,
@@ -708,7 +715,7 @@ def compile_page_data_sources(
     errors = page_data_binding_errors(document, contracts)
     errors.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
     errors.extend(page_refresh_binding_errors(document))
-    errors.extend(page_workflow_binding_errors(document, workflow_names or set()))
+    errors.extend(page_workflow_binding_errors(document, workflow_names or set(), workflow_sequences=workflow_sequences))
     messages = list(reference_errors)
     if errors:
         messages.append("Page bindings do not match declared contracts: " + "; ".join(errors))
@@ -742,7 +749,9 @@ def compile_authored_page_files(
         match = re.fullmatch(r"modules/([^/]+)/module\.yaml", path)
         if match:
             modules.pop(match[1], None)
-    workflows = generated_workflow_names({**_page_reference_files(context), **files}, context)
+    workflow_files = {**_page_reference_files(context), **files}
+    workflows = generated_workflow_names(workflow_files, context)
+    sequences = generated_workflow_sequences(workflow_files, context)
     data_contract = detach(context.get("data_contract"))
     surface_map = detach(context.get("design_surface_map"))
     compiled = dict(files)
@@ -767,7 +776,7 @@ def compile_authored_page_files(
                 raise ValueError(f"{path}: authored page sections require an object")
             inventory = {admin[1]: modules.get(admin[1], {})} if admin else modules
             if compile_page_data_sources(
-                document, inventory, reject_api_endpoints=True, workflow_names=workflows,
+                document, inventory, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
                 data_contract=None if admin else data_contract, design_surface_map=None if admin else surface_map,
                 path=path,
             ):
@@ -790,6 +799,7 @@ def normalize_planned_page_content(
     content: str, *, path: str = "", modules: ModuleActionIndex | None = None,
     reject_api_endpoints: bool = False,
     workflow_names: set[str] | None = None,
+    workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
 ) -> str:
@@ -808,6 +818,7 @@ def normalize_planned_page_content(
     restructured = _normalize_page_structure(document, path)
     compiled = compile_page_data_sources(
         document, modules or {}, reject_api_endpoints=reject_api_endpoints, workflow_names=workflow_names,
+        workflow_sequences=workflow_sequences,
         data_contract=data_contract, design_surface_map=design_surface_map, path=path or None,
     )
     renamed = _align_page_name(document, path)
@@ -990,6 +1001,7 @@ def pack_template_page_errors(
     path: str,
     modules: ModuleActionIndex,
     workflow_names: set[str] | None = None,
+    workflow_sequences: dict[str, set[str]] | None = None,
     planned: dict[str, Any] | None = None,
 ) -> list[str]:
     """Every assembly-time page check, run on a pack template page without rewriting it.
@@ -1020,7 +1032,7 @@ def pack_template_page_errors(
     bindings = page_data_binding_errors(document, contracts)
     bindings.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
     bindings.extend(page_refresh_binding_errors(document))
-    bindings.extend(page_workflow_binding_errors(document, workflow_names or set()))
+    bindings.extend(page_workflow_binding_errors(document, workflow_names or set(), workflow_sequences=workflow_sequences))
     if bindings:
         errors.append(f"{path}: Page bindings do not match declared contracts: " + "; ".join(bindings))
     return errors

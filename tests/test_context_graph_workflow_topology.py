@@ -25,7 +25,11 @@ def registry():
             {"id": "Assets", "dependencies": [{"id": "Draft", "gating": "optional"}]},
         ],
         "artifact_dependency_graph": {"design_docs": [], "app_bundle": ["design_docs"]},
-        "transitions": [{"id": "choose", "transition_type": "chat_session", "route_to": "Review"}],
+        "transitions": [{
+            "id": "choose", "transition_type": "user_choice",
+            "ui": {"component": "ReviewChoice"},
+            "options": [{"id": "continue", "route_to": "Review"}],
+        }],
         "workflow_sequences": [{"id": "build", "steps": [
             {"workflows": ["Draft"]},
             {"workflows": ["Review", "Assets"]},
@@ -175,3 +179,15 @@ def test_factory_registry_dogfoods_workflow_and_artifact_topology():
     assert any(edge.metadata.get("relationship") == "workflow_dependency" for edge in graph.edges)
     assert any(edge.metadata.get("relationship") == "artifact_family_dependency" for edge in graph.edges)
     assert node(graph, "workflow_registry", FACTORY_REGISTRY_PATH).metadata["registry_projection_status"] == "ready"
+
+
+def test_repeated_executing_transition_marks_registry_invalid():
+    document = registry()
+    document["transitions"] = [{
+        "id": "choose", "transition_type": "chat_session", "route_to": "Review",
+    }]
+    graph = build(document)
+    registry_file = node(graph, "workflow_registry", REGISTRY_PATH)
+    assert registry_file.metadata["registry_projection_status"] == "invalid"
+    assert registry_file.metadata["parse_status"] == "failed"
+    assert not any(item.node_type == GraphNodeType.WORKFLOW for item in graph.nodes)

@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Declarative workflow actions can select a registered sequence. Factory checks
+  exact sequence membership through generation, assembly and final wiring.
+  Direct starts receive independent journey identities, and final review
+  transitions use the shared workflow phase resolver.
 - Factory checks worker input contracts before workflow metadata assembly and
   sends invalid bundles through bounded repair. Single-workflow planning follows
   pattern selection and generation-brief steps.

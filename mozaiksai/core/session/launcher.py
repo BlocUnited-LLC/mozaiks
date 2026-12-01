@@ -369,6 +369,8 @@ async def prepare_routed_workflow_launch(
         get_workflow_sequence,
         infer_auto_workflow_sequence_for_start,
         load_global_pack_graph,
+        normalize_step_groups,
+        require_workflow_sequence_member,
     )
 
     from .router import get_session_router
@@ -380,12 +382,24 @@ async def prepare_routed_workflow_launch(
         # A public trigger label never grants router write authority. Reject
         # protected caller state before host hooks can allocate a build.
         validate_context_for_workflow(initial_workflow, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER)
+    if initial_journey and initial_workflow:
+        require_workflow_sequence_member(pack, initial_journey, initial_workflow)
     if pack is not None and initial_workflow and trigger_source != "run_complete":
         sequence = (get_workflow_sequence(pack, initial_journey) if initial_journey
                     else infer_auto_workflow_sequence_for_start(pack, initial_workflow))
-        if sequence is not None and any(initial_workflow in step.workflows and len(step.workflows) > 1
-                                        for step in sequence.steps):
+        if sequence is not None and any(initial_workflow in group and len(group) > 1
+                                        for group in normalize_step_groups(sequence.steps, pack=pack)):
             raise ValueError("Parallel workflow phases require journey advancement before initial allocation")
+    if (initial_journey and initial_workflow and trigger_source in {"page", "action"}
+            and routing_contribution is None and build_registry_id is None and source_chat_id is None):
+        await (session_router or get_session_router()).route_trigger(
+            TriggerInput(
+                app_id=app_id, user_id=user_id, trigger_source=trigger_source, workflow_id=initial_workflow,
+                journey_id=initial_journey, context_variables=dict(context_variables or {}),
+                trigger_payload=dict(trigger_payload or {}),
+            ),
+            persist=False,
+        )
     chat_id = chat_id or str(uuid4())
     allowed, reason = await get_platform_hooks().call_chat_prereqs(
         app_id, user_id, workflow_id or "", _PERSISTENCE_MANAGER,

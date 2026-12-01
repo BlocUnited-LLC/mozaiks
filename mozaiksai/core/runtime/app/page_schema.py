@@ -110,6 +110,7 @@ class AppPageAction(PageContractModel):
     href: str | None = None
     event_type: str | None = None
     workflow_id: str | None = None
+    journey_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     context_variables: list[AppPrimitiveKeyValue] | PrimitiveMap | None = None
     payload: list[AppPrimitiveKeyValue] | PrimitiveMap | None = None
     requires_selection: bool = False
@@ -134,6 +135,8 @@ class AppPageAction(PageContractModel):
             raise PageContractRule("event actions require event_type")
         if self.action_type == "workflow" and not self.workflow_id:
             raise PageContractRule("workflow actions require workflow_id")
+        if self.journey_id is not None and self.action_type != "workflow":
+            raise PageContractRule("journey_id belongs only to workflow actions")
         if self.href is not None:
             _validate_href(self.href, self.action_type)
         return self

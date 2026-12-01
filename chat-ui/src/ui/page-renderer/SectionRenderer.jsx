@@ -402,6 +402,7 @@ export function SectionRenderer({
         return await startWorkflow(workflowId, workflowContext, {
           trigger_source: 'page',
           action_id: action.id ?? null,
+          journey_id: action.journey_id ?? null,
         });
       }
 

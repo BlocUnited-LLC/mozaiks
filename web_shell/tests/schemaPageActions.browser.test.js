@@ -240,11 +240,13 @@ test(`${tablePrimitive}/${confirmationPrimitive} CRUD carries selection, authent
 }
 
 for (const launchPrimitive of ['ActionButton', 'Modal']) {
-  test(`${launchPrimitive} workflow launch shows admission errors and retries through the shared hook`, async (t) => {
+for (const journeyId of [null, 'draft_review']) {
+  test(`${launchPrimitive} workflow launch shows admission errors and retries through the shared hook${journeyId ? ' with a selected sequence' : ''}`, async (t) => {
     const requests = [];
     let rejectLaunch = true;
     const action = {
       id: 'plan', label: 'Start planner', action_type: 'workflow', workflow_id: 'DraftPlanner',
+      ...(journeyId ? { journey_id: journeyId } : {}),
       context_variables: { record_id: 'record-one', limit: 2 },
     };
     const schema = { name: 'planning', title: 'Planning', layout: 'full-width', sections: [{
@@ -311,6 +313,7 @@ for (const launchPrimitive of ['ActionButton', 'Modal']) {
     assert.deepEqual(requests[0], {
       authorization: 'Bearer test-session',
       body: { trigger_source: 'page', action_id: 'plan', workflow_id: 'DraftPlanner',
+        ...(journeyId ? { journey_id: journeyId } : {}),
         app_id: 'customer-app', user_id: 'member', context_variables: { record_id: 'record-one', limit: 2 } },
     });
     rejectLaunch = false;
@@ -323,4 +326,5 @@ for (const launchPrimitive of ['ActionButton', 'Modal']) {
     assert.equal(requests.length, 2);
     assert.deepEqual(errors, []);
   });
+}
 }

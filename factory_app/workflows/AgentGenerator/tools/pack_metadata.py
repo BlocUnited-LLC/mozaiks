@@ -12,7 +12,7 @@ import yaml
 from mozaiksai.core.session.workflow_inputs import validate_workflow_input_contracts
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
-from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph
+from mozaiksai.core.workflow.pack.schema import normalize_step_groups, parse_global_pack_graph
 
 from .workflow_quality_gate import (
     materialize_bundle_entries,
@@ -100,8 +100,8 @@ def validate_workflow_registry(
     validate_workflow_input_contracts(graph, configs)
     TopologicalSorter(graph.artifact_dependency_graph).prepare()
     for sequence in graph.journeys:
-        first_workflow_phase = next((step for step in sequence.steps if step.workflows), None)
-        if first_workflow_phase is not None and len(first_workflow_phase.workflows) > 1:
+        first_workflow_phase = next((group for group in normalize_step_groups(sequence.steps, pack=graph) if group), [])
+        if len(first_workflow_phase) > 1:
             raise ValueError(f"Sequence {sequence.id!r} requires a serial seed workflow before parallel phases")
         if set(sequence.affected_declarative_families) - set(graph.artifact_dependency_graph):
             raise ValueError(f"Sequence {sequence.id!r} affects an undeclared artifact family")

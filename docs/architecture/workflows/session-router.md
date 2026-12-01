@@ -623,3 +623,21 @@ The existing chat error event carries this fixed restart explanation. Other
 handoff errors retain the generic failure message. The saved digest provides
 drift detection. Durable dispatch remains an open ADR 0006 implementation
 requirement.
+
+An explicit page or action journey selector must name a registered sequence
+containing its requested workflow. The launcher checks this before prerequisite
+and build-allocation hooks, and router preflight applies the same check. A new
+direct launch at the selected sequence's initial workflow receives a distinct
+journey instance even while an earlier instance is active. Trusted routed retries
+and existing transition handoffs retain their verified instance. A seeded launch
+may still select a later workflow in a sequence when its normal prerequisites and
+context contracts permit that entry.
+
+
+A chat-session transition that targets a workflow supplies that workflow's phase
+when it has no adjacent explicit single-workflow phase. The default build's
+AppReview transition therefore binds, waits and completes at its authored final
+position. The existing transition-then-single-workflow gate pattern keeps its
+explicit workflow position. Repeated targets elsewhere and partial parallel
+targets fail sequence validation. Backend-only workflows remain unavailable as
+interactive sequence phases.

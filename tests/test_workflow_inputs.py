@@ -463,6 +463,9 @@ async def test_transition_event_round_trip_recomputes_private_inputs_at_http_bou
     router = SessionRouter(persistence=persistence, store=store)
     monkeypatch.setattr(router_module, "load_global_pack_graph", lambda: pack)
     monkeypatch.setattr(journey_module, "load_global_pack_graph", lambda: pack)
+    from mozaiksai.core.workflow.pack import config as pack_config
+
+    monkeypatch.setattr(pack_config, "load_global_pack_graph", lambda: pack)
     monkeypatch.setattr(launcher, "load_global_pack_graph", lambda: pack)
     monkeypatch.setattr(workflow_manager, "get_config", lambda name: configs[name])
     monkeypatch.setattr(workflow_manager, "list_workflows", lambda: list(configs))

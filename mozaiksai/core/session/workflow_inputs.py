@@ -18,7 +18,7 @@ from mozaiksai.core.workflow.context.authority import (
     build_context_authority_policy,
 )
 from mozaiksai.core.workflow.context.frozen import detach
-from mozaiksai.core.workflow.pack.schema import GlobalPackGraph
+from mozaiksai.core.workflow.pack.schema import GlobalPackGraph, normalize_step_groups
 from mozaiksai.core.workflow.reserved_context_keys import require_application_context_name_allowed
 
 from .build_binding import RunBuildBinding
@@ -183,7 +183,8 @@ async def resolve_workflow_inputs(
     validate_workflow_input_contracts(pack, configs)
     if not state.journey_instance_id or state.journey_key != sequence.id:
         raise ValueError("Workflow inputs require their existing journey instance")
-    positions = {name: index for index, step in enumerate(sequence.steps) for name in step.workflows}
+    positions = {name: index for index, group in enumerate(normalize_step_groups(sequence.steps, pack=pack))
+                 for name in group}
     resolved = {}
     for binding in entry.inputs:
         producer = source_chats.get(binding.workflow)
