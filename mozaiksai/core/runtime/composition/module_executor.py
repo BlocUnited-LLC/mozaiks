@@ -417,10 +417,8 @@ class ModuleExecutor:
     def resolve_settings(self, module: str) -> dict[str, Any]:
         """Resolve settings to a concrete value dict for use in ModuleContext.
 
-        Resolution order (each layer overrides the previous):
-          1. Declared defaults from settings.yaml
-          (future) 2. App-scoped operator overrides from AppSettings collection
-          (future) 3. User-scoped overrides from UserSettings collection
+        Each setting resolves to its declared ``default`` from settings.yaml;
+        nothing overrides those defaults at runtime.
 
         Returns an empty dict when the module declares no settings.
         """

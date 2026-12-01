@@ -20,9 +20,9 @@ from mozaiksai.core.artifacts.content_store import get_artifact_content_store
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from .context_graph import build_context_graph_from_file_map, context_graph_parser_status
 from .health import evaluate_context_graph_health
@@ -83,9 +83,9 @@ class AppContextIndex:
 @dataclass(frozen=True)
 class PersistedAppContextIndex:
     index: AppContextIndex
-    source_context_artifact: ArtifactVersionDoc
-    graph_artifact: ArtifactVersionDoc
-    intelligence_artifact: ArtifactVersionDoc
+    source_context_artifact: BuildRecord
+    graph_artifact: BuildRecord
+    intelligence_artifact: BuildRecord
 
 
 def index_source_scan(
@@ -229,7 +229,7 @@ def index_file_map(
 async def persist_app_context_index(
     *,
     index: AppContextIndex,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     source_workflow: str | None = None,
     source_chat_id: str | None = None,
     source_context_path: str = "app_context/source_context/source_context_bundle.json",
@@ -286,7 +286,7 @@ async def persist_app_context_index(
 
 async def persist_app_context_payload_artifact(
     *,
-    store: ArtifactStore,
+    store: BuildRecordStore,
     app_id: str,
     build_family: str,
     build_key: str,
@@ -295,7 +295,7 @@ async def persist_app_context_payload_artifact(
     source_workflow: str | None,
     source_chat_id: str | None,
     metadata: dict[str, Any] | None = None,
-) -> ArtifactVersionDoc:
+) -> BuildRecord:
     """Persist a JSON AppContext payload artifact with canonical metadata."""
     raw = _json_bytes(payload)
     content_sha256 = hashlib.sha256(raw).hexdigest()

@@ -28,14 +28,13 @@ collision points where an LLM or contributor will most likely confuse them.
 
 ### 1. Build record store vs. bundle content store
 
-**`ArtifactStore` is only a retained alias for `BuildRecordStore`** in
-`mozaiksai/core/artifacts/store.py`. It is not a blob storage port. Bundle ZIP
-bytes go through `ArtifactContentStore` in
-`mozaiksai/core/artifacts/content_store.py`, which returns an opaque
-`content_ref`.
+**`BuildRecordStore`** in `mozaiksai/core/artifacts/store.py` persists build
+records. It is not a blob storage port. Bundle ZIP bytes go through
+`ArtifactContentStore` in `mozaiksai/core/artifacts/content_store.py`, which
+returns an opaque `content_ref`.
 
 **Rules:**
-- Use `BuildRecordStore` for build record operations. Do not use the `ArtifactStore` alias.
+- Use `BuildRecordStore` for build record operations.
 - Use `ArtifactContentStore` for bundle content bytes only.
 - When reading existing code, always resolve the import before assuming what the object does.
 
@@ -78,22 +77,22 @@ operation and the results are not interchangeable.
 
 ## Renamed Fields Still Accepted
 
-The `BuildRecord` model and its callers are partway through a rename. The table
-below shows which old names are still present and where they live.
+The `BuildRecord` rename is not finished everywhere. The table below shows
+which old names are still present and where they live.
 
 | Old name | New canonical name | Status |
 |---|---|---|
-| `artifact_kind` | `build_family` | Remapped by `model_validator(mode="before")` in `BuildRecord`, `RefinementRequest`, `CodingWorkerRequest`, `ContractSurfacePlan`. Prior-api `@property` aliases remain for prior-API compat. |
-| `artifact_key` | `build_key` | Same remapping pattern. |
-| `artifact_version_id` | `build_record_id` | Same remapping pattern. |
-| `ArtifactVersionDoc` | `BuildRecord` | `ArtifactVersionDoc = BuildRecord` alias in `models.py`. These are the same class. Do not write migration code between them. |
-| `ArtifactStore` | `BuildRecordStore` | Alias at `store.py:1167`. Prefer `BuildRecordStore` in new code. |
-| `get_stale_artifact_families()` | `get_stale_build_families()` | Both exist in `store.py`. Prefer `get_stale_build_families()` in new code. |
+| `artifact_kind` | `build_family` | Remapped by `model_validator(mode="before")` in `RefinementRequest`. `BuildRecord`, `RefinementSessionDoc`, `ControlPlaneToolContext` and `CodingWorkerRequest` accept only the canonical names. |
+| `artifact_key` | `build_key` | Same as `artifact_kind`. |
+| `artifact_version_id` | `build_record_id` | Same as `artifact_kind`. |
+| `ArtifactLifecycleStatus`, `ArtifactValidationStatus` | `BuildRecordStatus`, `BuildRecordValidationStatus` | Aliases in `models.py`, kept until the Studio and Factory callers that open PRs also edit are switched. Use the canonical names in new code. |
+| `get_artifact_store()` | `get_build_record_store()` | Same as the status aliases. |
+| `get_stale_artifact_families()` | `get_stale_build_families()` | Both exist in `store.py`, and they are not interchangeable: the old method reads the retired `artifact_kind` key, so it finds no stale family on current records and the router's stale route and the `get_stale_artifact_families` harness tool never fire. Switching them to the canonical method makes that routing live and is an owner decision, not a rename. |
 | `default_artifact_kind` | `default_build_family` | Harness routing YAML and schema; remapped by `model_validator`. |
 
-The field-name remappers mean old field names in incoming payloads and
-MongoDB documents still parse correctly. They do not mean old names are the
-right choice in new code.
+Stored build records use only the canonical field names
+(`parent_build_record_id`, `invalidated_by_build_record_id`); there is no read
+remap for the old `parent_version_id` / `invalidated_by_version_id` keys.
 
 ---
 

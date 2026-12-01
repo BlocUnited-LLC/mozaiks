@@ -14,7 +14,7 @@ from mozaiksai.core.app_context.scan_policy import (
     safe_scan_relpath,
 )
 from mozaiksai.core.artifacts.content_store import (
-    BundleContentStore,
+    ArtifactContentStore,
     ContentIntegrityError,
     ContentNotFoundError,
     read_verified_artifact_bundle,
@@ -46,7 +46,7 @@ async def load_bundle_workspace(
     record_store: BuildRecordStore,
     app_id: str,
     build_record_id: str,
-    content_store: BundleContentStore | None = None,
+    content_store: ArtifactContentStore | None = None,
 ) -> dict[str, Any]:
     artifact = await record_store.get_build_record(
         app_id=app_id,

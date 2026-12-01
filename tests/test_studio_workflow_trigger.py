@@ -18,7 +18,7 @@ from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     ChangeClassification,
     ChangeIntentDoc,
     ChangeRequestDoc,
@@ -150,7 +150,7 @@ def _artifact_version(
     lifecycle_status: ArtifactLifecycleStatus = ArtifactLifecycleStatus.DRAFT,
     validation_status: ArtifactValidationStatus = ArtifactValidationStatus.PASSED,
     files_manifest: list[dict[str, object]] | None = None,
-) -> ArtifactVersionDoc:
+) -> BuildRecord:
     resolved_manifest = files_manifest
     if resolved_manifest is None:
         resolved_manifest = [{
@@ -159,14 +159,14 @@ def _artifact_version(
             "sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(),
             "content_type": "application/zip",
         }]
-    return ArtifactVersionDoc.model_validate(
+    return BuildRecord.model_validate(
         {
             "_id": artifact_version_id,
             "app_id": "app_1",
             "build_family": build_family,
             "build_key": build_key,
             "version_number": version_number,
-            "parent_version_id": parent_version_id,
+            "parent_build_record_id": parent_version_id,
             "lineage_root_id": parent_version_id or artifact_version_id,
             "source_workflow": "AppGenerator",
             "source_chat_id": "chat_1",
@@ -226,16 +226,16 @@ def _change_request_doc(*, artifact_version_id: str) -> ChangeRequestDoc:
 
 def _refinement_session_doc(
     *,
-    artifact_version_id: str,
-    result_artifact_version_id: str,
+    build_record_id: str,
+    result_build_record_id: str,
     status: RefinementSessionStatus = RefinementSessionStatus.VALIDATED,
 ) -> RefinementSessionDoc:
     return RefinementSessionDoc.model_validate(
         {
             "_id": "rs_review_1",
             "app_id": "app_1",
-            "artifact_version_id": artifact_version_id,
-            "result_artifact_version_id": result_artifact_version_id,
+            "build_record_id": build_record_id,
+            "result_build_record_id": result_build_record_id,
             "change_request_id": "cr_review_1",
             "provider": "control_plane_coding",
             "status": status.value,
@@ -2175,8 +2175,8 @@ class _ReviewArtifactStore:
     def __init__(
         self,
         *,
-        parent_version: ArtifactVersionDoc,
-        child_version: ArtifactVersionDoc,
+        parent_version: BuildRecord,
+        child_version: BuildRecord,
         change_request: ChangeRequestDoc,
         session: RefinementSessionDoc,
     ) -> None:
@@ -2301,8 +2301,8 @@ def _build_review_store(
         else RefinementSessionStatus.VALIDATED
     )
     session = _refinement_session_doc(
-        artifact_version_id="av_parent_1",
-        result_artifact_version_id="av_child_1",
+        build_record_id="av_parent_1",
+        result_build_record_id="av_child_1",
         status=session_status,
     )
     return _ReviewArtifactStore(
@@ -2533,7 +2533,7 @@ def test_imported_genesis_uses_exact_review_route_and_blocks_generic_mutations(m
     store = _build_review_store(tmp_path, lifecycle_status=ArtifactLifecycleStatus.DRAFT)
     genesis_record_id = "av_" + "1" * 24
     store.child_version = store.child_version.model_copy(update={"id": genesis_record_id})
-    store.session = store.session.model_copy(update={"result_artifact_version_id": genesis_record_id})
+    store.session = store.session.model_copy(update={"result_build_record_id": genesis_record_id})
     store.child_version.commit_metadata.metadata["bundle_mode"] = "brownfield_genesis_import"
     monkeypatch.setattr(studio, "get_artifact_store", lambda: store)
     accepted = store.child_version.model_copy(update={"lifecycle_status": ArtifactLifecycleStatus.CURRENT})
@@ -2636,7 +2636,7 @@ def test_studio_artifact_promote_endpoint_restores_bundle_and_updates_session(mo
 
     store = _build_review_store(tmp_path, lifecycle_status=ArtifactLifecycleStatus.CURRENT)
     bundle_path = Path(store.child_version.commit_metadata.metadata["artifact_path"])
-    store.child_version = ArtifactVersionDoc.model_validate({
+    store.child_version = BuildRecord.model_validate({
         **store.child_version.model_dump(mode="python"),
         "app_validation_status": "passed",
         "files_manifest": [{

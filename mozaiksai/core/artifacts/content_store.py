@@ -399,10 +399,6 @@ async def read_verified_artifact_bundle(
     return raw
 
 
-# New-API name aliases (bundle naming)
-BundleContentStore = ArtifactContentStore
-
-
 __all__ = [
     "ContentIntegrityError",
     "ContentNotFoundError",
@@ -410,6 +406,5 @@ __all__ = [
     "LocalArtifactContentStore",
     "GridFSArtifactContentStore",
     "get_artifact_content_store",
-    "BundleContentStore",
     "read_verified_artifact_bundle",
 ]

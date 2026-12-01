@@ -531,18 +531,18 @@ async def test_authored_plan_cannot_choose_prior_read_timestamp_guarantees():
         hydrate_app_build_plan_context,
     )
     plan, context, _, _ = _revision_with_form("update_report")
-    plan["legacy_optional_updated_at_reads"] = {"other": ["erase"]}
-    context.set("legacy_optional_updated_at_reads", {"reports": ["list_reports"]})
+    plan["revision_optional_updated_at_reads"] = {"other": ["erase"]}
+    context.set("revision_optional_updated_at_reads", {"reports": ["list_reports"]})
     assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
     approved = detach(context.get("app_build_plan"))
-    assert approved["legacy_optional_updated_at_reads"] == {"reports": ["list_reports"]}
-    approved["legacy_optional_updated_at_reads"] = {"other": ["bad"]}
+    assert approved["revision_optional_updated_at_reads"] == {"reports": ["list_reports"]}
+    approved["revision_optional_updated_at_reads"] = {"other": ["bad"]}
     context.set("app_build_plan", approved)
     await hydrate_app_build_plan_context(context)
-    assert detach(context.get("app_build_plan"))["legacy_optional_updated_at_reads"] == {"reports": ["list_reports"]}
+    assert detach(context.get("app_build_plan"))["revision_optional_updated_at_reads"] == {"reports": ["list_reports"]}
     context.set("build_mode", "genesis")
     await hydrate_app_build_plan_context(context)
-    assert "legacy_optional_updated_at_reads" not in context.get("app_build_plan")
+    assert "revision_optional_updated_at_reads" not in context.get("app_build_plan")
 
 
 @pytest.mark.parametrize("replacement", [[], [{"module_id": "reports", "action_id": "erase_all"}]])

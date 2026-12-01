@@ -283,12 +283,10 @@ class GenericJWTAdapter(BaseAuthAdapter):
     def _get_discovery_client(self) -> OIDCDiscoveryClient:
         if self._discovery_client is None:
             # Snapshot-bound: the URL and TTL come from this adapter's own
-            # immutable config, and consult_environment=False forbids the
-            # client from reading live environment for anything.
+            # immutable config; the client never reads live environment.
             self._discovery_client = OIDCDiscoveryClient(
                 discovery_url=self._configured_discovery_url(),
                 cache_ttl=self._config.discovery_cache_ttl_seconds,
-                consult_environment=False,
             )
         return self._discovery_client
 
@@ -309,9 +307,6 @@ class GenericJWTAdapter(BaseAuthAdapter):
             self._jwks_client = JWKSClient(
                 jwks_url=jwks_url,
                 cache_ttl=self._config.jwks_cache_ttl_seconds,
-                use_discovery=False,
-                consult_environment=False,
-                discovery_client=self._get_discovery_client(),
             )
         return self._jwks_client
 

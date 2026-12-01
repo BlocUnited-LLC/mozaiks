@@ -35,10 +35,10 @@ from mozaiksai.core.app_context import (
     register_app_context_version,
 )
 from mozaiksai.core.artifacts import (
-    ArtifactFileManifestEntry,
     ArtifactLifecycleStatus,
-    ArtifactStore,
     ArtifactValidationStatus,
+    BuildRecordFileEntry,
+    BuildRecordStore,
     get_artifact_store,
 )
 
@@ -83,7 +83,7 @@ async def index_workspace_app_intelligence(
     *,
     app_id: str,
     workspace_root: str | Path,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     workspace_key: str = APP_INTELLIGENCE_WORKSPACE_ARTIFACT_KEY,
     source_workflow: str = APP_INTELLIGENCE_INDEX_SOURCE_WORKFLOW,
     source_chat_id: str | None = None,
@@ -265,7 +265,7 @@ async def _emit_progress(
 async def register_app_intelligence_context(
     *,
     source_index: AppContextIndex,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     source_workflow: str | None = None,
     source_chat_id: str | None = None,
     make_current: bool = True,
@@ -382,21 +382,21 @@ def _write_file_map_zip(
     *,
     file_map: dict[str, str],
     artifact_path: Path,
-) -> tuple[list[ArtifactFileManifestEntry], str, int]:
+) -> tuple[list[BuildRecordFileEntry], str, int]:
     try:
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise RuntimeError(
             f"APP_INTELLIGENCE_INDEX_ZIP_FAILED: could not create index directory {artifact_path.parent} — {exc}"
         ) from exc
-    manifest: list[ArtifactFileManifestEntry] = []
+    manifest: list[BuildRecordFileEntry] = []
     try:
         with zipfile.ZipFile(artifact_path, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(file_map):
                 raw = str(file_map[path]).encode("utf-8")
                 archive.writestr(path, raw)
                 manifest.append(
-                    ArtifactFileManifestEntry(
+                    BuildRecordFileEntry(
                         path=path,
                         sha256=hashlib.sha256(raw).hexdigest(),
                         size_bytes=len(raw),

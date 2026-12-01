@@ -286,7 +286,7 @@ definitions:
     source:
       type: state
       default: {}
-  legacy_optional_updated_at_reads:
+  revision_optional_updated_at_reads:
     type: object
     description: Existing canonical record reads on the verified revision source that permit a missing updated_at.
     authority_class: closed_writer_quality_state

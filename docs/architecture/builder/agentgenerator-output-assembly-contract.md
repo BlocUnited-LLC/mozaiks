@@ -359,7 +359,7 @@ python scripts/smoke_factory_artifact_lineage.py --real-store --live-agentgenera
 ```
 
 The first command runs the deterministic in-memory chain. The second uses the
-Mongo-backed `ArtifactStore`. The third runs live AgentGenerator AG2 calls,
+Mongo-backed `BuildRecordStore`. The third runs live AgentGenerator AG2 calls,
 persists the live workflow metadata through the real artifact store, hydrates
 AppGenerator from that `workflow_bundle`, and verifies app acceptance/export and
 runtime loader reaction wiring.

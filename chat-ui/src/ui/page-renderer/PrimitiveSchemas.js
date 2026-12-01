@@ -274,7 +274,6 @@ export const PRIMITIVE_SCHEMAS = {
     type: 'object',
     properties: {
       label: { type: 'string' },
-      message: { type: 'string', description: 'alias for label' },
     },
   },
 

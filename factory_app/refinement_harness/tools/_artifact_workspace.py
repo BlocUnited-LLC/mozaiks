@@ -22,10 +22,9 @@ from mozaiksai.core.artifacts.content_store import (
     ContentNotFoundError,
 )
 from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 from mozaiksai.core.session.build_binding import BuildIdentity
 
-_LEGACY_MAX_FILE_BYTES = 80_000
 _IMPORT_EXTENSIONS = (
     "",
     ".js",
@@ -47,7 +46,7 @@ def safe_relpath(raw: Any) -> str | None:
 
 async def load_artifact_workspace(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
     build_record_id: str,
     content_store: ArtifactContentStore | None = None,
@@ -198,7 +197,7 @@ def read_workspace_dir(root: Path, *, coverage: dict[str, bool] | None = None) -
                 continue
             if not file_path.is_file():
                 continue
-            if file_path.stat().st_size > _LEGACY_MAX_FILE_BYTES:
+            if file_path.stat().st_size > policy.max_file_bytes:
                 _mark_omitted_source(rel, coverage)
                 continue
             try:
@@ -215,9 +214,7 @@ def _read_from_archive(
     coverage: dict[str, bool] | None = None,
     workspace_index: bool = False,
 ) -> dict[str, str]:
-    max_file_bytes = (
-        default_context_graph_scan_policy().max_file_bytes if workspace_index else _LEGACY_MAX_FILE_BYTES
-    )
+    max_file_bytes = default_context_graph_scan_policy().max_file_bytes
     raw_entries: list[tuple[str, str]] = []
     seen_paths: set[str] = set()
     for info in sorted(archive.infolist(), key=lambda item: item.filename):

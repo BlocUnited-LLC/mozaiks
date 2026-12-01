@@ -22,7 +22,7 @@ from mozaiksai.core.app_context.store import (
     get_current_app_context_version,
 )
 from mozaiksai.core.artifacts.content_store import get_artifact_content_store
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
 APP_CONTEXT_MISSING_WARNING = (
     "No current app context version is registered; refinement impact uses route and artifact evidence only."
@@ -106,7 +106,7 @@ class AppIntelligenceSnapshotLookupResult(BaseModel):
 async def get_current_app_context_summary(
     *,
     app_id: str | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppContextSummary:
     """Fetch and summarize current app context without affecting routing."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -138,7 +138,7 @@ async def get_current_app_context_graph(
     *,
     app_id: str | None,
     app_context_summary: AppContextSummary | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppContextGraphLookupResult:
     """Best-effort load of the current AppContextGraph artifact payload."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -164,7 +164,7 @@ async def get_current_source_context_bundle(
     *,
     app_id: str | None,
     app_context_summary: AppContextSummary | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> SourceContextBundleLookupResult:
     """Best-effort load of the current SourceContextBundle artifact payload."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -190,7 +190,7 @@ async def get_current_app_intelligence_snapshot(
     *,
     app_id: str | None,
     app_context_summary: AppContextSummary | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppIntelligenceSnapshotLookupResult:
     """Best-effort load of the current AppIntelligenceSnapshot artifact payload."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -216,7 +216,7 @@ async def get_app_context_graph_for_version(
     *,
     app_id: str | None,
     context_version_id: str | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppContextGraphLookupResult:
     """Best-effort load of an AppContextGraph for a specific AppContextVersion."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -255,7 +255,7 @@ async def get_source_context_bundle_for_version(
     *,
     app_id: str | None,
     context_version_id: str | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> SourceContextBundleLookupResult:
     """Best-effort load of a SourceContextBundle for a specific AppContextVersion."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -298,7 +298,7 @@ async def get_app_intelligence_snapshot_for_version(
     *,
     app_id: str | None,
     context_version_id: str | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppIntelligenceSnapshotLookupResult:
     """Best-effort load of an AppIntelligenceSnapshot for a specific context version."""
     resolved_app_id = str(app_id or "").strip() or None
@@ -341,13 +341,13 @@ async def _load_app_context_graph_ref(
     *,
     app_id: str,
     graph_ref: AppContextRefSummary | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppContextGraphLookupResult:
     if graph_ref is None:
         return AppContextGraphLookupResult()
 
     try:
-        store = artifact_store or ArtifactStore()
+        store = artifact_store or BuildRecordStore()
         artifact = await store.get_build_record(
             app_id=app_id,
             build_record_id=graph_ref.ref_id,
@@ -388,13 +388,13 @@ async def _load_source_context_bundle_ref(
     *,
     app_id: str,
     bundle_ref: AppContextRefSummary | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> SourceContextBundleLookupResult:
     if bundle_ref is None:
         return SourceContextBundleLookupResult()
 
     try:
-        store = artifact_store or ArtifactStore()
+        store = artifact_store or BuildRecordStore()
         artifact = await store.get_build_record(
             app_id=app_id,
             build_record_id=bundle_ref.ref_id,
@@ -435,13 +435,13 @@ async def _load_app_intelligence_snapshot_ref(
     *,
     app_id: str,
     snapshot_ref: AppContextRefSummary | None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> AppIntelligenceSnapshotLookupResult:
     if snapshot_ref is None:
         return AppIntelligenceSnapshotLookupResult()
 
     try:
-        store = artifact_store or ArtifactStore()
+        store = artifact_store or BuildRecordStore()
         artifact = await store.get_build_record(
             app_id=app_id,
             build_record_id=snapshot_ref.ref_id,

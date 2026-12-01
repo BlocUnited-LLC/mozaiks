@@ -317,9 +317,9 @@ def _write_crm_workspace(tmp_dir: Path) -> None:
 
 
 def _build_mock_artifact_store(workspace_dir: Path) -> Any:
-    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, ArtifactVersionDoc
+    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, BuildRecord
 
-    doc = ArtifactVersionDoc.model_validate({
+    doc = BuildRecord.model_validate({
         "_id": _PREV_ARTIFACT_VERSION_ID,
         "app_id": _CRM_APP_ID,
         "artifact_kind": "app_bundle",

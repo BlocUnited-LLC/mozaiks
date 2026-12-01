@@ -8,7 +8,6 @@ from typing import Any
 from uuid import uuid4
 
 from pymongo import ReturnDocument
-from pymongo.errors import OperationFailure
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.core_config import get_mongo_client
@@ -28,11 +27,6 @@ from .models import (
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
-
-# Prior-api aliases used internally in this module
-ArtifactFileManifestEntry = BuildRecordFileEntry
-ArtifactLifecycleStatus = BuildRecordStatus
-ArtifactValidationStatus = BuildRecordValidationStatus
 
 logger = get_workflow_logger("artifact_store")
 
@@ -66,10 +60,6 @@ class BuildRecordStore:
             unique=True,
             partialFilterExpression={"build_family": {"$type": "string"}, "build_key": {"$type": "string"}},
         )
-        await self._retire_index(
-            versions, "av_app_kind_key_version",
-            [("app_id", 1), ("artifact_kind", 1), ("artifact_key", 1), ("version_number", -1)],
-        )
         await versions.create_index(
             [("app_id", 1), ("lineage_root_id", 1), ("created_at", -1)],
             name="av_app_lineage_created",
@@ -85,10 +75,6 @@ class BuildRecordStore:
             name="brc_app_family_key",
             unique=True,
             partialFilterExpression={"build_family": {"$type": "string"}, "build_key": {"$type": "string"}},
-        )
-        await self._retire_index(
-            counters, "avc_app_kind_key",
-            [("app_id", 1), ("artifact_kind", 1), ("artifact_key", 1)],
         )
 
         change_requests = database["ChangeRequests"]
@@ -117,19 +103,6 @@ class BuildRecordStore:
             sparse=True,
         )
 
-    @staticmethod
-    async def _retire_index(collection: Any, name: str, expected_keys: list[tuple[str, int]]) -> None:
-        index = (await collection.index_information()).get(name)
-        if index is None:
-            return
-        if list(index.get("key", [])) != expected_keys or not index.get("unique"):
-            raise RuntimeError(f"Cannot replace unexpected index definition: {name}")
-        try:
-            await collection.drop_index(name)
-        except OperationFailure as exc:
-            if exc.code != 27:  # Another process may have retired the same index.
-                raise
-
     async def _coll(self, name: str):
         await self._ensure_client()
         return self.client["mozaiksai"][name]  # type: ignore[index]
@@ -156,41 +129,6 @@ class BuildRecordStore:
         )
         return int((doc or {}).get("sequence") or 1)
 
-    async def mark_artifact_version_stale(
-        self,
-        *,
-        app_id: str,
-        artifact_version_id: str,
-        reason: str,
-        invalidated_by_version_id: str | None = None,
-    ) -> bool:
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        versions = await self._coll("ArtifactVersions")
-        now = _utc_now()
-        result = await versions.update_one(
-            {
-                "_id": artifact_version_id,
-                **build_app_scope_filter(resolved_app_id),
-                "lifecycle_status": {"$nin": [ArtifactLifecycleStatus.ARCHIVED.value, ArtifactLifecycleStatus.DELETED.value]},
-                "$or": [
-                    {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                    {"lifecycle_status": {"$ne": ArtifactLifecycleStatus.DRAFT.value}},
-                ],
-            },
-            {
-                "$set": {
-                    "lifecycle_status": ArtifactLifecycleStatus.STALE.value,
-                    "invalidation_reason": reason,
-                    "invalidated_by_version_id": invalidated_by_version_id,
-                    "stale_at": now,
-                    "updated_at": now,
-                }
-            },
-        )
-        return bool(result.modified_count)
-
     async def invalidate_artifact_family(
         self,
         *,
@@ -198,7 +136,7 @@ class BuildRecordStore:
         artifact_kind: str,
         artifact_key: str,
         reason: str,
-        invalidated_by_version_id: str | None = None,
+        invalidated_by_build_record_id: str | None = None,
         exclude_version_id: str | None = None,
     ) -> int:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
@@ -208,10 +146,10 @@ class BuildRecordStore:
             "app_id": resolved_app_id,
             "artifact_kind": artifact_kind,
             "artifact_key": artifact_key,
-            "lifecycle_status": {"$nin": [ArtifactLifecycleStatus.ARCHIVED.value, ArtifactLifecycleStatus.DELETED.value, ArtifactLifecycleStatus.STALE.value]},
+            "lifecycle_status": {"$nin": [BuildRecordStatus.ARCHIVED.value, BuildRecordStatus.DELETED.value, BuildRecordStatus.STALE.value]},
             "$or": [
                 {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                {"lifecycle_status": {"$ne": ArtifactLifecycleStatus.DRAFT.value}},
+                {"lifecycle_status": {"$ne": BuildRecordStatus.DRAFT.value}},
             ],
         }
         if exclude_version_id:
@@ -222,9 +160,9 @@ class BuildRecordStore:
             query,
             {
                 "$set": {
-                    "lifecycle_status": ArtifactLifecycleStatus.STALE.value,
+                    "lifecycle_status": BuildRecordStatus.STALE.value,
                     "invalidation_reason": reason,
-                    "invalidated_by_version_id": invalidated_by_version_id,
+                    "invalidated_by_build_record_id": invalidated_by_build_record_id,
                     "stale_at": now,
                     "updated_at": now,
                 }
@@ -239,7 +177,7 @@ class BuildRecordStore:
         artifact_version_refs: dict[str, str],
         affected_artifact_kinds: Iterable[str] | None = None,
         reason: str,
-        invalidated_by_version_id: str | None = None,
+        invalidated_by_build_record_id: str | None = None,
     ) -> list[str]:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
         if not resolved_app_id:
@@ -266,54 +204,14 @@ class BuildRecordStore:
             if not artifact_version_id or artifact_version_id in seen_version_ids:
                 continue
             seen_version_ids.add(artifact_version_id)
-            if await self.mark_artifact_version_stale(
+            if await self.mark_build_record_stale(
                 app_id=resolved_app_id,
-                artifact_version_id=artifact_version_id,
+                build_record_id=artifact_version_id,
                 reason=reason,
-                invalidated_by_version_id=invalidated_by_version_id,
+                invalidated_by_build_record_id=invalidated_by_build_record_id,
             ):
                 invalidated_ids.append(artifact_version_id)
         return invalidated_ids
-
-    async def set_validation_status(
-        self,
-        *,
-        app_id: str,
-        artifact_version_id: str | None = None,
-        build_record_id: str | None = None,
-        validation_status: ArtifactValidationStatus,
-        lifecycle_status: ArtifactLifecycleStatus | None = None,
-        commit_metadata: dict[str, Any] | ArtifactCommitMetadata | None = None,
-    ) -> bool:
-        resolved_id = str(build_record_id or artifact_version_id or "").strip()
-        if not resolved_id:
-            raise ValueError("artifact_version_id or build_record_id is required")
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        updates: dict[str, Any] = {
-            "validation_status": validation_status.value,
-            "updated_at": _utc_now(),
-        }
-        if lifecycle_status is not None:
-            updates["lifecycle_status"] = lifecycle_status.value
-        if commit_metadata is not None:
-            commit_doc = (
-                commit_metadata
-                if isinstance(commit_metadata, ArtifactCommitMetadata)
-                else ArtifactCommitMetadata.model_validate(commit_metadata)
-            )
-            updates["commit_metadata"] = commit_doc.model_dump(mode="python")
-
-        versions = await self._coll("ArtifactVersions")
-        result = await versions.update_one(
-            {
-                "_id": resolved_id, **build_app_scope_filter(resolved_app_id),
-                "commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"},
-            },
-            {"$set": updates},
-        )
-        return bool(result.modified_count)
 
     async def create_change_request(
         self,
@@ -428,9 +326,9 @@ class BuildRecordStore:
         *,
         app_id: str,
         artifact_version_id: str,
-        lifecycle_status: ArtifactLifecycleStatus,
+        lifecycle_status: BuildRecordStatus,
         invalidation_reason: str | None = None,
-        invalidated_by_version_id: str | None = None,
+        invalidated_by_build_record_id: str | None = None,
     ) -> bool:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
         if not resolved_app_id:
@@ -441,9 +339,9 @@ class BuildRecordStore:
         }
         if invalidation_reason is not None:
             updates["invalidation_reason"] = invalidation_reason
-        if invalidated_by_version_id is not None:
-            updates["invalidated_by_version_id"] = invalidated_by_version_id
-        if lifecycle_status == ArtifactLifecycleStatus.STALE:
+        if invalidated_by_build_record_id is not None:
+            updates["invalidated_by_build_record_id"] = invalidated_by_build_record_id
+        if lifecycle_status == BuildRecordStatus.STALE:
             updates["stale_at"] = _utc_now()
 
         versions = await self._coll("ArtifactVersions")
@@ -467,7 +365,7 @@ class BuildRecordStore:
         return await self.set_artifact_lifecycle_status(
             app_id=app_id,
             artifact_version_id=artifact_version_id,
-            lifecycle_status=ArtifactLifecycleStatus.ARCHIVED,
+            lifecycle_status=BuildRecordStatus.ARCHIVED,
             invalidation_reason=reason,
         )
 
@@ -573,7 +471,7 @@ class BuildRecordStore:
         try:
             scope = build_app_scope_filter(resolved_app_id)
             cursor = versions.find(
-                {**scope, "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value},
+                {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
                 projection={"build_family": 1, "artifact_kind": 1, "_id": 1, "version_number": 1},
             ).sort("version_number", -1)
             rows = await cursor.to_list(length=200)
@@ -600,7 +498,7 @@ class BuildRecordStore:
             stale_kinds: set[str] = set(
                 await versions.distinct(
                     "artifact_kind",
-                    {**scope, "lifecycle_status": ArtifactLifecycleStatus.STALE.value},
+                    {**scope, "lifecycle_status": BuildRecordStatus.STALE.value},
                 )
             )
             if not stale_kinds:
@@ -608,7 +506,7 @@ class BuildRecordStore:
             current_kinds: set[str] = set(
                 await versions.distinct(
                     "artifact_kind",
-                    {**scope, "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value},
+                    {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
                 )
             )
             return sorted(str(k) for k in (stale_kinds - current_kinds) if k)
@@ -628,7 +526,7 @@ class BuildRecordStore:
             stale_families: set[str] = set(
                 await versions.distinct(
                     "build_family",
-                    {**scope, "lifecycle_status": ArtifactLifecycleStatus.STALE.value},
+                    {**scope, "lifecycle_status": BuildRecordStatus.STALE.value},
                 )
             )
             if not stale_families:
@@ -636,7 +534,7 @@ class BuildRecordStore:
             current_families: set[str] = set(
                 await versions.distinct(
                     "build_family",
-                    {**scope, "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value},
+                    {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
                 )
             )
             return sorted(str(k) for k in (stale_families - current_families) if k)
@@ -653,13 +551,13 @@ class BuildRecordStore:
         build_family: str,
         build_key: str,
         build_record_id: str | None = None,
-        files_manifest: Iterable[dict[str, Any] | ArtifactFileManifestEntry] | None = None,
+        files_manifest: Iterable[dict[str, Any] | BuildRecordFileEntry] | None = None,
         source_workflow: str | None = None,
         source_chat_id: str | None = None,
         parent_build_record_id: str | None = None,
         canonical_inputs_version: dict[str, str] | None = None,
-        lifecycle_status: ArtifactLifecycleStatus = ArtifactLifecycleStatus.CURRENT,
-        validation_status: ArtifactValidationStatus = ArtifactValidationStatus.PENDING,
+        lifecycle_status: BuildRecordStatus = BuildRecordStatus.CURRENT,
+        validation_status: BuildRecordValidationStatus = BuildRecordValidationStatus.PENDING,
         commit_metadata: dict[str, Any] | ArtifactCommitMetadata | None = None,
         app_validation_status: str | None = None,
         app_validation_strategy: str | None = None,
@@ -690,7 +588,7 @@ class BuildRecordStore:
         )
         lineage_root_id = parent_doc.lineage_root_id if parent_doc else build_record_id
         manifest_entries = [
-            entry if isinstance(entry, ArtifactFileManifestEntry) else ArtifactFileManifestEntry.model_validate(entry)
+            entry if isinstance(entry, BuildRecordFileEntry) else BuildRecordFileEntry.model_validate(entry)
             for entry in (files_manifest or [])
         ]
         commit_doc = (
@@ -722,17 +620,17 @@ class BuildRecordStore:
             updated_at=now,
         )
 
-        if lifecycle_status == ArtifactLifecycleStatus.CURRENT:
+        if lifecycle_status == BuildRecordStatus.CURRENT:
             await versions.update_many(
                 {
                     "app_id": resolved_app_id,
                     "build_family": build_family,
                     "build_key": build_key,
-                    "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value,
+                    "lifecycle_status": BuildRecordStatus.CURRENT.value,
                 },
                 {
                     "$set": {
-                        "lifecycle_status": ArtifactLifecycleStatus.SUPERSEDED.value,
+                        "lifecycle_status": BuildRecordStatus.SUPERSEDED.value,
                         "updated_at": now,
                     }
                 },
@@ -764,7 +662,7 @@ class BuildRecordStore:
         build_key: str | None = None,
         source_chat_id: str | None = None,
         lineage_root_id: str | None = None,
-        lifecycle_status: ArtifactLifecycleStatus | None = None,
+        lifecycle_status: BuildRecordStatus | None = None,
         updated_since: datetime | None = None,
         limit: int = 50,
     ) -> list[BuildRecord]:
@@ -835,7 +733,7 @@ class BuildRecordStore:
         app_id: str,
         build_record_id: str,
         reason: str,
-        invalidated_by_version_id: str | None = None,
+        invalidated_by_build_record_id: str | None = None,
     ) -> bool:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
         if not resolved_app_id:
@@ -846,17 +744,17 @@ class BuildRecordStore:
             {
                 "_id": build_record_id,
                 **build_app_scope_filter(resolved_app_id),
-                "lifecycle_status": {"$nin": [ArtifactLifecycleStatus.ARCHIVED.value, ArtifactLifecycleStatus.DELETED.value]},
+                "lifecycle_status": {"$nin": [BuildRecordStatus.ARCHIVED.value, BuildRecordStatus.DELETED.value]},
                 "$or": [
                     {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                    {"lifecycle_status": {"$ne": ArtifactLifecycleStatus.DRAFT.value}},
+                    {"lifecycle_status": {"$ne": BuildRecordStatus.DRAFT.value}},
                 ],
             },
             {
                 "$set": {
-                    "lifecycle_status": ArtifactLifecycleStatus.STALE.value,
+                    "lifecycle_status": BuildRecordStatus.STALE.value,
                     "invalidation_reason": reason,
-                    "invalidated_by_version_id": invalidated_by_version_id,
+                    "invalidated_by_build_record_id": invalidated_by_build_record_id,
                     "stale_at": now,
                     "updated_at": now,
                 }
@@ -871,7 +769,7 @@ class BuildRecordStore:
         build_family: str,
         build_key: str,
         reason: str,
-        invalidated_by_version_id: str | None = None,
+        invalidated_by_build_record_id: str | None = None,
         exclude_version_id: str | None = None,
     ) -> int:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
@@ -881,10 +779,10 @@ class BuildRecordStore:
             "app_id": resolved_app_id,
             "build_family": build_family,
             "build_key": build_key,
-            "lifecycle_status": {"$nin": [ArtifactLifecycleStatus.ARCHIVED.value, ArtifactLifecycleStatus.DELETED.value, ArtifactLifecycleStatus.STALE.value]},
+            "lifecycle_status": {"$nin": [BuildRecordStatus.ARCHIVED.value, BuildRecordStatus.DELETED.value, BuildRecordStatus.STALE.value]},
             "$or": [
                 {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                {"lifecycle_status": {"$ne": ArtifactLifecycleStatus.DRAFT.value}},
+                {"lifecycle_status": {"$ne": BuildRecordStatus.DRAFT.value}},
             ],
         }
         if exclude_version_id:
@@ -895,9 +793,9 @@ class BuildRecordStore:
             query,
             {
                 "$set": {
-                    "lifecycle_status": ArtifactLifecycleStatus.STALE.value,
+                    "lifecycle_status": BuildRecordStatus.STALE.value,
                     "invalidation_reason": reason,
-                    "invalidated_by_version_id": invalidated_by_version_id,
+                    "invalidated_by_build_record_id": invalidated_by_build_record_id,
                     "stale_at": now,
                     "updated_at": now,
                 }
@@ -924,7 +822,7 @@ class BuildRecordStore:
             raise ValueError("Imported Genesis requires dedicated owner-reviewed acceptance")
         now = _utc_now()
         updates: dict[str, Any] = {
-            "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value,
+            "lifecycle_status": BuildRecordStatus.CURRENT.value,
             "updated_at": now,
         }
         if commit_metadata is not None:
@@ -941,11 +839,11 @@ class BuildRecordStore:
                 "build_family": target.build_family,
                 "build_key": target.build_key,
                 "_id": {"$ne": target.id},
-                "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value,
+                "lifecycle_status": BuildRecordStatus.CURRENT.value,
             },
             {
                 "$set": {
-                    "lifecycle_status": ArtifactLifecycleStatus.SUPERSEDED.value,
+                    "lifecycle_status": BuildRecordStatus.SUPERSEDED.value,
                     "updated_at": now,
                 }
             },
@@ -968,14 +866,14 @@ class BuildRecordStore:
         await versions.update_one(
             {
                 "_id": build_record_id, **build_app_scope_filter(app_id),
-                "lifecycle_status": ArtifactLifecycleStatus.DRAFT.value,
+                "lifecycle_status": BuildRecordStatus.DRAFT.value,
                 "commit_metadata.metadata.bundle_mode": "brownfield_genesis_import",
                 "commit_metadata.metadata.bundle_sha256": validation["bundle_sha256"],
-                "validation_status": ArtifactValidationStatus.PENDING.value,
+                "validation_status": BuildRecordValidationStatus.PENDING.value,
                 "commit_metadata.metadata.genesis_validation": {"$exists": False},
             },
             {"$set": {
-                "validation_status": ArtifactValidationStatus.PASSED.value,
+                "validation_status": BuildRecordValidationStatus.PASSED.value,
                 "app_validation_status": "passed",
                 "commit_metadata.metadata.genesis_validation": validation,
                 "updated_at": _utc_now(),
@@ -991,14 +889,14 @@ class BuildRecordStore:
         await versions.update_one(
             {
                 "_id": build_record_id, **build_app_scope_filter(app_id),
-                "lifecycle_status": ArtifactLifecycleStatus.DRAFT.value,
-                "validation_status": ArtifactValidationStatus.PASSED.value,
+                "lifecycle_status": BuildRecordStatus.DRAFT.value,
+                "validation_status": BuildRecordValidationStatus.PASSED.value,
                 "app_validation_status": "passed",
                 "commit_metadata.metadata.bundle_mode": "brownfield_genesis_import",
                 "commit_metadata.metadata.genesis_validation.sha256": validation_sha256,
             },
             {"$set": {
-                "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value,
+                "lifecycle_status": BuildRecordStatus.CURRENT.value,
                 "updated_at": _utc_now(),
             }},
         )
@@ -1010,13 +908,13 @@ class BuildRecordStore:
         """Save validator evidence only if the reviewed draft has not changed."""
         build = validation["app_validation_result"]
         acceptance = validation["app_bundle_acceptance_result"]
-        status = ArtifactValidationStatus(validation["validation_status"])
+        status = BuildRecordValidationStatus(validation["validation_status"])
         versions = await self._coll("ArtifactVersions")
         result = await versions.update_one(
             {
                 "_id": record.id,
                 **build_app_scope_filter(record.app_id),
-                "lifecycle_status": ArtifactLifecycleStatus.DRAFT.value,
+                "lifecycle_status": BuildRecordStatus.DRAFT.value,
                 "validation_status": record.validation_status.value,
                 "updated_at": record.updated_at,
                 "files_manifest": [entry.model_dump(mode="python") for entry in record.files_manifest],
@@ -1041,8 +939,8 @@ class BuildRecordStore:
         *,
         app_id: str,
         build_record_id: str,
-        validation_status: ArtifactValidationStatus,
-        lifecycle_status: ArtifactLifecycleStatus | None = None,
+        validation_status: BuildRecordValidationStatus,
+        lifecycle_status: BuildRecordStatus | None = None,
         commit_metadata: dict[str, Any] | ArtifactCommitMetadata | None = None,
     ) -> bool:
         resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
@@ -1083,11 +981,9 @@ def get_build_record_store() -> BuildRecordStore:
     return _build_record_store
 
 
-# Prior-api aliases — kept so callers that haven't been updated yet still work
-ArtifactStore = BuildRecordStore
-_artifact_store: BuildRecordStore | None = None
-
-
+# Prior-api accessor, still called by Studio and the Factory workflow tools that
+# open PRs also edit. Switch those callers to get_build_record_store() and delete
+# this once they land.
 def get_artifact_store() -> BuildRecordStore:
     return get_build_record_store()
 
@@ -1095,7 +991,5 @@ def get_artifact_store() -> BuildRecordStore:
 __all__ = [
     "BuildRecordStore",
     "get_build_record_store",
-    # Prior-api aliases
-    "ArtifactStore",
     "get_artifact_store",
 ]

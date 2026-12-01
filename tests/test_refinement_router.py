@@ -403,9 +403,9 @@ async def test_experience_spec_impact_uses_artifact_version_file_manifest(monkey
     import importlib
 
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
     monkeypatch.setattr(
-        store_mod.ArtifactStore,
+        store_mod.BuildRecordStore,
         "get_build_record",
         AsyncMock(
             return_value=SimpleNamespace(
@@ -1409,11 +1409,11 @@ def _factory_resolver(classifier=None) -> RefinementTriggerRouteResolver:
 
 
 def _patch_artifact_store(monkeypatch: pytest.MonkeyPatch, stale_families: list) -> None:
-    """Patch ArtifactStore via importlib so the reference is stable across test-suite ordering."""
+    """Patch BuildRecordStore via importlib so the reference is stable across test-suite ordering."""
     import importlib
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
-    monkeypatch.setattr(store_mod.ArtifactStore, "get_stale_artifact_families", AsyncMock(return_value=stale_families))
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "get_stale_artifact_families", AsyncMock(return_value=stale_families))
 
 
 @pytest.mark.asyncio

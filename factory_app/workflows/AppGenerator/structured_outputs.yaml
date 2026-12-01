@@ -4866,12 +4866,6 @@ models:
         - str
         - 'null'
         description: Optional loading label.
-      message:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional message alias for label. Prefer label in new output.
 
   AppErrorStateConfig:
     type: model

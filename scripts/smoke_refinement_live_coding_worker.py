@@ -57,7 +57,7 @@ from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +102,7 @@ class _SmokeContentStore:
 
 class _SmokeArtifactStore:
     def __init__(self) -> None:
-        self.created_versions: list[ArtifactVersionDoc] = []
+        self.created_versions: list[BuildRecord] = []
         self.calls: list[dict[str, Any]] = []
 
     async def create_build_record(self, **kwargs):
@@ -117,7 +117,7 @@ class _SmokeArtifactStore:
         commit_metadata = kwargs.get("commit_metadata") or {}
         if not isinstance(commit_metadata, ArtifactCommitMetadata):
             commit_metadata = ArtifactCommitMetadata.model_validate(commit_metadata)
-        version = ArtifactVersionDoc.model_validate(
+        version = BuildRecord.model_validate(
             {
                 "_id": version_id,
                 "app_id": kwargs.get("app_id") or APP_ID,
@@ -151,7 +151,7 @@ class _SmokeArtifactStore:
         # The smoke scenarios own these pack-free baselines before any child is saved.
         for spec in _scenario_specs():
             if spec.artifact_version_id == build_record_id and spec.app_id == app_id:
-                return ArtifactVersionDoc(
+                return BuildRecord(
                     id=spec.artifact_version_id, app_id=spec.app_id,
                     build_family="app_bundle", build_key="app_bundle",
                     version_number=1, lineage_root_id=spec.artifact_version_id,
@@ -394,9 +394,9 @@ def _build_worker_request(*, spec: SmokeScenarioSpec, plan: RefinementExecutionP
     return CodingWorkerRequest(
         app_id=spec.app_id,
         user_id=user_id,
-        artifact_kind=spec.artifact_kind,
-        artifact_key=spec.artifact_key,
-        artifact_version_id=spec.artifact_version_id,
+        build_family=spec.artifact_kind,
+        build_key=spec.artifact_key,
+        build_record_id=spec.artifact_version_id,
         requested_workflow_id=spec.requested_workflow_id,
         raw_user_request=spec.request_text,
         source_surface=spec.source_surface,
@@ -475,9 +475,9 @@ class _SmokeControlPlaneToolExecutor:
             "user_id": tool_context.user_id or None,
             "requested_workflow_id": tool_context.requested_workflow_id,
             "source_surface": tool_context.source_surface,
-            "artifact_kind": tool_context.artifact_kind,
-            "artifact_key": tool_context.artifact_key,
-            "artifact_version_id": tool_context.artifact_version_id,
+            "artifact_kind": tool_context.build_family,
+            "artifact_key": tool_context.build_key,
+            "artifact_version_id": tool_context.build_record_id,
             "routing": {
                 "default_artifact_kind": "app_bundle",
                 "known_artifact_kinds": ["app_bundle"],
@@ -528,7 +528,7 @@ class _SmokeControlPlaneToolExecutor:
                 "request_id": self._request_id,
                 "request_text": self._request_text,
             },
-            "artifact_kind_requested": tool_context.artifact_kind,
+            "artifact_kind_requested": tool_context.build_family,
         }
 
     def _workspace_scope(self, tool_context: ControlPlaneToolContext) -> dict[str, Any]:

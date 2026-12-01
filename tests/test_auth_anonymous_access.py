@@ -33,7 +33,6 @@ from mozaiksai.core.auth.anonymous_access import (
     local_only_message,
     resolve_anonymous_grant,
 )
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.auth.dependencies import (
     development_default_user_id,
     is_shared_development_identity,
@@ -66,10 +65,8 @@ _JWT = {
 def _fresh_auth_state(monkeypatch):
     for name in auth_registry._ALL_AUTH_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     yield
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -79,7 +76,6 @@ def _auth(monkeypatch, **values: str) -> None:
         monkeypatch.delenv(name, raising=False)
     for name, value in values.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -1686,11 +1682,7 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/dashboard",
         "GET /api/studio/integrations",
         "GET /api/studio/apps/{app_id}/context",
-        "POST /api/studio/apps/{app_id}/context/app-intelligence/index",
         "POST /api/studio/apps/{app_id}/context/source-import",
-        "GET /api/studio/apps/{app_id}/context/app-intelligence/index/latest",
-        "GET /api/studio/apps/{app_id}/context/app-intelligence/index/{job_id}",
-        "POST /api/studio/apps/{app_id}/context/validation/run",
         "POST /api/studio/apps/{app_id}/context/refresh-plan",
         "POST /api/studio/apps/{app_id}/context/refresh-launch",
         "POST /api/studio/apps/{app_id}/context/refresh-complete",
@@ -1764,9 +1756,9 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         | workspace_model_policy_routes.keys()
         | routes_without_app_scope
     )
-    assert len(direct_route_list) == len(direct_routes) == 47
+    assert len(direct_route_list) == len(direct_routes) == 43
     assert direct_routes.keys() == classified
-    assert len(owned_app_routes) == 12
+    assert len(owned_app_routes) == 8
     for key in owned_app_routes:
         assert "_resolve_owned_app_scope" in named_calls(direct_routes[key].endpoint, awaited_only=True), key
     for key in connector_routes:

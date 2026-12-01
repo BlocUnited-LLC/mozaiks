@@ -70,7 +70,7 @@ documentation as stale.
 
 ## When a Family Becomes Stale
 
-Every `BuildRecord` (formerly `ArtifactVersionDoc` — same class, retained alias) carries a `lifecycle_status`:
+Every `BuildRecord` carries a `lifecycle_status`:
 
 | Status | Meaning |
 |--------|---------|

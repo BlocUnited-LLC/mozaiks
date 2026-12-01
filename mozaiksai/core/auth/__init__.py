@@ -100,11 +100,6 @@ from mozaiksai.core.auth.adapters.registry import (
     reset_auth_adapter,
     resolve_auth_config,
 )
-from mozaiksai.core.auth.config import (
-    AuthConfig,
-    clear_auth_config_cache,
-    get_auth_config,
-)
 
 # HTTP dependencies
 from mozaiksai.core.auth.dependencies import (
@@ -169,8 +164,4 @@ __all__ = [
     "WS_BEARER_SUBPROTOCOL",
     "extract_subprotocol_bearer_token",
     "negotiated_subprotocol",
-    # Auth config exports
-    "AuthConfig",
-    "get_auth_config",
-    "clear_auth_config_cache",
 ]

@@ -989,11 +989,11 @@ workspace into a bundle zip, stores it as a draft `app_bundle`
 `ArtifactVersion`, and threads lineage plus refinement metadata into
 `commit_metadata.metadata`. The artifact uses:
 
-- `artifact_kind="app_bundle"`
-- `artifact_key="app_bundle"`
+- `build_family="app_bundle"`
+- `build_key="app_bundle"`
 - `lifecycle_status="draft"`
-- `parent_version_id` pointing at the source/current app bundle version when
-  available
+- `parent_build_record_id` pointing at the source/current app bundle record
+  when available
 
 Patch-ness stays in metadata, not in a separate artifact kind. The staged
 refinement snapshot carries:
@@ -1010,11 +1010,11 @@ refinement snapshot carries:
 - promotion policy decisions
 
 The staged bundle is still not current until the staged-refinement acceptance
-helper calls `ArtifactStore.accept_artifact_version(...)`. For staged
+helper calls `BuildRecordStore.accept_build_record(...)`. For staged
 refinement drafts, the guarded path is
-`accept_staged_refinement_artifact_version(...)`, which verifies
+`accept_staged_refinement_build_record(...)`, which verifies
 `promotion_ready` + `promotion_allowed=true` before calling
-`ArtifactStore.accept_artifact_version(...)`. Acceptance marks the draft
+`BuildRecordStore.accept_build_record(...)`. Acceptance marks the draft
 `app_bundle` CURRENT and records safe audit metadata, but it still does not
 restore the runnable root.
 
@@ -2144,7 +2144,7 @@ The factory returns a process-wide singleton.
 
 ### Metadata contract
 
-`ArtifactVersionDoc.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
+`BuildRecord.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
 adds two optional keys when a non-local content backend is used:
 
 | Key | Type | Set by | Description |
@@ -2285,7 +2285,7 @@ generation, the generated output wins and the path is recorded in
 |---|---|---|
 | `generated_files` | `assemble_app_tasks` | Flat `{filename: content}` map of all generated output. Read by the resolver for conflict detection. |
 | `carry_forward_additions` | `resolve_carry_forward_preservation` | Preserved files not already in `generated_files`. Merged by `generate_and_download` with generated-wins semantics. |
-| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `ArtifactVersionDoc.commit_metadata.metadata` by `generate_and_download`. |
+| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `BuildRecord.commit_metadata.metadata` by `generate_and_download`. |
 
 #### `carry_forward_report` shape
 
@@ -2330,7 +2330,7 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | Test file | Coverage |
 |---|---|
 | `tests/test_carry_forward_preservation.py` | 28 tests — Phase 7A resolver logic, allowlist enforcement, context key writes |
-| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `ArtifactVersionDoc.commit_metadata.metadata` and Studio build history `model_dump()` |
+| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `BuildRecord.commit_metadata.metadata` and Studio build history `model_dump()` |
 
 Run:
 ```bash
@@ -2415,7 +2415,7 @@ router's. This is current truthful behavior, documented by the smoke.
 **What is stubbed:**
 
 - Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore` — returns a synthetic CRM artifact doc pointing to the temp dir
+- `BuildRecordStore` — returns a synthetic CRM build record pointing to the temp dir
 - `carry_forward_decisions` — fixture (settings/notifications=reuse, contacts/pipeline=drop)
 
 **Distinction from full live LLM benchmark:** this smoke does not call any
@@ -2439,7 +2439,7 @@ for a conceptual_replan scenario using a real OpenAI model.
 **What is stubbed:**
 
 - Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore.get_artifact_version` — synthetic CRM artifact + temp dir
+- `BuildRecordStore` — synthetic CRM build record + temp dir
 
 This is a single-agent benchmark, not a full `ValueEngine → AppGenerator` workflow sequence run.
 

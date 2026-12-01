@@ -619,8 +619,9 @@ notifications:
 
 ### `contracts/settings.yaml`
 
-Declare user or app-level configurable settings owned by this module.
-Omit the file when the module has no settings.
+Declare settings owned by this module. Handlers receive each setting's declared
+`default` in `ModuleContext.settings`; nothing overrides the defaults at
+runtime. Omit the file when the module has no settings.
 
 ```yaml
 schema_version: mozaiks.settings.v1

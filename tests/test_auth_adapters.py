@@ -348,18 +348,12 @@ class TestProviderDetectionFailClosed:
 
     def test_get_adapter_raises_for_enabled_but_unconfigured_provider(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import get_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         monkeypatch.setenv("AUTH_ENABLED", "true")
         monkeypatch.setenv("AUTH_PROVIDER", "jwt")
         monkeypatch.setenv("AUTH_AUDIENCE", "api-a")
-        clear_auth_config_cache()
-        try:
-            with pytest.raises(AuthError, match="not fully configured"):
-                get_auth_adapter(force_provider="jwt")
-        finally:
-            clear_auth_config_cache()
-
+        with pytest.raises(AuthError, match="not fully configured"):
+            get_auth_adapter(force_provider="jwt")
 
 # ---------------------------------------------------------------------------
 # Canonical resolved-auth state: contradiction + environment matrix (D2/D4)
@@ -385,13 +379,11 @@ _AUTH_MATRIX_VARS = (
 
 def _set_matrix_env(monkeypatch, env: dict) -> None:
     from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-    from mozaiksai.core.auth.config import clear_auth_config_cache
 
     for var in _AUTH_MATRIX_VARS:
         monkeypatch.delenv(var, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    clear_auth_config_cache()
     reset_auth_adapter()
 
 
@@ -402,10 +394,8 @@ class TestResolvedAuthStateMatrix:
     @pytest.fixture(autouse=True)
     def _teardown(self):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     # -- contradiction matrix ------------------------------------------------
@@ -497,7 +487,7 @@ class TestResolvedAuthStateMatrix:
 
     # -- protected-environment policy (D2) -----------------------------------
 
-    @pytest.mark.parametrize("environment", ["staging", "production", "stage", "prod"])
+    @pytest.mark.parametrize("environment", ["staging", "production"])
     @pytest.mark.parametrize(
         "env",
         [
@@ -525,7 +515,7 @@ class TestResolvedAuthStateMatrix:
         assert config.provider == "supabase"
         assert config.enabled is True
 
-    @pytest.mark.parametrize("environment", ["", "development", "dev", "test", "local"])
+    @pytest.mark.parametrize("environment", ["", "development", "test", "local"])
     def test_recognized_local_environments_follow_dev_contract(self, monkeypatch, environment):
         """Only the finite recognized local/dev/test allowlist (plus absent)."""
         from mozaiksai.core.auth.adapters.registry import resolve_auth_config
@@ -554,6 +544,10 @@ class TestResolvedAuthStateMatrix:
             "dev-cluster",
             "testing",
             "локальный",
+            # Short spellings are not aliases of the recognized names.
+            "dev",
+            "prod",
+            "stage",
         ],
     )
     @pytest.mark.parametrize(
@@ -617,14 +611,11 @@ class TestAdapterCacheCoherence:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _jwt_env(self, monkeypatch) -> None:
@@ -765,7 +756,7 @@ class TestEnvironmentResolution:
             ("development", "production"),
             ("development", "staging"),
             ("local", "production"),
-            ("test", "prod"),
+            ("test", "production"),
             ("production", "development"),
             ("staging", "test"),
             ("prod-us", "production"),
@@ -785,7 +776,6 @@ class TestEnvironmentResolution:
             ("development", "test"),
             ("local", "development"),
             ("test", "local"),
-            ("dev", "test"),
         ],
     )
     def test_same_class_local_declarations_are_accepted(self, monkeypatch, env, environment):
@@ -796,7 +786,7 @@ class TestEnvironmentResolution:
         assert resolved.permits_no_auth is True
         assert resolved.classification == "local_development"
         # ENV keeps precedence for the resolved name.
-        assert resolved.name == env.replace("dev", "development") if env == "dev" else True
+        assert resolved.name == env
 
     @pytest.mark.parametrize(
         ("env", "environment"),
@@ -816,9 +806,6 @@ class TestEnvironmentResolution:
     @pytest.mark.parametrize(
         ("env", "environment", "expected"),
         [
-            ("prod", "production", "production"),
-            ("stage", "staging", "staging"),
-            ("dev", "development", "development"),
             ("production", "production", "production"),
             ("PRODUCTION", " production ", "production"),
             ("test", "test", "test"),
@@ -831,13 +818,13 @@ class TestEnvironmentResolution:
 
     # -- classification -----------------------------------------------------
 
-    @pytest.mark.parametrize("value", ["development", "dev", "local", "test", "  TEST  "])
+    @pytest.mark.parametrize("value", ["development", "local", "test", "  TEST  "])
     def test_recognized_local_values_permit_no_auth(self, monkeypatch, value):
         resolved = self._resolve(monkeypatch, env=value)
         assert resolved.permits_no_auth is True
         assert resolved.classification == "local_development"
 
-    @pytest.mark.parametrize("value", ["production", "prod", "staging", "stage"])
+    @pytest.mark.parametrize("value", ["production", "staging"])
     def test_known_deployed_values_reject_no_auth(self, monkeypatch, value):
         resolved = self._resolve(monkeypatch, env=value)
         assert resolved.permits_no_auth is False
@@ -845,7 +832,11 @@ class TestEnvironmentResolution:
 
     @pytest.mark.parametrize(
         "value",
-        ["staging-us", "prod-us", "production-east", "preview", "qa", "customer-prod", "xyzzy"],
+        [
+            "staging-us", "prod-us", "production-east", "preview", "qa", "customer-prod", "xyzzy",
+            # Short spellings are not aliases of the recognized names.
+            "dev", "prod", "stage",
+        ],
     )
     def test_unknown_values_reject_no_auth(self, monkeypatch, value):
         resolved = self._resolve(monkeypatch, env=value)
@@ -889,7 +880,6 @@ class TestProviderConfigIdentity:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
@@ -904,10 +894,8 @@ class TestProviderConfigIdentity:
             "AUTH_ANON_USER_ID", "AUTH_ANON_EMAIL", "AUTH_ANON_ROLES", "AUTH_ANON_SCOPES",
         ):
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _jwt_base(self, monkeypatch) -> None:
@@ -1092,17 +1080,14 @@ class TestCustomProviderCacheContract:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         import mozaiksai.core.auth.adapters.registry as reg
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
         saved = dict(reg._adapter_registry)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
         yield
         reg._adapter_registry.clear()
         reg._adapter_registry.update(saved)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
 
     def _custom_adapter_class(self, revision_box):
@@ -1188,14 +1173,11 @@ class TestCachePublicationCoherence:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def test_cache_entry_matches_resolved_config(self, monkeypatch):
@@ -1241,15 +1223,12 @@ class TestLazyClientSnapshotBinding:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in (*_AUTH_MATRIX_VARS, "AUTH_JWKS_CACHE_TTL", "AUTH_DISCOVERY_CACHE_TTL",
                     "MOZAIKS_OIDC_TENANT_ID"):
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _config_a(self, monkeypatch) -> None:
@@ -1294,10 +1273,7 @@ class TestLazyClientSnapshotBinding:
 
         jwks = await adapter._get_jwks_client_async()
         assert jwks.cache_ttl_seconds == 31
-        assert jwks._explicit_jwks_url == "https://a.example.com/jwks.json"
-        # Key resolution routes through the adapter's own discovery client,
-        # never the process-wide singleton.
-        assert jwks._discovery_client is discovery
+        assert jwks._jwks_url == "https://a.example.com/jwks.json"
 
     @pytest.mark.asyncio
     async def test_new_resolution_after_change_uses_new_snapshot(self, monkeypatch):
@@ -1336,9 +1312,8 @@ class TestLazyClientSnapshotBinding:
         assert discovery.discovery_url.startswith("https://authority-a.example.com")
 
     @pytest.mark.asyncio
-    async def test_jwks_client_cannot_be_repointed_by_global_config(self, monkeypatch):
+    async def test_jwks_client_cannot_be_repointed_by_environment(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import get_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         monkeypatch.setenv("AUTH_ENABLED", "true")
         monkeypatch.setenv("AUTH_PROVIDER", "jwt")
@@ -1347,11 +1322,10 @@ class TestLazyClientSnapshotBinding:
         monkeypatch.setenv("AUTH_ISSUER", "https://a.example.com")
         adapter = get_auth_adapter()
 
-        # Repoint the global AuthConfig, then create the lazy client.
+        # Repoint the environment, then create the lazy client.
         monkeypatch.setenv("AUTH_JWKS_URL", "https://attacker.example.com/jwks.json")
-        clear_auth_config_cache()
         jwks = await adapter._get_jwks_client_async()
-        assert jwks._explicit_jwks_url == "https://a.example.com/jwks.json"
+        assert jwks._jwks_url == "https://a.example.com/jwks.json"
 
     def test_adapter_config_carries_snapshot_ttls(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import get_auth_adapter
@@ -1381,14 +1355,11 @@ class TestCacheTtlValidation:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in (*_AUTH_MATRIX_VARS, "AUTH_JWKS_CACHE_TTL", "AUTH_DISCOVERY_CACHE_TTL"):
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     @pytest.mark.parametrize("ttl_var", ["AUTH_JWKS_CACHE_TTL", "AUTH_DISCOVERY_CACHE_TTL"])
@@ -1449,17 +1420,14 @@ class TestConstructorContract:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         import mozaiksai.core.auth.adapters.registry as reg
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
         saved = dict(reg._adapter_registry)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
         yield
         reg._adapter_registry.clear()
         reg._adapter_registry.update(saved)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
 
     def _select(self, monkeypatch, provider: str) -> None:
@@ -1628,17 +1596,14 @@ class TestConfigIdentityContract:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         import mozaiksai.core.auth.adapters.registry as reg
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
         saved = dict(reg._adapter_registry)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
         yield
         reg._adapter_registry.clear()
         reg._adapter_registry.update(saved)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
 
     def _adapter_class(self):
@@ -1740,7 +1705,6 @@ class TestBuiltinSnapshotConsumption:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in (*_AUTH_MATRIX_VARS, "AUTH_JWKS_CACHE_TTL", "AUTH_DISCOVERY_CACHE_TTL",
                     "KEYCLOAK_CLIENT_ID", "KEYCLOAK_APP_ID_CLAIM", "KEYCLOAK_TENANT_ID_CLAIM",
@@ -1748,10 +1712,8 @@ class TestBuiltinSnapshotConsumption:
                     "AUTH_ANON_USER_ID", "AUTH_ANON_ROLES", "AUTH_ANON_SCOPES",
                     "AUTH_ANON_EMAIL", "AUTH_WORKSPACE_ID_CLAIM", "AUTH_CLOCK_SKEW"):
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def test_jwt_consumes_captured_values(self, monkeypatch):
@@ -1854,17 +1816,14 @@ class TestConstructorClassification:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         import mozaiksai.core.auth.adapters.registry as reg
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
         saved = dict(reg._adapter_registry)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
         yield
         reg._adapter_registry.clear()
         reg._adapter_registry.update(saved)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
 
     def _select(self, monkeypatch, provider: str) -> None:
@@ -2250,11 +2209,10 @@ class TestCacheTtlArithmetic:
         entry = CachedDiscovery(document={}, fetched_at=time.time(), ttl_seconds=int(raw))
         entry.is_expired()  # must not raise
 
-    def test_zero_ttl_stays_zero_not_default(self, monkeypatch):
+    def test_zero_ttl_stays_zero_not_default(self):
         """0 means always refetch and must never be truthiness-coerced away."""
         from mozaiksai.core.auth.adapters.jwt_adapter import JWTAdapterConfig
         from mozaiksai.core.auth.cache_ttl import resolve_cache_ttl_setting
-        from mozaiksai.core.auth.config import clear_auth_config_cache, get_auth_config
         from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
         from mozaiksai.core.auth.jwks import JWKSClient
 
@@ -2267,17 +2225,8 @@ class TestCacheTtlArithmetic:
         assert config.jwks_cache_ttl_seconds == 0
         assert config.discovery_cache_ttl_seconds == 0
 
-        assert OIDCDiscoveryClient(cache_ttl=0, consult_environment=False).cache_ttl_seconds == 0
-        assert JWKSClient(jwks_url="https://x/j", cache_ttl=0, consult_environment=False).cache_ttl_seconds == 0
-
-        monkeypatch.setenv("AUTH_JWKS_CACHE_TTL", "0")
-        monkeypatch.setenv("AUTH_DISCOVERY_CACHE_TTL", "0")
-        clear_auth_config_cache()
-        try:
-            assert get_auth_config().jwks_cache_ttl_seconds == 0
-            assert get_auth_config().discovery_cache_ttl_seconds == 0
-        finally:
-            clear_auth_config_cache()
+        assert OIDCDiscoveryClient(cache_ttl=0).cache_ttl_seconds == 0
+        assert JWKSClient(jwks_url="https://x/j", cache_ttl=0).cache_ttl_seconds == 0
 
 
 # ---------------------------------------------------------------------------
@@ -2292,14 +2241,11 @@ class TestCacheTtlNormalization:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in (*_AUTH_MATRIX_VARS, *_TTL_ENV_NAMES):
             monkeypatch.delenv(var, raising=False)
-        clear_auth_config_cache()
         reset_auth_adapter()
         yield
-        clear_auth_config_cache()
         reset_auth_adapter()
 
     def _expected_default(self, name: str) -> int:
@@ -2387,21 +2333,17 @@ class TestCacheTtlNormalization:
 
     def test_canonical_defaults_match_documented_cache_semantics(self):
         """Defaults are declared once; discovery is long-lived, keys rotate."""
+        from mozaiksai.core.auth.adapters.jwt_adapter import JWTAdapterConfig
         from mozaiksai.core.auth.cache_ttl import (
             DEFAULT_DISCOVERY_CACHE_TTL_SECONDS,
             DEFAULT_JWKS_CACHE_TTL_SECONDS,
         )
-        from mozaiksai.core.auth.config import clear_auth_config_cache, get_auth_config
 
         assert DEFAULT_JWKS_CACHE_TTL_SECONDS == 3600
         assert DEFAULT_DISCOVERY_CACHE_TTL_SECONDS == 86400
-        clear_auth_config_cache()
-        try:
-            config = get_auth_config()
-            assert config.jwks_cache_ttl_seconds == DEFAULT_JWKS_CACHE_TTL_SECONDS
-            assert config.discovery_cache_ttl_seconds == DEFAULT_DISCOVERY_CACHE_TTL_SECONDS
-        finally:
-            clear_auth_config_cache()
+        config = JWTAdapterConfig.from_env({})
+        assert config.jwks_cache_ttl_seconds == DEFAULT_JWKS_CACHE_TTL_SECONDS
+        assert config.discovery_cache_ttl_seconds == DEFAULT_DISCOVERY_CACHE_TTL_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -2417,17 +2359,14 @@ class TestConstructorSignatureBinding:
     @pytest.fixture(autouse=True)
     def _fresh(self, monkeypatch):
         import mozaiksai.core.auth.adapters.registry as reg
-        from mozaiksai.core.auth.config import clear_auth_config_cache
 
         for var in _AUTH_MATRIX_VARS:
             monkeypatch.delenv(var, raising=False)
         saved = dict(reg._adapter_registry)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
         yield
         reg._adapter_registry.clear()
         reg._adapter_registry.update(saved)
-        clear_auth_config_cache()
         reg.reset_auth_adapter()
 
     def _adapter(self, init):

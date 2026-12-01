@@ -35,8 +35,8 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_design_access_policy,
 )
 from mozaiksai.core.workflow.generator_support.module_revision import (
-    legacy_optional_updated_at_reads,
     retained_workflow_page_bindings,
+    revision_optional_updated_at_reads,
 )
 
 from .revision_result_coverage import revision_result_module_coverage
@@ -176,7 +176,7 @@ async def hydrate_revision_files(
     if context_variables is None:
         return {"status": "skipped", "reason": "not_revision"}
     _set(context_variables, "revision_result_module_coverage", None)
-    _set(context_variables, "legacy_optional_updated_at_reads", {})
+    _set(context_variables, "revision_optional_updated_at_reads", {})
     _set(context_variables, "retained_workflow_page_bindings", {})
     _set(context_variables, "retained_feature_login", {})
     if context_variables.get("build_mode") != "revision":
@@ -213,8 +213,8 @@ async def hydrate_revision_files(
         coverage = revision_result_module_coverage(context_variables, files)
         _set(context_variables, "revision_result_module_coverage", coverage)
         _set(context_variables, "retained_workflow_page_bindings", retained_workflow_page_bindings(context_variables, files))
-        reads = legacy_optional_updated_at_reads(files, context_variables.get("data_contract"))
-        _set(context_variables, "legacy_optional_updated_at_reads", reads)
+        reads = revision_optional_updated_at_reads(files, context_variables.get("data_contract"))
+        _set(context_variables, "revision_optional_updated_at_reads", reads)
     current = detach(context_variables.get("generated_files")) or {}
     if not isinstance(current, dict):
         raise ValueError("revision_baseline_generated_files_invalid")

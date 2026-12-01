@@ -58,9 +58,9 @@ def _request(**overrides: Any):
 
     payload: dict[str, Any] = {
         "app_id": "app_1",
-        "artifact_kind": "app_bundle",
-        "artifact_key": "app_bundle",
-        "artifact_version_id": "av_123",
+        "build_family": "app_bundle",
+        "build_key": "app_bundle",
+        "build_record_id": "av_123",
         "raw_user_request": "Make the dashboard return 1",
         "change_class": "patch",
         "files": _request_files(),

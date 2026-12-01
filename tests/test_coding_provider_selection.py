@@ -45,9 +45,9 @@ def _config(acp_enabled: bool = True, max_files: int = 3) -> ControlPlaneConfig:
 def _request(files: dict[str, str] | None = None, **overrides: Any) -> CodingWorkerRequest:
     payload: dict[str, Any] = {
         "app_id": "app_1",
-        "artifact_kind": "app_bundle",
-        "artifact_key": "app_bundle",
-        "artifact_version_id": "av_123",
+        "build_family": "app_bundle",
+        "build_key": "app_bundle",
+        "build_record_id": "av_123",
         "raw_user_request": "Fix the layout",
         "change_class": "patch",
         "files": files if files is not None else {_FILE_A: "a", _FILE_B: "b"},
@@ -81,7 +81,7 @@ def test_selection_matrix(
     reason_prefix: str,
 ) -> None:
     selection = select_coding_provider(
-        _request(files, artifact_kind=kind),
+        _request(files, build_family=kind),
         _config(acp_enabled=acp_enabled),
         acp_importable=importable,
     )

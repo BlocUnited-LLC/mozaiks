@@ -1,5 +1,5 @@
 """
-Tests for the pluggable BundleContentStore.
+Tests for the pluggable ArtifactContentStore.
 
 Coverage:
 - ContentNotFoundError is a proper exception subclass
@@ -257,7 +257,7 @@ class TestReadBundleZipBytes:
 
 @pytest.mark.asyncio
 class TestBundleWorkspaceContentRef:
-    """load_bundle_workspace third-branch: content_ref via BundleContentStore."""
+    """load_bundle_workspace third-branch: content_ref via ArtifactContentStore."""
 
     async def _call(self, metadata: dict, content_store=None, *, record_store=None):
         from factory_app.refinement_harness.tools._bundle_workspace import load_bundle_workspace

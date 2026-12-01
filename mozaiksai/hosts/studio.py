@@ -59,7 +59,6 @@ from mozaiksai.control_plane import (
     get_orchestration_control_harness,
     index_workspace_app_intelligence,
     resolve_source_import,
-    run_current_app_source_validation,
     source_import_scan_policy,
 )
 from mozaiksai.control_plane.app_context import (
@@ -1571,14 +1570,6 @@ class AppIntelligenceIndexRequest(BaseModel):
     scan_policy: dict[str, Any] | None = None
 
 
-class AppSourceValidationRequest(BaseModel):
-    allowed_kinds: list[Literal["install", "lint", "test", "build", "typecheck"]] = Field(default_factory=list)
-    include_install: bool = False
-    max_commands: int = Field(default=4, ge=1, le=12)
-    timeout_seconds: int = Field(default=120, ge=5, le=900)
-    confirm_execution: bool = False
-
-
 class AppContextPolicyOverrideRequest(BaseModel):
     request_id: str = Field(..., min_length=1)
     context_version_id: str | None = None
@@ -1710,24 +1701,6 @@ async def get_studio_app_context_status(
     )
 
 
-@app.post("/api/studio/apps/{app_id}/context/app-intelligence/index", status_code=202)
-async def index_studio_app_intelligence_context(
-    app_id: str,
-    body: AppIntelligenceIndexRequest,
-    background_tasks: BackgroundTasks,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    resolved_app_id, user_id = await _resolve_owned_app_scope(principal, app_id=app_id)
-    _authorize_http_source_import(body, principal=principal)
-    return await _start_studio_app_intelligence_index_job(
-        app_id=resolved_app_id,
-        user_id=user_id,
-        body=body,
-        background_tasks=background_tasks,
-    )
-
-
 @app.post("/api/studio/apps/{app_id}/context/source-import", status_code=202)
 async def import_studio_app_source_context(
     app_id: str,
@@ -1743,63 +1716,6 @@ async def import_studio_app_source_context(
         user_id=user_id,
         body=body,
         background_tasks=background_tasks,
-    )
-
-
-@app.get("/api/studio/apps/{app_id}/context/app-intelligence/index/latest")
-async def get_latest_studio_app_intelligence_index_job(
-    app_id: str,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    job = await get_latest_app_intelligence_index_job(app_id=resolved_app_id)
-    return _redact_secret_fields({"app_id": resolved_app_id, "index_job": public_app_intelligence_index_job(job)})
-
-
-@app.get("/api/studio/apps/{app_id}/context/app-intelligence/index/{job_id}")
-async def get_studio_app_intelligence_index_job(
-    app_id: str,
-    job_id: str,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    validate_path_id(job_id, "job_id")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    job = await get_app_intelligence_index_job(app_id=resolved_app_id, job_id=job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="App Intelligence index job not found.")
-    return _redact_secret_fields({"app_id": resolved_app_id, "index_job": public_app_intelligence_index_job(job)})
-
-
-@app.post("/api/studio/apps/{app_id}/context/validation/run")
-async def run_studio_app_source_validation(
-    app_id: str,
-    body: AppSourceValidationRequest,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    if not body.confirm_execution:
-        raise HTTPException(status_code=400, detail="confirm_execution=true is required to run app validation.")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    try:
-        result = await run_current_app_source_validation(
-            app_id=resolved_app_id,
-            artifact_store=get_artifact_store(),
-            allowed_kinds=body.allowed_kinds,
-            include_install=body.include_install,
-            max_commands=body.max_commands,
-            timeout_seconds=body.timeout_seconds,
-            confirm_execution=body.confirm_execution,
-        )
-    except ValueError as exc:
-        logger.warning("run_app_source_validation validation error app=%s: %s", app_id, exc)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _redact_secret_fields(
-        {
-            "app_id": resolved_app_id,
-            "validation": result.model_dump(mode="json"),
-        }
     )
 
 
@@ -2836,7 +2752,7 @@ async def _current_builds_in_scope(version, *, app_id: str, artifact_store: Any)
     """The CURRENT records of ``version``'s build family and key, sorted by id; a failed read refuses.
 
     That is the scope in which accepting ``version`` supersedes the current
-    build (``ArtifactStore.accept_build_record``), so a CURRENT record under
+    build (``BuildRecordStore.accept_build_record``), so a CURRENT record under
     another key of the same family, such as the App Intelligence index a
     promotion saves under ``app_intelligence_workspace``, is not the app's
     build here.

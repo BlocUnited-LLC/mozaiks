@@ -258,11 +258,6 @@ async def test_real_mongo_imported_genesis_blocks_generic_store_mutations(regist
         await store.accept_build_record(
             app_id=record.app_id, build_record_id=record.id, commit_metadata=replacement,
         )
-    assert not await store.set_validation_status(
-        app_id=record.app_id, build_record_id=record.id,
-        validation_status=ArtifactValidationStatus.PASSED,
-        lifecycle_status=ArtifactLifecycleStatus.CURRENT, commit_metadata=replacement,
-    )
     assert not await store.set_validation_status_for_build_record(
         app_id=record.app_id, build_record_id=record.id,
         validation_status=ArtifactValidationStatus.PASSED,
@@ -277,9 +272,6 @@ async def test_real_mongo_imported_genesis_blocks_generic_store_mutations(regist
     )
     assert not await store.mark_build_record_stale(
         app_id=record.app_id, build_record_id=record.id, reason="generic invalidation",
-    )
-    assert not await store.mark_artifact_version_stale(
-        app_id=record.app_id, artifact_version_id=record.id, reason="generic invalidation",
     )
     assert await store.invalidate_build_family(
         app_id=record.app_id, build_family="app_bundle", build_key="app_bundle",

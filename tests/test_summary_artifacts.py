@@ -5,7 +5,7 @@ import pytest
 from mozaiksai.core.artifacts import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     extract_summary_payload,
     persist_summary_artifact,
     resolve_latest_artifact_version_refs,
@@ -28,7 +28,7 @@ class _FakeArtifactStore:
     ):
         data = {
             ("design_docs", "design_docs"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_design_docs_1",
                     app_id=app_id,
                     build_family="design_docs",
@@ -41,7 +41,7 @@ class _FakeArtifactStore:
                 )
             ],
             ("concept", "concept"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_concept_2",
                     app_id=app_id,
                     build_family="concept",
@@ -55,7 +55,7 @@ class _FakeArtifactStore:
                 )
             ],
             ("build_plan", "build_plan"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_build_plan_1",
                     app_id=app_id,
                     build_family="build_plan",
@@ -76,7 +76,7 @@ class _FakeArtifactStore:
 
     async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
-        return ArtifactVersionDoc(
+        return BuildRecord(
             _id="av_design_docs_2",
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
@@ -156,7 +156,7 @@ class _DraftOnlyArtifactStore:
         limit: int = 1,
     ):
         all_versions = [
-            ArtifactVersionDoc(
+            BuildRecord(
                 _id="av_concept_draft_1",
                 app_id=app_id,
                 build_family="concept",
@@ -175,7 +175,7 @@ class _DraftOnlyArtifactStore:
 
     async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
-        return ArtifactVersionDoc(
+        return BuildRecord(
             _id="av_new",
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],

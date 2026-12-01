@@ -26,7 +26,7 @@ from mozaiksai.core.workflow.generator_support.code_files import planned_page_pa
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_reviewed_page_writes,
 )
-from mozaiksai.core.workflow.generator_support.module_revision import bind_legacy_read_timestamps
+from mozaiksai.core.workflow.generator_support.module_revision import bind_revision_read_timestamps
 
 
 def _context_data(context_variables: Any) -> dict[str, Any]:
@@ -71,7 +71,7 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
                 pages = [dict(page) for page in plan.get("pages") or []]
                 _apply_reviewed_page_writes([page for page in pages if planned_page_path(page) in bindings], data)
                 rebound["pages"] = pages
-            bind_legacy_read_timestamps(rebound, data)
+            bind_revision_read_timestamps(rebound, data)
             bind_retained_feature_login(rebound, data)
         except ValueError:
             discard_executable_plan(context_variables)

@@ -132,9 +132,9 @@ def _request(**overrides: Any) -> CodingWorkerRequest:
     payload: dict[str, Any] = {
         "app_id": "app_1",
         "user_id": "user_1",
-        "artifact_kind": "app_bundle",
-        "artifact_key": "app_bundle",
-        "artifact_version_id": "av_123",
+        "build_family": "app_bundle",
+        "build_key": "app_bundle",
+        "build_record_id": "av_123",
         "requested_workflow_id": "AppGenerator",
         "raw_user_request": "Fix the dashboard spacing",
         "source_surface": "app_build",

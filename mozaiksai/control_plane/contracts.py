@@ -111,21 +111,6 @@ CONTRACT_SURFACE_CANONICAL_PATHS: dict[str, list[str]] = {
 }
 
 
-def _remap_legacy_artifact_fields(values: Any) -> Any:
-    if not isinstance(values, dict):
-        return values
-    for old, new in (
-        ("artifact_kind", "build_family"),
-        ("artifact_key", "build_key"),
-        ("artifact_version_id", "build_record_id"),
-    ):
-        if old in values:
-            if new not in values:
-                values[new] = values[old]
-            values.pop(old, None)
-    return values
-
-
 class ControlPlaneToolCall(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -152,23 +137,6 @@ class ControlPlaneToolContext(BaseModel):
     @property
     def artifact_app_id(self) -> str | None:
         return self.target_app_id or self.app_id
-
-    @model_validator(mode="before")
-    @classmethod
-    def _remap_legacy_fields(cls, values: Any) -> Any:
-        return _remap_legacy_artifact_fields(values)
-
-    @property
-    def artifact_kind(self) -> str | None:
-        return self.build_family
-
-    @property
-    def artifact_key(self) -> str | None:
-        return self.build_key
-
-    @property
-    def artifact_version_id(self) -> str | None:
-        return self.build_record_id
 
 
 class ControlPlaneToolResult(BaseModel):
@@ -288,26 +256,9 @@ class CodingWorkerRequest(BaseModel):
             raise ValueError("CODING_READ_ONLY_BUDGET: inspection context exceeds 20 files or 2 MiB")
         return self
 
-    @model_validator(mode="before")
-    @classmethod
-    def _remap_legacy_fields(cls, values: Any) -> Any:
-        return _remap_legacy_artifact_fields(values)
-
     @property
     def artifact_app_id(self) -> str:
         return self.target_app_id or self.app_id
-
-    @property
-    def artifact_kind(self) -> str:
-        return self.build_family
-
-    @property
-    def artifact_key(self) -> str | None:
-        return self.build_key
-
-    @property
-    def artifact_version_id(self) -> str | None:
-        return self.build_record_id
 
 
 class ScopeProposal(BaseModel):

@@ -229,7 +229,7 @@ def index_data_contract_by_entity(contract: DataContract | None) -> DataEntityIn
             raise DataContractLoadError(f"{path} requires module_id and entity_name")
         add((module_id, entity_name), entity)
     for owner_id, _owner_kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
-        name = collection.get("entity") or collection.get("entity_name") or collection.get("name")
+        name = collection.get("entity") or collection.get("name")
         if owner_id and name:
             add((owner_id, str(name)), collection)
     return index

@@ -1,20 +1,15 @@
 from .content_store import (
     ArtifactContentStore,
-    BundleContentStore,
     ContentIntegrityError,
     ContentNotFoundError,
     GridFSArtifactContentStore,
     LocalArtifactContentStore,
     get_artifact_content_store,
 )
-
-# Prior-api aliases — kept so callers that import old names still work during migration
 from .models import (
     ArtifactCommitMetadata,
-    ArtifactFileManifestEntry,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
     BuildRecord,
     BuildRecordFileEntry,
     BuildRecordStatus,
@@ -27,7 +22,7 @@ from .models import (
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
-from .store import ArtifactStore, BuildRecordStore, get_artifact_store, get_build_record_store
+from .store import BuildRecordStore, get_artifact_store, get_build_record_store
 from .summary_artifacts import (
     extract_summary_payload,
     persist_summary_artifact,
@@ -35,21 +30,18 @@ from .summary_artifacts import (
 )
 
 __all__ = [
-    # Content store — new names
-    "BundleContentStore",
-    # Content store — prior-api names
+    # Content store
     "ArtifactContentStore",
     "ContentIntegrityError",
     "ContentNotFoundError",
     "GridFSArtifactContentStore",
     "LocalArtifactContentStore",
     "get_artifact_content_store",
-    # Models — new names
+    # Models
     "BuildRecord",
     "BuildRecordFileEntry",
     "BuildRecordStatus",
     "BuildRecordValidationStatus",
-    # Models — shared/unchanged
     "ArtifactCommitMetadata",
     "ChangeClassification",
     "ChangeIntentDoc",
@@ -58,17 +50,14 @@ __all__ = [
     "RefinementRequestPayload",
     "RefinementSessionDoc",
     "RefinementSessionStatus",
-    # Models — prior-api aliases
-    "ArtifactFileManifestEntry",
+    # Prior-api status aliases and store accessor, still used by callers that
+    # open PRs also edit; see the notes in models.py and store.py.
     "ArtifactLifecycleStatus",
     "ArtifactValidationStatus",
-    "ArtifactVersionDoc",
-    # Store — new names
+    "get_artifact_store",
+    # Store
     "BuildRecordStore",
     "get_build_record_store",
-    # Store — prior-api aliases
-    "ArtifactStore",
-    "get_artifact_store",
     # Summary artifacts
     "extract_summary_payload",
     "persist_summary_artifact",

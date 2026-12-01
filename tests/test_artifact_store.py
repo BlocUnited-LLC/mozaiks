@@ -103,7 +103,7 @@ async def test_invalidate_artifact_family_marks_versions_stale() -> None:
         artifact_kind="app_bundle",
         artifact_key="primary",
         reason="design changed upstream",
-        invalidated_by_version_id="av_new",
+        invalidated_by_build_record_id="av_new",
         exclude_version_id="av_keep",
     )
 
@@ -114,7 +114,7 @@ async def test_invalidate_artifact_family_marks_versions_stale() -> None:
     assert query["artifact_key"] == "primary"
     assert query["_id"] == {"$ne": "av_keep"}
     assert update["$set"]["lifecycle_status"] == ArtifactLifecycleStatus.STALE.value
-    assert update["$set"]["invalidated_by_version_id"] == "av_new"
+    assert update["$set"]["invalidated_by_build_record_id"] == "av_new"
     assert update["$set"]["invalidation_reason"] == "design changed upstream"
     assert isinstance(update["$set"]["stale_at"], datetime)
 
@@ -122,7 +122,7 @@ async def test_invalidate_artifact_family_marks_versions_stale() -> None:
 @pytest.mark.asyncio
 async def test_invalidate_artifact_version_refs_marks_only_targeted_known_versions() -> None:
     store = BuildRecordStore.__new__(BuildRecordStore)
-    store.mark_artifact_version_stale = AsyncMock(side_effect=[True, False, True])
+    store.mark_build_record_stale = AsyncMock(side_effect=[True, False, True])
 
     invalidated = await store.invalidate_artifact_version_refs(
         app_id="app-1",
@@ -136,9 +136,9 @@ async def test_invalidate_artifact_version_refs_marks_only_targeted_known_versio
     )
 
     assert invalidated == ["av_concept_1", "av_workflow_1"]
-    assert store.mark_artifact_version_stale.await_args_list[0].kwargs["artifact_version_id"] == "av_concept_1"
-    assert store.mark_artifact_version_stale.await_args_list[1].kwargs["artifact_version_id"] == "av_bundle_1"
-    assert store.mark_artifact_version_stale.await_args_list[2].kwargs["artifact_version_id"] == "av_workflow_1"
+    assert store.mark_build_record_stale.await_args_list[0].kwargs["build_record_id"] == "av_concept_1"
+    assert store.mark_build_record_stale.await_args_list[1].kwargs["build_record_id"] == "av_bundle_1"
+    assert store.mark_build_record_stale.await_args_list[2].kwargs["build_record_id"] == "av_workflow_1"
 
 
 @pytest.mark.asyncio

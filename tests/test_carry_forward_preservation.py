@@ -31,7 +31,7 @@ Coverage (28 tests):
 27.  docs say Phase 7A copies declarative contract files
 28.  docs say backend Python copying remains forbidden
 
-All tests use synthetic data — no real ArtifactStore, no real filesystem,
+All tests use synthetic data — no real BuildRecordStore, no real filesystem,
 no real MongoDB.
 """
 from __future__ import annotations

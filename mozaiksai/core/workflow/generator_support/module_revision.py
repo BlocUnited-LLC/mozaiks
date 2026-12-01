@@ -48,7 +48,7 @@ def _collection_read_identity(module: str, collection: dict[str, Any]) -> tuple[
             collection.get("owner_field"), record_id_field(collection, fields))
 
 
-def legacy_optional_updated_at_reads(files: Mapping[str, str | bytes], data_contract: Any) -> dict[str, list[str]]:
+def revision_optional_updated_at_reads(files: Mapping[str, str | bytes], data_contract: Any) -> dict[str, list[str]]:
     """Project prior canonical record reads whose accepted schema permits a missing timestamp."""
     current = {
         _collection_read_identity(module, collection)
@@ -101,12 +101,12 @@ def legacy_optional_updated_at_reads(files: Mapping[str, str | bytes], data_cont
     return {module: sorted(reads) for module, reads in result.items()}
 
 
-def bind_legacy_read_timestamps(plan: dict[str, Any], context: Any) -> None:
+def bind_revision_read_timestamps(plan: dict[str, Any], context: Any) -> None:
     """Only the baseline loader can set this projection, including on a preloaded plan."""
-    plan.pop("legacy_optional_updated_at_reads", None)
+    plan.pop("revision_optional_updated_at_reads", None)
     if context is not None and context.get("build_mode") == "revision" and context.get("revision_source_artifact_version_id"):
-        if reads := detach(context.get("legacy_optional_updated_at_reads")):
-            plan["legacy_optional_updated_at_reads"] = reads
+        if reads := detach(context.get("revision_optional_updated_at_reads")):
+            plan["revision_optional_updated_at_reads"] = reads
 
 
 def retained_workflow_page_bindings(context: Any, files: Mapping[str, Any]) -> dict[str, dict[str, Any]]:

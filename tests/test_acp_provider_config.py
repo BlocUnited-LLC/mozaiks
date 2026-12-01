@@ -44,9 +44,9 @@ async def test_direct_configuration_still_honors_disabled_gate() -> None:
     )
     request = CodingWorkerRequest(
         app_id="app_1",
-        artifact_kind="app_bundle",
-        artifact_key="app_bundle",
-        artifact_version_id="av_1",
+        build_family="app_bundle",
+        build_key="app_bundle",
+        build_record_id="av_1",
         raw_user_request="Change the dashboard",
         change_class="patch",
         files={"app/app.json": "{}"},

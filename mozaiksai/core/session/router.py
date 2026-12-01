@@ -338,7 +338,7 @@ class SessionRouter:
 
         state = await self._load_or_create_state(app_id=app, user_id=user)
 
-        # Sync artifact_version_refs from ArtifactStore so that
+        # Sync artifact_version_refs from BuildRecordStore so that
         # ArtifactInvalidationService has accurate version IDs for future
         # refinement requests — even after a normal (non-revision) workflow run.
         try:

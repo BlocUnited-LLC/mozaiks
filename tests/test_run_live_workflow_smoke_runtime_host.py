@@ -155,7 +155,6 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleNamespace]:
     """Process-wide host state the runner touches, recorded and restored."""
-    from mozaiksai.core.auth import clear_auth_config_cache
     from mozaiksai.core.core_config import close_mongo_client
     from mozaiksai.core.transport.simple_transport import SimpleTransport
     from mozaiksai.core.workflow import workflow_manager as workflow_manager_module
@@ -202,7 +201,6 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleName
 
     manager = workflow_manager_module.workflow_manager
     catalog = dict(manager.__dict__)
-    clear_auth_config_cache()
     # The process client belongs to the event loop that opened it; each run
     # gets its own loop, so none may inherit an earlier test's client.
     close_mongo_client()
@@ -212,7 +210,6 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleName
         close_mongo_client()
         manager.__dict__.clear()
         manager.__dict__.update(catalog)
-        clear_auth_config_cache()
 
 
 @pytest.fixture

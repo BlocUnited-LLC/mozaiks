@@ -1185,9 +1185,7 @@ def test_fulfillment_ingress_internal_key_works_with_auth_enabled(monkeypatch) -
     monkeypatch.setenv("AUTH_JWKS_URL", "https://example.com/.well-known/jwks.json")
     monkeypatch.setenv("AUTH_ISSUER", "https://example.com")
     monkeypatch.setenv("INTERNAL_API_KEY", "configured-key-0123456789abcdef")
-    from mozaiksai.core.auth.config import clear_auth_config_cache
 
-    clear_auth_config_cache()
     reset_auth_adapter()
     try:
         client = _ingress_client(monkeypatch)
@@ -1200,7 +1198,6 @@ def test_fulfillment_ingress_internal_key_works_with_auth_enabled(monkeypatch) -
         )
         assert keyed.status_code == 200
     finally:
-        clear_auth_config_cache()
         reset_auth_adapter()
 
 
@@ -1251,7 +1248,6 @@ def _ingress_client_with_principal(monkeypatch, principal) -> TestClient:
 def _auth_enabled_jwt_env(monkeypatch) -> None:
     """Auth enabled with a fully configured jwt provider; no internal key."""
     from mozaiksai.core.auth.adapters.registry import reset_auth_adapter
-    from mozaiksai.core.auth.config import clear_auth_config_cache
 
     _clear_auth_env(monkeypatch)
     monkeypatch.setenv("AUTH_ENABLED", "true")
@@ -1259,7 +1255,6 @@ def _auth_enabled_jwt_env(monkeypatch) -> None:
     monkeypatch.setenv("AUTH_AUDIENCE", "test-api")
     monkeypatch.setenv("AUTH_JWKS_URL", "https://example.com/.well-known/jwks.json")
     monkeypatch.setenv("AUTH_ISSUER", "https://example.com")
-    clear_auth_config_cache()
     reset_auth_adapter()
 
 

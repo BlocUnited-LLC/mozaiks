@@ -8,12 +8,11 @@ from datetime import date, datetime
 from typing import Any
 
 from .models import (
-    ArtifactLifecycleStatus,
-    ArtifactValidationStatus,
-    ArtifactVersionDoc,
     BuildRecord,
+    BuildRecordStatus,
+    BuildRecordValidationStatus,
 )
-from .store import ArtifactStore, get_artifact_store
+from .store import BuildRecordStore, get_artifact_store
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +39,7 @@ def _summary_bytes(summary_payload: Any) -> bytes:
     ).encode("utf-8")
 
 
-def extract_summary_payload(artifact: ArtifactVersionDoc | BuildRecord | Mapping[str, Any] | None) -> Any:
+def extract_summary_payload(artifact: BuildRecord | Mapping[str, Any] | None) -> Any:
     if artifact is None:
         return None
     commit_metadata = getattr(artifact, "commit_metadata", None)
@@ -74,7 +73,7 @@ async def resolve_latest_artifact_version_refs(
     app_id: str,
     artifact_kinds: Iterable[str],
     artifact_key_by_kind: Mapping[str, str] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, str]:
     resolved_app_id = str(app_id or "").strip()
     if not resolved_app_id:
@@ -95,14 +94,14 @@ async def resolve_latest_artifact_version_refs(
             app_id=resolved_app_id,
             build_family=artifact_kind,
             build_key=artifact_key,
-            lifecycle_status=ArtifactLifecycleStatus.CURRENT,
+            lifecycle_status=BuildRecordStatus.CURRENT,
             limit=1,
         )
         if not versions and artifact_key is not None:
             versions = await store.list_build_records(
                 app_id=resolved_app_id,
                 build_family=artifact_kind,
-                lifecycle_status=ArtifactLifecycleStatus.CURRENT,
+                lifecycle_status=BuildRecordStatus.CURRENT,
                 limit=1,
             )
         if versions:
@@ -133,8 +132,8 @@ async def persist_summary_artifact(
     parent_version_id: str | None = None,
     canonical_inputs_version: Mapping[str, str] | None = None,
     input_artifact_kinds: Iterable[str] | None = None,
-    artifact_store: ArtifactStore | None = None,
-) -> ArtifactVersionDoc:
+    artifact_store: BuildRecordStore | None = None,
+) -> BuildRecord:
     resolved_app_id = str(app_id or "").strip()
     resolved_artifact_kind = str(artifact_kind or "").strip()
     resolved_artifact_key = str(artifact_key or artifact_kind or "").strip()
@@ -152,7 +151,7 @@ async def persist_summary_artifact(
             app_id=resolved_app_id,
             build_family=resolved_artifact_kind,
             build_key=resolved_artifact_key,
-            lifecycle_status=ArtifactLifecycleStatus.CURRENT,
+            lifecycle_status=BuildRecordStatus.CURRENT,
             limit=1,
         )
         if prior_versions:
@@ -171,9 +170,9 @@ async def persist_summary_artifact(
 
     summary_bytes = _summary_bytes(summary_payload)
     lifecycle_status = (
-        ArtifactLifecycleStatus.DRAFT
+        BuildRecordStatus.DRAFT
         if draft_only or (revision_mode and resolved_parent_version_id)
-        else ArtifactLifecycleStatus.CURRENT
+        else BuildRecordStatus.CURRENT
     )
     summary_file_name = f"{resolved_artifact_key}.json"
 
@@ -194,7 +193,7 @@ async def persist_summary_artifact(
         source_workflow=source_workflow,
         source_chat_id=source_chat_id,
         lifecycle_status=lifecycle_status,
-        validation_status=ArtifactValidationStatus.SKIPPED,
+        validation_status=BuildRecordValidationStatus.SKIPPED,
         commit_metadata={
             "message": message or f"{source_workflow or 'summary'}: {resolved_artifact_kind}",
             "author_user_id": author_user_id,

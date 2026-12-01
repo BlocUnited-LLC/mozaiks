@@ -298,9 +298,9 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     catalog_context = ControlPlaneToolContext(
         checkpoint="scope_requested",
         app_id=args.app_id,
-        artifact_kind="app_bundle",
-        artifact_key=APP_INTELLIGENCE_WORKSPACE_ARTIFACT_KEY,
-        artifact_version_id=result.app_bundle_artifact_version_id,
+        build_family="app_bundle",
+        build_key=APP_INTELLIGENCE_WORKSPACE_ARTIFACT_KEY,
+        build_record_id=result.app_bundle_artifact_version_id,
         requested_workflow_id="AppGenerator",
         source_surface="dogfood_context_graph_refinement",
         raw_user_request=args.request,
@@ -473,7 +473,7 @@ async def _workspace_catalog(
     workspace = await load_artifact_workspace(
         artifact_store=artifact_store,
         app_id=str(context.app_id or ""),
-        build_record_id=str(context.artifact_version_id or ""),
+        build_record_id=str(context.build_record_id or ""),
     )
     if not workspace.get("present"):
         return workspace
@@ -493,7 +493,7 @@ async def _workspace_scope(
     workspace = await load_artifact_workspace(
         artifact_store=artifact_store,
         app_id=str(context.app_id or ""),
-        build_record_id=str(context.artifact_version_id or ""),
+        build_record_id=str(context.build_record_id or ""),
     )
     file_map = workspace.get("file_map") or {}
     return {

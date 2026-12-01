@@ -554,19 +554,6 @@ class PlanPriceDef(TokenTopUpPriceDef):
 
     interval: Literal["month", "year", "week", "day"] = "month"
 
-    _DAYS_PER_MONTH = 365.0 / 12.0
-
-    def monthly_amount_cents(self) -> float:
-        """The price normalized to a monthly recurring amount in cents."""
-
-        if self.interval == "month":
-            return float(self.amount_cents)
-        if self.interval == "year":
-            return self.amount_cents / 12.0
-        if self.interval == "week":
-            return self.amount_cents * (self._DAYS_PER_MONTH / 7.0)
-        return self.amount_cents * self._DAYS_PER_MONTH
-
 
 class PlanDef(BaseModel):
     """A single subscription plan with its granted capabilities."""

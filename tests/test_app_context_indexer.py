@@ -21,17 +21,17 @@ from mozaiksai.core.artifacts.content_store import LocalArtifactContentStore
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self.created: list[ArtifactVersionDoc] = []
+        self.created: list[BuildRecord] = []
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         artifact_id = f"av_{len(self.created) + 1}"
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=artifact_id,
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
@@ -171,7 +171,7 @@ async def test_large_app_context_refresh_preserves_historical_content(
         artifact_version_id=f"{family}-{key}",
     )
 
-    async def save(payload: dict[str, str]) -> ArtifactVersionDoc:
+    async def save(payload: dict[str, str]) -> BuildRecord:
         return await persist_app_context_payload_artifact(
             store=store,
             app_id="app_large",

@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from mozaiksai.core.artifacts import ArtifactStore
+from mozaiksai.core.artifacts import BuildRecordStore
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from .app_context import get_current_app_intelligence_snapshot
@@ -385,7 +385,7 @@ def run_app_source_validation(
 async def run_current_app_source_validation(
     *,
     app_id: str,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     workspace_root: str | Path | None = None,
     allowed_kinds: Sequence[str] | None = None,
     include_install: bool = False,
@@ -818,7 +818,7 @@ def _iter_files(root: Path, *, suffixes: tuple[str, ...], limit: int) -> list[Pa
 async def _current_framework_detection(
     *,
     app_id: str,
-    artifact_store: ArtifactStore | None,
+    artifact_store: BuildRecordStore | None,
     latest_job: AppIntelligenceIndexJob | None,
 ) -> dict[str, Any]:
     current = await get_current_app_intelligence_snapshot(app_id=app_id, artifact_store=artifact_store)

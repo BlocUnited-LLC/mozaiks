@@ -156,7 +156,7 @@ class _FakeToolExecutor:
 
     async def execute_tool(self, call, *, context=None):
         self.calls.append({"call": call, "context": context})
-        return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id, "artifact_version_id": context.artifact_version_id})
+        return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id, "artifact_version_id": context.build_record_id})
 
 
 async def _fake_candidate_validation_runner(**kwargs):
@@ -262,9 +262,9 @@ async def test_coding_worker_executes_for_scoped_patch_request(tmp_path: Path) -
     result = await worker.execute(
         CodingWorkerRequest(
             app_id="app_1", user_id="user_1",
-            artifact_kind="app_bundle",
-            artifact_key="app_bundle",
-            artifact_version_id="av_123",
+            build_family="app_bundle",
+            build_key="app_bundle",
+            build_record_id="av_123",
             requested_workflow_id="AppGenerator",
             raw_user_request="Fix the dashboard spacing",
             source_surface="app_build",
@@ -319,9 +319,9 @@ async def test_coding_worker_rejects_non_patch_requests() -> None:
     result = await worker.execute(
         CodingWorkerRequest(
             app_id="app_1", user_id="user_1",
-            artifact_kind="app_bundle",
-            artifact_key="app_bundle",
-            artifact_version_id="av_123",
+            build_family="app_bundle",
+            build_key="app_bundle",
+            build_record_id="av_123",
             requested_workflow_id="AppGenerator",
             raw_user_request="Add a brand new approvals capability",
             source_surface="app_build",
@@ -350,9 +350,9 @@ async def test_coding_worker_fails_when_model_edits_outside_scoped_files(tmp_pat
     result = await worker.execute(
         CodingWorkerRequest(
             app_id="app_1", user_id="user_1",
-            artifact_kind="app_bundle",
-            artifact_key="app_bundle",
-            artifact_version_id="av_123",
+            build_family="app_bundle",
+            build_key="app_bundle",
+            build_record_id="av_123",
             requested_workflow_id="AppGenerator",
             raw_user_request="Fix the dashboard spacing",
             source_surface="app_build",
@@ -386,9 +386,9 @@ async def test_coding_worker_surfaces_artifact_persistence_errors(tmp_path: Path
     result = await worker.execute(
         CodingWorkerRequest(
             app_id="app_1", user_id="user_1",
-            artifact_kind="app_bundle",
-            artifact_key="app_bundle",
-            artifact_version_id="av_123",
+            build_family="app_bundle",
+            build_key="app_bundle",
+            build_record_id="av_123",
             requested_workflow_id="AppGenerator",
             raw_user_request="Fix the dashboard spacing",
             source_surface="app_build",

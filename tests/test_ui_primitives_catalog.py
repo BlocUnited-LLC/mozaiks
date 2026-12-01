@@ -155,7 +155,8 @@ def test_surface_primitives_keep_sleek_accessible_defaults() -> None:
     assert 'aria-live="polite"' in source
     assert 'role="alert"' in source
     assert 'aria-live="assertive"' in source
-    assert "const displayLabel = label ?? message ?? 'Loading...';" in source
+    assert "export function LoadingState({ label, className = '' })" in source
+    assert "const displayLabel = label ?? 'Loading...';" in source
     assert "function PrimitiveAction" in source
     assert "focus-visible:ring-2" in source
 
@@ -176,7 +177,7 @@ def test_page_primitive_schema_documents_state_action_and_status_props() -> None
     schemas = ui_primitives._load_primitive_schemas()
     assert schemas is not None
 
-    assert schemas["LoadingState"]["properties"]["message"] == "string — alias for label"
+    assert schemas["LoadingState"]["properties"] == {"label": "string"}
     assert schemas["ErrorState"]["properties"]["action"] == "action object"
     assert "muted" in schemas["StatusPill"]["properties"]["tone"]
     assert schemas["StatusPill"]["properties"]["size"] == "string: sm|md"
