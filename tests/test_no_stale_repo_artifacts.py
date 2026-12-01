@@ -30,6 +30,7 @@ FORBIDDEN_TRACKED_PREFIXES = (
     "logs/logs/",
     "site/",
     "tmp/",
+    "web_shell/logs/",
     "web_shell/playwright/tmp-generated",
 )
 
@@ -97,6 +98,7 @@ def test_local_generated_artifacts_are_not_tracked() -> None:
         "generated_artifacts/workspace_app_intelligence_acceptance/app_context_graph-app_context_graph/artifact.zip",
         "generated_artifacts/workspace_app_intelligence_acceptance/source_context_bundle-source_context_bundle/artifact.zip",
         "generated_artifacts/example/new-run/artifact.zip",
+        "web_shell/logs/playwright-artifact-restore-workflow.png",
     ],
 )
 def test_retired_launchers_and_generated_output_are_rejected(path: str) -> None:
