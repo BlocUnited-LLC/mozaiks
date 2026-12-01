@@ -217,6 +217,119 @@ async def test_real_metadata_auto_tool_commits_registry_before_download(runtime_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("defect", ["producer_output", "malformed_yaml", "consumer_yaml"])
+async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metadata(runtime_tools, monkeypatch, defect):
+    from mozaiksai.core.workflow.execution.network_graph import resolve_next_agent
+
+    payload, entries, inputs = _inputs()
+    if defect == "producer_output":
+        binding = {"name": "research", "workflow": "ResearchWorkflow",
+                   "source": {"kind": "context", "context_key": "research_result"}}
+        inputs["workflows_spec"][1]["inputs"] = [binding]
+        payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
+        definitions = [
+            {"research_result": {"type": "object", "persisted": True, "model_visible": True,
+                                 "source": {"type": "computed", "default": {}}}},
+            {"workflow_inputs": {"type": "object", "persisted": True, "model_visible": False,
+                                 "authority_class": "closed_writer_routing_state",
+                                 "writer_ids": ["transition_router"], "source": {"type": "state", "default": {}}},
+             "research": {"type": "object", "source": {"type": "data_reference", "required": True,
+                          "snapshot": {"context_key": "workflow_inputs", "path": "inputs.research.value"}}}},
+        ]
+        for entry, added in zip(entries, definitions, strict=True):
+            context_file = next(item for item in entry["files"] if item["filename"] == "context_variables.yaml")
+            document = yaml.safe_load(context_file["content"])
+            document["definitions"].update(added)
+            context_file["content"] = yaml.safe_dump(document)
+    valid_entries = copy.deepcopy(entries)
+    filename = "context_variables.yaml" if defect == "producer_output" else "orchestrator.yaml"
+    broken_entry = entries[1] if defect == "consumer_yaml" else entries[0]
+    broken_file = next(item for item in broken_entry["files"] if item["filename"] == filename)
+    if defect == "producer_output":
+        document = yaml.safe_load(broken_file["content"])
+        document["definitions"]["research_result"]["persisted"] = False
+        broken_file["content"] = yaml.safe_dump(document)
+    else:
+        broken_file["content"] = "workflow_name: [broken"
+    context, policy = _bridge(
+        active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"],
+        workflow_bundle_results=_make_bundle_results(entries), workflow_bundle_repair_count=0,
+        workflow_bundle_repair_original_workflows_spec=[], workflow_bundle_repair_failure_fingerprint=None,
+    )
+    await runtime_tools.handle_tool_dispatch({
+        "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
+        "structured_data": payload, "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
+        "turn_idempotency_key": f"metadata-worker-{defect}", "_pattern_context_ref": context,
+    })
+    assert context.get("workflow_registry") is None
+    assert context.get("workflow_registry_outcome") == "needs_revision"
+    assert context.get("workflow_registry_attempts") == 0
+    assert context.get("workflow_bundle_repair_count") == 1
+    failed = list(context.get("workflow_bundle_repair_failed_workflows"))
+    if defect == "consumer_yaml":
+        assert failed == ["DraftWorkflow"]
+    else:
+        assert "ResearchWorkflow" in failed
+    assert resolve_next_agent(_graph(policy), current_agent_name="PackMetadataAgent", context_variables=context.snapshot()) == "PackBuildCoordinator"
+    if defect == "producer_output":
+        assert "persisted informational output" in context.get("workflow_bundle_repair_request")
+    else:
+        assert "orchestrator.yaml" in context.get("workflow_bundle_repair_request")
+
+    from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
+    from mozaiksai.core.ports.orchestration import RunStatus
+    from mozaiksai.core.workflow import task_batches
+
+    calls = []
+
+    async def repair_worker(self, request):
+        calls.append(request)
+        workflow_name = request.context_variables["current_task"]["name"]
+        entry = next(entry for entry in valid_entries if entry["workflow_name"] == workflow_name)
+        return AG2TaskBatchRunnerResult(status=RunStatus.COMPLETED, output={
+            "workflow_name": workflow_name, "pattern_id": 1, "pattern_name": "Pipeline",
+            "agent_message": "Repaired generated workflow.", "files": entry["files"],
+        })
+
+    monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", repair_worker)
+    batch_context = detach(context.snapshot())
+    await task_batches.execute_task_batches_for_trigger(
+        workflow_name="AgentGenerator", trigger_agent="PackBuildCoordinator",
+        batches_config=task_batches.load_task_batches_config("AgentGenerator"),
+        agents={"WorkflowBundleBuilderAgent": object()}, context_variables=batch_context,
+        fresh_agents_per_task=False,
+    )
+    assert batch_context["workflow_bundle_status"] == "completed"
+    assert {call.context_variables["current_task"]["name"] for call in calls} == set(failed)
+    if defect == "consumer_yaml":
+        task = calls[0].context_variables["current_task"]
+        assert task["depends_on"] == []
+        preserved = json.loads(task["initial_message"].split("[PRESERVED PREDECESSOR CONTRACTS]\n")[1])
+        assert list(preserved) == ["ResearchWorkflow"]
+        expected_files = [file for file in valid_entries[0]["files"] if file["filename"] in {
+            "context_variables.yaml", "orchestrator.yaml", "structured_outputs.yaml",
+        }]
+        assert preserved["ResearchWorkflow"]["files"] == expected_files
+    repaired_context, repaired_policy = _bridge(**batch_context)
+    await runtime_tools.handle_tool_dispatch({
+        "agent_name": "WorkflowBundleMergeAgent", "model_name": "WorkflowBundleMergeRequest", "auto_tool_call": True,
+        "structured_data": {"agent_message": "Merge repaired workflows."},
+        "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
+        "turn_idempotency_key": f"metadata-repair-merge-{defect}", "_pattern_context_ref": repaired_context,
+    })
+    assert repaired_context.get("workflow_bundle_repair_status") == "merged"
+    assert detach(repaired_context.get("workflows_spec")) == inputs["workflows_spec"]
+    await runtime_tools.handle_tool_dispatch({
+        "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
+        "structured_data": payload, "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
+        "turn_idempotency_key": f"metadata-after-repair-{defect}", "_pattern_context_ref": repaired_context,
+    })
+    assert repaired_context.get("workflow_registry_outcome") == "ready"
+    assert repaired_context.get("workflow_registry_attempts") == 1
+    assert resolve_next_agent(_graph(repaired_policy), current_agent_name="PackMetadataAgent", context_variables=repaired_context.snapshot()) == "DownloadAgent"
+
+
+@pytest.mark.asyncio
 async def test_metadata_rejection_clears_prior_registry_and_exhausts_declared_retry_budget(runtime_tools):
     from mozaiksai.core.workflow.execution.network_graph import resolve_next_agent
 

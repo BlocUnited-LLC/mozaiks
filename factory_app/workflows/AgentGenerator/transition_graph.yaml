@@ -125,6 +125,14 @@ transition_rules:
   transition_target: AgentTarget
 
 - source_agent: PackMetadataAgent
+  target_agent: PackBuildCoordinator
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: workflow_registry_outcome
+  condition_value: needs_revision
+  transition_target: AgentTarget
+
+- source_agent: PackMetadataAgent
   target_agent: DownloadAgent
   transition_type: condition
   condition_type: context_equals

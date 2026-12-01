@@ -238,3 +238,89 @@ test(`${tablePrimitive}/${confirmationPrimitive} CRUD carries selection, authent
 });
 }
 }
+
+for (const launchPrimitive of ['ActionButton', 'Modal']) {
+  test(`${launchPrimitive} workflow launch shows admission errors and retries through the shared hook`, async (t) => {
+    const requests = [];
+    let rejectLaunch = true;
+    const action = {
+      id: 'plan', label: 'Start planner', action_type: 'workflow', workflow_id: 'DraftPlanner',
+      context_variables: { record_id: 'record-one', limit: 2 },
+    };
+    const schema = { name: 'planning', title: 'Planning', layout: 'full-width', sections: [{
+      id: 'launch', primitive: launchPrimitive,
+      config: launchPrimitive === 'Modal'
+        ? { title: 'Plan this record', open: true, actions: [action] }
+        : { actions: [action] },
+    }] };
+    const bundle = await build({
+      stdin: {
+        contents: `import React from 'react';import {createRoot} from 'react-dom/client';
+          import {BrowserRouter,Routes,Route} from 'react-router-dom';
+          import {PageRenderer} from ${JSON.stringify(path.join(root, 'chat-ui/src/ui/page-renderer/index.js'))};
+          createRoot(document.getElementById('root')).render(<BrowserRouter><Routes>
+            <Route path="/planning" element={<PageRenderer schema={${JSON.stringify(schema)}}/>}/>
+            <Route path="/chat" element={<h1>Saved planner session</h1>}/>
+          </Routes></BrowserRouter>);`,
+        resolveDir: shell, loader: 'jsx',
+      },
+      bundle: true, write: false, format: 'esm', jsx: 'automatic',
+      loader: { '.js': 'jsx', '.png': 'dataurl' },
+      nodePaths: [path.join(shell, 'node_modules')],
+      alias: {
+        react: path.join(shell, 'node_modules/react'),
+        'react-dom': path.join(shell, 'node_modules/react-dom'),
+        'react-router-dom': path.join(shell, 'node_modules/react-router-dom'),
+      },
+      define: { 'process.env.NODE_ENV': '"test"' },
+      plugins: [{ name: 'authenticated-workflow-boundary', setup(builder) {
+        builder.onResolve({ filter: /(?:adapters\/api(?:\.js)?|context\/ChatUIContext(?:\.jsx)?)$/ }, args => ({ path: args.path, namespace: 'workflow-boundary' }));
+        builder.onLoad({ filter: /.*/, namespace: 'workflow-boundary' }, args => ({
+          contents: args.path.includes('ChatUIContext')
+            ? 'export const useChatUI = () => ({user:{id:"member",app_id:"customer-app"},config:{appId:"customer-app"},auth:{}});'
+            : 'export const authFetch = (url, options={}) => fetch(url, {...options, headers:{...options.headers, Authorization:"Bearer test-session"}});',
+        }));
+      } }],
+    });
+    const server = http.createServer(async (req, res) => {
+      if (req.url === '/api/workflows/trigger') {
+        let raw = '';for await (const chunk of req) raw += chunk;
+        requests.push({ body: JSON.parse(raw), authorization: req.headers.authorization });
+        res.setHeader('Content-Type', 'application/json');
+        res.statusCode = rejectLaunch ? 403 : 200;
+        res.end(JSON.stringify(rejectLaunch
+          ? { detail: 'This record requires a planning grant.' }
+          : { execution_mode: 'workflow', chat_id: 'planner-chat', workflow_id: 'DraftPlanner' }));
+        return;
+      }
+      res.setHeader('Content-Type', req.url === '/fixture.js' ? 'text/javascript' : 'text/html');
+      res.end(req.url === '/fixture.js' ? bundle.outputFiles[0].text
+        : '<!doctype html><html><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => { server.closeAllConnections();server.close(resolve); }));
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const errors = [];page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/planning`);
+    await page.getByRole('button', { name: 'Start planner', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'This record requires a planning grant.' }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/planning');
+    if (launchPrimitive === 'Modal') assert.equal(await page.getByRole('dialog').isVisible(), true);
+    assert.deepEqual(requests[0], {
+      authorization: 'Bearer test-session',
+      body: { trigger_source: 'page', action_id: 'plan', workflow_id: 'DraftPlanner',
+        app_id: 'customer-app', user_id: 'member', context_variables: { record_id: 'record-one', limit: 2 } },
+    });
+    rejectLaunch = false;
+    await page.getByRole('button', { name: 'Start planner', exact: true }).click();
+    await page.getByRole('heading', { name: 'Saved planner session', exact: true }).waitFor();
+    const chatUrl = new URL(page.url());
+    assert.equal(chatUrl.searchParams.get('chat_id'), 'planner-chat');
+    assert.equal(chatUrl.searchParams.get('workflow'), 'DraftPlanner');
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(errors, []);
+  });
+}

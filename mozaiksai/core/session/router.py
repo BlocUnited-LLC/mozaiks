@@ -21,6 +21,7 @@ from mozaiksai.core.workflow.pack.config import (
 
 from .model import (
     JourneyAdvanceDecision,
+    JourneyRegistryMismatchError,
     PendingHarnessDecision,
     RevisionEntry,
     RoutingDecision,
@@ -194,6 +195,7 @@ class SessionRouter:
         entry = get_workflow_entry(pack, workflow_id)
         if entry is None or not entry.inputs:
             return {}
+        self._require_journey_registry(state, pack)
         from mozaiksai.core.artifacts import get_artifact_store
         from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
@@ -260,10 +262,12 @@ class SessionRouter:
         route_type = "transition" if get_transition(pack, target) is not None else "workflow"
 
         sequence = get_workflow_sequence(pack, resolved_journey_id or "")
+        state = await self._load_or_create_state(app_id=app, user_id=user)
         if (selected_option_id and sequence and sequence.steps and sequence.steps[0].transition == current_transition_id
-                and transition.transition_type in {"user_choice", "user_choice_context", "confirm"}):
-            state = await self._load_or_create_state(app_id=app, user_id=user)
-            if state.sequence_status == SequenceStatus.COMPLETED:
+                and transition.transition_type in {"user_choice", "user_choice_context", "user_choice_route", "confirm"}
+                and (transition.transition_type != "confirm" or selected_option_id != "cancel")):
+            if (state.sequence_status == SequenceStatus.COMPLETED
+                    or state.journey_instance_id and state.journey_registry_digest != pack.registry_digest()):
                 expected = {key: getattr(state, key) for key in (
                     "journey_instance_id", "journey_key", "journey_position", "updated_at",
                     "active_revision_id", "active_change_request_id",
@@ -276,6 +280,8 @@ class SessionRouter:
                 state.updated_at = datetime.now(UTC)
                 if not await self._store.claim_journey_advance(state, expected=expected):
                     raise ValueError("The completed journey changed before its new entry was selected")
+
+        self._require_journey_registry(state, pack)
 
         if route_type == "transition":
             await self._persist_transition_state(
@@ -412,10 +418,10 @@ class SessionRouter:
             raise ValueError("app_id, user_id, workflow_id, and chat_id are required")
 
         pack = load_global_pack_graph()
+        state = await self._load_or_create_state(app_id=app, user_id=user)
+        self._require_journey_registry(state, pack)
         if pack is None:
             return None
-
-        state = await self._load_or_create_state(app_id=app, user_id=user)
 
         # Sync artifact_version_refs from ArtifactStore so that
         # ArtifactInvalidationService has accurate version IDs for future
@@ -449,7 +455,7 @@ class SessionRouter:
         if source is None:
             return None
         expected = {key: getattr(state, key) for key in (
-            "journey_instance_id", "journey_key", "journey_position", "active_revision_id", "active_change_request_id",
+            "journey_instance_id", "journey_key", "journey_registry_digest", "journey_position", "active_revision_id", "active_change_request_id",
             "updated_at",
         )}
         expected.update(lifecycle_state=state.lifecycle_state.value, sequence_status=state.sequence_status.value)
@@ -904,6 +910,11 @@ class SessionRouter:
             updated_at=now,
         )
 
+    @staticmethod
+    def _require_journey_registry(state: SessionState, pack) -> None:
+        if state.journey_instance_id and (pack is None or state.journey_registry_digest != pack.registry_digest()):
+            raise JourneyRegistryMismatchError()
+
     def _apply_journey_metadata_to_state(
         self,
         state: SessionState,
@@ -915,16 +926,19 @@ class SessionRouter:
         pack = load_global_pack_graph()
         journey = get_workflow_sequence(pack, journey_id) if pack is not None else None
         if journey is None:
+            self._require_journey_registry(state, pack)
             state.journey_key = str(journey_id)
             if journey_position is not None:
                 state.journey_position = int(journey_position)
             return
         if reset_instance or state.journey_key != journey.id or not state.journey_instance_id:
             state.journey_instance_id = str(uuid.uuid4())
+            state.journey_registry_digest = pack.registry_digest()
             if state.sequence_status == SequenceStatus.COMPLETED:
                 state.sequence_status = SequenceStatus.IN_PROGRESS
                 state.sequence_completed_at = None
                 state.current_chat_id = None
+        self._require_journey_registry(state, pack)
         state.journey_key = journey.id
         groups = normalize_step_groups(journey.steps)
         state.journey_total_steps = len(groups)
@@ -987,8 +1001,11 @@ class SessionRouter:
                 )
                 journey_position = resolved_index if resolved_index is not None else 0
 
-        restart_completed = fresh_entry and state.sequence_status == SequenceStatus.COMPLETED and journey_position == 0
-        reset_instance = (resolved_journey.id != state.journey_key and journey_position == 0) or restart_completed
+        restart_entry = fresh_entry and journey_position == 0 and (
+            state.sequence_status == SequenceStatus.COMPLETED
+            or state.journey_instance_id and state.journey_registry_digest != pack.registry_digest()
+        )
+        reset_instance = (resolved_journey.id != state.journey_key and journey_position == 0) or restart_entry
         self._apply_journey_metadata_to_state(
             state,
             resolved_journey.id,
@@ -1146,6 +1163,7 @@ class SessionRouter:
             "current_chat_id": state.current_chat_id,
             "journey_instance_id": state.journey_instance_id,
             "journey_key": state.journey_key,
+            "journey_registry_digest": state.journey_registry_digest,
             "journey_position": int(state.journey_position),
             "journey_total_steps": int(state.journey_total_steps),
             "pending_transition_id": state.pending_transition_id,

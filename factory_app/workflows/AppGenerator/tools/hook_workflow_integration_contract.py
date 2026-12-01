@@ -87,15 +87,16 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
 
 
 def _build_app_plan_block(workflow_name: str, capability_id: str, startup_mode: str, trigger_events: list) -> str:
-    expectation = {
-        "AgentDriven": "agent speaks first after launch",
-        "UserDriven": "user speaks first after launch",
-        "BackendOnly": "background workflow with no direct page launch",
+    entry_behavior = {
+        "AgentDriven": "entered through an upstream workflow or sequence",
+        "UserDriven": "entered through a user-facing workflow launch",
+        "BackendOnly": "entered through a declared domain event",
     }.get(startup_mode, startup_mode)
     lines = [
         f"workflow_name  : {workflow_name}",
         f"capability_id  : {capability_id}",
-        f"startup_mode   : {startup_mode} ({expectation})",
+        f"startup_mode   : {startup_mode} ({entry_behavior})",
+        "The common workflow trigger resolves first-turn behavior from the runtime launch contract.",
         "HARD CONSTRAINTS",
         "Include this capability_id in workflow_capability_ids only for the following event types.",
     ]

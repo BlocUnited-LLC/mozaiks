@@ -34,7 +34,7 @@ AgentGenerator first validates and reviews the workflow partition:
 3. `ProjectOverviewAgent` presents `WorkflowPlanReview`, except for a validated empty partition in explicit autonomous mode. Approval, request-changes, and cancellation are structured UI responses correlated by `review_id` and the exact selection hash. Chat keywords cannot approve a plan.
 4. For an approved non-empty partition, `PackBuildCoordinator` starts `workflow_generation_tasks`: one `WorkflowBundleBuilderAgent` per workflow.
 5. Each worker emits `WorkflowBundleBuilderOutput` containing `CodeFile` entries. The runtime collects results in `workflow_bundle_results`, keyed by task ID.
-6. `PackMetadataAgent` emits typed `PackMetadataOutput`. Its declared `record_pack_metadata` auto tool decodes JSON object fields and validates the registry with the runtime pack schema. Workflow names, required dependencies, and startup modes must match the reviewed plan and generated bundles; artifact-family references and dependency cycles must close. The tool commits `workflow_registry` through deterministic writer authority. Rejections return focused feedback for at most three metadata attempts; conversation text cannot supply export metadata.
+6. `PackMetadataAgent` emits typed `PackMetadataOutput`. Its declared `record_pack_metadata` auto tool first runs the existing workflow quality gate, including approved producer/consumer input contracts. Failed worker contracts schedule bounded bundle repair through `PackBuildCoordinator`; this handoff preserves the separate metadata correction budget. The tool then decodes JSON object fields and validates the registry with the runtime pack schema. Workflow names, required dependencies, and startup modes must match the reviewed plan and generated bundles; artifact-family references and dependency cycles must close. The tool commits `workflow_registry` through deterministic writer authority. Rejections return focused feedback for at most three metadata attempts; conversation text cannot supply export metadata.
 7. `generate_and_download` validates both the workflow contracts and committed registry before writing accepted bundles, creating the ZIP, or presenting the download UI. Missing metadata blocks export. It writes `extended_orchestration/extension_registry.json` beside the workflow folders and includes that path at the ZIP root.
 
 The workflow BuildRecord stores the exact registry as `workflow_registry` and
@@ -396,14 +396,17 @@ artifact registration, zip creation, or promotion. The gate writes
 `workflow_bundle_semantic_drift` to context. Blocking failures return
 `status: blocked`; the generated bundle is not packaged.
 
-When blocking failures map to specific workflows, `generate_and_download`
-schedules a bounded repair pass instead of broad regeneration. It writes
+When blocking failures map to specific workflows, the metadata auto tool or
+`generate_and_download` schedules a bounded repair pass instead of broad regeneration. It writes
 `workflow_bundle_repair_status: needs_revision`, increments
 `workflow_bundle_repair_count`, preserves the full pre-repair
 `workflow_bundle_results`, narrows `workflows_spec` to the failed workflow
 specs, and routes back to `PackBuildCoordinator`. Each repaired worker receives
-the exact quality-gate failures in its scoped `initial_message`. After the
-repair task batch completes, `WorkflowBundleMergeAgent` invokes the deterministic
+the exact quality-gate failures in its scoped `initial_message`. Repair dispatch
+waits only for other failed workflows in that batch. Passing predecessor contracts
+are supplied as exact orchestrator, context and structured-output file text in the
+repair brief. The saved full plan retains the approved runtime dependencies and
+input bindings. After the repair task batch completes, `WorkflowBundleMergeAgent` invokes the deterministic
 `merge_workflow_bundle_repair_results` auto tool. It commits repaired workflow
 outputs together with the preserved successful outputs and restores the complete
 `workflows_spec` before `PackMetadataAgent` generates metadata and packaging runs

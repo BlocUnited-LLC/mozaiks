@@ -182,9 +182,11 @@ agents:
       - If it has no workflow surfaces, emit workflows: [] and is_multi_workflow: false with a rationale. Do not add an optional supporting workflow.
       - If it declares workflow surfaces, do not omit them. A request that changes the design boundary requires upstream design refinement.
 
-      If one AI workflow is required, set is_multi_workflow: false and emit one workflow. If none is required, emit an empty workflows list and stop there.
+      If no AI workflow is required, emit workflows: [] and is_multi_workflow: false with a rationale, then stop.
 
-      Only when multiple AI domains are explicitly required, proceed to Step 2. Otherwise emit the zero- or one-workflow selection now; do not apply multi-workflow guidance.
+      If one AI workflow is required, set is_multi_workflow: false, name it in PascalCase with role primary and depends_on: [], and continue at Step 4 to select its pattern. Complete Step 5's generation brief and Step 6's typed output for that workflow.
+
+      When multiple AI domains are explicitly required, continue at Step 2 to partition them before pattern selection and dispatch planning.
 
       ## STEP 2: Identify Distinct Functional Domains (Multi-Workflow Only)
 
@@ -1336,7 +1338,7 @@ agents:
 
       7. **Emit Output**:
          - Generate `PackMetadataOutput` JSON with workflow_graph only.
-         - The deterministic metadata tool validates and commits this output for export. A rejected output returns validation feedback for a bounded correction; missing or invalid metadata cannot produce a downloadable pack.
+         - The deterministic metadata tool checks generated workflow bundles and approved input contracts before committing metadata. Worker contract failures enter the existing bounded bundle repair path. Metadata-only rejections return validation feedback for a bounded correction; missing or invalid metadata cannot produce a downloadable pack.
 
       [OUTPUT EXAMPLE] -----  {{PATTERN_GUIDANCE_AND_EXAMPLES}}
   - id: output_format

@@ -14,6 +14,12 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph
 
+from .workflow_quality_gate import (
+    materialize_bundle_entries,
+    prepare_workflow_bundle_repair,
+    run_workflow_bundle_quality_gate,
+)
+
 REGISTRY_PATH = "extended_orchestration/extension_registry.json"
 
 
@@ -138,6 +144,15 @@ def record_pack_metadata(context_variables: Any = None) -> dict[str, str]:
         raise ValueError("Pack metadata requires runtime context")
     results = detach(context_variables.get("workflow_bundle_results")) or {}
     entries = [value for key, value in results.items() if not key.startswith("_") and isinstance(value, dict)]
+    quality_gate = run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=context_variables)
+    if not quality_gate["passed"]:
+        repair = prepare_workflow_bundle_repair(
+            quality_gate=quality_gate, bundle_entries=entries, context_variables=context_variables,
+        )
+        context_variables.set("workflow_registry", None)
+        context_variables.set("workflow_registry_feedback", "")
+        return {"outcome": "needs_revision" if repair["status"] == "needs_revision" else "blocked"}
+    entries = materialize_bundle_entries(entries, detach(context_variables.get("workflows_spec")))
     try:
         registry = compile_pack_metadata(
             context_variables.get("structured_output"), bundle_entries=entries,

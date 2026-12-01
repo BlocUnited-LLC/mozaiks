@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Factory checks worker input contracts before workflow metadata assembly and
+  sends invalid bundles through bounded repair. Single-workflow planning follows
+  pattern selection and generation-brief steps.
+- Shared page workflow actions show launch failures and preserve modal input for
+  retry. Startup guidance describes entry behavior through the runtime contract.
+- Workflow and artifact dependency cycles fail canonical validation. Active
+  journeys retain their registry identity and reject changed routing definitions.
 - Completed Factory builds and explicit Studio promotion carry the exact pinned
   workflow archive into a standalone workspace beside `app/`, preserving binary
   assets. Hosting consumers can validate the workflow source statically through

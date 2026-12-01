@@ -223,6 +223,7 @@ class SessionStateStore:
             current_chat_id=doc.get("current_chat_id"),
             journey_instance_id=doc.get("journey_instance_id"),
             journey_key=doc.get("journey_key"),
+            journey_registry_digest=doc.get("journey_registry_digest"),
             journey_position=int(doc.get("journey_position") or 0),
             journey_total_steps=int(doc.get("journey_total_steps") or 0),
             pending_transition_id=doc.get("pending_transition_id"),
@@ -275,7 +276,7 @@ class SessionStateStore:
         """Advance this exact existing phase once; never create a cursor or rewind it."""
         coll = await self._coll()
         fields = (
-            "journey_instance_id", "journey_key", "journey_position", "journey_total_steps",
+            "journey_instance_id", "journey_key", "journey_registry_digest", "journey_position", "journey_total_steps",
             "current_workflow_id", "current_chat_id", "pending_transition_id", "sequence_completed_at",
             "active_revision_id", "active_change_request_id", "current_revision_scope", "revision_history",
             "revision_origin_workflow", "restart_from_workflow", "updated_at", "artifact_version_refs", "stale_layers",

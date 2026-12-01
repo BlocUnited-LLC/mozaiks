@@ -605,3 +605,21 @@ platform workflow directory.
    shell entry routes and `transitions[]` for router decisions. Sequence metadata
    does not own entry UI.
 
+## Registry versions
+
+Each newly created journey records a canonical digest of its validated workflow
+registry in the existing session state. The digest covers sequence topology,
+workflow prerequisite and input contracts, and transition declarations. Output
+values and source code stay outside this registry identity.
+
+Advancement, input collection, transition continuation, and journey binding
+require the active registry to match that saved digest. A changed registry or an
+older persisted journey with no digest produces an actionable error directing
+the caller to start again at the initial entry. Existing transcripts remain
+readable. An explicit initial workflow launch or initial choice creates a new
+journey instance pinned to the active registry.
+
+The existing chat error event carries this fixed restart explanation. Other
+handoff errors retain the generic failure message. The saved digest provides
+drift detection. Durable dispatch remains an open ADR 0006 implementation
+requirement.

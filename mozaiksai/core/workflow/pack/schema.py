@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
 
 # ---------------------------------------------------------------------------
 # Workflow routing transitions — user-choice and non-chat routing moments that
@@ -553,6 +557,14 @@ class GlobalPackGraph(BaseModel):
             normalized[family] = dependencies
         return normalized
 
+    def registry_digest(self) -> str:
+        """Identify the validated registry contract used by one journey."""
+        payload = json.dumps(
+            self.model_dump(mode="json", exclude_none=True), sort_keys=True,
+            separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
     @model_validator(mode="after")
     def _validate_uniqueness_and_refs(self) -> GlobalPackGraph:
         wf_ids: list[str] = [w.id for w in self.workflows]
@@ -577,12 +589,18 @@ class GlobalPackGraph(BaseModel):
                     raise ValueError(
                         f"artifact_dependency_graph family '{family}' references unknown family '{dependency}'"
                     )
+        deterministic_topological_order(
+            self.artifact_dependency_graph, item_id=str,
+            dependencies=self.artifact_dependency_graph.__getitem__,
+        )
         valid_targets = set(wf_ids) | set(transition_ids)
         transition_id_set = set(transition_ids)
         journey_id_set = set(journey_ids)
+        required_workflow_dependencies = {}
         for entry in self.workflows:
             required = {dep.id if isinstance(dep, WorkflowDependency) else dep for dep in entry.dependencies
                         if not isinstance(dep, WorkflowDependency) or dep.gating == "required"}
+            required_workflow_dependencies[entry.id] = required
             names = [binding.name for binding in entry.inputs]
             if len(names) != len(set(names)):
                 raise ValueError(f"workflow '{entry.id}' contains duplicate input names")
@@ -596,6 +614,10 @@ class GlobalPackGraph(BaseModel):
                     raise ValueError(
                         f"workflow '{entry.id}' dependency '{dep_id}' is not a known workflow id"
                     )
+        deterministic_topological_order(
+            required_workflow_dependencies, item_id=str,
+            dependencies=required_workflow_dependencies.__getitem__,
+        )
         for entrypoint in self.entrypoints:
             if entrypoint.transition and entrypoint.transition not in transition_id_set:
                 raise ValueError(

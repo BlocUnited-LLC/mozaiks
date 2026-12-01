@@ -82,10 +82,11 @@ tools:
     context_key: workflow_registry_outcome
     attempts_key: workflow_registry_attempts
     result_field: outcome
-    values: [ready, invalid, blocked]
+    values: [ready, invalid, needs_revision, blocked]
     error_value: blocked
     max_attempts: 3
-    retry_on: [invalid]
+    retry_on: [invalid, needs_revision]
+    retry_without_attempt: [needs_revision]
 
 - agent: DownloadAgent
   file: generate_and_download.py

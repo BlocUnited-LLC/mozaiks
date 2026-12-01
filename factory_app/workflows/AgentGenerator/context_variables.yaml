@@ -738,7 +738,7 @@ definitions:
   workflow_bundle_validation_status:
     type: string
     description: >
-      Production quality gate status set by generate_and_download. passed means
+      Production quality gate status set before metadata and rechecked by generate_and_download. passed means
       the bundle can be packaged; failed means repair or operator review is needed.
     source:
       type: computed
@@ -757,7 +757,7 @@ definitions:
       default: []
   workflow_bundle_quality_gate:
     type: object
-    description: Full workflow bundle quality gate result from generate_and_download.
+    description: Full workflow bundle quality gate result checked before metadata and export.
     source:
       type: computed
       default: null

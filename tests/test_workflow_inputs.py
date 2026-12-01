@@ -42,7 +42,8 @@ def fixture():
             "required": True, "snapshot": {"context_key": "workflow_inputs", "path": f"inputs.{binding['name']}.value"}}}
     configs["C"] = {"context_variables": {"definitions": definitions}}
     state = SessionState(session_id="session_router::app::owner::subject", app_id="app", user_id="owner::subject",
-                         journey_key="review", journey_instance_id="instance", journey_position=1)
+                         journey_key="review", journey_instance_id="instance", journey_position=1,
+                         journey_registry_digest=pack.registry_digest())
     docs = [{"_id": f"chat_{name}", "app_id": "app", "user_id": state.user_id, "workflow_name": name,
              "session_router_session_id": state.session_id, "journey_key": "review", "journey_instance_id": "instance",
              "journey_position": 1, "status": 1, "result": {"selected": name}} for name in ("A", "B")]
@@ -130,6 +131,7 @@ async def test_completion_claim_has_one_winner_and_replays_do_not_rewind(monkeyp
     _, pack, _, state, docs = fixture()
     # No input resolution is needed for this focused existing-store CAS test.
     pack.workflows[-1].inputs = []
+    state.journey_registry_digest = pack.registry_digest()
     persistence = _FakePersistence()
     sessions = await persistence._coll()
     sessions._docs = {doc["_id"]: doc for doc in docs}
@@ -167,6 +169,7 @@ async def test_completion_claim_has_one_winner_and_replays_do_not_rewind(monkeyp
 async def test_resume_selects_a_chat_without_rewinding_or_republishing_the_journey(monkeypatch, selection):
     _, pack, _, state, docs = fixture()
     pack.workflows[-1].inputs = []
+    state.journey_registry_digest = pack.registry_digest()
     state.journey_position = 2
     state.current_workflow_id, state.current_chat_id = "C", "chat_C"
     docs.append({**docs[0], "_id": "chat_C", "workflow_name": "C", "journey_position": 2, "status": 0})
@@ -205,6 +208,7 @@ async def test_explicit_new_entry_after_completion_mints_an_independent_repeatab
 
     _, pack, _, state, docs = fixture()
     pack.workflows[-1].inputs = []
+    state.journey_registry_digest = pack.registry_digest()
     state.journey_position = 2
     state.sequence_status = SequenceStatus.COMPLETED
     state.sequence_completed_at = datetime.now(UTC)
@@ -450,6 +454,7 @@ async def test_transition_event_round_trip_recomputes_private_inputs_at_http_bou
     for doc in docs:
         doc["handoff_receipt"] = {"selected": "server-owned"}
     pack = parse_global_pack_graph(raw)
+    state.journey_registry_digest = pack.registry_digest()
     persistence = _FakePersistence()
     sessions = await persistence._coll()
     sessions._docs = {doc["_id"]: doc for doc in docs}

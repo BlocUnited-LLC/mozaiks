@@ -11,7 +11,7 @@ from mozaiksai.core.data.models import WorkflowStatus
 from mozaiksai.core.data.persistence.persistence_manager import SERVER_OWNED_SESSION_FIELDS
 from mozaiksai.core.multitenant import build_app_scope_filter
 from mozaiksai.core.session.build_binding import RunBuildBinding
-from mozaiksai.core.session.model import TriggerInput
+from mozaiksai.core.session.model import JourneyRegistryMismatchError, TriggerInput
 from mozaiksai.core.session.persistence import SessionStateStore
 from mozaiksai.core.session.router import get_session_router_for_chat
 from mozaiksai.core.transport.session_registry import session_registry
@@ -131,7 +131,8 @@ class JourneyOrchestrator:
                                 "schema_version": "mozaiks.ui.event.v1",
                                 "type": "chat.error",
                                 "data": {
-                                    "message": "This workflow finished, but the next journey step could not start. The build is not complete.",
+                                    "message": (str(exc) if isinstance(exc, JourneyRegistryMismatchError) else
+                                                "This workflow finished, but the next journey step could not start. The build is not complete."),
                                     "error_code": "JOURNEY_ADVANCE_FAILED",
                                     "chat_id": chat_id,
                                 },
