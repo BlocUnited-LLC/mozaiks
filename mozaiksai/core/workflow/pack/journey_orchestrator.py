@@ -16,6 +16,7 @@ from mozaiksai.core.session.persistence import SessionStateStore
 from mozaiksai.core.session.router import get_session_router_for_chat
 from mozaiksai.core.transport.session_registry import session_registry
 from mozaiksai.core.workflow.context.authority import (
+    CALLER_INPUT_WRITER,
     TRANSITION_ROUTER_WRITER,
     build_context_authority_policy,
 )
@@ -80,7 +81,7 @@ def _project_launch_context(chat_doc: Any, workflow_name: str) -> dict[str, Any]
     )
     return {
         key: value for key, value in chat_doc.items()
-        if key in definitions and key not in SERVER_OWNED_SESSION_FIELDS
+        if key in definitions and key not in SERVER_OWNED_SESSION_FIELDS and key != "workflow_inputs"
         and (definitions[key].get("source") or {}).get("type") == "state"
         and policy.can_write(key, writer_id=TRANSITION_ROUTER_WRITER)
     }
@@ -205,6 +206,16 @@ class JourneyOrchestrator:
                 if not transition.route_to:
                     raise ValueError("Chat-session transition has no target workflow")
                 transition_context = _project_launch_context(source_chat_doc, transition.route_to)
+                from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+                target_config = workflow_manager.get_config(transition.route_to) or {}
+                target_policy = build_context_authority_policy(
+                    workflow_name=transition.route_to,
+                    definitions=(target_config.get("context_variables") or {}).get("definitions") or {},
+                    transition_rules=(target_config.get("transition_graph") or {}).get("transition_rules") or [],
+                )
+                transition_context = {key: value for key, value in transition_context.items()
+                                      if target_policy.can_write(key, writer_id=CALLER_INPUT_WRITER)}
             await transport.send_event_to_ui(
                 {
                     "schema_version": "mozaiks.ui.event.v1",
@@ -243,7 +254,8 @@ class JourneyOrchestrator:
                 "journey_key": advance.journey_key,
                 "journey_position": next_group_index,
             }
-            route_context = {**_project_launch_context(source_chat_doc, wf), **dict(advance.context_seed or {})}
+            route_context = {**_project_launch_context(source_chat_doc, wf), **dict(advance.context_seed or {}),
+                             **advance.input_context_by_workflow.get(wf, {})}
             route_decision = await session_router.route_trigger(
                 TriggerInput(
                     app_id=app_id,

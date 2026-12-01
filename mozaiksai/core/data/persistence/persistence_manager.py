@@ -761,6 +761,14 @@ class AG2PersistenceManager:
         # workflow-declared context: they bypass the declared-variable replay
         # policy (which would drop them as unknown) but are only ever written
         # through the privileged setter, never by workflow context updates.
+        if "workflow_inputs" in extra:
+            from mozaiksai.core.session.workflow_inputs import validate_workflow_inputs_snapshot
+
+            extra["workflow_inputs"] = validate_workflow_inputs_snapshot(
+                extra["workflow_inputs"], workflow_id=clean_workflow_name, app_id=str(resolved_app_id),
+                user_id=str(doc.get("user_id") or ""), journey_instance_id=str(doc.get("journey_instance_id") or ""),
+                journey_key=str(doc.get("journey_key") or ""), binding=doc.get("run_build_binding"),
+            )
         server_owned = {
             key: extra.pop(key) for key in list(extra) if key in SERVER_OWNED_SESSION_FIELDS
         }

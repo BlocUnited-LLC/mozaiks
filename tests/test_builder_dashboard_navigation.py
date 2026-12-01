@@ -41,6 +41,9 @@ def dashboard(monkeypatch):
     async def settings_session(**kwargs):
         return current.get("settings_session")
 
+    async def document_session(**kwargs):
+        return current.get("document_session")
+
     def principal():
         return UserPrincipal(
             user_id=current["user"],
@@ -58,7 +61,7 @@ def dashboard(monkeypatch):
         studio,
         "_get_app_registry_service",
         lambda: SimpleNamespace(
-            repo=SimpleNamespace(get_owned_chat_binding=owned_binding, get_owned_settings_session=settings_session), get_app_record=owned_record
+            repo=SimpleNamespace(get_owned_chat_binding=owned_binding, get_owned_settings_session=settings_session, get_owned_document_session=document_session), get_app_record=owned_record
         ),
     )
     studio.app.dependency_overrides[studio.require_studio_user] = principal
@@ -208,4 +211,27 @@ def test_settings_return_uses_owned_host_mapping_and_finite_saved_kind(dashboard
     current["settings_session"]["trigger_meta"]["settings_selection"]["kind"] = "https://outside.invalid"
     assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").json() == {"path": "/apps/host-registration/overview"}
     current["user"] = "other-owner"
+    assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").status_code == 404
+
+
+def test_document_return_uses_verified_version_and_host_mapping(dashboard, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from mozaiksai.hosts import studio
+
+    client, current, _ = dashboard
+    current["document_session"] = {"trigger_meta": {"document_origin": {
+        "build_registry_id": "appreg_owned", "target_app_id": "notes-owned", "artifact_version_id": "design-exact", "build_family": "design_docs",
+    }}}
+    version = SimpleNamespace(id="design-exact", app_id="notes-owned", build_family="design_docs")
+    monkeypatch.setattr(studio, "get_artifact_store", lambda: SimpleNamespace(get_build_record=AsyncMock(return_value=version)))
+    async def mapped(**kwargs):
+        return "host-registration"
+    monkeypatch.setattr(client.app.state, "resolve_studio_dashboard_app_id", mapped, raising=False)
+    assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").json() == {"path": "/apps/host-registration/building?document=design-exact"}
+    version.build_family = "workflow_bundle"
+    assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").json() == {"path": "/apps/host-registration/overview"}
+    current["document_session"]["trigger_meta"]["document_origin"]["artifact_version_id"] = "https://outside.invalid"
+    assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").json() == {"path": "/apps/host-registration/overview"}
+    current["user"] = "bob"
     assert client.get("/api/studio/build/dashboard-link?chat_id=chat_owned").status_code == 404

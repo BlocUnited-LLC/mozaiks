@@ -309,6 +309,8 @@ agents:
       - All names in `depends_on` reference other workflow names in this exact `workflows[]` list.
       - Primary/independent workflows have `depends_on: []` so they run in parallel immediately.
       - Supporting workflows that need a primary workflow's output declare it in `depends_on`.
+      - Declare `inputs[]` for every cross-workflow value consumed at runtime. Each binding names its required producer and finite source kind `context` or `artifact`, exact producer context_key, and artifact_family/artifact_key only for exact saved summary artifacts. Never use latest, secrets, config, runtime, authorization, routing or quality state. Context outputs must be explicitly persisted informational state/computed values.
+      - Include every consumer binding and producer output declaration in its scoped initial_message. Consumer workflow_inputs is router-owned persisted object state, hidden from models, with authority_class closed_writer_routing_state and writer_ids [transition_router]. Named informational consumer variables use required data_reference snapshot projections at inputs.<name>.value. Agents read these projections.
       - `pack_partition_reason` explains zero or multiple workflows; it may be null for one workflow.
 
   - id: output_format
@@ -1242,6 +1244,7 @@ agents:
       **Supporting context variables**:
       - `workflows_spec`: Approved pack topology — workflow names, roles, descriptions, and explicit depends_on lists.
       - `pack_name`, `pack_partition_reason`, `is_multi_workflow`: Set by the pattern_selection tool.
+      - `workflow_registry_feedback`: Exact deterministic rejection from the prior metadata attempt, when present. Correct that rejection without changing the approved workflow topology.
 
       **Pack Output Structure**:
       ```
@@ -1288,6 +1291,7 @@ agents:
            - `dependencies` = exactly the explicit `depends_on[]` values from the
              matching `workflows_spec` item. Do not infer dependencies from journey
              order, workflow role, or domain assumptions.
+           - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
            exactly match a workflow_name present in `workflow_bundle_results`.
          - Never infer `startup_mode`. Parse it from each generated bundle's
@@ -1301,8 +1305,10 @@ agents:
          - Only create a sequence when the pack must auto-advance through a linear chain of phases.
          - **NEVER include a `startup_mode: BackendOnly` workflow in any sequence step.** BackendOnly workflows run when a domain event fires — they are not user journey phases.
          - `workflow_sequences`: `id`, `description`, `steps` (ordered phases).
+         - Declare `affected_declarative_families` only for explicitly planned artifact writes. Declare each family and its upstream families in `artifact_dependency_graph`; use null for that graph and [] for affected families when no artifact lineage is planned. Artifact staleness is separate from workflow prerequisites and execution phases.
          - Use one workflow per phase for serial execution.
          - Use multiple workflows in one phase when they run in parallel.
+         - A phase contains at most eight workflows. Initial entry must contain one workflow; later phases may fan out through journey advancement. Declare every fan-in value in the target's approved inputs and generated required snapshot projections. Phase completion order never selects input values. No crash-safe outbox or durable dispatch recovery is provided by this sequence contract.
 
       3. **Entrypoints (optional)**:
          - Use `entrypoints` for shell routes that enter this workflow pack.
@@ -1319,14 +1325,18 @@ agents:
          - Emit surfaced transitions when user intent requires choosing app mode, participation level, approval policy, import path, or other deterministic journey variables.
          - Canonical shell transition components: `LauncherScreen`, `ConfirmScreen`, `TransitionChoicePanel`, `TransitionChoiceCard`.
          - Use `transition_type: "user_choice_context"` for context seeding, `"user_choice_route"` for branch routing, `"confirm"` for simple gates.
+         - A `condition` transition declares `context_key`, finite scalar `routes[].match` values, and an optional `default_route`. A `confirm` transition declares `confirm_route` and optional `cancel_route`, or explicit confirm/cancel options. All targets must exist in this registry.
+         - Use `chat_session` to enter a declared workflow without an overlay: set `route_to`, `ui: null`, and `options: []`. `workflow_complete` is a terminal client surface, not another workflow launch.
 
-      6. **JSON-encoded string fields** — three fields use JSON-encoded strings, not raw objects:
+      6. **JSON-encoded object fields** — these fields use JSON-encoded strings, not raw objects:
+         - `artifact_dependency_graph` — JSON-encode the artifact-family dependency map, or set null when no artifact lineage is planned.
          - `entrypoints[i].meta` — JSON-encode the metadata dict, or set null. Example: `"{\"title\": \"Create App\"}"`
          - `transitions[i].options[j].context_variables` — JSON-encode the seeded variables dict, or set null. Example: `"{\"build_mode\": \"revision\"}"`
          - `transitions[i].ui.props` — JSON-encode the presentation props dict, or set null. Example: `"{\"title\": \"Choose Mode\"}"`
 
       7. **Emit Output**:
          - Generate `PackMetadataOutput` JSON with workflow_graph only.
+         - The deterministic metadata tool validates and commits this output for export. A rejected output returns validation feedback for a bounded correction; missing or invalid metadata cannot produce a downloadable pack.
 
       [OUTPUT EXAMPLE] -----  {{PATTERN_GUIDANCE_AND_EXAMPLES}}
   - id: output_format
@@ -1377,7 +1387,7 @@ agents:
       }
       ```
 
-      `meta`, `context_variables`, and `props` are JSON-encoded strings or null — never raw objects.
+      `artifact_dependency_graph`, `meta`, `context_variables`, and `props` are JSON-encoded strings or null — never raw objects.
 
       **CRITICAL**: Output ONLY the raw JSON object. NO markdown fences, NO explanatory text, NO commentary.
   max_consecutive_auto_reply: 5

@@ -15,6 +15,17 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Workflow journeys pass declared producer outputs through verified input
+  snapshots and claim phase advancement once. Historical chat views preserve
+  the active cursor, and explicit initial entries can start a new instance.
+- Transition launches validate caller input separately from server-owned
+  routing state, including when a browser supplies a transition trigger label.
+- Generated workflow packs include their validated cross-workflow registry. The
+  same saved topology is available to app generation, previews, and relationship
+  context; ordinary page workflow actions also launch on the Platform host.
+- Project documents open a selected saved version, show its recorded inputs and
+  downstream routes, resume eligible conversations, and revise saved designs
+  against their exact baseline with a return to the same document workspace.
 - Mobile navigation reads notification counts only when its effective items display that badge; visible badges retain their existing polling and event refreshes.
 - Config validation skips discarded StrictMode effect setups before starting its reads; the live overlay still validates and displays current config issues.
 - Route authorization keeps a page mounted when only undeclared query values change; declared inputs and authenticated scope still require a fresh check before rendering.

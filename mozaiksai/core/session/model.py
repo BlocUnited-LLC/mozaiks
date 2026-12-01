@@ -153,4 +153,5 @@ class JourneyAdvanceDecision:
     next_workflows: list[str] = field(default_factory=list)
     next_transition_id: str | None = None
     context_seed: dict[str, Any] = field(default_factory=dict)
+    input_context_by_workflow: dict[str, dict[str, Any]] = field(default_factory=dict)
     completed: bool = False

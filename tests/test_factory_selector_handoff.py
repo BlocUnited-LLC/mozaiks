@@ -41,7 +41,7 @@ const auth = {};
 const config = {};
 let currentChatId = requests[0].source_chat_id;
 let pendingTransitionId = requests[0].transition_id;
-let pendingTransitionContext = requests[0].context_variables;
+let pendingTransitionContext = responses[0].context_variables;
 let closed = 0;
 let calls = 0;
 const navigations = [];
@@ -78,7 +78,7 @@ const handle = eval('(' + callback + ')');
 (async () => {
   // The coding choice now resolves straight into DesignDocs: there is no
   // intermediate database prompt to leave pending.
-  assert.equal(await handle(requests[0].option_id), true);
+  assert.equal(await handle(requests[0].option_id, requests[0].context_variables), true);
   assert.equal(pendingTransitionId, null);
   assert.equal(currentChatId, 'design-chat');
   assert.equal(currentWorkflowNameRef.current, 'DesignDocs');
@@ -191,7 +191,13 @@ async def test_normal_chat_coding_choice_goes_straight_to_design(
     assert first["context_variables"] == expected_context
     launch_workflow.assert_awaited_once()
     kwargs = launch_workflow.await_args.kwargs
-    assert kwargs["context_variables"] == expected_context
+    assert kwargs["context_variables"] == requests[0]["context_variables"]
+    contribution = kwargs["routing_contribution"]
+    assert contribution.workflow_id == "DesignDocs"
+    assert contribution.require_exact_route is True
+    assert contribution.context_seed == {
+        key: value for key, value in expected_context.items() if key != "app_type"
+    }
     assert kwargs["app_id"] == HOST
     assert kwargs["source_chat_id"] == SOURCE_CHAT
     assert kwargs["session_router"]._target_app_id == TARGET

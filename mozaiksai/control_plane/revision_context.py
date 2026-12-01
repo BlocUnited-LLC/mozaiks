@@ -13,6 +13,8 @@ from mozaiksai.core.artifacts import (
     get_artifact_store,
 )
 from mozaiksai.core.session.persistence import SessionStateStore
+from mozaiksai.core.workflow.pack.config import load_global_pack_graph
+from mozaiksai.core.workflow.pack.registry_context import project_registry_context
 
 
 def _load_pack(pack_loader: Any) -> LoadedControlPlanePack:
@@ -150,6 +152,10 @@ def _routing_summary(pack: LoadedControlPlanePack, build_family: str | None) -> 
         "default_build_family": pack.manifest.routing.default_build_family,
         "known_build_families": [artifact.build_family for artifact in pack.manifest.routing.artifacts],
         "current_build_route": current_routes,
+        "registry": project_registry_context(
+            load_global_pack_graph(), build_family=build_family,
+            sequence_ids=[route["workflow_sequence"] for route in current_routes["routes"].values()] if current_routes else [],
+        ),
     }
 
 

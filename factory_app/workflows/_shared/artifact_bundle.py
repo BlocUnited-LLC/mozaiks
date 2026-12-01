@@ -50,19 +50,20 @@ def add_preview_workflow_files(
     files: dict[str, str | bytes], record: BuildRecord, metadata: dict[str, Any],
 ) -> None:
     """Mount the exact registered pack at the standalone workspace's workflow root."""
-    from factory_app.workflows._shared.workflow_integration import read_verified_workflow_archive
+    from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
 
     names = [validate_canonical_bundle_name(item["workflow_name"]) for item in metadata["workflows"]]
     distinct = {name.casefold() for name in names}
     if "extended_orchestration" in distinct or len(distinct) != len(names):
         raise ValueError("Pinned workflow catalog contains a reserved or duplicate root")
     roots = {name: f"workflows/{name}/" for name in names}
-    mounted, diagnostics = _unpack_bundle(read_verified_workflow_archive(record), roots=roots, include_binary=True)
-    if diagnostics or any(f"{prefix}orchestrator.yaml" not in mounted for prefix in roots.values()):
+    mounted = canonical_workflow_file_map(record, include_binary=True)
+    actual = {path.split("/")[1] for path in mounted if path.endswith("/orchestrator.yaml")}
+    if actual != set(names) or any(f"{prefix}orchestrator.yaml" not in mounted for prefix in roots.values()):
         raise ValueError("Pinned workflow archive does not contain its declared workspace files")
     # A self-contained app may already contain the exact same workflow. Never
     # overlay individual files from different versions of the same workflow.
-    mounted_roots = {prefix.casefold() for prefix in roots.values()}
+    mounted_roots = {f"workflows/{path.split('/')[1]}/".casefold() for path in mounted}
     for path, content in files.items():
         parts = path.casefold().split("/", 2)
         if path.casefold() == "workflows" or (len(parts) >= 2 and f"{parts[0]}/{parts[1]}/" in mounted_roots and mounted.get(path) != content):

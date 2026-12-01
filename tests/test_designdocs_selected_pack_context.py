@@ -248,7 +248,7 @@ def test_selected_pack_guidance_composes_with_all_declared_design_middleware(tmp
     bridge = ContextVariablesBridge(context)
     middleware = yaml.safe_load((WORKFLOW / "middleware.yaml").read_text(encoding="utf-8"))["prompt_middleware"]
     functions = [
-        _resolve_import("DesignDocs", entry["filename"], entry["function"], WORKFLOW)[0]
+        _resolve_import("DesignDocs", entry.get("filename"), entry["function"], WORKFLOW)[0]
         for entry in middleware if entry["agent"] == "DesignDocsAgent"
     ]
     assert all(functions)

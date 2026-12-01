@@ -283,6 +283,31 @@ WorkflowLaunchBehavior = Literal["auto_start", "wait_for_user", "none"]
 WorkflowHandoffStyle = Literal["continuous_chat", "separate_chat", "background"]
 
 
+class WorkflowInputSource(BaseModel):
+    """An exact producer output; never a latest-artifact or transcript lookup."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["artifact", "context"]
+    context_key: str = Field(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+    artifact_family: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+    artifact_key: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> WorkflowInputSource:
+        if self.kind == "artifact" and not (self.artifact_family and self.artifact_key):
+            raise ValueError("artifact input requires artifact_family and artifact_key")
+        if self.kind == "context" and (self.artifact_family or self.artifact_key):
+            raise ValueError("context input must not declare artifact fields")
+        return self
+
+
+class WorkflowInputBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+    workflow: str = Field(strict=True, min_length=1, max_length=128)
+    source: WorkflowInputSource
+
+
 class WorkflowEntry(BaseModel):
     """Workflow registry entry in the global pack graph."""
 
@@ -294,6 +319,7 @@ class WorkflowEntry(BaseModel):
     interaction_mode: WorkflowInteractionMode | None = None
     launch_behavior: WorkflowLaunchBehavior | None = None
     handoff_style: WorkflowHandoffStyle | None = None
+    inputs: list[WorkflowInputBinding] = Field(default_factory=list, max_length=16)
     dependencies: list[str | WorkflowDependency] = Field(
         default_factory=list,
         description=(
@@ -401,7 +427,7 @@ class JourneyStepGroup(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    workflows: list[str] = Field(default_factory=list)
+    workflows: list[str] = Field(default_factory=list, max_length=8)
     transition: str | None = None
 
     @field_validator("workflows")
@@ -555,6 +581,14 @@ class GlobalPackGraph(BaseModel):
         transition_id_set = set(transition_ids)
         journey_id_set = set(journey_ids)
         for entry in self.workflows:
+            required = {dep.id if isinstance(dep, WorkflowDependency) else dep for dep in entry.dependencies
+                        if not isinstance(dep, WorkflowDependency) or dep.gating == "required"}
+            names = [binding.name for binding in entry.inputs]
+            if len(names) != len(set(names)):
+                raise ValueError(f"workflow '{entry.id}' contains duplicate input names")
+            for binding in entry.inputs:
+                if binding.workflow == entry.id or binding.workflow not in required:
+                    raise ValueError(f"workflow '{entry.id}' input '{binding.name}' requires an explicit upstream dependency")
             for dependency in entry.dependencies:  # type: ignore[assignment]
                 dep_id = dependency.id if isinstance(dependency, WorkflowDependency) else str(dependency)
                 dep_id = dep_id.strip()
@@ -645,6 +679,9 @@ class GlobalPackGraph(BaseModel):
                     "is not a known workflow or transition id"
                 )
         workflow_entries = {workflow.id: workflow for workflow in self.workflows}
+        sequenced_workflows = {name for journey in self.journeys for step in journey.steps for name in step.workflows}
+        if any(entry.inputs and entry.id not in sequenced_workflows for entry in self.workflows):
+            raise ValueError("Declared workflow inputs require an explicit producer/consumer workflow sequence")
         for journey in self.journeys:
             group_index_by_workflow: dict[str, int] = {}
             for index, group in enumerate(journey.steps):
@@ -664,6 +701,9 @@ class GlobalPackGraph(BaseModel):
                     group_index_by_workflow[workflow_id] = index
             for workflow_id, group_index in group_index_by_workflow.items():
                 entry = workflow_entries[workflow_id]
+                for binding in entry.inputs:
+                    if binding.workflow not in group_index_by_workflow or group_index_by_workflow[binding.workflow] >= group_index:
+                        raise ValueError(f"journey '{journey.id}' input '{binding.name}' must come from an earlier declared phase")
                 for dependency in entry.dependencies:  # type: ignore[assignment]
                     if isinstance(dependency, WorkflowDependency):
                         if dependency.gating != "required":

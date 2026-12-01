@@ -310,7 +310,7 @@ def test_build_dashboard_link_validates_signed_identity_and_saved_target(studio_
             return {"app": None}
         return {"app": {"app_id": "alice-app", "chat_app_id": "factory"}}
 
-    monkeypatch.setattr(registry, "repo", SimpleNamespace(get_owned_chat_binding=owned_binding), raising=False)
+    monkeypatch.setattr(registry, "repo", SimpleNamespace(get_owned_chat_binding=owned_binding, get_owned_document_session=AsyncMock(return_value=None)), raising=False)
     monkeypatch.setattr(registry, "get_app_record", owned_record)
     monkeypatch.setattr(studio, "resolve_app_root", lambda: Path(__file__).resolve().parents[1] / "factory_app/app")
     path = "/api/studio/build/dashboard-link?chat_id=alice-chat&app_id=bob-app"

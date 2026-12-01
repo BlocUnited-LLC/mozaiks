@@ -1,0 +1,287 @@
+"""A workflow registry crosses the typed tool boundary and survives export."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import zipfile
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+
+from factory_app.workflows.AgentGenerator.tools import pack_metadata
+from mozaiksai.core.workflow.context.authority import ContextAuthorityError
+from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.pack.config import load_global_pack_graph
+from tests.test_agentgenerator_generate_and_download_collection import (
+    _Context,
+    _make_bundle_results,
+    _minimal_workflow_files,
+    _registry_context,
+    generate_and_download_module,
+)
+from tests.test_agentgenerator_repair_writer_authority import _bridge, _graph
+from tests.test_agentgenerator_repair_writer_authority import (
+    runtime_tools as _runtime_tools_fixture,
+)
+
+runtime_tools = _runtime_tools_fixture
+
+
+def _inputs():
+    results = _make_bundle_results([
+        {"workflow_name": name, "files": _minimal_workflow_files(name)}
+        for name in ("ResearchWorkflow", "DraftWorkflow")
+    ])
+    specs = [{"name": "ResearchWorkflow", "depends_on": []}, {"name": "DraftWorkflow", "depends_on": ["ResearchWorkflow"]}]
+    inputs = _registry_context(results, "ResearchPack", workflows_spec=specs)
+    graph = copy.deepcopy(inputs["workflow_registry"])
+    graph["description"] = "Research, then draft."
+    graph["artifact_dependency_graph"] = '{"research": [], "draft": ["research"]}'
+    for workflow in graph["workflows"]:
+        workflow["description"] = workflow["id"]
+        workflow["dependencies"] = [
+            {"id": item, "scope": "app", "gating": "required", "reason": None}
+            for item in workflow["dependencies"]
+        ]
+    graph["workflow_sequences"] = [{
+        "id": "research_draft", "description": "Research before drafting.",
+        "affected_declarative_families": ["research", "draft"],
+        "steps": [{"workflows": ["ResearchWorkflow"], "transition": None}, {"workflows": ["DraftWorkflow"], "transition": None}],
+    }]
+    graph["entrypoints"] = [{
+        "id": "research", "path": "/research", "label": "Research", "workflow": None,
+        "transition": "start_research", "sequence": "research_draft", "requiresAuth": True,
+        "order": 1, "meta": '{"title": "Research"}',
+    }]
+    graph["transitions"] = [{
+        "id": "start_research", "transition_type": "user_choice_context", "route_to": None,
+        "sequence": None, "ui": {"component": "LauncherScreen", "mode": "screen", "shell_mode": "focused", "props": '{"title": "Start"}'},
+        "options": [{"id": "start", "route_to": "ResearchWorkflow", "sequence": "research_draft", "context_variables": '{"topic": "initial"}'}],
+    }]
+    entries = [value for key, value in results.items() if not key.startswith("_")]
+    return {"PackMetadata": {"workflow_graph": graph}}, entries, inputs
+
+
+def _compile(payload, entries, inputs):
+    return pack_metadata.compile_pack_metadata(payload, bundle_entries=entries, workflows_spec=inputs["workflows_spec"], pack_name="ResearchPack")
+
+
+def test_compiler_decodes_runtime_object_fields_and_preserves_topology():
+    payload, entries, inputs = _inputs()
+    before = copy.deepcopy(payload)
+    registry = _compile(payload, entries, inputs)
+    assert registry["artifact_dependency_graph"] == {"research": [], "draft": ["research"]}
+    assert registry["entrypoints"][0]["meta"] == {"title": "Research"}
+    assert registry["transitions"][0]["ui"]["props"] == {"title": "Start"}
+    assert registry["transitions"][0]["options"][0]["context_variables"] == {"topic": "initial"}
+    assert payload == before
+
+
+def test_compiler_preserves_approved_inputs_and_validates_generated_projections():
+    payload, entries, inputs = _inputs()
+    binding = {"name": "research", "workflow": "ResearchWorkflow", "source": {"kind": "context", "context_key": "result"}}
+    inputs["workflows_spec"][1]["inputs"] = [binding]
+    payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
+    producer = {"result": {"type": "object", "persisted": True, "model_visible": True, "source": {"type": "computed"}}}
+    consumer = {"workflow_inputs": {"type": "object", "persisted": True, "model_visible": False,
+                "authority_class": "closed_writer_routing_state", "writer_ids": ["transition_router"], "source": {"type": "state"}},
+                "research": {"type": "object", "source": {"type": "data_reference", "required": True,
+                "snapshot": {"context_key": "workflow_inputs", "path": "inputs.research.value"}}}}
+    for entry, definitions in zip(entries, [producer, consumer], strict=True):
+        context = next(item for item in entry["files"] if item["filename"] == "context_variables.yaml")
+        context["content"] = yaml.safe_dump({"definitions": definitions})
+    registry = _compile(payload, entries, inputs)
+    assert registry["workflows"][1]["inputs"][0]["name"] == "research"
+    inputs["workflows_spec"][1]["inputs"] = []
+    with pytest.raises(ValueError, match="approved workflow plan"):
+        _compile(payload, entries, inputs)
+    inputs["workflows_spec"][1]["inputs"] = [binding]
+    consumer.pop("research")
+    next(item for item in entries[1]["files"] if item["filename"] == "context_variables.yaml")["content"] = yaml.safe_dump({"definitions": consumer})
+    with pytest.raises(ValueError, match="without required consumer projections"):
+        _compile(payload, entries, inputs)
+
+
+@pytest.mark.parametrize("transition_prefix", [False, True])
+def test_compiler_rejects_unlaunchable_initial_parallel_phase(transition_prefix):
+    payload, entries, inputs = _inputs()
+    inputs["workflows_spec"][1]["depends_on"] = []
+    graph = payload["PackMetadata"]["workflow_graph"]
+    graph["workflows"][1]["dependencies"] = []
+    steps = [{"workflows": ["ResearchWorkflow", "DraftWorkflow"]}]
+    if transition_prefix:
+        steps.insert(0, {"transition": "start_research"})
+    graph["workflow_sequences"][0]["steps"] = steps
+    with pytest.raises(ValueError, match="serial seed workflow"):
+        _compile(payload, entries, inputs)
+
+
+@pytest.mark.parametrize("kind", ["context", "artifact"])
+def test_pattern_plan_injects_explicit_producer_and_consumer_obligations(kind):
+    from factory_app.workflows.AgentGenerator.tools.pattern_selection import pattern_selection
+
+    source = {"kind": kind, "context_key": "approved_result"}
+    if kind == "artifact":
+        source.update(artifact_family="research", artifact_key="summary")
+    producer = {"name": "ResearchWorkflow", "role": "primary", "description": "Research facts.", "pattern_id": 1,
+                "pattern_name": "Pipeline", "initial_agent": "WorkflowBundleBuilderAgent", "initial_message": "Research.", "depends_on": []}
+    consumer = {**producer, "name": "DraftWorkflow", "role": "supporting", "description": "Draft from research.",
+                "depends_on": ["ResearchWorkflow"], "inputs": [{"name": "research", "workflow": "ResearchWorkflow", "source": source}]}
+    context = _Context({})
+    outcome = pattern_selection(PatternSelection={"pack_name": "Research Pack", "is_multi_workflow": True,
+        "pack_partition_reason": "Research then draft.", "workflows": [producer, consumer]}, context_variables=context)
+    assert outcome["outcome"] == "selected", outcome
+    specs = detach(context.get("workflows_spec"))
+    assert "[DECLARED DOWNSTREAM OUTPUT OBLIGATIONS]" in specs[0]["initial_message"]
+    assert '"context_key": "approved_result"' in specs[0]["initial_message"]
+    assert '"consumer_workflow": "DraftWorkflow"' in specs[0]["initial_message"]
+    assert "persisted: true" in specs[0]["initial_message"]
+    assert "[DECLARED JOURNEY INPUTS]" in specs[1]["initial_message"]
+    assert "inputs.<name>.value" in specs[1]["initial_message"]
+
+
+@pytest.mark.parametrize("kind,fields", [
+    ("condition", {"context_key": "choice", "routes": [{"match": None, "route_to": "ResearchWorkflow", "sequence": None}]}),
+    ("confirm", {"confirm_route": "ResearchWorkflow", "cancel_route": "ResearchWorkflow"}),
+    ("chat_session", {"route_to": "ResearchWorkflow"}),
+    ("workflow_complete", {}),
+])
+def test_typed_metadata_can_emit_existing_runtime_transition_contracts(kind, fields):
+    payload, entries, inputs = _inputs()
+    transition = payload["PackMetadata"]["workflow_graph"]["transitions"][0]
+    transition.update(transition_type=kind, options=[], **fields)
+    if kind in {"condition", "chat_session"}:
+        transition["ui"] = None
+    registry = _compile(payload, entries, inputs)
+    assert registry["transitions"][0]["transition_type"] == kind
+    if kind == "condition":
+        assert registry["transitions"][0]["routes"][0]["match"] is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda graph: graph["workflows"].pop(),
+    lambda graph: graph["workflows"][1].update(dependencies=[]),
+    lambda graph: graph["workflows"][1]["dependencies"][0].update(gating="optional"),
+    lambda graph: graph["workflows"][0].update(startup_mode="BackendOnly"),
+    lambda graph: graph["entrypoints"][0].update(transition="missing"),
+    lambda graph: graph["workflow_sequences"][0]["steps"].reverse(),
+    lambda graph: graph.update(pack_name="AnotherPack"),
+    lambda graph: graph.update(artifact_dependency_graph='{"draft": ["missing"]}'),
+    lambda graph: graph.update(artifact_dependency_graph='{"research": ["draft"], "draft": ["research"]}'),
+    lambda graph: graph["workflow_sequences"][0].update(affected_declarative_families=["invented"]),
+])
+def test_compiler_rejects_omitted_invented_and_inconsistent_references(change):
+    payload, entries, inputs = _inputs()
+    change(payload["PackMetadata"]["workflow_graph"])
+    with pytest.raises(ValueError):
+        _compile(payload, entries, inputs)
+
+
+@pytest.mark.parametrize("encoded", ['[]', '{"x": 1, "x": 2}', '{"x": NaN}', '{broken'])
+def test_compiler_rejects_nonobjects_ambiguous_and_nonjson_values(encoded):
+    payload, entries, inputs = _inputs()
+    payload["PackMetadata"]["workflow_graph"]["entrypoints"][0]["meta"] = encoded
+    with pytest.raises(ValueError):
+        _compile(payload, entries, inputs)
+
+
+def test_registry_writer_requires_deterministic_tool_authority():
+    payload, entries, inputs = _inputs()
+    context, _ = _bridge(active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"],
+                         workflow_bundle_results=_make_bundle_results(entries), structured_output=payload)
+    with pytest.raises(ContextAuthorityError):
+        pack_metadata.record_pack_metadata(context)
+    assert context.get("workflow_registry") is None
+
+
+@pytest.mark.asyncio
+async def test_real_metadata_auto_tool_commits_registry_before_download(runtime_tools):
+    payload, entries, inputs = _inputs()
+    context, policy = _bridge(active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"],
+                             workflow_bundle_results=_make_bundle_results(entries))
+    await runtime_tools.handle_tool_dispatch({
+        "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
+        "structured_data": payload, "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
+        "turn_idempotency_key": "metadata-1", "_pattern_context_ref": context,
+    })
+    assert detach(context.get("workflow_registry")) == _compile(payload, entries, inputs)
+    assert context.get("workflow_registry_outcome") == "ready"
+    assert _graph(policy) is not None
+    from mozaiksai.core.workflow.execution.network_graph import resolve_next_agent
+
+    assert resolve_next_agent(_graph(policy), current_agent_name="PackMetadataAgent", context_variables=context.snapshot()) == "DownloadAgent"
+
+
+@pytest.mark.asyncio
+async def test_metadata_rejection_clears_prior_registry_and_exhausts_declared_retry_budget(runtime_tools):
+    from mozaiksai.core.workflow.execution.network_graph import resolve_next_agent
+
+    payload, entries, inputs = _inputs()
+    context, policy = _bridge(
+        active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"],
+        workflow_bundle_results=_make_bundle_results(entries), workflow_registry=_compile(payload, entries, inputs),
+    )
+    payload["PackMetadata"]["workflow_graph"]["entrypoints"][0]["transition"] = "missing"
+    for attempt in range(1, 4):
+        await runtime_tools.handle_tool_dispatch({
+            "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
+            "structured_data": payload, "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
+            "turn_idempotency_key": f"metadata-invalid-{attempt}", "_pattern_context_ref": context,
+        })
+        assert context.get("workflow_registry") is None
+        assert "missing" in context.get("workflow_registry_feedback")
+        assert context.get("workflow_registry_attempts") == attempt
+        expected = "PackMetadataAgent" if attempt < 3 else "terminate"
+        assert resolve_next_agent(_graph(policy), current_agent_name="PackMetadataAgent", context_variables=context.snapshot()) == expected
+
+
+def test_export_refuses_missing_registry_before_writing_or_showing_ui(monkeypatch, tmp_path):
+    import asyncio
+
+    _, entries, inputs = _inputs()
+    context = _Context({**inputs, "workflow_registry": None, "workflow_bundle_results": _make_bundle_results(entries),
+                        "pack_name": "ResearchPack", "chat_id": "chat", "app_id": "host", "user_id": "owner"})
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    monkeypatch.setattr(generate_and_download_module, "use_ui_tool", AsyncMock())
+    monkeypatch.setattr(generate_and_download_module, "_register_workflow_bundle_artifact_version", AsyncMock())
+    result = asyncio.run(generate_and_download_module.generate_and_download(context_variables=context))
+    assert result["outcome"] == "blocked"
+    assert context.get("workflow_bundle_validation_status") == "failed"
+    assert "metadata is missing" in result["message"]
+    assert not (tmp_path / "generated").exists()
+    generate_and_download_module.use_ui_tool.assert_not_awaited()
+    generate_and_download_module._register_workflow_bundle_artifact_version.assert_not_awaited()
+
+
+def test_registry_archive_roundtrips_through_the_real_loader_and_records_digest(monkeypatch, tmp_path):
+    import asyncio
+
+    payload, entries, inputs = _inputs()
+    registry = _compile(payload, entries, inputs)
+    context = _Context({**inputs, "workflow_registry": registry, "workflow_bundle_results": _make_bundle_results(entries),
+                        "pack_name": "ResearchPack", "chat_id": "chat", "app_id": "host", "user_id": "owner"})
+    register = AsyncMock(return_value=type("BuildRecord", (), {"id": "workflow-version"})())
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    for method in ("record_workflow_export", "record_workflow_artifacts"):
+        monkeypatch.setattr(generate_and_download_module, method, AsyncMock())
+    monkeypatch.setattr(generate_and_download_module, "_register_workflow_bundle_artifact_version", register)
+    monkeypatch.setattr(generate_and_download_module, "use_ui_tool", AsyncMock(return_value={"status": "completed", "data": {}}))
+    result = asyncio.run(generate_and_download_module.generate_and_download(
+        DownloadRequest={"confirmation_only": False}, context_variables=context,
+    ))
+    assert result["outcome"] == "ready"
+    archive_path = Path(result["ui_files"][0]["path"])
+    with zipfile.ZipFile(archive_path) as archive:
+        raw = archive.read(pack_metadata.REGISTRY_PATH)
+        archive.extractall(tmp_path / "restored")
+    assert json.loads(raw) == registry
+    assert raw == (archive_path.parent / pack_metadata.REGISTRY_PATH).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == pack_metadata.registry_sha256(registry)
+    assert register.call_args.kwargs["workflow_registry"] == registry
+    loaded = load_global_pack_graph(tmp_path / "restored")
+    assert [entry.id for entry in loaded.workflows] == ["ResearchWorkflow", "DraftWorkflow"]
+    assert loaded.journeys[0].steps[1].workflows == ["DraftWorkflow"]

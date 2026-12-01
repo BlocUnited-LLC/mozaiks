@@ -126,8 +126,34 @@ transition_rules:
 
 - source_agent: PackMetadataAgent
   target_agent: DownloadAgent
-  transition_type: after_turn
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: workflow_registry_outcome
+  condition_value: ready
   transition_target: AgentTarget
+
+- source_agent: PackMetadataAgent
+  target_agent: PackMetadataAgent
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: workflow_registry_outcome
+  condition_value: invalid
+  transition_target: AgentTarget
+
+- source_agent: PackMetadataAgent
+  target_agent: terminate
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: workflow_registry_outcome
+  condition_value: blocked
+  transition_target: TerminateTarget
+  termination_reason: workflow_failed
+
+- source_agent: PackMetadataAgent
+  target_agent: terminate
+  transition_type: after_turn
+  transition_target: TerminateTarget
+  termination_reason: workflow_failed
 
 - source_agent: DownloadAgent
   target_agent: terminate

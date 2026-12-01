@@ -221,6 +221,16 @@ Important:
 
 Programmatic workflow starts should use `mozaiksai.core.session.launcher` so they still pass through SessionRouter validation, dependency rerouting, context filtering, and chat-session binding.
 
+Persistent app page actions (`action_type: workflow`) use
+`POST /api/workflows/trigger` on the Platform host through `useWorkflowStart`.
+The ordinary app route validates the caller's app/user scope and requested
+workflow, prepares the launch through the shared session launcher and platform
+hooks, and admits the resolved target before creating its chat. Backend-only
+workflows remain reachable through their declared event triggers. This path
+requires neither Studio nor a Factory workspace. Studio overrides the same URL
+with its build/refinement handler; refinement, settings and failed-stage retry
+payloads are not accepted by the ordinary app route.
+
 Recommended transition types:
 
 | Transition type | Purpose | UI required |

@@ -365,6 +365,8 @@ async def _load_data_reference_value(
     context: Any,
 ) -> Any:
     source = definition.source
+    if source.snapshot is not None and source.required and not _active_snapshot(source, context):
+        raise ValueError(f"Required snapshot for '{name}' is missing its admitted router-owned input")
     if _active_snapshot(source, context):
         return _coerce_value(definition, _snapshot_reference_value(source, context))
     

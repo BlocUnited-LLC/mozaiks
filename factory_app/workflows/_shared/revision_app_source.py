@@ -220,9 +220,27 @@ async def design_revision_source(context_variables: Any) -> str | None:
         raise ValueError("revision_design_source_binding_missing")
     store = get_artifact_store()
     source_id = request["build_record_id"]
-    source = _require_owned_record(context_variables, await store.get_build_record(
+    source = await store.get_build_record(
         app_id=binding.target_app_id, build_record_id=source_id,
-    ), source_id)
+    )
+    from factory_app.workflows._shared.document_revision import document_revision_baseline
+
+    baseline = document_revision_baseline(context_variables)
+    if baseline is not None:
+        # Summary records bind through their admitted owned session, not the
+        # app-archive metadata contract. Recheck the exact immutable selection;
+        # invalidation may have changed its lifecycle since admission.
+        if source is None:
+            raise ValueError("revision_baseline_artifact_unavailable")
+        if source.lifecycle_status in {BuildRecordStatus.ARCHIVED, BuildRecordStatus.DELETED}:
+            raise ValueError("revision_baseline_artifact_retired")
+        identity = {"id", "app_id", "build_family", "build_key", "version_number", "parent_build_record_id",
+                    "lineage_root_id", "source_workflow", "source_chat_id", "canonical_inputs_version",
+                    "files_manifest", "commit_metadata"}
+        if source.model_dump(include=identity) != baseline.document.model_dump(include=identity):
+            raise ValueError("revision_baseline_selection_mismatch")
+    else:
+        source = _require_owned_record(context_variables, source, source_id)
     if source.build_family != "design_docs" or source.build_key != "design_docs" or source.source_workflow != "DesignDocs":
         raise ValueError("revision_design_source_invalid")
     pinned = context_variables.get("revision_source_artifact_version_id")

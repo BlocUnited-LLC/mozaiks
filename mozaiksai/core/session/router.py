@@ -37,6 +37,7 @@ from .trigger_routing import (
     TriggerRouteResolver,
     TriggerRoutingContribution,
 )
+from .workflow_inputs import INPUT_ROOT, resolve_workflow_inputs
 
 logger = get_core_logger("session_router")
 
@@ -78,6 +79,7 @@ class SessionRouter:
 
     async def route_trigger(
         self, trigger: TriggerInput, *, contribution: TriggerRoutingContribution | None = None, persist: bool = True,
+        _journey_advance_preflight: bool = False,
     ) -> RoutingDecision:
         trigger.target_app_id = self._target_app_id
         app_id = str(trigger.app_id or "").strip()
@@ -161,9 +163,63 @@ class SessionRouter:
             unmet_dependency=unmet_dependency,
             lifecycle_state=lifecycle_state,
         )
+        if pack is not None:
+            sequence = get_workflow_sequence(pack, explicit_journey_id) if explicit_journey_id else infer_auto_workflow_sequence_for_start(pack, resolved_workflow_id)
+            if sequence is not None:
+                group = next((step.workflows for step in sequence.steps if resolved_workflow_id in step.workflows), [])
+                if len(group) > 1 and trigger.trigger_source != "run_complete":
+                    raise ValueError("Parallel workflow phases must start through journey advancement, not an individual initial launch")
+            entry = get_workflow_entry(pack, resolved_workflow_id)
+            if entry is not None and entry.inputs:
+                state = await self._load_or_create_state(app_id=app_id, user_id=user_id)
+                sequence = get_workflow_sequence(pack, state.journey_key or "")
+                if sequence is None or (explicit_journey_id and sequence.id != explicit_journey_id):
+                    raise ValueError("Declared workflow inputs require the existing producer journey")
+                if state.sequence_status == SequenceStatus.COMPLETED:
+                    raise ValueError("This input journey is complete; start a new journey rather than reusing completed inputs")
+                position = next(index for index, step in enumerate(sequence.steps) if resolved_workflow_id in step.workflows)
+                if not _journey_advance_preflight and not state.pending_transition_id:
+                    if position != state.journey_position or trigger.trigger_source != "run_complete":
+                        raise ValueError("Declared inputs require the current journey handoff; resume the existing consumer or start a new journey")
+                prepared = await self._input_context(pack, sequence, state, resolved_workflow_id)
+                supplied = trigger.context_variables.get(INPUT_ROOT)
+                if supplied is not None and supplied != prepared[INPUT_ROOT]:
+                    raise ValueError("Workflow input snapshot conflicts with the completed producer bindings")
+                decision.context_seed.update(prepared)
         if persist:
             await self._persist_state(trigger=trigger, decision=decision)
         return decision
+
+    async def _input_context(self, pack, sequence, state, workflow_id, *, expected_binding=None):
+        entry = get_workflow_entry(pack, workflow_id)
+        if entry is None or not entry.inputs:
+            return {}
+        from mozaiksai.core.artifacts import get_artifact_store
+        from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+        sessions = await self._persistence._coll()
+        # Anchor to one exact declared completed producer, never an arbitrary/latest chat.
+        if expected_binding is None and state.target_app_id:
+            from .build_binding import RunBuildBinding
+
+            producer = entry.inputs[0].workflow
+            position = next(index for index, step in enumerate(sequence.steps) if producer in step.workflows)
+            anchors = await sessions.find({"user_id": state.user_id, **self._chat_scope(state.app_id),
+                                           "session_router_session_id": state.session_id,
+                                           "journey_instance_id": state.journey_instance_id, "journey_key": sequence.id,
+                                           "workflow_name": producer, "journey_position": position,
+                                           "status": int(WorkflowStatus.COMPLETED)}).limit(2).to_list(length=2)
+            if len(anchors) != 1:
+                raise ValueError("The bound input journey has no unique completed producer")
+            expected_binding = RunBuildBinding.model_validate(anchors[0].get("run_build_binding")).model_dump()
+            if expected_binding["target_app_id"] != state.target_app_id:
+                raise ValueError("The input journey belongs to another build target")
+        return await resolve_workflow_inputs(
+            pack=pack, sequence=sequence, state=state, workflow_id=workflow_id, sessions=sessions,
+            configs={item.id: workflow_manager.get_config(item.id) or {} for item in pack.workflows},
+            artifact_store=get_artifact_store(), source_chats={}, chat_scope=self._chat_scope(state.app_id),
+            expected_binding=expected_binding,
+        )
 
     async def resolve_transition(
         self,
@@ -203,6 +259,24 @@ class SessionRouter:
 
         route_type = "transition" if get_transition(pack, target) is not None else "workflow"
 
+        sequence = get_workflow_sequence(pack, resolved_journey_id or "")
+        if (selected_option_id and sequence and sequence.steps and sequence.steps[0].transition == current_transition_id
+                and transition.transition_type in {"user_choice", "user_choice_context", "confirm"}):
+            state = await self._load_or_create_state(app_id=app, user_id=user)
+            if state.sequence_status == SequenceStatus.COMPLETED:
+                expected = {key: getattr(state, key) for key in (
+                    "journey_instance_id", "journey_key", "journey_position", "updated_at",
+                    "active_revision_id", "active_change_request_id",
+                )}
+                expected.update(sequence_status=state.sequence_status.value, lifecycle_state=state.lifecycle_state.value)
+                self._apply_journey_metadata_to_state(state, sequence.id, journey_position=0, reset_instance=True)
+                state.current_workflow_id = None
+                state.pending_transition_id = current_transition_id
+                state.lifecycle_state = SessionLifecycle.AWAITING_TRANSITION
+                state.updated_at = datetime.now(UTC)
+                if not await self._store.claim_journey_advance(state, expected=expected):
+                    raise ValueError("The completed journey changed before its new entry was selected")
+
         if route_type == "transition":
             await self._persist_transition_state(
                 app_id=app,
@@ -228,7 +302,8 @@ class SessionRouter:
                 workflow_id=target,
                 journey_id=resolved_journey_id,
                 context_variables=resolved_context,
-            )
+            ),
+            persist=False,
         )
         return TransitionResolution(
             resolution_type="workflow",
@@ -302,6 +377,9 @@ class SessionRouter:
             raise ValueError("app_id, user_id, workflow_id, and chat_id are required")
 
         state = await self._load_or_create_state(app_id=app, user_id=user)
+        established_journey = bool(state.journey_instance_id)
+        if established_journey and (journey_id != state.journey_key or journey_position != state.journey_position):
+            raise ValueError("Journey phase changed before workflow annotation")
         self._ensure_journey_state_for_workflow(
             state,
             workflow_id=workflow,
@@ -309,7 +387,8 @@ class SessionRouter:
             journey_position=journey_position,
         )
         state.updated_at = datetime.now(UTC)
-        await self._store.upsert(state)
+        if not established_journey:
+            await self._store.upsert(state)
         await self._persist_chat_journey_metadata(
             app_id=app,
             chat_id=chat,
@@ -349,7 +428,7 @@ class SessionRouter:
         except Exception as exc:
             logger.debug("[JOURNEY] artifact_version_refs sync skipped: %s", exc)
 
-        journey = self._resolve_active_journey_for_workflow(pack, state, workflow)
+        journey = get_workflow_sequence(pack, state.journey_key or "")
         if journey is None:
             return None
 
@@ -357,39 +436,34 @@ class SessionRouter:
         if not groups:
             return None
 
-        current_group_index = self._resolve_group_index_for_workflow(
-            groups=groups,
-            workflow_id=workflow,
-            preferred_index=state.journey_position,
-        )
-        if current_group_index is None:
+        current_group_index = state.journey_position
+        if (state.sequence_status == SequenceStatus.COMPLETED or not state.journey_instance_id
+                or not 0 <= current_group_index < len(groups) or workflow not in groups[current_group_index]):
             return None
-
-        if not state.journey_instance_id:
-            state.journey_instance_id = str(uuid.uuid4())
-        self._apply_journey_metadata_to_state(
-            state,
-            journey.id,
-            journey_position=current_group_index,
-        )
-        state.current_workflow_id = workflow
-        state.current_chat_id = chat
-        state.updated_at = datetime.now(UTC)
-        await self._store.upsert(state)
-        await self._persist_chat_journey_metadata(
-            app_id=app,
-            chat_id=chat,
-            state=state,
-            workflow_id=workflow,
-        )
+        coll = await self._persistence._coll()
+        source = await coll.find_one({"_id": chat, "user_id": user, **self._chat_scope(app),
+                                      "workflow_name": workflow, "status": int(WorkflowStatus.COMPLETED),
+                                      "session_router_session_id": state.session_id,
+                                      "journey_instance_id": state.journey_instance_id,
+                                      "journey_key": journey.id, "journey_position": current_group_index})
+        if source is None:
+            return None
+        expected = {key: getattr(state, key) for key in (
+            "journey_instance_id", "journey_key", "journey_position", "active_revision_id", "active_change_request_id",
+            "updated_at",
+        )}
+        expected.update(lifecycle_state=state.lifecycle_state.value, sequence_status=state.sequence_status.value)
 
         current_group = groups[current_group_index]
         if not await self._is_journey_group_completed(
             app_id=app,
+            user_id=user,
             session_id=state.session_id,
+            journey_key=journey.id,
             journey_instance_id=state.journey_instance_id,
             journey_position=current_group_index,
             workflows=current_group,
+            expected_binding=source.get("run_build_binding"),
         ):
             return None
 
@@ -403,7 +477,8 @@ class SessionRouter:
             state.current_chat_id = chat
             state.pending_transition_id = None
             state.updated_at = now
-            await self._store.upsert(state)
+            if not await self._store.claim_journey_advance(state, expected=expected):
+                return None
             return JourneyAdvanceDecision(
                 journey_instance_id=state.journey_instance_id,
                 journey_key=journey.id,
@@ -416,6 +491,27 @@ class SessionRouter:
         next_step = journey.steps[next_group_index]
         next_transition_id = str(getattr(next_step, "transition", "") or "").strip() or None
         next_group = list(groups[next_group_index])
+        input_contexts = {}
+        targets = list(next_group)
+        if next_transition_id:
+            transition = get_transition(pack, next_transition_id)
+            if transition is not None and transition.transition_type == "chat_session":
+                targets = [transition.route_to]
+        for target in targets:
+            prepared = await self._input_context(pack, journey, state, target, expected_binding=source.get("run_build_binding"))
+            preflight = await self.route_trigger(
+                TriggerInput(app_id=app, user_id=user, trigger_source="run_complete", workflow_id=target,
+                             journey_id=journey.id, context_variables=prepared), persist=False, _journey_advance_preflight=True,
+            )
+            if preflight.workflow_id != target:
+                raise ValueError(f"Journey target {target!r} has unmet prerequisites")
+            if prepared:
+                from .launcher import admit_launch_context
+
+                admitted = admit_launch_context(target, prepared)
+                if admitted != prepared:
+                    raise ValueError("A declared workflow input was rejected by launch admission")
+                input_contexts[target] = admitted
         next_sequence_status = (
             SequenceStatus.REVISING if state.active_revision_id else SequenceStatus.IN_PROGRESS
         )
@@ -431,7 +527,8 @@ class SessionRouter:
                 journey_position=next_group_index,
             )
             state.updated_at = datetime.now(UTC)
-            await self._store.upsert(state)
+            if not await self._store.claim_journey_advance(state, expected=expected):
+                return None
             return JourneyAdvanceDecision(
                 journey_instance_id=state.journey_instance_id,
                 journey_key=journey.id,
@@ -439,6 +536,7 @@ class SessionRouter:
                 journey_total_steps=len(groups),
                 next_group_index=next_group_index,
                 next_transition_id=next_transition_id,
+                input_context_by_workflow=input_contexts,
                 completed=False,
             )
 
@@ -453,7 +551,8 @@ class SessionRouter:
             journey_position=next_group_index,
         )
         state.updated_at = datetime.now(UTC)
-        await self._store.upsert(state)
+        if not await self._store.claim_journey_advance(state, expected=expected):
+            return None
         return JourneyAdvanceDecision(
             journey_instance_id=state.journey_instance_id,
             journey_key=journey.id,
@@ -461,6 +560,7 @@ class SessionRouter:
             journey_total_steps=len(groups),
             next_group_index=next_group_index,
             next_workflows=next_group,
+            input_context_by_workflow=input_contexts,
             completed=False,
         )
 
@@ -491,7 +591,6 @@ class SessionRouter:
         )
         if requested_doc is not None:
             self._apply_chat_doc_to_state(state, requested_doc, requested_workflow=requested_workflow)
-            await self._store.upsert(state)
             return {
                 "chat_id": str(requested_doc.get("_id")),
                 "workflow_id": str(requested_doc.get("workflow_name") or requested_workflow or ""),
@@ -516,7 +615,6 @@ class SessionRouter:
                     latest_requested_workflow_doc,
                     requested_workflow=requested_workflow,
                 )
-                await self._store.upsert(state)
                 return {
                     "chat_id": str(latest_requested_workflow_doc.get("_id")),
                     "workflow_id": str(latest_requested_workflow_doc.get("workflow_name") or requested_workflow or ""),
@@ -526,11 +624,10 @@ class SessionRouter:
                     "session_state": self._serialize_state(state),
                 }
 
-            if requested_workflow:
-                state.current_workflow_id = requested_workflow
-            state.current_chat_id = requested_chat
-            state.updated_at = datetime.now(UTC)
-            await self._store.upsert(state)
+            if not state.journey_instance_id:
+                if requested_workflow:
+                    state.current_workflow_id = requested_workflow
+                state.current_chat_id = requested_chat
             return {
                 "chat_id": requested_chat,
                 "workflow_id": requested_workflow or state.current_workflow_id,
@@ -548,7 +645,6 @@ class SessionRouter:
         )
         if state_doc is not None:
             self._apply_chat_doc_to_state(state, state_doc, requested_workflow=requested_workflow)
-            await self._store.upsert(state)
             return {
                 "chat_id": str(state_doc.get("_id")),
                 "workflow_id": str(state_doc.get("workflow_name") or requested_workflow or ""),
@@ -583,7 +679,6 @@ class SessionRouter:
 
         if in_progress_doc is not None:
             self._apply_chat_doc_to_state(state, in_progress_doc, requested_workflow=requested_workflow)
-            await self._store.upsert(state)
             return {
                 "chat_id": str(in_progress_doc.get("_id")),
                 "workflow_id": str(in_progress_doc.get("workflow_name") or requested_workflow or ""),
@@ -592,11 +687,10 @@ class SessionRouter:
                 "session_state": self._serialize_state(state),
             }
 
-        if requested_workflow:
-            state.current_workflow_id = requested_workflow
-        state.current_chat_id = requested_chat
-        state.updated_at = datetime.now(UTC)
-        await self._store.upsert(state)
+        if not state.journey_instance_id:
+            if requested_workflow:
+                state.current_workflow_id = requested_workflow
+            state.current_chat_id = requested_chat
         return {
             "chat_id": requested_chat,
             "workflow_id": requested_workflow or state.current_workflow_id,
@@ -753,6 +847,7 @@ class SessionRouter:
             workflow_id=decision.workflow_id,
             journey_id=decision.journey_id,
             journey_position=None,
+            fresh_entry=trigger.trigger_source not in {"run_complete", "transition"},
         )
         self._apply_revision_state(
             state=state,
@@ -826,6 +921,10 @@ class SessionRouter:
             return
         if reset_instance or state.journey_key != journey.id or not state.journey_instance_id:
             state.journey_instance_id = str(uuid.uuid4())
+            if state.sequence_status == SequenceStatus.COMPLETED:
+                state.sequence_status = SequenceStatus.IN_PROGRESS
+                state.sequence_completed_at = None
+                state.current_chat_id = None
         state.journey_key = journey.id
         groups = normalize_step_groups(journey.steps)
         state.journey_total_steps = len(groups)
@@ -839,6 +938,7 @@ class SessionRouter:
         workflow_id: str,
         journey_id: str | None,
         journey_position: int | None,
+        fresh_entry: bool = False,
     ) -> None:
         pack = load_global_pack_graph()
         if pack is None:
@@ -887,7 +987,8 @@ class SessionRouter:
                 )
                 journey_position = resolved_index if resolved_index is not None else 0
 
-        reset_instance = resolved_journey.id != state.journey_key and journey_position == 0
+        restart_completed = fresh_entry and state.sequence_status == SequenceStatus.COMPLETED and journey_position == 0
+        reset_instance = (resolved_journey.id != state.journey_key and journey_position == 0) or restart_completed
         self._apply_journey_metadata_to_state(
             state,
             resolved_journey.id,
@@ -1158,6 +1259,10 @@ class SessionRouter:
         *,
         requested_workflow: str | None = None,
     ) -> None:
+        # Selecting a transcript is a read. The returned chat identity is
+        # independent of the active journey's authoritative phase and cursor.
+        if state.journey_instance_id:
+            return
         workflow_id = str(chat_doc.get("workflow_name") or requested_workflow or "").strip() or None
         if workflow_id:
             state.current_workflow_id = workflow_id
@@ -1204,27 +1309,33 @@ class SessionRouter:
         self,
         *,
         app_id: str,
+        user_id: str,
         session_id: str,
+        journey_key: str,
         journey_instance_id: str,
         journey_position: int,
         workflows: list[str],
+        expected_binding: Any = None,
     ) -> bool:
         coll = await self._persistence._coll()
         for workflow in workflows:
-            doc = await coll.find_one(
+            query = (
                 {
+                    "user_id": user_id,
+                    "journey_key": journey_key,
                     "session_router_session_id": session_id,
                     "journey_instance_id": journey_instance_id,
                     "journey_position": int(journey_position),
                     "workflow_name": str(workflow),
                     "status": int(WorkflowStatus.COMPLETED),
                     **self._chat_scope(app_id),
-                },
-                projection={"_id": 1},
-                sort=[("completed_at", -1), ("created_at", -1)],
+                }
             )
-            if not doc:
+            docs = await coll.find(query).limit(2).to_list(length=2)
+            if not docs:
                 return False
+            if len(docs) != 1 or docs[0].get("run_build_binding") != expected_binding:
+                raise ValueError("Completed workflow phase has ambiguous or conflicting build provenance")
         return True
 
     def _resolve_transition_target(

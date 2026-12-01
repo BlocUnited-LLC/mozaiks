@@ -39,6 +39,7 @@ from .indexer import (
     index_file_map,
     index_source_scan,
     index_workspace_root,
+    merge_app_context_indexes,
     persist_app_context_index,
     persist_app_context_payload_artifact,
 )
@@ -264,6 +265,7 @@ __all__ = [
     "index_workspace_root",
     "impact_query_digest",
     "merge_context_graphs",
+    "merge_app_context_indexes",
     "priority_for_source_path",
     "read_source_file_from_bundle",
     "redact_source_text",

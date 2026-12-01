@@ -23,6 +23,7 @@ from mozaiksai.core.workflow.outputs.structured import build_models_from_config
 from tests.test_agentgenerator_generate_and_download_collection import (
     _Context,
     _minimal_workflow_files,
+    _registry_context,
     generate_and_download_module,
 )
 
@@ -193,6 +194,7 @@ def test_typed_statusbar_survives_download_zip_and_runtime_loading(bundle_model,
         "chat_id": "chat-status", "app_id": "app-status", "user_id": "user-status",
         "workflow_name": "AgentGenerator", "pack_name": "StatusWorkflow", "artifact_version_id": "av_status",
         "is_multi_workflow": False, "workflow_bundle_results": {"status": candidate},
+        **_registry_context({"status": candidate}, "StatusWorkflow"),
     })
     monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
     monkeypatch.setattr(generate_and_download_module, "record_workflow_export", AsyncMock())

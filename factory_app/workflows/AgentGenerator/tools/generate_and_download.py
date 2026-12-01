@@ -33,6 +33,12 @@ from mozaiksai.core.workflow.generator_support.workflow_exports import record_wo
 from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
 
 from .export_agent_workflow import export_agent_workflow_to_github
+from .pack_metadata import (
+    REGISTRY_PATH,
+    registry_content,
+    registry_sha256,
+    validate_workflow_registry,
+)
 from .workflow_quality_gate import (
     expected_workflows_from_context,
     materialize_bundle_entries,
@@ -138,9 +144,11 @@ def _build_pack_zip(
     *,
     bundle_dirs: list[tuple],  # list of (wf_name: str, wf_dir: Path)
     output_path: Path,
+    workflow_registry: dict[str, Any],
 ) -> Path:
     """Zip one or more workflow bundle directories into a single archive."""
     with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(REGISTRY_PATH, registry_content(workflow_registry))
         for wf_name, wf_dir in bundle_dirs:
             for file_path in wf_dir.rglob("*"):
                 if file_path.is_file():
@@ -159,6 +167,7 @@ async def _register_workflow_bundle_artifact_version(
     zip_path: Path | None,
     context_variables: Any | None,
     workflow_integration_metadata: dict[str, Any] | None = None,
+    workflow_registry: dict[str, Any] | None = None,
     artifact_store: Any | None = None,
 ) -> Any:
     if context_variables is None:
@@ -221,6 +230,8 @@ async def _register_workflow_bundle_artifact_version(
                 "artifact_path": str(zip_path) if zip_path else None,
                 "workflow_name": bundle_name,
                 "workflow_integration_metadata": workflow_integration_metadata,
+                "workflow_registry": workflow_registry,
+                "workflow_registry_sha256": registry_sha256(workflow_registry) if workflow_registry is not None else None,
                 "workflow_plan_review": detach(context_variables.get("workflow_plan_review")),
             },
         },
@@ -246,6 +257,12 @@ async def _record_context_and_artifacts(
     """Record workflow export context and artifacts for downstream chaining."""
     if not app_id:
         raise ValueError("app_id is required to record workflow artifacts")
+
+    workflow_registry = validate_workflow_registry(
+        detach(context_variables.get("workflow_registry")), bundle_entries=bundle_entries,
+        workflows_spec=detach(context_variables.get("workflows_spec")),
+        pack_name=context_variables.get("pack_name"),
+    ) if bundle_entries else None
 
     # Synthesize minimal workflow config from bundle entries.
     workflow_names = [e.get("workflow_name", "") for e in bundle_entries if e.get("workflow_name")]
@@ -294,12 +311,24 @@ async def _record_context_and_artifacts(
         zip_path=zip_path,
         context_variables=context_variables,
         workflow_integration_metadata=workflow_integration_metadata,
+        workflow_registry=workflow_registry,
     )
     if workflow_integration_metadata is not None:
         workflow_integration_metadata = {
             **workflow_integration_metadata, "source_artifact_version_id": workflow_record.id,
         }
         apply_workflow_integration_context(context_variables, workflow_integration_metadata)
+
+    try:
+        from factory_app.workflows._shared.context_graph.export_context import (
+            publish_workflow_bundle_context,
+        )
+        from mozaiksai.core.artifacts import get_artifact_store
+
+        await publish_workflow_bundle_context(workflow_record, get_artifact_store())
+    except Exception as exc:
+        # Export identity is already durable; partial intelligence is a secondary projection.
+        logging.getLogger(__name__).warning("Workflow context publication unavailable: %s", type(exc).__name__)
 
     try:
         await record_workflow_export(
@@ -314,6 +343,7 @@ async def _record_context_and_artifacts(
                 "capability_id": capability_id,
                 "workflow_names": workflow_names,
                 "workflow_integration_metadata": workflow_integration_metadata,
+                "workflow_registry": workflow_registry,
             },
             extra_fields={
                 "bundle_workflow_name": pack_name,
@@ -454,6 +484,18 @@ async def generate_and_download(
             "validation_errors": quality_gate.get("errors") or [],
         }
     bundle_entries = materialize_bundle_entries(bundle_entries, expected_workflows_from_context(context_variables))
+    try:
+        workflow_registry = validate_workflow_registry(
+            detach(context_variables.get("workflow_registry")), bundle_entries=bundle_entries,
+            workflows_spec=detach(context_variables.get("workflows_spec")), pack_name=pack_name,
+        )
+    except ValueError as exc:
+        context_variables.set("workflow_bundle_validation_status", "failed")
+        context_variables.set("workflow_bundle_validation_errors", [str(exc)])
+        context_variables.set("workflow_bundle_quality_gate", {
+            **quality_gate, "passed": False, "errors": [str(exc)],
+        })
+        return {"status": "blocked", "outcome": "blocked", "message": str(exc), "validation_errors": [str(exc)]}
     if context_variables is not None and hasattr(context_variables, "set"):
         by_name = {entry["workflow_name"]: entry for entry in bundle_entries}
         context_variables.set("workflow_bundle_results", {
@@ -515,7 +557,10 @@ async def generate_and_download(
             return None, []
 
         zip_output = base_generated / f"{bundle_name}.zip"
-        _build_pack_zip(bundle_dirs=bundle_dirs, output_path=zip_output)
+        registry_path = base_generated / REGISTRY_PATH
+        registry_path.parent.mkdir(parents=True, exist_ok=True)
+        registry_path.write_text(registry_content(workflow_registry), encoding="utf-8", newline="")
+        _build_pack_zip(bundle_dirs=bundle_dirs, output_path=zip_output, workflow_registry=workflow_registry)
         zip_size = zip_output.stat().st_size
         wf_logger.info("📦 Created zip archive: %s (%s)", zip_output.name, _format_bytes(zip_size))
 

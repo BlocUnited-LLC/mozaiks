@@ -25,10 +25,14 @@ from mozaiksai.core.artifacts.models import (
 )
 from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
 
-from .context_graph import build_context_graph_from_file_map, context_graph_parser_status
+from .context_graph import (
+    build_context_graph_from_file_map,
+    context_graph_parser_status,
+    merge_context_graphs,
+)
 from .health import evaluate_context_graph_health
 from .intelligence import AppIntelligenceSnapshot, build_app_intelligence_snapshot
-from .models import AppContextGraph, GraphNodeType, SourceRef, SourceRefKind
+from .models import AppContextGraph, GraphEdgeType, GraphNodeType, SourceRef, SourceRefKind
 from .scan_policy import (
     SourceScanPolicy,
     SourceScanResult,
@@ -228,6 +232,90 @@ def index_file_map(
     )
 
 
+def merge_app_context_indexes(
+    primary: AppContextIndex, additions: list[AppContextIndex],
+) -> AppContextIndex:
+    """Compose exact artifact projections while retaining their original provenance."""
+    indexes = [primary, *additions]
+    files: dict[str, str] = {}
+    origins: dict[str, AppContextIndex] = {}
+    identities: set[str] = set()
+    for index in indexes:
+        if index.app_id != primary.app_id or index.artifact_version_id in identities:
+            raise ValueError("Context indexes must have one app and distinct artifact versions")
+        identities.add(index.artifact_version_id)
+        for path, content in index.safe_file_map.items():
+            if path in files:
+                raise ValueError(f"Artifact context sources overlap at {path!r}")
+            files[path] = content
+            origins[path] = index
+    combined = index_file_map(
+        app_id=primary.app_id, artifact_version_id=primary.artifact_version_id,
+        artifact_kind=primary.artifact_kind, artifact_key=primary.artifact_key,
+        source_ref=primary.source_ref, file_map=files, source="artifact_composition", indexed_at=primary.indexed_at,
+    )
+    if set(combined.safe_file_map) != set(files):
+        raise ValueError("Composed artifact context exceeds source indexing limits")
+    # Resolve semantics over the union first; isolated projections cannot resolve
+    # a module reaction or import whose target is in another artifact.
+    union = combined.app_context_graph
+    version_nodes = {f"artifact:{index.artifact_version_id}" for index in indexes}
+    provenance_nodes = {node.node_id: node for index in indexes for node in index.app_context_graph.nodes
+                        if node.node_type == GraphNodeType.SOURCE_REF or node.node_id in version_nodes}
+    original_owners: dict[str, list[AppContextIndex]] = {}
+    for index in indexes:
+        for node in index.app_context_graph.nodes:
+            original_owners.setdefault(node.node_id, []).append(index)
+    by_version = {index.artifact_version_id: index for index in indexes}
+    nodes = {}
+    for node in union.nodes:
+        origin = origins.get(node.metadata.get("source_path") or node.metadata.get("path"))
+        if origin is None and len(original_owners.get(node.node_id, [])) == 1:
+            origin = original_owners[node.node_id][0]
+        nodes[node.node_id] = node.model_copy(update={
+            "artifact_version_id": origin.artifact_version_id, "source_ref_id": origin.source_ref.source_ref_id,
+        }) if origin is not None else node
+    nodes.update(provenance_nodes)
+    edges = []
+    for edge in union.edges:
+        origin = origins.get(edge.metadata.get("source_path"))
+        if origin is None:
+            source_node = nodes[edge.source_node_id]
+            origin = origins.get(source_node.metadata.get("source_path") or source_node.metadata.get("path"))
+            if origin is None:
+                owner_node = nodes[edge.target_node_id] if edge.source_node_id in version_nodes else source_node
+                origin = by_version.get(owner_node.artifact_version_id)
+        updates = {}
+        if origin is not None:
+            updates = {"artifact_version_id": origin.artifact_version_id, "source_ref_id": origin.source_ref.source_ref_id}
+            if edge.edge_type == GraphEdgeType.CONTAINS and edge.source_node_id == f"artifact:{primary.artifact_version_id}":
+                updates["source_node_id"] = f"artifact:{origin.artifact_version_id}"
+        edges.append(edge.model_copy(update=updates))
+    edges.extend(edge for index in indexes for edge in index.app_context_graph.edges
+                 if (edge.source_node_id == "app" and edge.target_node_id in version_nodes)
+                 or (edge.source_node_id in version_nodes and edge.edge_type == GraphEdgeType.GENERATED_FROM))
+    union = union.model_copy(update={"nodes": list(nodes.values()), "edges": edges,
+        "source_refs": [index.source_ref for index in indexes]})
+    graph = merge_context_graphs(
+        app_id=primary.app_id, graph_id=combined.app_context_graph.graph_id,
+        graphs=[union], indexed_at=primary.indexed_at,
+    )
+    corpus = combined.source_corpus.model_copy(update={
+        "source_refs": graph.source_refs,
+        "files": [file.model_copy(update={"metadata": {**file.metadata,
+            "artifact_version_id": origins[file.path].artifact_version_id,
+            "source_ref_id": origins[file.path].source_ref.source_ref_id,
+        }}) for file in combined.source_corpus.files],
+    })
+    intelligence = build_app_intelligence_snapshot(
+        app_id=primary.app_id, source_corpus=corpus, app_context_graph=graph,
+        indexed_at=primary.indexed_at, warnings=list(combined.scan_result.warnings),
+        metadata={"artifact_kind": primary.artifact_kind, "artifact_key": primary.artifact_key,
+                  "artifact_version_id": primary.artifact_version_id, "index_schema_version": APP_CONTEXT_INDEX_SCHEMA_VERSION},
+    )
+    return replace(combined, source_corpus=corpus, app_context_graph=graph, app_intelligence_snapshot=intelligence)
+
+
 def index_workspace_root(
     *,
     app_id: str,
@@ -414,6 +502,7 @@ __all__ = [
     "index_file_map",
     "index_source_scan",
     "index_workspace_root",
+    "merge_app_context_indexes",
     "persist_app_context_index",
     "persist_app_context_payload_artifact",
 ]

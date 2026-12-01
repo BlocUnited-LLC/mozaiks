@@ -363,8 +363,29 @@ async def prepare_routed_workflow_launch(
     chat_id: str | None = None,
     expected_baseline: ExpectedBuildBaseline | None = None,
 ) -> PreparedWorkflowLaunch:
+    # Reject unsupported individual entry into a parallel phase before host hooks
+    # allocate a build. Fan-out belongs to the existing journey advancement owner.
+    from mozaiksai.core.workflow.pack.config import (
+        get_workflow_sequence,
+        infer_auto_workflow_sequence_for_start,
+        load_global_pack_graph,
+    )
+
     from .router import get_session_router
 
+    pack = load_global_pack_graph()
+    initial_workflow = workflow_id or (routing_contribution.workflow_id if routing_contribution else None)
+    initial_journey = journey_id or (routing_contribution.journey_id if routing_contribution else None)
+    if initial_workflow:
+        # A public trigger label never grants router write authority. Reject
+        # protected caller state before host hooks can allocate a build.
+        validate_context_for_workflow(initial_workflow, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER)
+    if pack is not None and initial_workflow and trigger_source != "run_complete":
+        sequence = (get_workflow_sequence(pack, initial_journey) if initial_journey
+                    else infer_auto_workflow_sequence_for_start(pack, initial_workflow))
+        if sequence is not None and any(initial_workflow in step.workflows and len(step.workflows) > 1
+                                        for step in sequence.steps):
+            raise ValueError("Parallel workflow phases require journey advancement before initial allocation")
     chat_id = chat_id or str(uuid4())
     allowed, reason = await get_platform_hooks().call_chat_prereqs(
         app_id, user_id, workflow_id or "", _PERSISTENCE_MANAGER,
@@ -430,12 +451,13 @@ async def prepare_routed_workflow_launch(
         policy.require_can_write(key, writer_id=CALLER_INPUT_WRITER)
     for key in policy.build_context_keys.intersection(routing_decision.context_seed):
         policy.require_can_write(key, writer_id=TRANSITION_ROUTER_WRITER)
-    if routing_contribution is not None:
-        # A trusted router seed must not upgrade the authority of browser input.
-        validate_context_for_workflow(
-            resolved_workflow_id, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER,
-        )
-    merged_context = {**dict(routing_decision.context_seed), **dict(context_variables or {})}
+    caller_context = validate_context_for_workflow(
+        resolved_workflow_id, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER,
+    )
+    router_context = validate_context_for_workflow(
+        resolved_workflow_id, dict(routing_decision.context_seed), writer_id=TRANSITION_ROUTER_WRITER,
+    )
+    merged_context = {**caller_context, **router_context}
     merged_context = await apply_launch_context_provider(
         workflow_id=resolved_workflow_id,
         requested_workflow_id=routing_decision.requested_workflow_id,
@@ -446,16 +468,15 @@ async def prepare_routed_workflow_launch(
         trigger_source=trigger_source,
         journey_id=routing_decision.journey_id,
     )
-    launch_writer: ContextWriterId = (
-        TRANSITION_ROUTER_WRITER
-        if trigger_source == "transition" or routing_contribution is not None
-        else CALLER_INPUT_WRITER
-    )
-    validated_context = admit_launch_context(
-        resolved_workflow_id,
-        merged_context,
-        writer_id=launch_writer,
-    )
+    # Provider contributions are trusted router input. Preserve unchanged caller
+    # values under their own writer rather than upgrading them with the seed.
+    caller_values = {key: value for key, value in merged_context.items()
+                     if key in caller_context and key not in router_context and value == caller_context[key]}
+    router_values = {key: value for key, value in merged_context.items() if key not in caller_values}
+    validated_context = {
+        **admit_launch_context(resolved_workflow_id, caller_values, writer_id=CALLER_INPUT_WRITER),
+        **admit_launch_context(resolved_workflow_id, router_values, writer_id=TRANSITION_ROUTER_WRITER),
+    }
     trigger_meta = _build_trigger_meta(
         trigger_source=trigger_source,
         routing_decision=routing_decision,
@@ -526,6 +547,7 @@ async def launch_routed_workflow(
     build_registry_id: str | None = None,
     source_chat_id: str | None = None,
     refinement_model: RefinementModel | None = None,
+    routing_contribution: TriggerRoutingContribution | None = None,
 ) -> WorkflowLaunchResult:
     launch = await prepare_routed_workflow_launch(
         workflow_id=workflow_id,
@@ -540,6 +562,7 @@ async def launch_routed_workflow(
         build_registry_id=build_registry_id,
         source_chat_id=source_chat_id,
         refinement_model=refinement_model,
+        routing_contribution=routing_contribution,
     )
     return await launch_prepared_workflow(launch)
 
@@ -612,12 +635,33 @@ async def launch_transition(
     if route_decision is None:
         raise ValueError("Workflow transition resolution is missing routing decision")
 
+    source_context: dict[str, Any] = {}
+    if source_chat_id is not None:
+        from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+
+        source_document = await router._find_chat_doc(
+            coll=await router._persistence._coll(), app_id=app_id, user_id=user_id, chat_id=source_chat_id,
+        )
+        if source_document is None:
+            raise ValueError("The transition source session is no longer available")
+        source_context = _project_launch_context(source_document, route_decision.workflow_id)
     workflow_launch = await launch_routed_workflow(
         workflow_id=route_decision.requested_workflow_id,
         app_id=host_app_id,
         user_id=user_id,
         trigger_source="transition",
-        context_variables=dict(resolution.context_seed),
+        context_variables=dict(context_variables or {}),
+        routing_contribution=TriggerRoutingContribution(
+            workflow_id=route_decision.workflow_id, journey_id=route_decision.journey_id,
+            context_seed={
+                **source_context,
+                **{key: value for key, value in resolution.context_seed.items()
+                   if key not in (context_variables or {}) or value != context_variables[key]},
+                **dict(route_decision.context_seed),
+            },
+            explanation=route_decision.explanation, lifecycle_state=route_decision.lifecycle_state,
+            require_exact_route=True,
+        ),
         journey_id=route_decision.journey_id,
         session_router=router,
         build_registry_id=build_registry_id,

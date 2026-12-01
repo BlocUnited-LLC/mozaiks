@@ -71,6 +71,19 @@ class _MemoryCollection:
                 return deepcopy(doc)
         return None
 
+    def find(self, query):
+        docs = [deepcopy(doc) for doc in self._docs.values() if self._matches(doc, query)]
+
+        class Cursor:
+            def limit(self, count):
+                self.count = count
+                return self
+
+            async def to_list(self, length):
+                return docs[:min(self.count, length)]
+
+        return Cursor()
+
     async def update_one(self, filter_query, update, upsert=False):  # noqa: ANN001
         doc_id = filter_query.get("_id")
         if doc_id and not self._matches(self._docs.get(doc_id, {}), filter_query) and not upsert:

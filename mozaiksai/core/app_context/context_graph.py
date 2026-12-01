@@ -67,6 +67,8 @@ _RELATIVE_IMPORT_EXTENSIONS = (
 )
 _NOISE_CALL_TARGETS = {"bool", "dict", "float", "int", "len", "list", "print", "set", "str", "tuple", "super"}
 _SEMANTIC_ANNOTATION_SCHEMA_VERSION = "mozaiks.context_graph.semantic_annotations.v1"
+_WORKFLOW_REGISTRY_PATH = "workflows/extended_orchestration/extension_registry.json"
+_FACTORY_WORKFLOW_REGISTRY_PATH = f"factory_app/{_WORKFLOW_REGISTRY_PATH}"
 
 
 
@@ -194,6 +196,7 @@ def build_context_graph_from_file_map(
             owner_node_by_key=owner_node_by_key,
         )
 
+    _add_workflow_registry_projection(graph, safe_file_map, file_node_by_path, owner_node_by_key)
     _add_workflow_reaction_references(graph, extracted_by_path, file_node_by_path)
     _add_page_module_calls(graph, extracted_by_path, file_node_by_path)
 
@@ -639,6 +642,8 @@ def _add_structural_nodes(
 ) -> None:
     contract_path = _contract_path(path)
     parts = contract_path.split("/")
+    if path in {_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH}:
+        return  # The registry describes workflows; it is not a workflow folder.
     if contract_path.startswith("modules/") and len(parts) >= 2:
         module_id = parts[1]
         if contract_path.endswith("module.yaml"):
@@ -771,7 +776,7 @@ def _add_structural_nodes(
 
     if contract_path.startswith("workflows/") and len(parts) >= 2:
         workflow_id = parts[1]
-        node_id = owner_node_by_key.setdefault(f"workflow:{workflow_id}", f"workflow:{_stable_token(workflow_id)}")
+        node_id = owner_node_by_key.setdefault(f"workflow:{workflow_id}", _dependency_id("workflow", workflow_id))
         graph.add_node(
             node_id,
             GraphNodeType.WORKFLOW,
@@ -1011,9 +1016,118 @@ def _add_structural_nodes(
             )
 
 
+def _add_workflow_registry_projection(
+    graph: _GraphDraft,
+    files: dict[str, str],
+    file_nodes: dict[str, str],
+    owners: dict[str, str],
+) -> None:
+    """Project validated snapshot topology without consulting live runtime state."""
+    path = next((candidate for candidate in (_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH) if candidate in files), None)
+    if path is None:
+        return
+
+    from mozaiksai.core.workflow.pack.config import (
+        DEFAULT_WORKFLOW_REGISTRY_EXTENDS,
+        _merge_registry_overlay,
+    )
+    from mozaiksai.core.workflow.pack.schema import WorkflowDependency, parse_global_pack_graph
+
+    file_node_id = file_nodes[path]
+    provenance: dict[str, Any] = {"source_path": path, "registry_checksum": graph.nodes[file_node_id].checksum}
+    status, reason = "ready", None
+    try:
+        raw = json.loads(files[path])
+        if not isinstance(raw, dict):
+            raise ValueError("registry must be an object")
+        if raw.get("extends"):
+            if raw["extends"] != DEFAULT_WORKFLOW_REGISTRY_EXTENDS:
+                raise ValueError("unknown registry extension")
+            if path == _FACTORY_WORKFLOW_REGISTRY_PATH or _FACTORY_WORKFLOW_REGISTRY_PATH not in files:
+                status, reason = "unresolved", "default_registry_not_in_snapshot"
+                raise ValueError(reason)
+            base = json.loads(files[_FACTORY_WORKFLOW_REGISTRY_PATH])
+            if not isinstance(base, dict) or base.get("extends"):
+                raise ValueError("invalid default registry")
+            raw = _merge_registry_overlay(base, raw)
+            provenance.update({
+                "default_registry_source_path": _FACTORY_WORKFLOW_REGISTRY_PATH,
+                "default_registry_checksum": graph.nodes[file_nodes[_FACTORY_WORKFLOW_REGISTRY_PATH]].checksum,
+            })
+        pack = parse_global_pack_graph(raw)
+    except (TypeError, ValueError):
+        if status != "unresolved":
+            status, reason = "invalid", "invalid_workflow_registry"
+        pack = None
+    graph.add_node(file_node_id, GraphNodeType.FILE, metadata={
+        "registry_projection_status": status,
+        "registry_projection_reason": reason,
+        "parser": "mozaiks_workflow_registry",
+        "parse_status": "parsed" if pack is not None else "partial" if status == "unresolved" else "failed",
+        "parse_error_count": int(pack is None),
+    })
+    if pack is None:
+        return
+
+    def declare(node_id: str, node_type: GraphNodeType, label: str, **metadata: Any) -> str:
+        graph.add_node(node_id, node_type, label=label, metadata={**provenance, **metadata})
+        graph.add_edge(file_node_id, node_id, GraphEdgeType.DECLARES, metadata=provenance)
+        return node_id
+
+    workflow_nodes = {
+        entry.id: declare(
+            owners.setdefault(f"workflow:{entry.id}", _dependency_id("workflow", entry.id)),
+            GraphNodeType.WORKFLOW, entry.id, workflow_id=entry.id, path=f"workflows/{entry.id}",
+        )
+        for entry in pack.workflows
+    }
+    for entry in pack.workflows:
+        input_bindings: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for binding in entry.inputs:
+            input_bindings[binding.workflow].append({
+                "name": binding.name, **binding.source.model_dump(exclude_none=True),
+            })
+        for dependency in entry.dependencies:
+            dependency = dependency if isinstance(dependency, WorkflowDependency) else WorkflowDependency(id=dependency)
+            graph.add_edge(workflow_nodes[entry.id], workflow_nodes[dependency.id], GraphEdgeType.DEPENDS_ON,
+                           metadata={**provenance, "relationship": "workflow_dependency", "gating": dependency.gating,
+                                     "scope": dependency.scope,
+                                     "input_bindings": sorted(input_bindings[dependency.id], key=lambda item: item["name"])})
+
+    family_nodes = {
+        family: declare(_dependency_id("artifact_family", family), GraphNodeType.ARTIFACT, family,
+                        contract_role="artifact_family", build_family=family)
+        for family in sorted(pack.artifact_dependency_graph)
+    }
+    for family, dependencies in sorted(pack.artifact_dependency_graph.items()):
+        for dependency in sorted(dependencies):
+            graph.add_edge(family_nodes[family], family_nodes[dependency], GraphEdgeType.DEPENDS_ON,
+                           metadata={**provenance, "relationship": "artifact_family_dependency"})
+
+    transition_nodes = {
+        transition.id: declare(_dependency_id("workflow_transition", transition.id), GraphNodeType.CONFIG, transition.id,
+                               contract_role="workflow_transition", transition_id=transition.id)
+        for transition in pack.transitions
+    }
+    for sequence in pack.journeys:
+        sequence_node = declare(_dependency_id("workflow_sequence", sequence.id), GraphNodeType.CONFIG, sequence.id,
+                                contract_role="workflow_sequence", sequence_id=sequence.id, step_count=len(sequence.steps))
+        members: dict[str, list[int]] = defaultdict(list)
+        for step_index, step in enumerate(sequence.steps):
+            for workflow_id in step.workflows:
+                members[workflow_nodes[workflow_id]].append(step_index)
+            if step.transition:
+                members[transition_nodes[step.transition]].append(step_index)
+        for member_node, indices in members.items():
+            graph.add_edge(sequence_node, member_node, GraphEdgeType.CONTAINS,
+                           metadata={**provenance, "relationship": "workflow_sequence_member", "step_indices": indices})
+
+
 def _file_contract_metadata(*, path: str, file_context: ExtractedFileContext) -> dict[str, Any]:
     contract_path = _contract_path(path)
     parts = contract_path.split("/")
+    if path in {_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH}:
+        return {"contract_role": "workflow_registry", "contract_layer": "workflow"}
     if contract_path.startswith("modules/") and len(parts) >= 2:
         module_id = parts[1]
         role = _module_file_contract_role(contract_path)

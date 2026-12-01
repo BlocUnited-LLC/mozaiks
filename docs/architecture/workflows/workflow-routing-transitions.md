@@ -435,7 +435,7 @@ Rules:
 
 - Use sequences only when completion of one phase should automatically start the next phase.
 - Use one workflow per step for serial execution.
-- Use multiple workflows in one step only when they should run as a parallel phase.
+- Use multiple workflows in one step only when they should run as a parallel phase, with at most eight workflows per phase. Individual initial launch into a parallel phase is rejected before build allocation; enter through a preceding serial workflow and journey advancement.
 - Use `{ "transition": "<id>" }` when a completed workflow should pause on a surfaced checkpoint before the next workflow starts.
 - Use `entrypoints[].sequence` to declare the default journey entered by a route.
 - Use `transitions[].options[].sequence` when a user choice must switch from the route's default journey into a different authored sequence.
@@ -445,6 +445,44 @@ Rules:
 - If `B` depends on `A`, author the sequence as `A` in an earlier step and `B` in a later step.
 - Do not list the same workflow more than once in a sequence.
 - Entry UI belongs to `extension_registry.json -> entrypoints[]` via `transition`. The sequence may include the same transition as its first step so the journey contract remains fully ordered.
+
+Workflows declare cross-workflow values with `workflows[].inputs`, independently
+of phase topology and artifact staleness. Each binding has `name`, a required
+earlier-phase producer `workflow`, and `source: {kind: context, context_key: result}`
+or `source: {kind: artifact, context_key: record_id, artifact_family: research,
+artifact_key: summary}`. Artifact sources resolve an exact persisted JSON summary
+BuildRecord ID and verify its manifest and producer provenance. Context sources
+must be explicitly persisted informational state/computed outputs. Runtime,
+configuration, secret, authorization, routing and quality state cannot be inputs.
+Bindings are bounded to sixteen per consumer, 64 KiB per value and 256 KiB total.
+
+The consumer declares `workflow_inputs` as a persisted object state variable,
+`authority_class: closed_writer_routing_state`, `writer_ids: [transition_router]`,
+and `model_visible: false`. Informational consumer variables use
+`source: {type: data_reference, required: true, snapshot: {context_key: workflow_inputs,
+path: inputs.<binding_name>.value}}` with an explicit supported value type and
+agent exposure. Required snapshots fail before database fallback if the admitted
+root is absent. The router resolves all named completed producers in the same
+owner/app/target/build/journey instance, regardless of completion order. Missing,
+duplicate, conflicting, foreign or mistyped inputs fail before phase advancement.
+Persisted snapshots validate their value checksums and consumer session identity
+on replay.
+
+Private snapshots and router-only context stay on the server during surfaced
+handoffs. Transition events expose only caller-writable context. The transition
+launcher projects approved state from the exact owned source chat and recomputes
+the declared input snapshot; workflow-target resolution remains read-only until
+the final launch. Browser context is always checked as caller input, regardless
+of its trigger label, while registry and router contributions use their declared
+router authority.
+
+The existing SessionStateStore atomically compares the active instance, phase,
+revision and cursor timestamp before advancing. A racing completion or replay
+cannot rewind the cursor or spawn the next phase. The existing JourneyOrchestrator
+still dispatches the bounded phase using native AG2 workflow execution. This is
+not a crash-safe dispatch outbox or durable recovery scheduler; a process failure
+after the phase claim can still require an explicit operator retry. Factory's
+serial DesignDocs build sequence remains unchanged.
 
 ### Brownfield Context Refresh
 

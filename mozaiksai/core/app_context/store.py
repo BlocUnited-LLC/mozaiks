@@ -24,7 +24,7 @@ from mozaiksai.core.artifacts.store import BuildRecordStore, get_build_record_st
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from .context_graph import context_graph_file_node_id
-from .indexer import index_file_map, persist_app_context_index
+from .indexer import AppContextIndex, index_file_map, persist_app_context_index
 from .models import (
     AdoptionPath,
     AdoptionPhase,
@@ -288,6 +288,8 @@ async def register_greenfield_app_context_version(
     source_workflow: str | None = None,
     source_chat_id: str | None = None,
     make_current: bool = True,
+    source_index: AppContextIndex | None = None,
+    additional_artifact_refs: list[ArtifactRef] | None = None,
 ) -> RegisteredAppContextVersion:
     """Persist greenfield app-context artifacts and register a current AppContextVersion."""
     store = artifact_store or get_build_record_store()
@@ -295,8 +297,35 @@ async def register_greenfield_app_context_version(
         app_bundle_artifact=app_bundle_artifact,
         files_manifest=files_manifest,
     )
-    source_file_map = _greenfield_source_file_map_from_artifact(app_bundle_artifact)
-    source_index = (
+    extra_refs = [ArtifactRef.model_validate(ref) for ref in additional_artifact_refs or []]
+    if source_index is not None:
+        if (source_index.app_id != drafts.app_id or source_index.artifact_version_id != str(app_bundle_artifact.id)
+                or source_index.artifact_kind != "app_bundle" or source_index.artifact_key != app_bundle_artifact.build_key
+                or source_index.app_context_graph.app_id != drafts.app_id or source_index.source_corpus.app_id != drafts.app_id):
+            raise ValueError("Source index does not belong to the selected app bundle")
+        declared = {str(app_bundle_artifact.id): ("app_bundle", app_bundle_artifact.build_key)}
+        inputs = getattr(app_bundle_artifact, "canonical_inputs_version", {})
+        for ref in extra_refs:
+            if inputs.get(ref.artifact_kind) != ref.artifact_version_id:
+                raise ValueError("Additional context artifact is not an exact canonical input")
+            if ref.artifact_version_id in declared:
+                raise ValueError("Context artifact versions must be distinct")
+            declared[ref.artifact_version_id] = (ref.artifact_kind, ref.artifact_key)
+            if ref.source_ref_id is not None and not any(
+                source.source_ref_id == ref.source_ref_id
+                and source.metadata.get("artifact_version_id") == ref.artifact_version_id
+                and source.metadata.get("artifact_kind") == ref.artifact_kind
+                for source in source_index.app_context_graph.source_refs
+            ):
+                raise ValueError("Additional context artifact source provenance does not match")
+        if any(declared.get(source.metadata.get("artifact_version_id")) !=
+               (source.metadata.get("artifact_kind"), source.metadata.get("artifact_key"))
+               for source in source_index.app_context_graph.source_refs):
+            raise ValueError("Source index contains an undeclared artifact")
+    elif extra_refs:
+        raise ValueError("Additional context artifacts require a verified source index")
+    source_file_map = _greenfield_source_file_map_from_artifact(app_bundle_artifact) if source_index is None else {}
+    source_index = source_index or (
         index_file_map(
             app_id=drafts.app_id,
             artifact_version_id=str(app_bundle_artifact.id),
@@ -344,7 +373,7 @@ async def register_greenfield_app_context_version(
         artifact_key=str(getattr(app_bundle_artifact, "build_key", "app_bundle")),
         artifact_version_id=str(app_bundle_artifact.id),
         lifecycle_status=_lifecycle_value(getattr(app_bundle_artifact, "lifecycle_status", None)),
-        source_ref_id="src_app_bundle",
+        source_ref_id=source_index.source_ref.source_ref_id if source_index is not None else "src_app_bundle",
     )
     context_version = AppContextVersion(
         context_version_id=_surface_id(
@@ -353,9 +382,10 @@ async def register_greenfield_app_context_version(
         ),
         app_id=drafts.app_id,
         mode=AppContextMode.GREENFIELD,
-        source_refs=drafts.application_inventory.source_refs,
+        source_refs=source_index.app_context_graph.source_refs if source_index is not None else drafts.application_inventory.source_refs,
         artifact_refs=[
             app_bundle_ref,
+            *extra_refs,
             *[
                 ArtifactRef(
                     artifact_kind=artifact_kind,
