@@ -51,8 +51,14 @@ consumers validate both planes before using the complete source snapshot.
 The finite layout registry also classifies the runtime-supported workflow
 `__init__.py`, optional `a2a.yaml`, and generated workflow `ui/index.js` barrel.
 The Python package initializer is syntax-checked, never imported during this
-preflight. Initializers and the UI barrel remain preserved source; these rows
-do not introduce new compiler tasks or a generic arbitrary-file escape hatch.
+preflight. These three rows have the existing `inapplicable` compiler
+disposition: they admit supplied runtime source and create no semantic
+authoring or base-preservation task. The compiler records an empty inactive
+catalog unit for each row before binding workflow instances. AgentGenerator
+and its converter retain ownership of workflow bundle generation; source
+admission grants no generic arbitrary-file escape hatch. `condition: never`
+remains reserved for prohibited paths, and greenfield plans still reject
+`preserve_unowned` without immutable base authority.
 
 ## Canonical Directory
 

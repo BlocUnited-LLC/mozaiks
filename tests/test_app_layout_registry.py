@@ -193,9 +193,10 @@ class TestMatchingSemantics:
         assert family.kind is kind
         assert family.runtime_consumer is RuntimeConsumerIdentifier.WORKFLOW_MANAGER
         assert family.requirement is Requirement.OPTIONAL
+        assert family.disposition is ArtifactDisposition.INAPPLICABLE
+        assert family.assignment_kinds == ()
         if path.endswith((".py", ".js")):
             assert family.security_class is SecurityClass.EXECUTABLE_STUB
-            assert family.disposition is ArtifactDisposition.PRESERVE_UNOWNED
         with pytest.raises(ValueError, match="not registered"):
             validate_registered_path("unknown-runtime-file.py", None, PathScope.WORKFLOW_RELATIVE)
 
