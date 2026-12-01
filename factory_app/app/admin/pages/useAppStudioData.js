@@ -160,12 +160,14 @@ export function useAppStudioData(appId, expectedBuildRegistryId = null, { view =
           runtimeMetricsRes,
         ] = await Promise.allSettled([
           studioFetch(`/api/studio/overview?${buildScope}`, requestOptions),
-          detailFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`),
+          view === 'usage'
+            ? studioFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`, requestOptions)
+            : detailFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`),
           overviewFetch(`/api/admin/runs?app_id=${encodeURIComponent(appId)}&limit=12`),
           detailFetch(`/api/admin/sessions?app_id=${encodeURIComponent(appId)}&limit=12`),
           overviewFetch(`/api/admin/usage?app_id=${encodeURIComponent(appId)}&limit=500`),
           detailFetch(`/api/studio/build?${buildScope}`),
-          buildRegistryId && view !== 'overview'
+          buildRegistryId && view !== 'overview' && view !== 'usage'
             ? studioFetch(`/api/studio/build/history?build_registry_id=${encodeURIComponent(buildRegistryId)}&build_family=app_bundle&limit=8`, requestOptions)
             : Promise.resolve(null),
           detailFetch(`/api/studio/integrations?app_id=${encodeURIComponent(appId)}`),

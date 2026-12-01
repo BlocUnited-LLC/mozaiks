@@ -150,7 +150,7 @@ export default function AppUsagePage() {
 }
 
 function SelectedAppUsage({ appId }) {
-  const { data, loading, error, dataMode } = useAppStudioData(appId)
+  const { data, loading, error, dataMode } = useAppStudioData(appId, null, { view: 'usage' })
   const [expandedWorkflows, setExpandedWorkflows] = useState(new Set())
   const [chartMetric, setChartMetric] = useState('cost')
 

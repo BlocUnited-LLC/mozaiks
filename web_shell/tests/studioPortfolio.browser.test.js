@@ -41,7 +41,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
     plugins:[{name:'fixture-boundaries',setup(builder){
       builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
-        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId)=>{window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
+        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
         args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
         args.path.includes('useWorkspaceApps')?'export const useWorkspaceApps=()=>({apps:window.fixture.apps,loading:false,error:null});':
         args.path.includes('useWorkspaceStudioData')?'export const useWorkspaceStudioData=()=>({apps:window.fixture.apps,workspaceRuns:[],workspaceUsage:window.fixture.usage,loading:false,error:null,dataMode:"live"});':
@@ -112,6 +112,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await expect(usageRows.filter({hasText:'First app'})).toContainText('$2.00');
       await expect(usageRows.filter({hasText:'Second app'})).toContainText('Unavailable');
       await page.goto(origin+'/apps/first/usage');
+      await expect.poll(()=>page.evaluate(()=>window.studioReadView)).toBe('usage');
       await expect(page.getByText('App Token Usage Unavailable',{exact:true})).toBeVisible();
       await expect(page.getByText('$0.00',{exact:true})).toHaveCount(0);
       await expect(page.getByText('No workflow activity yet',{exact:true})).toHaveCount(0);

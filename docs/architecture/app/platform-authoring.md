@@ -54,13 +54,22 @@ execution scope, and runs before later host permission narrowing. Other active
 app roots, including copied workspace overrides and mounted defaults, retain
 their own host policy; loading a module alone still grants nothing.
 
+Factory's independent tour root observes the existing authentication adapter.
+It loads status for a resolved actor without delaying the sign-in callback
+route. Same-actor notifications preserve progress; logout, actor changes and
+adapter replacement reset the tour and invalidate obsolete reads or action
+continuations before they can act for another user.
+
 Studio pages keep unavailable runtime metering distinct from measured zero.
 A successful owned-app summary does not authorize instance-admin token usage:
 when that usage is absent, selected-app Usage shows an unavailable state rather
 than zero spend or activity. Missing chat totals also remain unavailable when
 token totals exist. Unpriced model activity keeps its token counts but marks
 cost unavailable in totals and breakdowns. The instance-admin API permission
-boundary is unchanged.
+boundary is unchanged. Usage requests only its fresh owned registry/summary,
+stats, runs and usage. It does not load unrelated sessions, build state/history,
+integrations, app context or runtime metrics; response caching and other page
+read sets are unchanged.
 
 The Studio `user_onboarding.get_onboarding_status` response includes
 `completed_at: null` while the tour is incomplete, including after dismissal.

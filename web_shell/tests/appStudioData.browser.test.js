@@ -35,7 +35,7 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
         const {data, loading, error, refresh} = useAppStudioData(appId, ${JSON.stringify(expectedBuildRegistryId)}, {view: ${JSON.stringify(view)}});
         return <>
           <button onClick={refresh}>Refresh</button>
-          <output data-testid="state">{JSON.stringify({loading, error, app: data?.summary?.app?.app_id, revision: data?.summary?.revision, history: data?.buildHistory?.artifact_versions?.[0]?.id})}</output>
+          <output data-testid="state">{JSON.stringify({loading, error, app: data?.summary?.app?.app_id, revision: data?.summary?.revision, history: data?.buildHistory?.artifact_versions?.[0]?.id, stats: data?.stats, runs: data?.runs, usage: data?.usage})}</output>
         </>;
       }
       function App() {
@@ -94,6 +94,12 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
         res.end(JSON.stringify({ apps: ['a', 'b'].map(id => ({ app_id: `app-${id}`, build_registry_id: state.noRegistry ? null : `registry-${id}` })) }));
       } else if (url.pathname === '/api/studio/overview') {
         res.end(JSON.stringify({ app: { app_id: app, lifecycle_state: 'review', current_build_run: {artifact_version_id: `${app}-v${state.revision}`} }, revision: state.revision }));
+      } else if (url.pathname === '/api/admin/stats') {
+        res.end(JSON.stringify({tracked_chats:state.revision}));
+      } else if (url.pathname === '/api/admin/runs') {
+        res.end(JSON.stringify({runs:[{app_id:app,workflow_name:'Recorded workflow',revision:state.revision}]}));
+      } else if (url.pathname === '/api/admin/usage') {
+        res.end(JSON.stringify({totals:{total_tokens:state.revision*10}}));
       } else if (url.pathname === '/api/studio/build/history') {
         res.end(JSON.stringify({artifact_versions: [state.revision, 0].map(version => ({id: `${app}-v${version}`,version_number:version,created_at:'today'}))}));
       } else if (/\/api\/studio\/build\/artifacts\/[^/]+\/bundle$/.test(url.pathname)) {
@@ -286,4 +292,46 @@ test('the actual Review route uses bounded reads and retains saved-version selec
   assert.ok(requests.every(row => ['/api/studio/apps', '/api/studio/overview', '/api/studio/build/history'].includes(row.path)
     || /\/api\/studio\/build\/artifacts\/[^/]+\/bundle$/.test(row.path)));
   assert.ok(requests.every(row => row.auth === 'Bearer fixture-token'));
+});
+
+
+test('Usage retains metering, runs and chat totals with only its required authenticated reads', async t => {
+  const {page, state, requests, waitForData} = await fixture(t, {strict:true, view:'usage'});
+  await waitForData('app-a');
+  await page.waitForFunction(() => window.calls.every(call => call.settled));
+  assert.deepEqual(requests.filter(row => row.path !== '/api/studio/apps').map(row => row.path).sort(),
+    ['/api/admin/runs','/api/admin/stats','/api/admin/usage','/api/studio/overview']);
+  let value=JSON.parse(await page.getByTestId('state').textContent());
+  assert.equal(value.stats.tracked_chats,1);
+  assert.equal(value.usage.totals.total_tokens,10);
+  assert.equal(value.runs.runs[0].app_id,'app-a');
+  assert.equal(value.history,undefined);
+  assert.ok(requests.every(row => row.auth === 'Bearer fixture-token'));
+  const calls=await page.evaluate(() => window.calls);
+  assert.equal(calls.filter(row => row.url === '/api/studio/apps').length,2);
+  assert.equal(calls[0].aborted,true);
+  const before=requests.length;
+  state.revision=2;
+  await page.evaluate(() => {window.fixtureToken='refreshed-fixture-token';});
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await waitForData('app-a',2);
+  assert.equal(requests.length-before,5);
+  assert.ok(requests.slice(before).every(row => row.auth === 'Bearer refreshed-fixture-token'));
+  value=JSON.parse(await page.getByTestId('state').textContent());
+  assert.equal(value.stats.tracked_chats,2);
+  assert.equal(value.usage.totals.total_tokens,20);
+});
+
+test('Usage cancels old-app reads and keeps the next app bound to its own registry', async t => {
+  const {page,state,pending,requests,waitForData}=await fixture(t,{view:'usage',holdDetails:true});
+  await page.waitForFunction(() => window.calls.length===5);
+  state.holdDetails=false;
+  await page.getByRole('button',{name:'Open B',exact:true}).click();
+  await waitForData('app-b');
+  pending.forEach(reply => reply());
+  await page.waitForFunction(() => window.calls.every(call => call.settled));
+  assert.ok(await page.evaluate(() => window.calls.slice(1,5).every(call => call.aborted)));
+  assert.deepEqual(requests.filter(row => row.app==='app-b').map(row => row.path).sort(),
+    ['/api/admin/runs','/api/admin/stats','/api/admin/usage','/api/studio/overview']);
+  assert.equal(JSON.parse(await page.getByTestId('state').textContent()).runs.runs[0].app_id,'app-b');
 });
