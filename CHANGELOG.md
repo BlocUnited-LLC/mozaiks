@@ -563,6 +563,10 @@ This project follows a practical pre-1.0 changelog format:
   `ui.page.title`). Generated UI browser docs state that a mocked run is a
   rendering smoke and that only a real-host run on an owned launch can accept
   a candidate. The generated-UI Playwright configuration retries no test.
+- `mozaiksai.core.workflow.generator_support.module_revision`:
+  `legacy_optional_updated_at_reads` is now `revision_optional_updated_at_reads`
+  and `bind_legacy_read_timestamps` is now `bind_revision_read_timestamps`; the
+  AppGenerator context variable of the same name follows.
 
 ### Fixed
 
@@ -1084,6 +1088,117 @@ This project follows a practical pre-1.0 changelog format:
   `useTheme`, which fail closed on an invalid page-title style.
 - The Messages profile tab's Friends list and start-conversation path, and
   the Messaging UI's unprefixed theme tokens with fixed colour fallbacks.
+- Old names left over from the artifact → build-record rename:
+  `ArtifactVersionDoc` (use `BuildRecord`), `ArtifactFileManifestEntry`
+  (`BuildRecordFileEntry`), `ArtifactStore` (`BuildRecordStore`) and
+  `BundleContentStore` (`ArtifactContentStore`) in `mozaiksai.core.artifacts`.
+  `BuildRecord` no longer reads the stored keys `parent_version_id` /
+  `invalidated_by_version_id` or exposes them as properties; the store now
+  writes `invalidated_by_build_record_id`, and `BuildRecordStore` methods take
+  `invalidated_by_build_record_id=`. `RefinementSessionDoc` no longer accepts
+  `artifact_version_id` / `result_artifact_version_id`, and
+  `ControlPlaneToolContext` / `CodingWorkerRequest` no longer accept
+  `artifact_kind` / `artifact_key` / `artifact_version_id` (use
+  `build_family` / `build_key` / `build_record_id`). Local MongoDB data written
+  before this change: rename the stored keys with
+  `db.ArtifactVersions.updateMany({invalidated_by_version_id: {$exists: true}}, {$rename: {invalidated_by_version_id: "invalidated_by_build_record_id"}})`
+  (and the same for `parent_version_id` → `parent_build_record_id`), or drop
+  the collection.
+- The prior staged-refinement promotion API: `DraftAppBundleArtifactVersionResult`,
+  `DraftAppBundleArtifactVersionError` (now `DraftAppBundleBuildRecordError`),
+  `AcceptedStagedAppBundleArtifactVersionResult`,
+  `AcceptedStagedAppBundleArtifactVersionError` and
+  `accept_staged_refinement_artifact_version` (use
+  `accept_staged_refinement_build_record`).
+  `create_draft_app_bundle_from_staged_refinement` drops its `artifact_store`,
+  `source_artifact_version_id` and `artifact_key` parameters and always returns
+  `DraftAppBundleBuildRecordResult`; `accept_staged_refinement_build_record`
+  drops `artifact_store`.
+- The environment-reading auth configuration: `mozaiksai.core.auth.AuthConfig`,
+  `get_auth_config`, `clear_auth_config_cache` (the `mozaiksai.core.auth.config`
+  module), `mozaiksai.core.auth.discovery.get_discovery_client` /
+  `reset_discovery_client`, `OIDCDiscoveryClient(consult_environment=...)`, and
+  the `JWKSClient` parameters `use_discovery`, `consult_environment` and
+  `discovery_client` (`jwks_url` is now required). Auth adapters already read
+  their own configuration; neither client reads the environment any more.
+- `ENV` / `ENVIRONMENT` short names `dev`, `prod` and `stage`. They are no
+  longer aliases for `development`, `production` and `staging`; they classify
+  as unknown deployments, which allow no unauthenticated mode.
+- `mozaiksai.core.workflow.context.structured_output_overlay.STRUCTURED_OUTPUT_KEY`;
+  use `mozaiksai.core.workflow.reserved_context_keys.STRUCTURED_OUTPUT_CONTEXT_KEY`.
+- Second spellings in data contracts. `aliases[]` entries read only `alias`
+  and `collection` (no `data_alias` / `mongo_collection`); collection rows and
+  `shared_collections[]` read the literal Mongo name only from
+  `mongo_collection` (no `collection`); `shared_with[]` / `read_by[]` entries
+  read only `data_alias` (no `alias`).
+- `scripts/inventory_connector_vault.py`, the inventory of pre-0.2.0
+  unscoped connector vault records, with its guide section, and the unlisted
+  `scripts/test-example.ps1` launcher.
+- The `LoadingState` `message` prop in `@mozaiks/chat-ui` and the page-schema
+  `LoadingState` `config.message`; both were aliases for `label`. Pages that
+  pass `message` now show the default "Loading..." text, and page validation
+  rejects `config.message`.
+- `DELETE /api/admin/usage/orphaned` and the `purge_orphaned_usage` helpers
+  behind it; nothing called the route.
+- `mozaiksai.core.contract_identity` and `scripts/verify_contract_identity.py`.
+  Nothing ever recorded a contract identity in generated provenance, so the
+  verifier checked metadata no build produced.
+- `mozaiksai.core.policy_hooks` (`load_policy_hook_providers`). No host loaded
+  it; `contracts/policy_hooks.yaml` is still validated, materialized and
+  carried forward.
+- `PlanPriceDef.monthly_amount_cents()`, which nothing called.
+- `GET` and `PUT /api/me/settings/{module_id}`. No client called them and
+  module dispatch never read the stored overrides; handlers still receive each
+  setting's declared default in `ModuleContext.settings`.
+- Studio routes `POST /api/studio/apps/{app_id}/context/app-intelligence/index`,
+  `GET .../context/app-intelligence/index/latest`,
+  `GET .../context/app-intelligence/index/{job_id}` and
+  `POST .../context/validation/run`. No Studio screen called them; index jobs
+  start from `POST .../context/source-import` and promotion and report through
+  `GET /api/studio/apps/{app_id}/context`, and validation runs through the
+  refinement harness tool.
+- The input-request registry left from the stream layer that the AG2 run model
+  replaced in June: `SimpleTransport.register_input_request`,
+  `SimpleTransport.submit_user_input`, `TransportProtocol.submit_user_input`,
+  `mozaiksai.core.workflow.runtime_signals` (`SYSTEM_RESUME_SIGNAL`),
+  `AG2PersistenceManager.save_pending_input_request` /
+  `clear_pending_input_request` / `get_pending_input_request`,
+  `extract_pending_input_request`, `WorkflowUIPendingInputState` and the
+  `WorkflowUIState.pending_input_request` field. Nothing had written them since
+  June; a paused run receives replies through its live AG2 run. Local chat
+  documents created earlier carry `workflow_ui_state.pending_input_request:
+  null`; clear it with `db.ChatSessions.updateMany({}, {$unset:
+  {"workflow_ui_state.pending_input_request": ""}})` or reopening them reports
+  saved state that cannot be verified.
+- The per-chat usage summary: `TokenManager.emit_usage_summary`,
+  `USAGE_SUMMARY_EVENT_TYPE`, the `chat.usage_summary` event
+  (`MozaiksEventType.CHAT_USAGE_SUMMARY`) and its chat-ui handler, and the
+  unconfigured control-plane ingest `mozaiksai.core.events.usage_ingest`
+  (`CONTROL_PLANE_USAGE_INGEST_ENABLED` / `_URL`). Nothing emitted the event;
+  live usage is reported by `chat.usage_delta`.
+- Unwired AG2 media input conversion: `MediaInputRef`,
+  `media_input_ref_to_ag2_input`, `media_input_refs_to_ag2_inputs`,
+  `attachment_to_media_input_ref`, `multimodal_inputs_enabled`,
+  `is_ag2_input_media_type`, `AG2_INPUT_MIME_TYPES` and
+  `AG2_IMAGE_INPUT_MIME_TYPES` from `mozaiksai.core.media`, and the no-op
+  `agents.yaml` field `multimodal_inputs_enabled`, which workflow validation now
+  rejects. Chat attachment upload and image generation are unchanged.
+- `BuildRecordStore.mark_artifact_version_stale()` and
+  `BuildRecordStore.set_validation_status()`; use
+  `mark_build_record_stale(build_record_id=...)` and
+  `set_validation_status_for_build_record(build_record_id=...)`. The index
+  setup no longer drops the pre-rename unique indexes `av_app_kind_key_version`
+  and `avc_app_kind_key`; a local database that still has them must drop them
+  by hand (`db.ArtifactVersions.dropIndex("av_app_kind_key_version")`,
+  `db.ArtifactVersionCounters.dropIndex("avc_app_kind_key")`).
+- The `factory_app.refinement_harness.tools.get_artifact_summary` module. The
+  `get_artifact_summary` tool id is unchanged and now runs
+  `get_build_record_summary`, which reports `parent_build_record_id` instead of
+  `parent_version_id`.
+- Persistence index and ownership lookups falling back to a collection row's
+  `entity_name`; the data-contract loader already rejected that key.
+- The page renderer's `InlineEmptyState` fallback from `config.message` to
+  `description`; page validation already rejected `message` there.
 
 ### Security
 
