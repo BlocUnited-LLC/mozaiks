@@ -107,6 +107,59 @@ runtime_boundaries:
     rule: This pack is single-merchant commerce. Seller onboarding, seller payouts, disputes, commissions, and seller-specific dashboards belong in a later commerce_marketplace overlay pack.
   - id: dynamic_detail_routes
     rule: Product detail routes that must read route params, poll checkout state, or branch on async response state should use custom_route_bundle. Declarative page schemas can still provide the products, cart, and orders operational surfaces.
+  - id: coordinated_review_recipe
+    rule: >-
+      Only when the approved concept requests AI listing review and post-payment
+      fulfillment reasoning, design separate app-owned workflow surfaces named
+      ListingReview, PaidOrderReview, and Fulfillment. Otherwise retain only the
+      requested workflows, including none for a deterministic Store. Preserve
+      source_capability_packs [commerce] and reuse the unchanged commerce templates;
+      describe the additional workflow inputs, outputs, triggers, and permissions
+      in the saved backend design for AgentGenerator.
+  - id: independent_commerce_triggers
+    rule: >-
+      ListingReview and PaidOrderReview have no workflow prerequisites.
+      ListingReview may consume domain.commerce.product.created version 1 for a
+      draft product or an authenticated operator page action. Re-read the product
+      with commerce.get_product using commerce.catalog.read; draft visibility
+      additionally requires commerce.catalog.manage. Publish only through
+      commerce.update_product with commerce.catalog.manage. PaidOrderReview may start
+      from an authenticated order-review page or domain.commerce.order.paid
+      version 1. Re-read commerce.get_order with commerce.orders.read and
+      commerce.orders.manage for an operator's all-order view; update_order_status
+      requires commerce.orders.manage. Read permission is never implied by manage.
+      Verify canonical payment.status is paid. Event payloads supply identifiers,
+      not trusted catalog content, order items, totals, or extra permissions.
+  - id: pinned_fulfillment_input
+    rule: >-
+      Fulfillment requires the exact completed PaidOrderReview output, never
+      ListingReview. Declare that dependency and an explicit typed inputs binding
+      in the app-owned workflow registry. Persist commerce.fulfillment_request.v1
+      with order_id, order_updated_at, source_event_id, currency, reason (strings),
+      total_amount (integer minor units), and decision (approve, review_required,
+      or already_processed);
+      project those declared fields from the admitted workflow_inputs snapshot.
+      Pin its producer session, value checksum, and exact artifact record when
+      using an artifact source; never query latest or copy another chat's history.
+      Missing, failed, foreign, stale-registry, or mistyped input must block the
+      handoff. The review informs reasoning; it grants no backend authority.
+  - id: commerce_workflow_authority
+    rule: >-
+      Fulfillment re-reads the matching paid order and uses the current backend
+      policy and commerce.update_order_status to record processing or fulfilled.
+      Retain declared action permissions, actor and tenant scope, and module_action
+      persistence. Suppress duplicate event IDs through the existing trigger guard
+      and check canonical order state before repeated fulfillment. Do not expose
+      record_checkout_result to pages, collect or refund money from a workflow,
+      invent returns intake, or add seller/payment/provider subsystems.
+  - id: commerce_workflow_topology
+    rule: >-
+      AgentGenerator selects an AG2 pattern per workflow and generates the app's
+      registry using the current versioned workflow contracts. The file-generation
+      task DAG is not runtime workflow topology. Use existing page/event triggers
+      and journey input handoffs; do not add an AG2 Network Hub, graph, scheduler,
+      or template engine. Require runtime qualification of the declared handoff;
+      a BackendOnly trigger alone does not prove transport-free auto-advance.
 
 facades: []
 
