@@ -257,10 +257,14 @@ workflows, data contracts - is backed by a strict typed model and validated
 before it becomes active. A contract that cannot be generated repeatably and
 validated deterministically is not treated as a contract.
 
-### Execution that survives a crash
+### Execution boundaries you can reason about
 
-The workflow queue uses leases with fencing tokens, bounded retry, and
-dead-lettering, so a worker dying mid-run does not strand or duplicate work.
+Chat sessions and their messages are stored in MongoDB and survive a restart.
+In-flight runs are held in process memory, so a restart interrupts any run
+active on that instance (see
+[Deploying a New Version](https://github.com/BlocUnited-LLC/mozaiks/blob/main/docs/operations/zero-downtime-deploy.md)).
+With database persistence enabled, a MongoDB lease lets only one instance
+start, resume, or restart a given chat at a time.
 Module dispatch requires an explicit authority object rather than trusting the
 caller. Tenant isolation goes through one canonical scope filter instead of each
 query hand-rolling its own.

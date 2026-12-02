@@ -39,26 +39,6 @@ from .change_classifier import get_change_classifier
 
 _logger = logging.getLogger("mozaiksai.control_plane.implementations.refinement_router")
 
-# Topological order for stale-family priority: earliest dependency restarts first.
-_STALE_PRIORITY: list[str] = [
-    "concept",
-    "theme_capture",
-    "design_docs",
-    "subscription_contract",
-    "workflow_bundle",
-    "app_bundle",
-]
-
-# Maps a stale artifact family to the canonical sequence that rebuilds it and its dependents.
-_STALE_SEQUENCE_MAP: dict[str, str] = {
-    "concept": "full_rebuild",
-    "theme_capture": "theme_revision",
-    "design_docs": "design_revision",
-    "subscription_contract": "subscription_revision",
-    "workflow_bundle": "workflow_revision",
-    "app_bundle": "app_revision",
-}
-
 _EXPERIENCE_NAVIGATION_TERMS = (
     "navigation",
     "nav",
@@ -1415,87 +1395,6 @@ class RefinementTriggerRouteResolver:
             )
         return self._dedupe_paths(paths)
 
-    async def _stale_route(self, request: RefinementRequest) -> RefinementRoutingDecision | None:
-        """Return a deterministic restart decision if upstream artifacts are stale.
-
-        Bypasses the LLM classifier entirely when stale families are detected —
-        there is no point classifying the user's change request if the upstream
-        artifacts it depends on are already out of date.
-        """
-        artifact_app_id = request.artifact_app_id
-        if not request.app_id or not artifact_app_id:
-            return None
-        try:
-            from mozaiksai.core.artifacts.store import (
-                BuildRecordStore,  # local import avoids circular dep
-            )
-            store = BuildRecordStore()
-            stale = await store.get_stale_artifact_families(app_id=artifact_app_id)
-        except Exception as exc:
-            _logger.debug("STALE_ARTIFACT_LOOKUP_FAILED app=%s: %s", request.app_id, exc)
-            return None
-        if not stale:
-            return None
-
-        stale_set = set(stale)
-        restart_family = next((f for f in _STALE_PRIORITY if f in stale_set), None)
-        if not restart_family:
-            return None
-
-        sequence_id = _STALE_SEQUENCE_MAP.get(restart_family)
-        if not sequence_id:
-            return None
-
-        affected_workflows = self._sequence_workflows(sequence_id)
-        families = self._sequence_families(sequence_id)
-        workflow_id = affected_workflows[0] if affected_workflows else restart_family
-
-        intent = ChangeIntent(
-            change_class=ChangeClass.DESIGN,
-            source="stale_upstream",
-            signals=sorted(stale_set),
-            rationale=(
-                f"Upstream artifact family '{restart_family}' is stale; "
-                f"rebuilding from {workflow_id} before processing the change request."
-            ),
-            confidence=1.0,
-            requires_concept_revision=(restart_family == "concept"),
-            touches_app_bundle="app_bundle" in families,
-            touches_workflow_bundle="workflow_bundle" in families,
-            touches_design_docs="design_docs" in families,
-            touches_concept="concept" in families,
-        )
-        affected_bundle_paths = await self._affected_bundle_paths_for_impact(
-            request=request,
-            intent=intent,
-            families=families,
-        )
-        impact = ImpactSet(
-            workflow_sequence=sequence_id,
-            affected_workflows=affected_workflows,
-            affected_bundle_paths=affected_bundle_paths,
-            affected_declarative_families=families,
-            requires_replanning=True,
-            requires_rebuild=True,
-            restart_from=workflow_id,
-            scope_summary=(
-                f"Stale upstream detected: rebuilding from '{restart_family}' "
-                f"before applying the requested change."
-            ),
-        )
-        return RefinementRoutingDecision(
-            workflow_id=workflow_id,
-            workflow_sequence=sequence_id,
-            refinement_request=request,
-            change_intent=intent,
-            impact_set=impact,
-            explanation=(
-                f"Stale upstream '{restart_family}' detected for app '{request.app_id}'; "
-                f"routing to {workflow_id} to rebuild before processing the change."
-            ),
-            is_full_restart=(restart_family == "concept"),
-        )
-
     async def _derive_change_intent(self, request: RefinementRequest) -> ChangeIntent:
         classification = await self._classifier.classify(
             build_family=request.build_family,
@@ -1910,22 +1809,6 @@ class RefinementTriggerRouteResolver:
         return seed
 
     async def route(self, request: RefinementRequest) -> RefinementRoutingDecision:
-        # Stale-upstream check: bypass LLM if upstream artifacts need rebuilding first.
-        stale_decision = await self._stale_route(request)
-        if stale_decision is not None:
-            stale_decision.context_seed = await self._build_context_seed(
-                request=request,
-                change_intent=stale_decision.change_intent,
-                impact_set=stale_decision.impact_set,
-            )
-            _logger.info(
-                "Stale-upstream routing: families=%s -> workflow=%s sequence=%s",
-                stale_decision.change_intent.signals,
-                stale_decision.workflow_id,
-                stale_decision.workflow_sequence,
-            )
-            return stale_decision
-
         change_intent = await self._derive_change_intent(request)
         impact_set = await self._derive_impact_set(request, change_intent)
         decision = self._derive_route(

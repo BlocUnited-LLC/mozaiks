@@ -84,7 +84,6 @@ checkpoints:
       - get_revision_context
       - get_artifact_summary
       - get_app_intelligence_context
-      - get_stale_artifact_families
   - event: route_requested
   - event: decision_requested
   - event: dependency_graph_requested

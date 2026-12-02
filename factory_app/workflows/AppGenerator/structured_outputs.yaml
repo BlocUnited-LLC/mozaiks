@@ -1359,7 +1359,7 @@ models:
 
           This field drives whether subscription, usage, entitlement, token, and
           plan-catalog artifacts are required in build_tasks; custom money-flow
-          behavior uses domain modules, policy hooks, managed facades, or
+          behavior uses domain modules, managed facades, or
           external_adapter boundaries without becoming an OSS monetization
           primitive. Null is treated as free.
       monetization_plan:
@@ -2176,7 +2176,7 @@ models:
   # CANONICAL MODULE CONTRACT MODELS
   # ConfigMiddlewareAgent emits these typed objects before serializing them to
   # modules/{module_id}/{module.yaml,contracts/events.yaml,contracts/reactions.yaml,
-  # contracts/notifications.yaml,contracts/policy_hooks.yaml,contracts/settings.yaml,
+  # contracts/notifications.yaml,contracts/settings.yaml,
   # contracts/admin.yaml,contracts/profile.yaml,contracts/relationships.yaml}. YAML declares the contract; Python files
   # implement behavior through referenced handlers/hooks.
   # ===========================================================================
@@ -2827,20 +2827,8 @@ models:
         - string
         - integer
         - boolean
-        - select
-        - secret_ref
-        - object
+        - enum
         description: Setting value type.
-      required:
-        type: bool
-        description: Whether the setting must be provided.
-      scope:
-        type: literal
-        values:
-        - app
-        - user
-        - tenant
-        description: Setting scope.
       default:
         type: union
         variants:
@@ -2848,23 +2836,17 @@ models:
         - int
         - bool
         - 'null'
-        description: Scalar default value, JSON string for object defaults, or null for no default.
-      allowed_values:
+        description: Scalar default value, or null for no default. Handlers receive this value in ModuleContext.settings; nothing overrides it at runtime.
+      description:
+        type: union
+        variants:
+        - str
+        - 'null'
+        description: Optional helper text for the setting.
+      enum_values:
         type: optional_list
         items: str
-        description: Allowed values for select/string enum settings.
-      validator:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: "Optional module-local Python validation hook such as backend.settings:validate_api_key. Must be mirrored in python_stubs."
-      on_change:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional module-local Python hook invoked after setting changes. Must be mirrored in python_stubs.
+        description: Allowed values when type is enum. Null for every other type.
 
   ModuleFeatureFlag:
     type: model
@@ -2883,13 +2865,6 @@ models:
       default:
         type: bool
         description: Default enabled state.
-      scope:
-        type: literal
-        values:
-        - app
-        - user
-        - tenant
-        description: Feature flag scope.
 
   ModuleSettingsManifest:
     type: model
@@ -2939,7 +2914,6 @@ models:
         - repo
         - policy
         - schemas
-        - settings_hook
         - notifications_hook
         - admin_hook
         - account_data_handler
@@ -2952,7 +2926,7 @@ models:
       contract_refs:
         type: optional_list
         items: str
-        description: Contract fields or entrypoints this stub satisfies, e.g. settings_yaml.settings[api_key].validator.
+        description: Contract fields or entrypoints this stub satisfies, e.g. notifications_yaml.notifications[order_shipped].audience.resolver.
 
   ModuleJsStub:
     type: model
@@ -3221,68 +3195,6 @@ models:
           relationship rows for resources the current user owns, administers,
           belongs to, watches, backs, or is invited to.
 
-  ModulePolicyHookProvider:
-    type: model
-    fields:
-      id:
-        type: str
-        description: Stable hook provider id unique within contracts/policy_hooks.yaml.
-      label:
-        type: str
-        description: Human-readable hook label for admin/developer surfaces.
-      description:
-        type: union
-        variants:
-          - str
-          - 'null'
-        description: Optional helper text describing what this hook evaluates.
-      order:
-        type: union
-        variants:
-          - int
-          - 'null'
-        description: Optional display/discovery order. Defaults to 100.
-      hook_type:
-        type: literal
-        values:
-          - access
-          - classification
-          - decision_input
-          - custom
-        description: Generic hook type. Do not encode hosted-product governance, wallet, billing, payout, or campaign semantics here.
-      action:
-        type: str
-        description: Module action id that evaluates this hook. Must reference an action declared in module.yaml.
-      resource_types:
-        type: list
-        items: str
-        description: Non-empty list of resource types this hook may evaluate, for example app, project, team, community, or campaign.
-      input_schema:
-        type: JsonSchemaContract
-        description: Optional JSON schema describing the hook request payload.
-      output_schema:
-        type: JsonSchemaContract
-        description: Optional JSON schema describing the hook response payload.
-      deterministic:
-        type: bool
-        description: True when this hook is deterministic for the same versioned records and request context.
-
-  ModulePolicyHooksManifest:
-    type: model
-    fields:
-      schema_version:
-        type: literal
-        values:
-          - mozaiks.policy_hooks.v1
-        description: Must be mozaiks.policy_hooks.v1.
-      hooks:
-        type: list
-        items: ModulePolicyHookProvider
-        description: >
-          Optional module-declared policy hook providers. Hooks route policy
-          questions to app-owned module actions; they do not define hosted
-          governance, wallet, payout, billing, campaign, or revenue behavior.
-
   SmokeFixtureParam:
     type: model
     fields:
@@ -3422,16 +3334,6 @@ models:
           Optional contracts/relationships.yaml. Emit only when this module can
           enumerate current-user relationships to module-owned resources for a
           generic My Apps, Portfolio, or My Resources surface. Null for most modules.
-      policy_hooks_yaml:
-        type: union
-        variants:
-          - ModulePolicyHooksManifest
-          - 'null'
-        description: >
-          Optional contracts/policy_hooks.yaml. Emit only when another module,
-          route guard, admin panel, or app-owned process needs to ask this
-          module a generic policy question such as access, classification, or
-          deterministic decision input. Null for most modules.
       python_stubs:
         type: optional_list
         items: ModulePythonStub
@@ -6757,7 +6659,6 @@ models:
         - service
         - repo
         - schemas
-        - settings_hook
         - notifications_hook
         - admin_hook
         - helper

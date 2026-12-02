@@ -295,7 +295,7 @@ Checkpoint context is intentionally staged:
 
 | Checkpoint or workflow | Context provided | Purpose | What is not provided |
 | --- | --- | --- | --- |
-| `request_submitted` refinement classifier | revision context, artifact summary, stale artifact families, AppContext freshness and ownership warnings | classify `patch`, `design`, `feature`, or `core` and choose a workflow sequence | raw source snippets or full graph dumps |
+| `request_submitted` refinement classifier | revision context, artifact summary, AppContext freshness and ownership warnings | classify `patch`, `design`, `feature`, or `core` and choose a workflow sequence | raw source snippets or full graph dumps |
 | `scope_requested` refinement checkpoint | Context Graph catalog, artifact workspace catalog, bounded source search results | choose the narrowest safe file scope | full file contents and edit permission for related files |
 | `contract_surface_requested` refinement checkpoint | contract surface context, Context Graph catalog, bounded source search | map the request to module/page/workflow/config contract surfaces | arbitrary source browsing or code patching |
 | `coding_requested` refinement checkpoint | full editable files, selected file contracts, pinned build lineage, bounded graph and search evidence | produce a bounded patch | persisted planning payloads, full search catalogs, annotation generation requests, or permission to widen scope |

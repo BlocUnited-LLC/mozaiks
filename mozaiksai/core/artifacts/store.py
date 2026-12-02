@@ -129,47 +129,6 @@ class BuildRecordStore:
         )
         return int((doc or {}).get("sequence") or 1)
 
-    async def invalidate_artifact_family(
-        self,
-        *,
-        app_id: str,
-        artifact_kind: str,
-        artifact_key: str,
-        reason: str,
-        invalidated_by_build_record_id: str | None = None,
-        exclude_version_id: str | None = None,
-    ) -> int:
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        query: dict[str, Any] = {
-            "app_id": resolved_app_id,
-            "artifact_kind": artifact_kind,
-            "artifact_key": artifact_key,
-            "lifecycle_status": {"$nin": [BuildRecordStatus.ARCHIVED.value, BuildRecordStatus.DELETED.value, BuildRecordStatus.STALE.value]},
-            "$or": [
-                {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                {"lifecycle_status": {"$ne": BuildRecordStatus.DRAFT.value}},
-            ],
-        }
-        if exclude_version_id:
-            query["_id"] = {"$ne": exclude_version_id}
-        versions = await self._coll("ArtifactVersions")
-        now = _utc_now()
-        result = await versions.update_many(
-            query,
-            {
-                "$set": {
-                    "lifecycle_status": BuildRecordStatus.STALE.value,
-                    "invalidation_reason": reason,
-                    "invalidated_by_build_record_id": invalidated_by_build_record_id,
-                    "stale_at": now,
-                    "updated_at": now,
-                }
-            },
-        )
-        return int(result.modified_count)
-
     async def invalidate_artifact_version_refs(
         self,
         *,
@@ -472,12 +431,12 @@ class BuildRecordStore:
             scope = build_app_scope_filter(resolved_app_id)
             cursor = versions.find(
                 {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
-                projection={"build_family": 1, "artifact_kind": 1, "_id": 1, "version_number": 1},
+                projection={"build_family": 1, "_id": 1, "version_number": 1},
             ).sort("version_number", -1)
             rows = await cursor.to_list(length=200)
             refs: dict[str, str] = {}
             for row in rows:
-                family = str(row.get("build_family") or row.get("artifact_kind") or "").strip()
+                family = str(row.get("build_family") or "").strip()
                 record_id = str(row.get("_id") or "").strip()
                 if family and record_id and family not in refs:
                     refs[family] = record_id
@@ -485,62 +444,6 @@ class BuildRecordStore:
         except Exception as exc:
             logger.warning("get_current_build_record_refs failed for app %s: %s", resolved_app_id, exc)
             return {}
-
-    async def get_stale_artifact_families(self, *, app_id: str) -> list[str]:
-        """Return artifact family names that are genuinely stale (STALE but no CURRENT)."""
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            return []
-        await self._ensure_client()
-        versions = await self._coll("ArtifactVersions")
-        try:
-            scope = build_app_scope_filter(resolved_app_id)
-            stale_kinds: set[str] = set(
-                await versions.distinct(
-                    "artifact_kind",
-                    {**scope, "lifecycle_status": BuildRecordStatus.STALE.value},
-                )
-            )
-            if not stale_kinds:
-                return []
-            current_kinds: set[str] = set(
-                await versions.distinct(
-                    "artifact_kind",
-                    {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
-                )
-            )
-            return sorted(str(k) for k in (stale_kinds - current_kinds) if k)
-        except Exception as exc:
-            logger.warning("get_stale_artifact_families failed for app %s: %s", resolved_app_id, exc)
-            return []
-
-    async def get_stale_build_families(self, *, app_id: str) -> list[str]:
-        """Return build family names that are genuinely stale (STALE but no CURRENT)."""
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            return []
-        await self._ensure_client()
-        versions = await self._coll("ArtifactVersions")
-        try:
-            scope = build_app_scope_filter(resolved_app_id)
-            stale_families: set[str] = set(
-                await versions.distinct(
-                    "build_family",
-                    {**scope, "lifecycle_status": BuildRecordStatus.STALE.value},
-                )
-            )
-            if not stale_families:
-                return []
-            current_families: set[str] = set(
-                await versions.distinct(
-                    "build_family",
-                    {**scope, "lifecycle_status": BuildRecordStatus.CURRENT.value},
-                )
-            )
-            return sorted(str(k) for k in (stale_families - current_families) if k)
-        except Exception as exc:
-            logger.warning("get_stale_build_families failed for app %s: %s", resolved_app_id, exc)
-            return []
 
     # ── New BuildRecord API methods ────────────────────────────────────────────
 
@@ -680,14 +583,9 @@ class BuildRecordStore:
         if source_chat_id is not None:
             query["source_chat_id"] = source_chat_id
         if build_family:
-            # Handle both build_family (new docs) and artifact_kind (prior docs)
-            query["$or"] = [{"build_family": build_family}, {"artifact_kind": build_family}]
+            query["build_family"] = build_family
         if build_key:
-            key_or: list[dict[str, Any]] = [{"build_key": build_key}, {"artifact_key": build_key}]
-            if "$and" in query:
-                query["$and"].append({"$or": key_or})  # type: ignore[attr-defined]
-            else:
-                query["$and"] = [{"$or": key_or}]
+            query["build_key"] = build_key
         if lineage_root_id:
             query["lineage_root_id"] = lineage_root_id
         if lifecycle_status is not None:
@@ -761,47 +659,6 @@ class BuildRecordStore:
             },
         )
         return bool(result.modified_count)
-
-    async def invalidate_build_family(
-        self,
-        *,
-        app_id: str,
-        build_family: str,
-        build_key: str,
-        reason: str,
-        invalidated_by_build_record_id: str | None = None,
-        exclude_version_id: str | None = None,
-    ) -> int:
-        resolved_app_id = str(coalesce_app_id(app_id=app_id) or "").strip()
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        query: dict[str, Any] = {
-            "app_id": resolved_app_id,
-            "build_family": build_family,
-            "build_key": build_key,
-            "lifecycle_status": {"$nin": [BuildRecordStatus.ARCHIVED.value, BuildRecordStatus.DELETED.value, BuildRecordStatus.STALE.value]},
-            "$or": [
-                {"commit_metadata.metadata.bundle_mode": {"$ne": "brownfield_genesis_import"}},
-                {"lifecycle_status": {"$ne": BuildRecordStatus.DRAFT.value}},
-            ],
-        }
-        if exclude_version_id:
-            query["_id"] = {"$ne": exclude_version_id}
-        versions = await self._coll("ArtifactVersions")
-        now = _utc_now()
-        result = await versions.update_many(
-            query,
-            {
-                "$set": {
-                    "lifecycle_status": BuildRecordStatus.STALE.value,
-                    "invalidation_reason": reason,
-                    "invalidated_by_build_record_id": invalidated_by_build_record_id,
-                    "stale_at": now,
-                    "updated_at": now,
-                }
-            },
-        )
-        return int(result.modified_count)
 
     async def accept_build_record(
         self,

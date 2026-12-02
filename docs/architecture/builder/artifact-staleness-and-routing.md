@@ -2,9 +2,10 @@
 
 ## Purpose
 
-This document explains how the Refinement Engine tracks artifact family staleness
-and uses it to route refinement requests to the minimal necessary workflow
-sequence rather than always triggering a full rebuild.
+This document explains how the Refinement Engine marks build records stale
+after a refinement request, what that staleness is used for, and what it is
+not: staleness is recorded per build record, by ID, and is never propagated to
+downstream families or used to pick a route.
 
 Related documents:
 
@@ -57,8 +58,10 @@ concept
 
 This dependency order is declared as `artifact_dependency_graph` in
 `factory_app/workflows/extended_orchestration/extension_registry.json` and
-loaded into `GlobalPackGraph` at runtime. It is the single source of truth for
-downstream propagation.
+loaded into `GlobalPackGraph` at runtime. Workflow sequences declare their
+`affected_declarative_families` against it, and the coding worker's
+stale-parent check reads it to find the families a parent build depends on.
+Nothing walks it to mark downstream families stale.
 
 `experience_spec` is the first-class experience intent family produced by
 `DesignDocs`. It remains separate from the broader `design_docs` family so a
@@ -68,7 +71,7 @@ documentation as stale.
 
 ---
 
-## When a Family Becomes Stale
+## When a Build Record Becomes Stale
 
 Every `BuildRecord` carries a `lifecycle_status`:
 
@@ -88,86 +91,47 @@ not since rejected, whose validation passed, is pending or was skipped (or whose
 child lookup failed), or a workflow run that launched. A request that returns a
 decision, a launch that failed, or an inline run that stored nothing or only a
 child whose validation failed marks nothing stale. When it runs, the service
-does two things:
+marks stale, by ID, the build records named for the families in the routing
+decision's impact set (`affected_declarative_families`, or the request's own
+build family when that is empty), using `change_request:<id>` as the
+invalidation reason. The IDs come from:
 
-1. **Direct invalidation** — marks the specific artifact version IDs in the
-   session's tracked lineage as `stale` using the `change_request_id` as the
-   reason. This covers the families explicitly written by the selected workflow
-   sequence (declared in `affected_declarative_families` on that sequence).
+1. the build record the request was made from (`build_family` and
+   `build_record_id` on the refinement request), in Studio the selected build;
+2. the session's tracked `artifact_version_refs`, loaded for the request's
+   user. Studio keeps no session under the artifact app, so in Studio this
+   adds nothing today.
 
-2. **Downstream propagation** — performs a BFS traversal over
-   `artifact_dependency_graph`, finds all families that transitively depend on
-   the written families, and marks all their non-archived/non-deleted versions
-   `stale` via `invalidate_artifact_family()`. This does not require the
-   classifier or the session to know those families' specific version IDs.
-
-Example: a `concept_patch` writes only `concept`. The invalidation service
-computes its downstream set (`brand`, `design_docs`, `experience_spec`,
-`workflow_bundle`, `app_bundle`) and marks all of them stale. The next
-refinement request will see all of them as needing resolution.
+Staleness is not propagated. A build record of another family is marked stale
+only if its own ID is named above; no query looks for stale families, and a
+record of a family downstream of the change keeps its status until a workflow
+writes a new version of that family.
 
 ---
 
-## When Staleness Clears
+## What Staleness Is Used For
 
-A family is only considered stale if it has at least one `stale` version **and
-no `current` version**. Once a workflow run writes a new accepted `current`
-version for that family, the family drops off the stale list automatically —
-no explicit cleanup step is required.
+A stale record is a fact about that record, not a routing signal. Routing
+classifies the request (the LLM classifier at `request_submitted`) and maps
+the class through the harness routing table; no stale record bypasses or
+upgrades that classification.
 
-```
-get_stale_artifact_families()
-  = families with any stale version
-  - families with any current version
-```
+Staleness of the selected record is read where the record itself is the
+subject:
 
-This means the signal is always accurate: a family that was stale but then
-rebuilt correctly will not show as stale on the next request.
+- the coding worker's stale-parent check decides whether a retry may start
+  from a stale parent build; one of its conditions is that every family the
+  parent depends on in `artifact_dependency_graph` is unchanged since the
+  parent was accepted (see
+  [Refinement Harness Architecture](../workflows/refinement-harness-architecture.md));
+- the revision context reports the selected record's `lifecycle_status`, and
+  Studio saves its `lifecycle_status`, `invalidation_reason` and `stale_at` on
+  a proposal's change request to tell whether the build changed before
+  confirmation.
 
----
-
-## Two-Tier Staleness Routing
-
-Staleness is handled in two tiers, applied in order:
-
-### Tier 1 — Deterministic Pre-Check (RefinementTriggerRouteResolver)
-
-Before the LLM classifier is invoked, `RefinementTriggerRouteResolver._stale_route()`
-calls `get_stale_artifact_families()` for the request's `app_id`. If stale
-families are found, the router returns a deterministic decision immediately —
-**the LLM is not called at all**.
-
-Priority order (earliest dependency wins):
-
-| Priority | Stale family | Sequence used | Entry workflow |
-|----------|-------------|---------------|----------------|
-| 1 | `concept` | `full_rebuild` | ValueEngine |
-| 2 | `brand` | `theme_revision` | ThemeCapture |
-| 3 | `design_docs` | `design_revision` | DesignDocs |
-| 4 | `experience_spec` | `app_surface_revision` | DesignDocs |
-| 5 | `workflow_bundle` | `workflow_revision` | AgentGenerator |
-| 6 | `app_bundle` | `app_revision` | AppGenerator |
-
-The `ChangeIntent` produced by the pre-check has `source="stale_upstream"` and
-`confidence=1.0`. The `signals` list carries the full set of detected stale
-families so the context seed is accurate for the restart workflow.
-
-### Tier 2 — LLM Classifier Advisory (LLMChangeClassifier)
-
-When no stale families are detected, the flow proceeds to the LLM classifier at
-the `request_submitted` checkpoint. The classifier has access to the
-`get_stale_artifact_families` tool, which returns:
-
-```json
-{
-  "stale_families": [],
-  "all_current": true
-}
-```
-
-The classifier uses the result as an advisory signal alongside the user's
-request text to produce a `patch | design | feature | core` classification.
-The LLM tier only runs when Tier 1 finds nothing to act on.
+A new `current` version of a family supersedes the family's previous
+`current` version. Stale records stay stale; no cleanup step is needed
+because nothing derives a family-level stale state from them.
 
 ---
 
@@ -208,8 +172,8 @@ must carry a non-empty `files_manifest` before Studio restore can proceed.
 
 Every workflow that produces a canonical artifact family must call
 `persist_summary_artifact()` so that `BuildRecord` documents exist in the
-DB with accurate lifecycle status. The stale-routing chain depends on these
-records being present.
+DB with accurate lifecycle status. Invalidation by ID and the stale-parent
+check depend on these records being present.
 
 | Workflow | Artifact family | Persistence call site |
 |---|---|---|
@@ -232,9 +196,9 @@ finishes. The local `build_lifecycle.py` in each workflow overrides
 ## Artifact Version Refs — How Session State Stays Current
 
 `ArtifactInvalidationService.invalidate_for_change_request()` reads
-`SessionState.artifact_version_refs` to mark specific version IDs stale (direct
-invalidation). Those refs must be accurate for every refinement request, including
-the very first one after an initial build.
+`SessionState.artifact_version_refs` to mark specific version IDs stale
+(invalidation by ID). Those refs must be accurate for every refinement request,
+including the very first one after an initial build.
 
 After each workflow run completes, `SessionRouter.advance_journey_after_run_complete()`
 calls `BuildRecordStore.get_current_build_record_refs()` to fetch all CURRENT
@@ -271,17 +235,13 @@ created during an in-flight revision are never included.
 |---------|------|
 | Dependency graph schema | `mozaiksai/core/workflow/pack/schema.py` — `GlobalPackGraph.artifact_dependency_graph` |
 | Dependency graph data | `factory_app/workflows/extended_orchestration/extension_registry.json` |
-| BFS propagation + direct invalidation | `mozaiksai/control_plane/invalidation.py` — `ArtifactInvalidationService` |
-| Stale families query | `mozaiksai/core/artifacts/store.py` — `get_stale_artifact_families()` |
+| Invalidation by ID | `mozaiksai/control_plane/invalidation.py` — `ArtifactInvalidationService`; `mozaiksai/core/artifacts/store.py` — `invalidate_artifact_version_refs()`, `mark_build_record_stale()` |
+| Stale-parent check | `mozaiksai/control_plane/implementations/coding_worker.py` — `ScopedRefinementCodingWorker._stale_parent_refusal()` |
 | Current build record refs query | `mozaiksai/core/artifacts/store.py` — `get_current_build_record_refs()` |
 | Lifecycle-status filter on `list_artifact_versions` | `mozaiksai/core/artifacts/store.py` — `lifecycle_status` parameter |
 | Current artifact lookup | `mozaiksai/core/artifacts/summary_artifacts.py` — `resolve_latest_artifact_version_refs()` |
 | Factory export inputs | `factory_app/workflows/_shared/export_inputs.py` verifies the exact design and subscription records passed through the build, including reviewed drafts. A generator whose sequence includes the producing stage requires the saved record ID. When both are pinned, the subscription must identify that exact design in its own canonical inputs before downstream retry or export. A standalone generator can resolve an existing current input. |
 | Version refs sync after run | `mozaiksai/core/session/router.py` — `advance_journey_after_run_complete()` |
-| Deterministic pre-check (Tier 1) | `mozaiksai/control_plane/implementations/refinement_router.py` — `_stale_route()` |
-| Stale priority + sequence map | `mozaiksai/control_plane/implementations/refinement_router.py` — `_STALE_PRIORITY`, `_STALE_SEQUENCE_MAP` |
-| Refinement Engine tool (Tier 2) | `factory_app/refinement_harness/tools/get_stale_artifact_families.py` |
-| Tool registration | `factory_app/refinement_harness/config/tools.yaml` |
 | Classifier prompt rules | `factory_app/refinement_harness/prompts/change_classifier_system.yaml` |
 | Lifecycle status enum | `mozaiksai/core/artifacts/models.py` — `ArtifactLifecycleStatus` |
 
@@ -290,17 +250,13 @@ created during an in-flight revision are never included.
 ## Contributor Rules
 
 - `affected_declarative_families` on each workflow sequence must be accurate.
-  It drives both direct invalidation and the BFS starting set.
+  It selects which named build records invalidation marks stale.
 - When adding a new artifact family, update `artifact_dependency_graph` in
-  `extension_registry.json`, add the family to `_STALE_PRIORITY` and
-  `_STALE_SEQUENCE_MAP` in `refinement_router.py`, and update
-  `GlobalPackGraph` in `schema.py` if needed.
-- Do not add staleness routing logic to `harness.yaml`. The deterministic
-  pre-check in `refinement_router.py` and `ArtifactInvalidationService` own
-  that responsibility.
+  `extension_registry.json` and `GlobalPackGraph` in `schema.py` if needed.
+- Do not add staleness routing logic to `harness.yaml`. Routing classifies the
+  request; `ArtifactInvalidationService` only records staleness by ID.
 - Do not add staleness logic to tools. Tools return data; the router and LLM reason.
-- Tests for BFS propagation: `tests/test_control_plane_invalidation.py`
-- Tests for staleness query: `tests/test_artifact_store.py`
-- Tests for deterministic stale routing: `tests/test_refinement_router.py`
+- Tests for invalidation by ID: `tests/test_control_plane_invalidation.py`
+- Tests for the store's invalidation methods: `tests/test_artifact_store.py`
 
 

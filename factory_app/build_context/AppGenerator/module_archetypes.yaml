@@ -271,7 +271,6 @@ archetypes:
         - settings.yaml
         - admin.yaml
         - profile.yaml
-        - policy_hooks.yaml
         - relationships.yaml
     backend_stub_defaults:
       - backend/handler.py
@@ -304,7 +303,6 @@ archetypes:
         - settings.yaml
         - admin.yaml
         - profile.yaml
-        - policy_hooks.yaml
         - relationships.yaml
     backend_stub_defaults:
       - backend/handler.py
@@ -335,7 +333,6 @@ archetypes:
         - settings.yaml
         - admin.yaml
         - profile.yaml
-        - policy_hooks.yaml
         - relationships.yaml
     backend_stub_defaults:
       - backend/handler.py
@@ -373,7 +370,6 @@ archetypes:
         - contracts/events.yaml
         - contracts/reactions.yaml
         - contracts/notifications.yaml
-        - contracts/policy_hooks.yaml
         - contracts/settings.yaml
         - contracts/admin.yaml
         - contracts/profile.yaml
@@ -412,9 +408,9 @@ archetypes:
           contracts/relationships.yaml hydration.
       - evaluate_policy_hook: >
           Return an allowlisted deterministic policy result for app-owned
-          access, classification, or decision-input requests declared in
-          contracts/policy_hooks.yaml. The response must not expose raw
-          membership records, secrets, payment data, or ledger rows.
+          access, classification, or decision-input requests from other
+          modules. The response must not expose raw membership records,
+          secrets, payment data, or ledger rows.
     hard_constraints:
       - Auth identity and /api/me remain platform-owned. Do not create a
         replacement account/profile/user table to identify the signed-in user.
@@ -442,9 +438,9 @@ archetypes:
       - contracts/profile.yaml is optional and only for personal account
         panels backed by user-scoped module data. It does not replace /api/me
         identity or resource administration surfaces.
-      - Use contracts/policy_hooks.yaml only when another module, route guard,
+      - Expose evaluate_policy_hook only when another module, route guard,
         admin panel, or app-owned process needs to ask this module a generic
-        policy question. Hook actions return allowlisted eligibility,
+        policy question. It returns allowlisted eligibility,
         class/relationship, capability, or decision-input values; consuming
         modules own any decision records or freeze semantics they require.
       - If the app needs configurable class labels, categories, or default
@@ -520,7 +516,6 @@ archetypes:
         - settings.yaml
         - admin.yaml
         - profile.yaml
-        - policy_hooks.yaml
         - relationships.yaml
     backend_stub_defaults:
       - backend/handler.py
@@ -732,18 +727,9 @@ behavior_patterns:
         (e.g. publish_at <= now). Index both fields; never do a collection scan
         inside the tick.
       - >
-        Choose the right tick delivery mechanism based on scale and isolation:
-        use startup_service for lightweight in-process sweeps, or emit an
-        external cron script (scripts/cron_<entity>_lifecycle.py) when the tick
-        needs independent resource limits, restart behavior, logs, metrics, or
-        scheduled-job infrastructure.
-      - >
-        External cron entry points must use the _MinimalCtx pattern: a lightweight
-        context stub with an async emit() method that captures emitted events
-        without dispatching them to the live event bus. The script connects via
-        get_mongo_client(), calls the service tick, and exits with a non-zero
-        code on errors. Required env vars must be documented in the script
-        module docstring.
+        Deliver the tick through a module-local startup_service declared in
+        runtime_extensions.yaml: an in-process polling worker that calls the
+        service tick on a fixed interval.
       - >
         Provider-specific scheduled jobs belong to the operator or hosted deployment
         adapter, outside the authentication scaffold or generated app bundle. Do not call the

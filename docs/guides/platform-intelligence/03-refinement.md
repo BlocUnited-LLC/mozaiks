@@ -40,11 +40,10 @@ keeps the rest of the app stable.
 The classifier is backed by `ag2.Agent.ask()` with a `response_schema`
 that enforces the `ChangeClassifierResult` shape at the provider level. It reads
 persisted builder state from the Refinement Engine context tools before calling the
-LLM, so it can take staleness into account:
-
-- if an upstream artifact family is stale, the classifier upgrades the change
-  class to ensure the stale family is refreshed along the chosen route
-- if the request is clearly bounded to current files, it classifies conservatively
+LLM. If the request is clearly bounded to current files, it classifies
+conservatively. Stale build records do not change the class: staleness is
+recorded only on the selected build record and is not propagated to other
+artifact families.
 
 ## How Patch Coding Works
 

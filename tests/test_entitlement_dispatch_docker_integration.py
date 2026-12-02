@@ -38,10 +38,9 @@ import yaml
 from tests.module_authority_test_helpers import enforce_authority, trusted_framework_authority
 
 _RUN_ENV = "MOZAIKS_RUN_REAL_MONGO_TESTS"
-_LEGACY_ENV = "MOZAIKS_RUN_MONGO_INTEGRATION"
 
 pytestmark = pytest.mark.skipif(
-    os.getenv(_RUN_ENV) != "1" and os.getenv(_LEGACY_ENV) != "1",
+    os.getenv(_RUN_ENV) != "1",
     reason=f"set {_RUN_ENV}=1 to run the Docker/real-Mongo entitlement dispatch integration test",
 )
 
@@ -489,3 +488,6 @@ async def test_entitlement_dispatch_docker_integration(
         )
         sync_client.drop_database(test_db)
         sync_client.close()
+        # The process-cached Motor client is bound to this test's event loop.
+        # Close it so a later test on a new loop does not inherit it.
+        close_mongo_client()
