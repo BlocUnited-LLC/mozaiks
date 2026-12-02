@@ -608,13 +608,9 @@ Current default classifier grounding:
   change-request id as the invalidation reason, once the operation the request
   started has changed the selected build or left its outcome unresolved (an
   inline run that stored an unrejected child whose validation passed, is
-  pending or was skipped, or a workflow run that launched); it also
-  propagates staleness transitively to all downstream artifact families using
-  the declared `artifact_dependency_graph`
+  pending or was skipped, or a workflow run that launched); it marks those
+  records by ID and does not propagate staleness to downstream families
   (see [Artifact Staleness and Routing](../builder/artifact-staleness-and-routing.md))
-- the `get_stale_artifact_families` Refinement Engine tool surfaces that stale set
-  to the classifier at `request_submitted` so routing upgrades to the minimal
-  necessary sequence automatically
 - the first-party factory pack pairs that runtime context with
   `get_artifact_summary`
 - app-specific packs may add extra tools, but the harness backbone should start
@@ -2035,7 +2031,6 @@ refinement harness tool, which makes it available to the LLM as a tool result.
 | --- | --- | --- |
 | `current_artifact` | Latest artifact for the targeted kind, from session refs or artifact store | What the agent is modifying |
 | `tracked_artifacts` | All artifact kinds declared in the harness routing config + session refs | Prior build outputs the agent can reference |
-| `stale_families` | `get_stale_artifact_families()` | Which artifact families need regeneration |
 | `session` | Current `SessionState` | Journey step, app_id, user_id, run count |
 | `routing` | Pack routing config | Available change classes, default artifact kind |
 | `change_request` | Most recent `ChangeRequestDoc` | User intent and classification already applied |

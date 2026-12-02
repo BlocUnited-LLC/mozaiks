@@ -748,10 +748,6 @@ class _StudioStore(_Store):
             staled.append(record.id)
         return staled
 
-    async def invalidate_artifact_family(self, **kwargs):
-        # Build records carry no artifact_kind, so the store's family query matches nothing.
-        return 0
-
     async def list_run_child_build_records(self, *, app_id, parent_build_record_id, build_id, limit=10):
         return [
             record for record in self.records.values()

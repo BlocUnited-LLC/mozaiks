@@ -77,12 +77,6 @@ tools:
     entrypoint: factory_app.refinement_harness.tools.source_context:get_related_app_source_files
     available_to:
       - coding_requested
-  - id: get_stale_artifact_families
-    kind: context_tool
-    description: Return the artifact families (concept, brand, design_docs, workflow_bundle, app_bundle) that have stale versions for this app. Used by the classifier to detect upstream families invalidated by a prior change request so routing can include the minimal necessary refresh.
-    entrypoint: factory_app.refinement_harness.tools.get_stale_artifact_families:get_stale_artifact_families
-    available_to:
-      - request_submitted
   - id: get_contract_surface_context
     kind: context_tool
     description: Load the artifact workspace file tree and context graph catalog for contract surface resolution. Used by the ContractSurfacePlanner to confirm which canonical paths exist in the workspace before resolving surface file lists.

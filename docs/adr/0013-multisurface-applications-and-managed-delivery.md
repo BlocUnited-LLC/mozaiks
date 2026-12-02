@@ -542,13 +542,15 @@ request or deterministic app action should not require an LLM call. Slow
 generation, native compilation, and training jobs must not consume the request
 handling capacity needed by already deployed apps.
 
-Evaluate the existing queue, execution leases, replay and artifact stores as
-the initial integration points. The inspected workflow queue defaults to the
-non-durable `noop` backend, and no production caller of `get_workflow_queue`
-or `MongoWorkflowQueue` was found outside its module in the inspected Python
-source. Configuration alone does not connect it. Trace admission through the
-active execution owner, connect or consolidate the existing primitive, and
-prove durable processing before claiming multi-worker recovery.
+Evaluate the existing execution leases, replay and artifact stores as the
+initial integration points. The workflow queue inspected for this ADR was
+dormant: it defaulted to the non-durable `noop` backend and had no production
+caller outside its module. It was removed on 2026-12-01 before anything used
+it (see the 2026-12-01 amendment to
+[ADR 0006](0006-provider-neutral-bounded-multi-workflow-journey-execution.md#amendment-2026-12-01-dormant-workflow-queue-removed)).
+Trace admission through the active execution owner, add durable delivery with
+the owner that needs it, and prove durable processing before claiming
+multi-worker recovery.
 
 Required operational behavior:
 
@@ -856,7 +858,7 @@ Primary repository owners inspected at the pinned baseline:
 - `mozaiksai/core/ports/sandbox.py`
 - `mozaiksai/core/artifacts/models.py`
 - `mozaiksai/core/sandbox/preview_sessions.py`
-- `mozaiksai/core/workflow/queue.py`
+- `mozaiksai/core/workflow/queue.py` (removed 2026-12-01; see section 8)
 - `mozaiksai/core/runtime/persistence/distributed_lock.py`
 - `mozaiksai/core/transport/run_replay.py`
 - `mozaiksai/core/runtime/composition/reaction_idempotency_store.py`

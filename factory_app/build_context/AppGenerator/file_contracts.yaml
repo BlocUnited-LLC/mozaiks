@@ -106,7 +106,6 @@ task_contracts:
       - modules/{pack_name}/contracts/fixtures.yaml
       - modules/{pack_name}/contracts/reactions.yaml
       - modules/{pack_name}/contracts/notifications.yaml
-      - modules/{pack_name}/contracts/policy_hooks.yaml
       - modules/{pack_name}/contracts/settings.yaml
       - modules/{pack_name}/contracts/admin.yaml
       - modules/{pack_name}/contracts/profile.yaml
@@ -119,7 +118,6 @@ task_contracts:
       - backend/policy.py
       - backend/schemas.py
     optional_backend_hooks:
-      - backend/settings.py
       - backend/notifications.py
       - backend/admin.py
     optional_frontend_stubs:
@@ -160,7 +158,6 @@ task_contracts:
       - Membership-style module policy must resolve authority from ctx.user_id, ctx.tenant_id, ctx.workspace_id, ctx.permissions, and module-owned records. Do not trust request body user_id, tenant_id, workspace_id, class, role, or permission fields for authorization.
       - When membership-style modules need configurable class labels, categories, or default vote/allocation weights, emit those defaults in contracts/settings.yaml. Do not hardcode class defaults in generated Python constants; active membership/policy records still grant rights.
       - Scoped private routes whose visibility depends on membership, ownership, invitation state, tenant/workspace scope, or resource access must declare meta.routeAuth pointing to an app-owned authorize_*_route module action. The action returns a minimal allowed/status/capabilities summary and must not return raw records, secrets, payment provider fields, or ledger data.
-      - Emit contracts/policy_hooks.yaml only when another module, route guard, admin panel, or app-owned process needs to ask this module a generic policy question such as access, classification, or deterministic decision input. Hook providers must point to declared module actions and return allowlisted result shapes.
       - If class assignments affect vote weights, approval quorum, judging weight, or app-owned allocation logic, expose an app-owned policy hook or evaluator action from the membership/policy module. The consuming feature module owns any decision record, freeze semantics, or frozen process record it requires. Do not make snapshots a generic membership-module product feature.
       - Do not encode MozaiksPay, wallet, payout, hosted billing, managed hosting, growth campaign returns, investor marketplace policy, ownership-right claims, or hosted product revenue-share rules in generated membership modules. Those are hosted-product or app-specific economics concerns, not OSS user-class primitives.
       - Emit contracts/notifications.yaml only when one or more declared module events should create user-facing notifications. Notification rules are deterministic event-to-intent mappings consumed by the OSS runtime; generated apps must not create a standalone notifications module, notification persistence repo, or notification websocket worker for ordinary in-app alerts.

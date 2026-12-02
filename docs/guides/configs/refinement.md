@@ -159,7 +159,7 @@ Refinement should use code context progressively:
 
 | Checkpoint | Context tools | Purpose |
 | --- | --- | --- |
-| `request_submitted` | `get_revision_context`, `get_artifact_summary`, `get_app_intelligence_context`, `get_stale_artifact_families` | classify request scope from builder state, App Intelligence freshness, and staleness, without raw code snippets |
+| `request_submitted` | `get_revision_context`, `get_artifact_summary`, `get_app_intelligence_context` | classify request scope from builder state and App Intelligence freshness, without raw code snippets |
 | `dependency_graph_requested` | Verified app bundle and bounded graph traversal | assess relevant existing files and tests for scope, coding, and generator revision prompts |
 | `scope_requested` | `get_app_intelligence_context`, `get_artifact_workspace_catalog`, `get_context_graph_catalog`, `search_app_source_context` | choose the smallest safe file scope from app shape, graph relationships, and bounded source search |
 | `contract_surface_requested` | `get_contract_surface_context`, `get_app_intelligence_context`, `search_app_source_context` | map the request to module/page/workflow/config contract surfaces |

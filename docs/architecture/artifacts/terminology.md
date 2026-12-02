@@ -11,7 +11,7 @@ collision points where an LLM or contributor will most likely confuse them.
 | Canonical name | What it is | Primary location |
 |---|---|---|
 | **Build record** | A versioned, lifecycle-tracked record of one build output (app_bundle, workflow_bundle, design_docs, etc.) stored in MongoDB. Primary identifier format: `av_…`. | `mozaiksai/core/artifacts/models.py` — `BuildRecord` |
-| **Build family** | The semantic category of a build record: `app_bundle`, `workflow_bundle`, `design_docs`, `experience_spec`, `concept`, `brand`. The key used by the dependency graph and staleness routing. | `BuildRecord.build_family`; harness routing table |
+| **Build family** | The semantic category of a build record: `app_bundle`, `workflow_bundle`, `design_docs`, `experience_spec`, `concept`, `brand`. The key used by the dependency graph and routing. | `BuildRecord.build_family`; harness routing table |
 | **Build key** | The variant namespace within a build family, e.g. `"primary"`. Defaults to the family name when omitted. | `BuildRecord.build_key` |
 | **Build record ID** | The stable identifier for one build record instance (`av_…`). Used for lineage, direct invalidation, and re-entry seeding. | `BuildRecord.build_record_id` (stored as `_id` in MongoDB) |
 | **Build record store** | The MongoDB-backed store for build records. Methods: `create_build_record`, `get_build_record`, `list_build_records`, `invalidate_artifact_version_refs`, etc. | `mozaiksai/core/artifacts/store.py` — `BuildRecordStore` |
@@ -20,7 +20,7 @@ collision points where an LLM or contributor will most likely confuse them.
 | **UI artifact** | A transient display surface emitted by a workflow tool during a chat session. Rendered in the right-side panel (`display="artifact"`) or inline in chat (`display="inline"`). No persistent identity in MongoDB; lifecycle is session-scoped. | `chat-ui/src/pages/hooks/useArtifacts.js`; `ArtifactPanel.jsx` |
 | **Media generated asset** | An AI-generated image or graphic. Can be promoted to a brand/app/page asset or kept as an ephemeral chat surface. Not a build record. | `mozaiksai/core/media/artifacts.py` — `artifact_type: "core.media.generated_asset"` |
 | **Workflow review artifact** | A durable proposal record saved by a workflow for human review before acceptance. Stored in `workflow_review_artifacts` collection, not in build records. | `mozaiksai/core/workflow/artifacts/review_store.py` |
-| **Stale artifact family** | A build family (not a single record) that has at least one `stale` version and no `current` version. Computed dynamically; not a stored entity. | `mozaiksai/core/artifacts/store.py` — `get_stale_build_families()` |
+| **Stale build record** | A build record whose `lifecycle_status` is `stale`. Invalidation marks a record stale by its ID; staleness is never propagated to other build families, and no query computes a stale family. | `mozaiksai/core/artifacts/store.py` — `mark_build_record_stale()`, `invalidate_artifact_version_refs()` |
 
 ---
 
@@ -47,7 +47,7 @@ they serve entirely different purposes:
 
 | Usage | What it means |
 |---|---|
-| `BuildRecord.build_family` | Semantic category of a version record. Used by the dependency graph, staleness propagation, and routing table dispatch. |
+| `BuildRecord.build_family` | Semantic category of a version record. Used by the dependency graph and routing table dispatch. |
 | `ControlPlaneArtifactRoutingManifest.build_family` | Configuration entry in `harness.yaml` declaring which workflow_sequences handle this family. Read-only routing config; not a runtime state property. |
 
 Changing which workflow handles `"app_bundle"` is a routing config change.
@@ -87,12 +87,19 @@ which old names are still present and where they live.
 | `artifact_version_id` | `build_record_id` | Same as `artifact_kind`. |
 | `ArtifactLifecycleStatus`, `ArtifactValidationStatus` | `BuildRecordStatus`, `BuildRecordValidationStatus` | Aliases in `models.py`, kept until the Studio and Factory callers that open PRs also edit are switched. Use the canonical names in new code. |
 | `get_artifact_store()` | `get_build_record_store()` | Same as the status aliases. |
-| `get_stale_artifact_families()` | `get_stale_build_families()` | Both exist in `store.py`, and they are not interchangeable: the old method reads the retired `artifact_kind` key, so it finds no stale family on current records and the router's stale route and the `get_stale_artifact_families` harness tool never fire. Switching them to the canonical method makes that routing live and is an owner decision, not a rename. |
 | `default_artifact_kind` | `default_build_family` | Harness routing YAML and schema; remapped by `model_validator`. |
 
 Stored build records use only the canonical field names
 (`parent_build_record_id`, `invalidated_by_build_record_id`); there is no read
-remap for the old `parent_version_id` / `invalidated_by_version_id` keys.
+remap for the old `parent_version_id` / `invalidated_by_version_id` keys, and
+the store no longer reads the retired `artifact_kind` / `artifact_key` keys.
+
+Downstream family staleness was removed rather than switched to the canonical
+names. `get_stale_artifact_families()`, `get_stale_build_families()`,
+`invalidate_artifact_family()`, the router's stale route and the
+`get_stale_artifact_families` harness tool read or wrote the retired
+`artifact_kind` key, so none of them ever fired. Invalidation now marks only
+the selected build record (and any session-tracked refs) stale, by ID.
 
 ---
 

@@ -14,7 +14,6 @@ Companion manifests live under contracts/ and are optional:
     - notifications.yaml
     - settings.yaml
     - admin.yaml
-    - policy_hooks.yaml
 
 `module.yaml` declares the public module surface. `backend/handler.py`
 implements the deterministic methods referenced by `actions[].handler_method`.
@@ -813,7 +812,6 @@ class SettingDef(ModuleContractModel):
     id: str
     type: Literal["string", "boolean", "integer", "enum"] = "string"
     default: Any = None
-    scope: Literal["app", "user"] = "app"
     label: str = ""
     description: str | None = None
     enum_values: list[str] | None = None
@@ -1152,64 +1150,6 @@ class ModuleRelationshipsManifest(ModuleContractModel):
         return self
 
 
-# ---------------------------------------------------------------------------
-# Policy hook contract — modules/{module}/contracts/policy_hooks.yaml
-# ---------------------------------------------------------------------------
-
-
-class ModulePolicyHookProvider(ModuleContractModel):
-    id: str
-    label: str
-    description: str | None = None
-    order: int = 100
-    hook_type: Literal["access", "classification", "decision_input", "custom"] = "custom"
-    action: str
-    resource_types: list[str] = Field(default_factory=list)
-    input_schema: dict[str, Any] = Field(default_factory=dict)
-    output_schema: dict[str, Any] = Field(default_factory=dict)
-    deterministic: bool = True
-
-    @field_validator("id", "label", "action", mode="before")
-    @classmethod
-    def _required(cls, value: Any, info):  # type: ignore[no-untyped-def]
-        return _required_text(value, field_name=f"policy hook {info.field_name}")
-
-    @field_validator("description", mode="before")
-    @classmethod
-    def _optional(cls, value: Any) -> str | None:
-        return _optional_text(value)
-
-    @field_validator("order", mode="before")
-    @classmethod
-    def _order(cls, value: Any) -> int:
-        if value in (None, ""):
-            return 100
-        return int(value)
-
-    @field_validator("resource_types", mode="before")
-    @classmethod
-    def _lists(cls, value: Any) -> list[str]:
-        return _string_list(value)
-
-    @model_validator(mode="after")
-    def _validate_hook_contract(self) -> ModulePolicyHookProvider:
-        if not self.resource_types:
-            raise ValueError("policy hook providers must declare at least one resource_type")
-        return self
-
-
-class ModulePolicyHooksManifest(ModuleContractModel):
-    schema_version: Literal["mozaiks.policy_hooks.v1"] = "mozaiks.policy_hooks.v1"
-    hooks: list[ModulePolicyHookProvider] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _unique_hook_ids(self) -> ModulePolicyHooksManifest:
-        hook_ids = [hook.id for hook in self.hooks]
-        if len(hook_ids) != len(set(hook_ids)):
-            raise ValueError("policy_hooks.yaml hooks must have unique id values")
-        return self
-
-
 class ModuleRuntimeExtension(ModuleContractModel):
     kind: Literal["api_router", "startup_service"]
     entrypoint: str
@@ -1265,7 +1205,6 @@ class ModuleCompanionManifests(ModuleContractModel):
     admin: ModuleAdminManifest | None = None
     profile: ModuleProfileManifest | None = None
     relationships: ModuleRelationshipsManifest | None = None
-    policy_hooks: ModulePolicyHooksManifest | None = None
     runtime_extensions: ModuleRuntimeExtensionsManifest | None = None
 
 
@@ -1351,7 +1290,6 @@ class ModuleLoader:
         "admin": ("admin.yaml", ModuleAdminManifest),
         "profile": ("profile.yaml", ModuleProfileManifest),
         "relationships": ("relationships.yaml", ModuleRelationshipsManifest),
-        "policy_hooks": ("policy_hooks.yaml", ModulePolicyHooksManifest),
     }
 
     def __init__(self, base_path: str, *, taxonomy_advisory: bool = False, module_defaults_path: str | None = None) -> None:

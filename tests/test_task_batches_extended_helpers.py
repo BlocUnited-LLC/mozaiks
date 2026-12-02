@@ -253,7 +253,6 @@ class TestOptionalTaskOutputPaths:
         task = {"task_type": "module_contract", "capability_pack_id": "billing"}
         result = optional_task_output_paths(task)
         assert "modules/billing/contracts/notifications.yaml" in result
-        assert "modules/billing/contracts/policy_hooks.yaml" in result
         assert "modules/billing/runtime_extensions.yaml" in result
 
     def test_module_contract_events_settings_admin_are_optional(self):
@@ -275,7 +274,7 @@ class TestOptionalTaskOutputPaths:
         optional path the guard does not know is a file the typed pipeline
         never materializes.
 
-        Two assertions on purpose. The literal pins the ten files the typed
+        Two assertions on purpose. The literal pins the nine files the typed
         pipeline materializes today, so a key dropped from the guard's map
         fails here instead of silently shrinking both sets together. The
         derived form pins that the set is taken from that map at all.
@@ -288,7 +287,6 @@ class TestOptionalTaskOutputPaths:
             "modules/billing/contracts/events.yaml",
             "modules/billing/contracts/fixtures.yaml",
             "modules/billing/contracts/notifications.yaml",
-            "modules/billing/contracts/policy_hooks.yaml",
             "modules/billing/contracts/profile.yaml",
             "modules/billing/contracts/reactions.yaml",
             "modules/billing/contracts/relationships.yaml",

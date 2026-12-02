@@ -18,9 +18,9 @@
 #
 # Usage:
 #   flags = get_flags()
-#   if flags.is_enabled("new_workflow_queue"):
+#   if flags.is_enabled("new_checkout_flow"):
 #       ...
-#   if flags.is_enabled("new_workflow_queue", app_id="app_123"):
+#   if flags.is_enabled("new_checkout_flow", app_id="app_123"):
 #       ...
 # ==============================================================================
 from __future__ import annotations

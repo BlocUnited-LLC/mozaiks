@@ -267,7 +267,7 @@ def _build_manifest_guard_body(
         "",
         "HARD CONSTRAINTS:",
         "  1. Generate module.yaml through module_contract.module_yaml. Optional files listed above are an ownership boundary, not a requirement to invent content.",
-        "  2. Companion contracts (events, reactions, notifications, settings, admin, profile, relationships, policy_hooks, runtime_extensions) are emitted ONLY through their typed module_contract.<name>_yaml fields. Code serializes each populated typed module_contract field to its file; populate one only when approved feature scope requires it.",
+        "  2. Companion contracts (events, reactions, notifications, settings, admin, profile, relationships, runtime_extensions) are emitted ONLY through their typed module_contract.<name>_yaml fields. Code serializes each populated typed module_contract field to its file; populate one only when approved feature scope requires it.",
         "  3. Leave module_contract.<name>_yaml null when the module declares none of that contract. A null field emits no file.",
         "  4. Never write a companion contract as a raw code_files entry. Code removes an empty raw companion whose typed field is null, rejects one that carries content (put that content in the typed field), and overwrites one whose typed field is set; raw files cannot substitute for typed manifests.",
         "  5. Leave events_yaml null if the module publishes no events.",

@@ -273,10 +273,6 @@ async def test_real_mongo_imported_genesis_blocks_generic_store_mutations(regist
     assert not await store.mark_build_record_stale(
         app_id=record.app_id, build_record_id=record.id, reason="generic invalidation",
     )
-    assert await store.invalidate_build_family(
-        app_id=record.app_id, build_family="app_bundle", build_key="app_bundle",
-        reason="generic invalidation",
-    ) == 0
     unchanged = await store.get_build_record(app_id=record.app_id, build_record_id=record.id)
     assert unchanged.lifecycle_status == BuildRecordStatus.DRAFT
     assert unchanged.validation_status == BuildRecordValidationStatus.PENDING

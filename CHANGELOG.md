@@ -168,6 +168,9 @@ This project follows a practical pre-1.0 changelog format:
 - App profile menus offer the declared app home, floating assistants follow app AI configuration, and chat surfaces use the app brand.
 - Existing-app design guidance avoids an unsupported surface owner for
   protected discovered sources.
+- Generated module settings now load. AppGenerator emitted settings fields the module loader rejects (`required`, `scope`, `allowed_values`, `validator`, `on_change`, and the types `select`, `secret_ref` and `object`), so a generated module with settings failed to load. It now emits exactly the loader's fields: `id`, `label`, `type` (string, integer, boolean or enum), `default`, `description` and `enum_values`. A contract test keeps the two in step.
+- The real-MongoDB HTTP BSON-safety test no longer fails with "Event loop is closed" after the entitlement dispatch test, because each test now closes the cached Motor client.
+- `scripts/prune_agent_worktrees.py --apply` now skips a worktree path that is itself a link, and deletes the symlinks and junctions inside a worktree before removing it. A recursive delete can follow a Windows junction and empty the directory it points at.
 
 
 ### Added
@@ -611,6 +614,9 @@ This project follows a practical pre-1.0 changelog format:
   - Deploying a New Version states that a restart interrupts in-flight runs.
 - The self-hosting guide's monitoring section matches this.
 - The Helm chart passes `GEMINI_API_KEY`, the default provider's key, from its secret.
+- A `data/contract.json` with a top-level `entities` key now fails to load; declare collections under `surfaces`. Migration operations must use `type` and `entity_name`; `operation` and `name` are no longer read.
+- CI test shards now run the 93 real-MongoDB tests (`MOZAIKS_RUN_REAL_MONGO_TESTS=1`). They fail rather than skip when MongoDB is unreachable (`MOZAIKS_REQUIRE_REAL_MONGO=1`).
+- The README no longer claims crash-safe execution. It now says that chat sessions persist and that a restart interrupts in-flight runs.
 
 ### Fixed
 
@@ -1270,6 +1276,24 @@ This project follows a practical pre-1.0 changelog format:
   - the dated `docs/enterprise-readiness-report.md`
   - the Helm chart's `prometheus.io/*` pod annotations, which pointed at a `/metrics` endpoint the runtime does not serve
 - The Helm chart's unread `ARTIFACT_STORE_BACKEND` setting and the unread `JWT_SECRET_KEY` secret key.
+- The unused Redis cache layer: `mozaiksai.core.cache` (`RedisCache`, `get_redis_cache`) and the `REDIS_CACHE_*` settings. Nothing read or wrote the cache. `REDIS_URL` still drives rate limiting and the Redis event bus.
+- The AG2 Prometheus ASGI mount (`AG2_METRICS_PATH`, `make_metrics_asgi_app`). It ran at import time, before any metrics registry existed, so it never mounted. AG2 counters stay available at `GET /api/admin/metrics/runtime`.
+- `factory_app/build_context/infra`, including `cron_tick.py`, `provision.sh` and an Azure deploy workflow. No build ever selected it, because it declared no pack. State-machine ticks run through a module `startup_service`.
+- The Helm chart's `REDIS_CACHE_ENABLED` and `WORKFLOW_QUEUE_BACKEND`.
+- The greenfield app-context step that read entities from non-canonical top-level data-contract keys. It produced nothing for canonical contracts.
+- Downstream build-family staleness, which never fired because every lookup used retired keys:
+  - `BuildRecordStore.invalidate_artifact_family()`, `get_stale_artifact_families()`, `get_stale_build_families()` and `invalidate_build_family()`;
+  - the refinement router's stale-upstream pre-check;
+  - the `get_stale_artifact_families` refinement-harness tool and the classifier prompt's staleness rules;
+  - the `downstream_staled_families` key in invalidation results;
+  - the `artifact_kind` / `artifact_key` fallbacks in `list_build_records()` and `get_current_build_record_refs()`.
+
+  Invalidation still marks the selected build record stale by id, and routing is unchanged.
+- The `contracts/policy_hooks.yaml` module contract: `ModulePolicyHooksManifest`, `policy_hooks_yaml`, its generator prompts, carry-forward allowlists and inventory flag. Its runtime reader was removed earlier. Modules keep evaluator actions such as `evaluate_policy_hook`.
+- `scope` from module settings and feature flags, and the `settings_hook` Python stub kind. Nothing read them.
+- The dormant workflow queue: `mozaiksai/core/workflow/queue.py` (`WorkflowQueue`, `MongoWorkflowQueue`, `NoOpWorkflowQueue`, `get_workflow_queue`) and its `WORKFLOW_QUEUE_*` settings. Nothing called it. ADR 0006 and ADR 0013 are amended.
+- The second test opt-in name `MOZAIKS_RUN_MONGO_INTEGRATION`; use `MOZAIKS_RUN_REAL_MONGO_TESTS=1`.
+- `docs/yc-alignment.md` and `docs/mozaiks-framework-analysis.md`, which were internal founder and investor documents. They moved to the private product repository.
 
 ### Security
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import yaml
@@ -10,7 +11,12 @@ from factory_app.workflows.AppGenerator.tools.assembly_phase import _merge_code_
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     extract_code_file_map_from_payload as extract_appgenerator_code_file_map,
 )
-from mozaiksai.core.runtime.app.module_loader import ModuleDefinition, ModuleReactionsManifest
+from mozaiksai.core.runtime.app.module_loader import (
+    ModuleDefinition,
+    ModuleReactionsManifest,
+    ModuleSettingsManifest,
+    SettingDef,
+)
 from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
 from mozaiksai.core.workflow.generator_support.code_files import (
@@ -39,19 +45,14 @@ def test_typed_schema_materialization_matches_runtime_validation_without_mutatin
         "module_yaml": {"actions": [{"input_schema": schema, "output_schema": schema}],
                         "capabilities": [{"input_schema": schema}]},
         "events_yaml": {"events": [{"payload_schema": schema}]},
-        "policy_hooks_yaml": {"hooks": [{"input_schema": schema, "output_schema": schema}]},
     }}
     files = extract_code_file_map_from_payload(payload)
     manifest = yaml.safe_load(files["modules/customers/module.yaml"])
     event_schema = yaml.safe_load(files["modules/customers/contracts/events.yaml"])["events"][0]["payload_schema"]
-    hook = yaml.safe_load(files["modules/customers/contracts/policy_hooks.yaml"])["hooks"][0]
     request = manifest["actions"][0]["input_schema"]
     assert request == manifest["capabilities"][0]["input_schema"]
     import_closed_contract_schema(request)
-    for compiled in (
-        request, manifest["actions"][0]["output_schema"], event_schema,
-        hook["input_schema"], hook["output_schema"],
-    ):
+    for compiled in (request, manifest["actions"][0]["output_schema"], event_schema):
         assert compiled["required"] == ["name"]
         assert "required" not in compiled["properties"]["name"]
         assert validate_json_schema({"name": "Alice", "tags": ["staff"]}, compiled) is None
@@ -59,9 +60,8 @@ def test_typed_schema_materialization_matches_runtime_validation_without_mutatin
         assert validate_json_schema({}, compiled).category == "value_invalid"
         assert validate_json_schema({"name": "Alice", "tags": [2]}, compiled).category == "value_invalid"
     assert validate_json_schema({"name": "Alice", "extra": True}, request).category == "value_invalid"
-    for hook_schema in (hook["input_schema"], hook["output_schema"]):
-        assert hook_schema["properties"]["name"]["description"] == "Customer name"
-        assert validate_json_schema({"name": "Alice", "extra": True}, hook_schema) is None
+    assert event_schema["properties"]["name"]["description"] == "Customer name"
+    assert validate_json_schema({"name": "Alice", "extra": True}, event_schema) is None
     assert schema == _typed_schema()
 
 
@@ -103,7 +103,7 @@ def test_module_only_bundle_round_trips_through_generator_and_runtime_contracts(
         },
         **dict.fromkeys([
             "events_yaml", "reactions_yaml", "notifications_yaml", "settings_yaml", "admin_yaml",
-            "profile_yaml", "relationships_yaml", "policy_hooks_yaml", "runtime_extensions_yaml",
+            "profile_yaml", "relationships_yaml", "runtime_extensions_yaml",
         ]),
         "python_stubs": [], "js_stubs": [],
     })
@@ -115,8 +115,49 @@ def test_module_only_bundle_round_trips_through_generator_and_runtime_contracts(
     assert module.name == "customers"
 
 
+def test_generated_module_settings_load_through_the_runtime_settings_contract() -> None:
+    """Every settings field and type the generator can emit is one the module loader accepts."""
+    models = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "factory_app/workflows/AppGenerator/structured_outputs.yaml")
+        .read_text(encoding="utf-8")
+    )["models"]
+    generator_setting = models["ModuleSetting"]["fields"]
+    assert set(generator_setting) == set(SettingDef.model_fields)
+    setting_types = generator_setting["type"]["values"]
+    assert set(setting_types) == set(get_args(SettingDef.model_fields["type"].annotation))
+
+    settings = [
+        {"id": f"{kind}_setting", "label": kind.title(), "type": kind, "default": default,
+         "description": None, "enum_values": None}
+        for kind, default in (("string", "USD"), ("integer", 25), ("boolean", True))
+    ]
+    settings.append({"id": "enum_setting", "label": "Cadence", "type": "enum", "default": "weekly",
+                     "description": "Digest cadence.", "enum_values": ["daily", "weekly"]})
+    settings_model = build_models_from_config(models, exact_model_ids=frozenset(models))["ModuleSettingsManifest"]
+    generated = settings_model.model_validate({
+        "schema_version": "mozaiks.settings.v1",
+        "settings": settings,
+        "features": [{"id": "beta", "label": "Beta", "type": "boolean", "default": False}],
+    })
+
+    file_map = extract_code_file_map_from_payload({"module_contract": {
+        "module_id": "customers",
+        "module_yaml": {"schema_version": "mozaiks.module.v1", "id": "customers", "actions": []},
+        "settings_yaml": generated.model_dump(mode="json"),
+    }})
+    loaded = ModuleSettingsManifest.model_validate(
+        yaml.safe_load(file_map["modules/customers/contracts/settings.yaml"])
+    )
+
+    assert {setting.type for setting in loaded.settings} == set(setting_types)
+    assert loaded.defaults() == {
+        "string_setting": "USD", "integer_setting": 25, "boolean_setting": True, "enum_setting": "weekly",
+    }
+    assert loaded.settings[-1].enum_values == ["daily", "weekly"]
+
+
 @pytest.mark.parametrize("name", [
-    "events", "reactions", "notifications", "settings", "admin", "profile", "relationships", "policy_hooks",
+    "events", "reactions", "notifications", "settings", "admin", "profile", "relationships",
 ])
 def test_null_module_manifest_cannot_be_resurrected_by_raw_output(name: str) -> None:
     """A null typed companion means the module declares none: the raw copy is dropped."""
@@ -231,7 +272,7 @@ def test_extract_code_file_map_canonicalizes_module_contract_paths() -> None:
         "code_files": [
             {"filename": "modules/tickets/events.yaml", "content": "events: []\n"},
             {"filename": "modules/tickets/admin.yaml", "content": "panels: []\n"},
-            {"filename": "modules/tickets/policy_hooks.yaml", "content": "hooks: []\n"},
+            {"filename": "modules/tickets/relationships.yaml", "content": "providers: []\n"},
             {"filename": "modules/tickets/module.yaml", "content": "id: tickets\n"},
         ]
     }
@@ -241,7 +282,7 @@ def test_extract_code_file_map_canonicalizes_module_contract_paths() -> None:
     assert file_map == {
         "modules/tickets/contracts/admin.yaml": "panels: []\n",
         "modules/tickets/contracts/events.yaml": "events: []\n",
-        "modules/tickets/contracts/policy_hooks.yaml": "hooks: []\n",
+        "modules/tickets/contracts/relationships.yaml": "providers: []\n",
         "modules/tickets/module.yaml": "id: tickets\n",
     }
 
@@ -424,36 +465,6 @@ def test_extract_code_file_map_materializes_module_contract_with_relationships_y
     assert parsed["schema_version"] == "mozaiks.relationships.v1"
     assert parsed["providers"][0]["id"] == "owned-projects"
     assert parsed["providers"][0]["resource_types"] == ["project"]
-
-
-def test_extract_code_file_map_materializes_module_contract_with_policy_hooks_yaml() -> None:
-    payload = {
-        "module_contract": {
-            "module_id": "project_membership",
-            "module_yaml": {"schema_version": "mozaiks.module.v1", "id": "project_membership", "actions": []},
-            "policy_hooks_yaml": {
-                "schema_version": "mozaiks.policy_hooks.v1",
-                "hooks": [
-                    {
-                        "id": "project-participation",
-                        "label": "Project Participation",
-                        "hook_type": "decision_input",
-                        "action": "evaluate_project_participation",
-                        "resource_types": ["project"],
-                        "deterministic": True,
-                    }
-                ],
-            },
-        }
-    }
-
-    file_map = extract_code_file_map_from_payload(payload)
-
-    assert "modules/project_membership/contracts/policy_hooks.yaml" in file_map
-    parsed = yaml.safe_load(file_map["modules/project_membership/contracts/policy_hooks.yaml"])
-    assert parsed["schema_version"] == "mozaiks.policy_hooks.v1"
-    assert parsed["hooks"][0]["id"] == "project-participation"
-    assert parsed["hooks"][0]["resource_types"] == ["project"]
 
 
 def test_extract_code_file_map_materializes_app_schema_output() -> None:

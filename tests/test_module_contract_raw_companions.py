@@ -359,7 +359,7 @@ def test_the_manifest_guard_names_the_typed_field_for_each_owned_file():
     assert "Never write a companion contract as a raw code_files entry" in guard
     assert "Code removes an empty raw companion whose typed field is null, rejects one that carries content" in guard
     for name in ("events", "reactions", "notifications", "settings", "admin", "profile", "relationships",
-                 "policy_hooks", "runtime_extensions"):
+                 "runtime_extensions"):
         assert name in guard.split("Companion contracts (", 1)[1].split(")", 1)[0]
 
 

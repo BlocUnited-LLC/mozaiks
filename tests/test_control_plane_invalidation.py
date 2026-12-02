@@ -28,17 +28,14 @@ class _FakeSessionStore:
 
 
 class _FakeArtifactStore:
+    """Offers only invalidation by id; any other store write fails the test."""
+
     def __init__(self) -> None:
         self.calls: list[dict] = []
-        self.family_calls: list[dict] = []
 
     async def invalidate_artifact_version_refs(self, **kwargs):
         self.calls.append(dict(kwargs))
         return ["av_design_1", "av_app_1"]
-
-    async def invalidate_artifact_family(self, **kwargs):
-        self.family_calls.append(dict(kwargs))
-        return 1  # simulate one version staled
 
 
 def _request() -> RefinementRequest:
@@ -104,7 +101,6 @@ async def test_artifact_invalidation_service_uses_session_refs_and_affected_fami
         "change_request_id": "cr_123",
         "affected_build_families": ["design_docs", "app_bundle"],
         "invalidated_build_record_ids": ["av_design_1", "av_app_1"],
-        "downstream_staled_families": ["subscription_contract", "workflow_bundle"],
     }
     assert artifact_store.calls == [
         {
@@ -116,21 +112,6 @@ async def test_artifact_invalidation_service_uses_session_refs_and_affected_fami
                 "app_bundle": "av_app_1",
             },
             "affected_artifact_kinds": ["design_docs", "app_bundle"],
-            "reason": "change_request:cr_123",
-        }
-    ]
-    # Downstream propagation should have staled design_docs dependents.
-    assert artifact_store.family_calls == [
-        {
-            "app_id": "app_1",
-            "artifact_kind": "subscription_contract",
-            "artifact_key": "subscription_contract",
-            "reason": "change_request:cr_123",
-        },
-        {
-            "app_id": "app_1",
-            "artifact_kind": "workflow_bundle",
-            "artifact_key": "workflow_bundle",
             "reason": "change_request:cr_123",
         }
     ]

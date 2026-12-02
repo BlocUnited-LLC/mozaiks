@@ -110,9 +110,6 @@ class MemoryBuildRecords:
     async def list_change_requests(self, **kwargs: Any) -> list[Any]:
         return []
 
-    async def get_stale_artifact_families(self, **kwargs: Any) -> list[str]:
-        return []
-
 
 class Context(dict):
     def set(self, key: str, value: Any) -> None:

@@ -373,7 +373,14 @@ async def test_owner_targets_resume_independently_real_mongo() -> None:
             await tracker.resolve_resume(
                 app_id=_APP_ID, user_id="user-1", requested_chat_id="chat_shop", requested_workflow_id=_WORKFLOW,
             )
-        assert (await tracker.get_session_snapshot(app_id=_APP_ID, user_id="user-1"))["current_chat_id"] == "chat_tracker"
+        # Resume is a read: neither the resumes above nor the refused one persisted target state,
+        # and the tracker scope still resumes its own chat.
+        assert (await tracker.get_session_snapshot(app_id=_APP_ID, user_id="user-1"))["current_chat_id"] is None
+        resumed = await tracker.resolve_resume(
+            app_id=_APP_ID, user_id="user-1", requested_chat_id="chat_tracker", requested_workflow_id=_WORKFLOW,
+        )
+        assert resumed["chat_id"] == "chat_tracker"
+        assert resumed["session_state"]["target_app_id"] == "tracker"
     finally:
         await client.drop_database(database_name)
         client.close()
