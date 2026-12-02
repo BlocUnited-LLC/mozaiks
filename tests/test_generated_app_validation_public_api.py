@@ -1,9 +1,38 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
+from factory_app.workflows.AppGenerator.tools.render_auth_scaffold import materialize_auth_scaffold
 from mozaiksai.core.validation import (
     GeneratedAppValidationRequest,
     validate_generated_app_bundle,
 )
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("modified", [False, True], ids=["generated", "modified"])
+def test_generated_auth_facade_validation_preserves_source_across_line_endings(
+    line_ending: str, modified: bool,
+) -> None:
+    files = {"app.json": json.dumps({"appId": "auth-lines", "name": "Auth Lines", "authRequired": True})}
+    files.update(materialize_auth_scaffold(files))
+    adapter = files["ui/auth/authAdapter.js"]
+    if modified:
+        adapter += "\nexport const modified = true;\n"
+    adapter = adapter.replace("\n", line_ending)
+    files["ui/auth/authAdapter.js"] = adapter
+
+    result = validate_generated_app_bundle(GeneratedAppValidationRequest(files=files))
+
+    assert result.passed is not modified
+    assert files["ui/auth/authAdapter.js"] == adapter
+    if modified:
+        assert any(
+            diagnostic.message.startswith("ui/auth/authAdapter.js must use the generated facade")
+            for diagnostic in result.diagnostics
+        )
 
 
 def test_validate_generated_app_bundle_returns_structured_scanner_diagnostics() -> None:
