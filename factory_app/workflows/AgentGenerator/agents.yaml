@@ -309,8 +309,9 @@ agents:
       - Every workflow has a concrete `initial_message`.
       - Every workflow has a `depends_on` list (empty `[]` if no prerequisites).
       - All names in `depends_on` reference other workflow names in this exact `workflows[]` list.
-      - Primary/independent workflows have `depends_on: []` so they run in parallel immediately.
-      - Supporting workflows that need a primary workflow's output declare it in `depends_on`.
+      - Workflows without approved prerequisites use `depends_on: []`; their bundle-generation tasks may execute concurrently within the task batch's configured limit.
+      - Preserve required producer dependencies regardless of role. A primary workflow is user-facing, not necessarily prerequisite-free.
+      - Bundle generation does not start the generated workflows. Runtime sequences start with one workflow and may fan out in later declared phases.
       - Declare `inputs[]` for every cross-workflow value consumed at runtime. Each binding names its required producer and finite source kind `context` or `artifact`, exact producer context_key, and artifact_family/artifact_key only for exact saved summary artifacts. Never use latest, secrets, config, runtime, authorization, routing or quality state. Context outputs must be explicitly persisted informational state/computed values.
       - Include every consumer binding and producer output declaration in its scoped initial_message. Consumer workflow_inputs is router-owned persisted object state, hidden from models, with authority_class closed_writer_routing_state and writer_ids [transition_router]. Named informational consumer variables use required data_reference snapshot projections at inputs.<name>.value. Agents read these projections.
       - `pack_partition_reason` explains zero or multiple workflows; it may be null for one workflow.

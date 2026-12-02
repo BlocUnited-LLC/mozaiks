@@ -1642,7 +1642,7 @@ def _scan_auth_app_contract(
         "auth",
         "authAdapter.js",
     ).read_text(encoding="utf-8")
-    if adapter.strip() != expected.strip():
+    if _normalized_text(adapter).strip() != _normalized_text(expected).strip():
         errors.append(
             "ui/auth/authAdapter.js must use the generated facade for "
             "@mozaiks/chat-ui/auth; regenerate the auth scaffold. "
