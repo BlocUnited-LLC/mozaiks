@@ -254,6 +254,10 @@ The web shell receives an app-owned `createAuthAdapter()` export. Generated web
 apps use the OIDC PKCE adapter scaffolded from
 `factory_app/build_context/webapp_builder/templates/ui/auth/authAdapter.js`.
 
+Generated bundle validation compares this facade with the shared template after
+normalizing LF, CRLF and CR line endings. Validation does not rewrite candidate
+source or its byte hashes; other code changes remain rejected.
+
 Key points:
 
 - config is declared in `app/config/auth.yaml` and environment variables
