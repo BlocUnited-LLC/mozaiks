@@ -21,7 +21,6 @@ from fastapi import FastAPI
 from factory_app.app.modules.user_onboarding.backend.policy import factory_onboarding_scope
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.auth.dependencies import UserPrincipal
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
@@ -96,7 +95,6 @@ def runtime(monkeypatch):
         "AUTH_JWKS_URL": "https://auth.test/jwks",
     }.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
@@ -143,7 +141,6 @@ def runtime(monkeypatch):
     try:
         yield app, storage, headers, hooks
     finally:
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
         sys.path[:] = paths
         for name in list(sys.modules):
