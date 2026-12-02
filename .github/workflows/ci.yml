@@ -55,6 +55,10 @@ jobs:
           ENV: test
           AUTH_ENABLED: "false"
           OPENAI_API_KEY: "sk-test-placeholder"
+          # Run the real-Mongo tests against the service above, and fail
+          # rather than skip when MongoDB is unreachable.
+          MOZAIKS_RUN_REAL_MONGO_TESTS: "1"
+          MOZAIKS_REQUIRE_REAL_MONGO: "1"
         # --cov-fail-under=0 defers the coverage gate to the fan-in job: one
         # shard only runs a quarter of the suite, so a per-shard threshold
         # would be meaningless. --durations=20 records the slowest tests so

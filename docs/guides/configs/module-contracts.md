@@ -105,6 +105,24 @@ context still retain the values they select; old records are not rewritten.
 See [Event System](../../architecture/foundations/events-and-data/event-system.md)
 for ownership validation and default support notification isolation.
 
+## Settings Example
+
+```yaml
+schema_version: mozaiks.settings.v1
+settings:
+  - id: page_size
+    label: Page size
+    type: integer
+    default: 25
+    description: Rows shown per page.
+    enum_values: null
+```
+
+A setting accepts only `id`, `label`, `type` (`string`, `integer`, `boolean`,
+or `enum`), `default`, `description`, and `enum_values`, which lists the allowed
+values of an `enum` setting. The module loader rejects any other field. Handlers
+receive each declared `default` in `ModuleContext.settings`.
+
 ## Service Boundary Example
 
 ```yaml

@@ -625,8 +625,25 @@ runtime. Omit the file when the module has no settings.
 
 ```yaml
 schema_version: mozaiks.settings.v1
-settings: []
+settings:
+  - id: default_currency
+    label: Default currency
+    type: enum
+    default: USD
+    description: Currency used when a product does not name one.
+    enum_values: [USD, EUR]
+features:
+  - id: express_checkout
+    label: Express checkout
+    type: boolean
+    default: false
 ```
+
+Each setting accepts only `id`, `label`, `type` (`string`, `integer`,
+`boolean`, or `enum`), `default`, `description`, and `enum_values`. The loader
+(`SettingDef` in `mozaiksai/core/runtime/app/module_loader.py`) rejects any
+other field, so a setting cannot declare a scope, a required flag, or Python
+validation hooks. Settings must not contain secrets.
 
 ### `contracts/service.yaml`
 

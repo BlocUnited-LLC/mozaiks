@@ -52,10 +52,7 @@ async def test_revision_context_never_uses_target_as_session_host(host_app_id):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("host_app_id", [None, "", "execution-host"])
 async def test_refinement_artifact_lookups_keep_target_scope_and_host_guard(monkeypatch, host_app_id):
-    store = SimpleNamespace(
-        get_build_record=AsyncMock(return_value=None),
-        get_stale_artifact_families=AsyncMock(return_value=[]),
-    )
+    store = SimpleNamespace(get_build_record=AsyncMock(return_value=None))
     monkeypatch.setattr("mozaiksai.core.artifacts.store.BuildRecordStore", lambda: store)
     request = RefinementRequest(
         app_id=host_app_id, target_app_id="artifact-target",
@@ -63,15 +60,12 @@ async def test_refinement_artifact_lookups_keep_target_scope_and_host_guard(monk
     )
     resolver = RefinementTriggerRouteResolver(classifier=SimpleNamespace())
     assert await resolver._manifest_paths_for_request(request) == []
-    assert await resolver._stale_route(request) is None
     if host_app_id:
         store.get_build_record.assert_awaited_once_with(
             app_id="artifact-target", build_record_id="record-one",
         )
-        store.get_stale_artifact_families.assert_awaited_once_with(app_id="artifact-target")
     else:
         store.get_build_record.assert_not_awaited()
-        store.get_stale_artifact_families.assert_not_awaited()
 
 
 @pytest.mark.asyncio

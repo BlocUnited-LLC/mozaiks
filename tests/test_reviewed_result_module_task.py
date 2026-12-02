@@ -90,19 +90,19 @@ async def test_verified_compiler_preserves_source_and_leaves_an_untouched_option
                                          "deleted", "integration", "additional_subscriber"])
 async def test_source_omits_only_unrequested_optional_reservations(tmp_path, monkeypatch, requirement):
     task, ctx, files, _, callers, _ = _setup(tmp_path, monkeypatch)
-    extras = ["modules/tasks/contracts/policy_hooks.yaml", "modules/tasks/contracts/relationships.yaml",
+    extras = ["modules/tasks/contracts/profile.yaml", "modules/tasks/contracts/relationships.yaml",
               "modules/tasks/runtime_extensions.yaml"]
     for path in extras:
         files.pop(path, None)
         ctx["generated_files"].pop(path, None)
     task["owned_paths"].extend(extras)
     if requirement in {"unrelated_manifest", "declared_manifest", "unknown_manifest"}:
-        task["file_manifest"] = {"yaml_files": [{"unrelated_manifest": "events.yaml", "declared_manifest": "policy_hooks.yaml",
+        task["file_manifest"] = {"yaml_files": [{"unrelated_manifest": "events.yaml", "declared_manifest": "profile.yaml",
                                                 "unknown_manifest": "unknown.yaml"}[requirement]]}
     elif requirement == "selected":
         ctx["refinement_request_meta"] = {"extra": {"selected_file_paths": extras[:1]}}
     elif requirement == "affected":
-        ctx["impact_set"]["affected_bundle_paths"].append("modules/*/contracts/policy_hooks.yaml")
+        ctx["impact_set"]["affected_bundle_paths"].append("modules/*/contracts/profile.yaml")
     elif requirement == "overlay":
         ctx["generated_files"][extras[0]] = "{}"
     elif requirement == "deleted":

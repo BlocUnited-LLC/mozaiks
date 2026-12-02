@@ -43,7 +43,6 @@ from mozaiksai.core.auth.dependencies import (
 from mozaiksai.core.auth.dependencies import (
     validate_user_id_against_principal as _validate_user_id_against_principal,
 )
-from mozaiksai.core.cache.redis_cache import get_redis_cache
 from mozaiksai.core.client_console import client_console_bridge_enabled
 from mozaiksai.core.core_config import close_mongo_client, get_mongo_client
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
@@ -103,19 +102,6 @@ app = FastAPI(
     version=__version__,
 )
 app.state.persistence_manager = persistence_manager
-
-# AG2 per-agent Prometheus metrics — enabled by AG2_METRICS_ENABLED=true.
-# Requires: pip install "ag2[metrics]"
-# Mounted at AG2_METRICS_PATH (default: /metrics/ag2).
-try:
-    from mozaiksai.core.observability import make_metrics_asgi_app
-
-    _ag2_metrics_app = make_metrics_asgi_app()
-    if _ag2_metrics_app is not None:
-        _ag2_metrics_path = os.getenv("AG2_METRICS_PATH", "/metrics/ag2")
-        app.mount(_ag2_metrics_path, _ag2_metrics_app)
-except Exception as _ag2_metrics_err:
-    logger.debug("AG2 metrics ASGI mount skipped: %s", _ag2_metrics_err)
 
 
 @app.exception_handler(HTTPException)
@@ -362,9 +348,6 @@ async def _runtime_startup() -> None:
     # (fail-closed distributed exclusion) whenever database persistence is
     # enabled, `local` (explicit single-process boundary) otherwise.
     configure_chat_lock()
-
-    # Connect distributed cache (Redis) — falls back to in-memory silently.
-    await get_redis_cache().connect()
 
     # Register built-in connector health providers for all catalog services.
     try:

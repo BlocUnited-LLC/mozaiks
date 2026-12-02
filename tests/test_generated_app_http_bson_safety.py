@@ -157,7 +157,12 @@ def test_persistence_backed_crud_over_http_is_json_safe(tmp_path, monkeypatch) -
     collection_name = probe.collection_name("orders", "orders")
     database_name = probe.database_name
 
+    from mozaiksai.core.core_config import close_mongo_client
     from mozaiksai.hosts import platform
+
+    # TestClient runs the app on a new event loop. A Motor client cached by an
+    # earlier test is bound to that test's loop, so drop it first.
+    close_mongo_client()
 
     try:
         with TestClient(platform.app, raise_server_exceptions=False) as client:

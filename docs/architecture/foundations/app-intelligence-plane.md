@@ -98,7 +98,7 @@ summaries plus retrieval tools.
 | `ExistingAppDiscovery` | `app_intelligence_catalog`, compact graph pack, source catalog, source retrieval tools, and repo/API/runtime evidence as fallback diagnostics |
 | `AppGenerator` | current or generated AppContext summary, App Intelligence catalog, and selected source or artifact context for the generation surface |
 | `AgentGenerator` | workflow/module/service/page context from App Intelligence plus exact files only when selected |
-| Refinement classifier | revision context, artifact summary, stale families, and App Intelligence freshness |
+| Refinement classifier | revision context, artifact summary, and App Intelligence freshness |
 | Scope selection | App Intelligence catalog, graph catalog, workspace catalog, and bounded source search |
 | Contract surface selection | contract surface context, App Intelligence catalog, and source search |
 | Coding refinement | explicit scoped files, graph scope, exact source reads, and related source files |

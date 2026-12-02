@@ -474,17 +474,15 @@ invalidation that names no change request, or a bound passed. A failed read
 refuses as well.
 
 Only Studio's trigger stales build records today, and it stales the build
-its change request was made from. The invalidation service's other paths
-stale no build record: its downstream family propagation
-(`ArtifactInvalidationService` calling `store.invalidate_artifact_family`)
-filters on `artifact_kind` and `artifact_key`, which a `BuildRecord` never
-stores, so it matches none, and the session refs it reads are looked up under
-the artifact app without a target, where Studio keeps no session. A record
-staled by a change request made from another build therefore cannot arise in
-production now; if it did, it would refuse as above (nothing saved its
-state). If the artifact-store owner makes propagation live, the records it
-stales must be decided by that owner's own evidence of what it staled (a
-dependency on that owner, not a reason to pass such records over here).
+its change request was made from. The invalidation service's only other path
+stales no build record: the session refs it reads are looked up under the
+artifact app without a target, where Studio keeps no session. Nothing
+propagates staleness to downstream families. A record staled by a change
+request made from another build therefore cannot arise in production now; if
+it did, it would refuse as above (nothing saved its state). If that path is
+made live, the records it stales must be decided by that owner's own evidence
+of what it staled (a dependency on that owner, not a reason to pass such
+records over here).
 
 ##### Newer accepted work
 
@@ -679,20 +677,10 @@ and actions through the existing design revision sequence. Studio skips
 app-only surface regeneration for that route.
 A change to the approved product concept still starts at ValueEngine.
 
-### Staleness-aware classification
-
-The classifier reads `get_stale_artifact_families` before finalising the change
-class. If an upstream artifact family is stale relative to the target, the
-classifier upgrades the class so the chosen route covers the stale upstream:
-
-```
-User wants: app_bundle patch
-But: design_docs is stale
-→ classifier upgrades to "design" so the route runs DesignDocs first
-```
-
-This prevents the factory from re-running AppGenerator on top of stale
-upstream artifacts.
+Stale build records do not change the class or the route. Staleness is
+recorded only on the selected build record, by ID, and is not propagated to
+downstream families (see
+[Artifact Staleness and Routing](../builder/artifact-staleness-and-routing.md)).
 
 ## Ownership Model
 
@@ -766,7 +754,6 @@ factory_app/refinement_harness/
     get_context_graph_catalog.py
     get_context_graph_scope.py
     get_contract_surface_context.py
-    get_stale_artifact_families.py
     read_carry_forward_module_contract.py
     resolve_carry_forward_preservation.py
     _artifact_workspace.py

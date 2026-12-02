@@ -7,7 +7,7 @@ those spans back to the runtime run record stored in ``ChatSessions``.
 
 Two observability planes — use both:
   TelemetryMiddleware  → OTEL spans: per-request traces, deep-link to Grafana Tempo/Jaeger.
-  MetricsMiddleware    → Prometheus: aggregated counters + histograms, Grafana dashboards + alerts.
+  MetricsMiddleware    → in-process counters + histograms, read by GET /api/admin/metrics/runtime.
 
 Environment variables
 ---------------------
@@ -20,11 +20,10 @@ AG2_OTEL_CAPTURE_MESSAGES : Set to "true" to include message content in spans
 OTEL_EXPORTER_OTLP_ENDPOINT : gRPC endpoint when AG2_OTEL_EXPORTER=otlp
                               (default: http://localhost:4317).
 OTEL_EXPORTER_OTLP_HEADERS  : Comma-separated key=value auth headers for OTLP.
-AG2_METRICS_ENABLED       : Set to "true" to enable Prometheus metrics (default: false).
+AG2_METRICS_ENABLED       : Set to "true" to enable AG2 metrics (default: false).
                             Requires: pip install "ag2[metrics]"
-AG2_METRICS_PATH          : URL path for the /metrics endpoint (default: /metrics).
 
-Prometheus metrics exposed when AG2_METRICS_ENABLED=true:
+Metrics collected when AG2_METRICS_ENABLED=true (no scrape endpoint is served):
   Counters  : ag2_agent_turns_total, ag2_llm_calls_total, ag2_llm_tokens_total,
               ag2_tool_calls_total, ag2_human_input_requests_total
   Histograms: ag2_agent_turn_duration_seconds, ag2_llm_call_duration_seconds,
@@ -257,33 +256,10 @@ def build_ag2_metrics_middleware() -> Any | None:
 
         _metrics_registry = CollectorRegistry()
         _metrics_middleware_instance = MetricsMiddleware(registry=_metrics_registry)
-        logger.info("AG2 MetricsMiddleware ready — scrape at %s", os.getenv("AG2_METRICS_PATH", "/metrics"))
+        logger.info("AG2 MetricsMiddleware ready")
         return _metrics_middleware_instance
     except Exception as exc:
         logger.debug("AG2 MetricsMiddleware unavailable: %s — install with: pip install 'ag2[metrics]'", exc)
-        return None
-
-
-def make_metrics_asgi_app() -> Any | None:
-    """Return a Prometheus ASGI app exposing the metrics registry.
-
-    Mount this on the FastAPI host at AG2_METRICS_PATH (default /metrics):
-
-        from mozaiksai.core.observability.performance_manager import make_metrics_asgi_app
-        metrics_app = make_metrics_asgi_app()
-        if metrics_app:
-            app.mount("/metrics", metrics_app)
-
-    Returns None when metrics are disabled or ag2[metrics] is not installed.
-    """
-    registry = get_metrics_registry()
-    if registry is None:
-        return None
-    try:
-        from prometheus_client import make_asgi_app
-        return make_asgi_app(registry=registry)
-    except Exception as exc:
-        logger.debug("prometheus_client.make_asgi_app unavailable: %s", exc)
         return None
 
 
@@ -292,7 +268,6 @@ __all__ = [
     "build_ag2_span_attributes",
     "build_ag2_telemetry_middleware",
     "build_ag2_metrics_middleware",
-    "make_metrics_asgi_app",
     "get_metrics_registry",
     "configure_otel_from_env",
 ]

@@ -232,7 +232,7 @@ def build_greenfield_app_context_from_app_bundle(
         api_endpoints=_greenfield_api_endpoints(normalized_paths, source_ref.source_ref_id),
         pages=_greenfield_pages(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         components=_greenfield_components(normalized_paths, source_ref.source_ref_id),
-        data_entities=_greenfield_data_entities(normalized_paths, source_ref.source_ref_id, manifest_by_path),
+        data_entities=_greenfield_data_entities(normalized_paths, source_ref.source_ref_id),
         modules=_greenfield_modules(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         workflows=_greenfield_workflows(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         integrations=integrations,
@@ -944,31 +944,8 @@ def _greenfield_api_endpoints(paths: list[str], source_ref_id: str) -> list[Surf
     ]
 
 
-def _greenfield_data_entities(
-    paths: list[str],
-    source_ref_id: str,
-    manifest_by_path: dict[str, dict[str, Any]],
-) -> list[SurfaceRef]:
+def _greenfield_data_entities(paths: list[str], source_ref_id: str) -> list[SurfaceRef]:
     entities: list[SurfaceRef] = []
-    explicit_entities = _data_contract_entities(manifest_by_path)
-    for entity in explicit_entities:
-        entity_id = str(entity.get("entity_id") or "").strip()
-        if not entity_id:
-            continue
-        entities.append(
-            SurfaceRef(
-                surface_id=_surface_id("data", entity_id),
-                kind="data_entity",
-                label=entity_id,
-                location="data/contract.json",
-                source_ref_id=source_ref_id,
-                metadata={
-                    "path": "data/contract.json",
-                    "module_ids": sorted(entity.get("module_ids") or []),
-                    "operations_by_module": entity.get("operations_by_module") or {},
-                },
-            )
-        )
     if "data/contract.json" in paths:
         entities.append(
             SurfaceRef(
@@ -1204,119 +1181,6 @@ def _workflow_metadata(
     if module_ids:
         metadata["module_ids"] = sorted(_normalize_identifier(module_id) for module_id in module_ids)
     return metadata
-
-
-def _data_contract_entities(manifest_by_path: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    data = _load_json_manifest("data/contract.json", manifest_by_path)
-    if not isinstance(data, dict):
-        return []
-
-    entities: dict[str, dict[str, Any]] = {}
-    for item in _explicit_entity_items(data):
-        entity_id = _entity_id(item)
-        if not entity_id:
-            continue
-        record = entities.setdefault(
-            entity_id,
-            {
-                "entity_id": entity_id,
-                "module_ids": set(),
-                "operations_by_module": {},
-            },
-        )
-        module_ids = {
-            _normalize_identifier(module_id)
-            for module_id in _collect_string_values(
-                item,
-                {"module_id", "moduleId", "module", "owner_module", "ownerModule", "modules"},
-            )
-        }
-        operations = _operation_names(item)
-        for module_id in module_ids:
-            record["module_ids"].add(module_id)
-            if operations:
-                record["operations_by_module"][module_id] = sorted(operations)
-
-    for module_id, value in _module_entity_access(data).items():
-        normalized_module_id = _normalize_identifier(module_id)
-        for entity_id, operations in value.items():
-            record = entities.setdefault(
-                entity_id,
-                {
-                    "entity_id": entity_id,
-                    "module_ids": set(),
-                    "operations_by_module": {},
-                },
-            )
-            record["module_ids"].add(normalized_module_id)
-            if operations:
-                record["operations_by_module"][normalized_module_id] = sorted(operations)
-
-    return [
-        {
-            "entity_id": entity_id,
-            "module_ids": sorted(record["module_ids"]),
-            "operations_by_module": dict(sorted(record["operations_by_module"].items())),
-        }
-        for entity_id, record in sorted(entities.items())
-    ]
-
-
-def _explicit_entity_items(data: dict[str, Any]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for key in ("entities", "data_entities", "collections", "models", "tables"):
-        value = data.get(key)
-        if isinstance(value, list):
-            items.extend(item for item in value if isinstance(item, dict))
-        elif isinstance(value, dict):
-            for entity_id, entity_value in value.items():
-                if isinstance(entity_value, dict):
-                    items.append({"entity_id": entity_id, **entity_value})
-                else:
-                    items.append({"entity_id": entity_id})
-    return items
-
-
-def _module_entity_access(data: dict[str, Any]) -> dict[str, dict[str, set[str]]]:
-    access: dict[str, dict[str, set[str]]] = {}
-    modules = data.get("modules")
-    if not isinstance(modules, dict):
-        return access
-    for module_id, module_data in modules.items():
-        if not isinstance(module_data, dict):
-            continue
-        module_access: dict[str, set[str]] = {}
-        for operation_key, operation in (("reads", "read"), ("read", "read"), ("writes", "write"), ("write", "write")):
-            for entity_id in _strings_from_value(module_data.get(operation_key)):
-                module_access.setdefault(_normalize_identifier(entity_id), set()).add(operation)
-        for entity_id in _strings_from_value(module_data.get("entities")):
-            module_access.setdefault(_normalize_identifier(entity_id), set())
-        if module_access:
-            access[str(module_id)] = module_access
-    return access
-
-
-def _entity_id(item: dict[str, Any]) -> str | None:
-    value = _first_string(item, ("entity_id", "entityId", "id", "name", "collection", "table"))
-    return _normalize_identifier(value) if value else None
-
-
-def _operation_names(value: Any) -> set[str]:
-    operations = {_normalize_operation(item) for item in _collect_string_values(value, {"operations", "access"})}
-    for key, operation in (("reads", "read"), ("read", "read"), ("writes", "write"), ("write", "write")):
-        raw = value.get(key) if isinstance(value, dict) else None
-        if raw is True:
-            operations.add(operation)
-    return {operation for operation in operations if operation in {"read", "write"}}
-
-
-def _normalize_operation(value: str) -> str:
-    normalized = str(value or "").strip().lower()
-    if normalized in {"reads", "read"}:
-        return "read"
-    if normalized in {"writes", "write"}:
-        return "write"
-    return normalized
 
 
 def _integration_ids_from_structured_value(value: Any) -> list[str]:
@@ -1731,11 +1595,6 @@ def _add_greenfield_relationship_edges(
         _normalize_identifier(integration.integration_id): f"integration:{integration.integration_id}"
         for integration in inventory.integrations
     }
-    data_node_by_id = {
-        _normalize_identifier(entity.label or entity.surface_id): f"data:{entity.surface_id}"
-        for entity in inventory.data_entities
-        if entity.kind == "data_entity"
-    }
 
     for route in inventory.routes:
         route_node = f"route:{route.surface_id}"
@@ -1830,43 +1689,6 @@ def _add_greenfield_relationship_edges(
                     metadata={"source_path": module.location, "action_id": action_id, "path": action_path},
                 )
             )
-
-    for entity in inventory.data_entities:
-        if entity.kind != "data_entity":
-            continue
-        entity_node = data_node_by_id.get(_normalize_identifier(entity.label or entity.surface_id))
-        if not entity_node:
-            continue
-        operations_by_module = entity.metadata.get("operations_by_module")
-        if not isinstance(operations_by_module, dict):
-            continue
-        for module_id, operations in sorted(operations_by_module.items()):
-            module_node = module_node_by_id.get(_normalize_identifier(module_id))
-            if not module_node:
-                continue
-            operation_values = {str(operation).lower() for operation in operations or []}
-            if "read" in operation_values:
-                add_edge(
-                    _graph_edge(
-                        module_node,
-                        entity_node,
-                        GraphEdgeType.READS,
-                        source_ref_id,
-                        artifact_version_id,
-                        metadata={"source_path": entity.location},
-                    )
-                )
-            if "write" in operation_values:
-                add_edge(
-                    _graph_edge(
-                        module_node,
-                        entity_node,
-                        GraphEdgeType.WRITES,
-                        source_ref_id,
-                        artifact_version_id,
-                        metadata={"source_path": entity.location},
-                    )
-                )
 
     for workflow in inventory.workflows:
         workflow_node = f"workflow:{workflow.surface_id}"

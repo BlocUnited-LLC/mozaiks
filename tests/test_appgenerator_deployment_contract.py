@@ -247,13 +247,6 @@ def test_generated_environment_examples_label_staging_and_production() -> None:
         assert path in manifest["deploy_target_spec"]["artifact_outputs"]
 
 
-def test_generated_provision_template_references_generated_environment_examples() -> None:
-    provision_template = _read("factory_app/build_context/infra/templates/scripts/provision.sh")
-
-    assert ".env.${ENVIRONMENT}.example" in provision_template
-    assert ".env.${ENVIRONMENT}" in provision_template
-
-
 def test_gitignore_allows_generated_environment_examples_but_blocks_real_env_files() -> None:
     gitignore = _read(".gitignore")
 

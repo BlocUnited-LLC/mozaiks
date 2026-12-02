@@ -206,6 +206,9 @@ def index_data_contract_by_entity(contract: DataContract | None) -> DataEntityIn
     """Index runtime metadata; absent ownership metadata retains physical-name keys."""
     if contract is None:
         return {}
+    if "entities" in contract:
+        # Collections are declared only under surfaces; a stray top-level list fails closed.
+        raise DataContractLoadError("data_contract.entities is not supported; declare collections under surfaces")
     index: DataEntityIndex = {}
 
     def add(key: tuple[str, str], collection: dict[str, Any]) -> None:
@@ -217,17 +220,6 @@ def index_data_contract_by_entity(contract: DataContract | None) -> DataEntityIn
             raise DataContractLoadError(f"Duplicate collection identity {key!r} cannot replace ownership metadata")
         index[key] = collection
 
-    for ordinal, value in enumerate(_require_list(contract.get("entities", []), "data_contract.entities")):
-        path = f"data_contract.entities[{ordinal}]"
-        entity = _require_object(value, path)
-        lifecycle = entity.get("lifecycle")
-        if isinstance(lifecycle, dict) and lifecycle.get("module_writes") is not None:
-            raise DataContractLoadError(f"{path}.lifecycle.module_writes requires a collection with explicit module ownership")
-        module_id = str(entity.get("module_id") or "").strip()
-        entity_name = str(entity.get("entity_name") or entity.get("name") or "").strip()
-        if not module_id or not entity_name:
-            raise DataContractLoadError(f"{path} requires module_id and entity_name")
-        add((module_id, entity_name), entity)
     for owner_id, _owner_kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
         name = collection.get("entity") or collection.get("name")
         if owner_id and name:

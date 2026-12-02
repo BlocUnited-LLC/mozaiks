@@ -284,7 +284,6 @@ def test_config_middleware_schema_defaults_omitted_module_optional_fields() -> N
         "hooks": [],
     }
     output["module_contract"]["relationships_yaml"] = None
-    output["module_contract"]["policy_hooks_yaml"] = None
     module = output["module_contract"]["module_yaml"]["module"]
     actions = output["module_contract"]["module_yaml"]["actions"]
     actions[0]["input_schema"] = {
