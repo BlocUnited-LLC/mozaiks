@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Workflow tools that describe a parameter in plain words, as
+  `Annotated[T, "what it is"]`, work again. AG2 1.3 read those words as Python
+  code and failed to create the agent before any model call. The runtime now
+  passes each description to AG2 as a pydantic `Field` description, so the
+  model still sees it.
 - Subscription token allowances no longer add up when a plan changes inside a
   month. A change tops the wallet up to the new plan's allowance, and moving
   down or back up again credits nothing, so switching plans cannot collect
