@@ -91,7 +91,7 @@ def test_stream_chunks_preserve_message_source_metadata(monkeypatch):
     sent = []
 
     class _FakeDispatcher:
-        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):  # noqa: ANN001
+        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):
             return {
                 "type": "chat.text",
                 "data": {
@@ -240,7 +240,7 @@ def test_last_received_at_set_on_new_connection():
     assert before <= conn["last_received_at"] <= after
 
 
-async def _record_broadcast(events, event, chat_id):  # noqa: ANN001
+async def _record_broadcast(events, event, chat_id):
     events.append((event, chat_id))
 
 
@@ -250,7 +250,7 @@ def test_send_event_to_ui_does_not_filter_run_complete_for_non_visual_agent(monk
     sent = []
 
     class _FakeDispatcher:
-        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):  # noqa: ANN001
+        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):
             return {
                 "type": "chat.run_complete",
                 "data": {
@@ -290,7 +290,7 @@ def test_send_event_to_ui_does_not_filter_inline_ui_surface_for_non_visual_agent
     sent = []
 
     class _FakeDispatcher:
-        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):  # noqa: ANN001
+        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):
             return {
                 "type": "chat.tool_call",
                 "data": {
@@ -354,7 +354,7 @@ def test_send_event_to_ui_does_not_filter_one_way_ui_surface_for_non_visual_agen
     sent = []
 
     class _FakeDispatcher:
-        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):  # noqa: ANN001
+        def build_outbound_event_envelope(self, *, raw_event, chat_id, get_sequence_cb, workflow_name):
             return {
                 "type": "chat.tool_call",
                 "data": {

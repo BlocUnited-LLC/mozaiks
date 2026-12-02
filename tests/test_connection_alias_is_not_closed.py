@@ -17,7 +17,6 @@ def _transport() -> SimpleTransport:
     transport = SimpleTransport.__new__(SimpleTransport)
     transport.connections = {}
     transport._message_queues = {}
-    transport._input_request_registries = {}
     transport._heartbeat_tasks = {}
     return transport
 
@@ -38,7 +37,7 @@ async def test_alias_cleanup_releases_slot_without_closing_owner_socket() -> Non
     }
     transport._stop_heartbeat = _noop  # type: ignore[method-assign]
 
-    await transport._cleanup_connection("target", execution_continues=True)
+    await transport._cleanup_connection("target")
 
     assert socket.closed_with == []
     assert "target" not in transport.connections
@@ -53,7 +52,7 @@ async def test_normal_cleanup_still_closes_socket() -> None:
     transport._stop_heartbeat = _noop  # type: ignore[method-assign]
 
     await socket.close(code=1001)
-    await transport._cleanup_connection("chat", execution_continues=True)
+    await transport._cleanup_connection("chat")
 
     assert socket.closed_with == [1001]
     assert "chat" not in transport.connections

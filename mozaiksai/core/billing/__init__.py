@@ -10,7 +10,6 @@ from mozaiksai.core.billing.fulfillment import (
     BillingFulfillmentPendingError,
     BillingFulfillmentResult,
     BillingFulfillmentService,
-    get_billing_fulfillment_service,
 )
 
 __all__ = [
@@ -21,5 +20,4 @@ __all__ = [
     "BillingFulfillmentPendingError",
     "BillingFulfillmentResult",
     "BillingFulfillmentService",
-    "get_billing_fulfillment_service",
 ]

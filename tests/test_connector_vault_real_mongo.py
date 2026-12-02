@@ -10,7 +10,6 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, PlatformCollections
 from mozaiksai.core.secrets.connector_vault import MongoConnectorVaultBackend
-from scripts.inventory_connector_vault import _mongo_metadata, build_inventory
 
 
 def _lane_uri() -> str:
@@ -74,7 +73,7 @@ def test_real_mongo_scopes_and_service_aliases_never_share_a_secret() -> None:
     asyncio.run(exercise())
 
 
-def test_real_mongo_legacy_record_is_unreadable_and_inventory_is_metadata_only() -> None:
+def test_real_mongo_unscoped_record_is_unreadable() -> None:
     async def exercise():
         client = AsyncIOMotorClient(_lane_uri(), serverSelectionTimeoutMS=5_000)
         database = client[SYSTEM_DATABASE]
@@ -100,13 +99,7 @@ def test_real_mongo_legacy_record_is_unreadable_and_inventory_is_metadata_only()
             assert (await backend.get_secret(scope="app", scope_id="same", service="foo_bar"))["success"] is False
             assert (await backend.get_secret(scope="workspace", scope_id="same", service="foo_bar"))["success"] is False
             assert (await backend.delete_secret(scope="app", scope_id="same", service="foo_bar"))["success"] is False
-            before = await collection.count_documents({})
-            connector_rows, secret_rows = await _mongo_metadata(_lane_uri())
-            assert all("encrypted_value" not in row for row in secret_rows)
-            report = build_inventory(connector_rows, secret_rows, provider="mongo")
-            assert report["counts"]["legacy_ambiguous"] == 1
-            assert report["ready"] is False
-            assert await collection.count_documents({}) == before
+            assert await collection.count_documents({}) == 1
         finally:
             await metadata.delete_many({})
             await collection.delete_many({})

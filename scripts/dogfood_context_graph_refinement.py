@@ -15,7 +15,6 @@ from __future__ import annotations
 # The script is intentionally runnable from a checkout via
 # `python scripts/dogfood_context_graph_refinement.py`, so it adds the repo root
 # before importing repo-local packages.
-# ruff: noqa: E402
 import argparse
 import asyncio
 import json
@@ -232,41 +231,6 @@ class _ToolExecutor:
         return ControlPlaneToolResult(success=True, output={"present": True, "tool_id": call.tool_id})
 
 
-class _ScopeService:
-    def __init__(self, target_path: str) -> None:
-        self.target_path = target_path
-
-    async def generate_json_completion(self, **_kwargs: Any) -> dict[str, Any]:
-        parsed = {
-            "resolution": "scoped_files",
-            "selected_paths": [self.target_path],
-            "rationale": "Context Graph catalog selected this file for the requested dogfood patch.",
-            "confidence": 0.91,
-            "clarification_question": None,
-            "signals": ["context_graph_candidate", "dogfood_smoke"],
-        }
-        return {"content": json.dumps(parsed), "parsed": parsed, "usage": {}}
-
-
-class _CodingService:
-    def __init__(self, target_path: str, original_content: str) -> None:
-        self.target_path = target_path
-        self.updated_content = _dogfood_patch(target_path, original_content)
-
-    async def generate_json_completion(self, **_kwargs: Any) -> dict[str, Any]:
-        parsed = {
-            "summary": "Stage a deterministic dogfood patch for the selected Context Graph file.",
-            "owned_paths": [self.target_path],
-            "updated_files": {self.target_path: self.updated_content},
-            "validation_strategy": "skip",
-            "validation_commands": [],
-            "start_preview": False,
-            "needs_human_review": False,
-            "rationale": "The smoke validates scope enforcement and staged artifact persistence without mutating source.",
-        }
-        return {"content": json.dumps(parsed), "parsed": parsed, "usage": {}}
-
-
 class _DeterministicAgentRunner:
     """Return contract-valid proposals without invoking a provider in this smoke."""
 
@@ -334,9 +298,9 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     catalog_context = ControlPlaneToolContext(
         checkpoint="scope_requested",
         app_id=args.app_id,
-        artifact_kind="app_bundle",
-        artifact_key=APP_INTELLIGENCE_WORKSPACE_ARTIFACT_KEY,
-        artifact_version_id=result.app_bundle_artifact_version_id,
+        build_family="app_bundle",
+        build_key=APP_INTELLIGENCE_WORKSPACE_ARTIFACT_KEY,
+        build_record_id=result.app_bundle_artifact_version_id,
         requested_workflow_id="AppGenerator",
         source_surface="dogfood_context_graph_refinement",
         raw_user_request=args.request,
@@ -509,7 +473,7 @@ async def _workspace_catalog(
     workspace = await load_artifact_workspace(
         artifact_store=artifact_store,
         app_id=str(context.app_id or ""),
-        build_record_id=str(context.artifact_version_id or ""),
+        build_record_id=str(context.build_record_id or ""),
     )
     if not workspace.get("present"):
         return workspace
@@ -529,7 +493,7 @@ async def _workspace_scope(
     workspace = await load_artifact_workspace(
         artifact_store=artifact_store,
         app_id=str(context.app_id or ""),
-        build_record_id=str(context.artifact_version_id or ""),
+        build_record_id=str(context.build_record_id or ""),
     )
     file_map = workspace.get("file_map") or {}
     return {

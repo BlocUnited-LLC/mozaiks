@@ -3,7 +3,6 @@ import { forwardRef } from 'react';
 import { cn } from '../../lib/cn.js';
 
 const Dialog = DialogPrimitive.Root;
-const DialogTrigger = DialogPrimitive.Trigger;
 const DialogPortal = DialogPrimitive.Portal;
 const DialogClose = DialogPrimitive.Close;
 
@@ -80,7 +79,7 @@ const DialogDescription = forwardRef(({ className, ...props }, ref) => (
 DialogDescription.displayName = DialogPrimitive.Description.displayName;
 
 export {
-  Dialog, DialogTrigger, DialogPortal, DialogClose,
+  Dialog, DialogPortal, DialogClose,
   DialogOverlay, DialogContent, DialogHeader, DialogFooter,
   DialogTitle, DialogDescription,
 };

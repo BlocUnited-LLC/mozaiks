@@ -4,22 +4,22 @@ from typing import Any
 
 from mozaiksai.control_plane.context_graph import build_context_graph_scope
 from mozaiksai.control_plane.contracts import ControlPlaneToolContext
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
 from ._context_graph import (
     load_context_graph_for_tool,
-    normalize_graph_context,
     normalize_selected_paths,
 )
+from ._shared import normalize_context
 
 
 async def get_context_graph_scope(
     *,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return graph-neighborhood context for explicit scoped coding files."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     loaded = await load_context_graph_for_tool(context=tool_context, artifact_store=artifact_store)
     if not loaded.get("present"):
         return loaded

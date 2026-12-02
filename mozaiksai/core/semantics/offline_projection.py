@@ -1364,7 +1364,7 @@ class _Builder:
                 )
             for j, raw_collection in enumerate(_as_list(surface.get("collections"))):
                 item = _mapping(raw_collection)
-                name = item.get("name") or item.get("entity_name")
+                name = item.get("name")
                 if name:
                     collection = self.node(
                         SemanticNodeKind.DATA_COLLECTION,

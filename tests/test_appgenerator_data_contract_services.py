@@ -149,15 +149,6 @@ def test_only_design_docs_exposes_data_contract_model() -> None:
     assert "data_contract" not in app_models["AppSchemaOutput"]["fields"]
 
 
-def test_config_is_the_promotable_data_contract_entry() -> None:
-    assert "provenance.yaml" in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-    assert "config" in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-    assert "data" in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-    assert "security" in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-    assert "services" in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-    assert "services/data" not in save_app_schema_module.PROMOTABLE_APP_ENTRIES
-
-
 def test_data_contract_architecture_doc_exists() -> None:
     doc = (ROOT / "docs" / "architecture" / "app" / "data-contracts.md").read_text(
         encoding="utf-8"

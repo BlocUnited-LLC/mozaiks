@@ -66,7 +66,7 @@ const UNPRICED = 'not_configured';
  * `not_configured` when no model in it has a price, so its cost of 0 is not a
  * measurement and must not be shown as "$0.00".
  */
-export function isUsagePriced(usage) {
+function isUsagePriced(usage) {
   return Boolean(usage) && typeof usage.cost_source === 'string' && usage.cost_source !== UNPRICED;
 }
 

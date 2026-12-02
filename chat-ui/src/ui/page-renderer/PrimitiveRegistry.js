@@ -102,24 +102,4 @@ export function getPrimitiveSchema(type) {
   return PRIMITIVES[type]?.schema ?? null;
 }
 
-/**
- * All registered primitive type names.
- * @returns {string[]}
- */
-export function getPrimitiveNames() {
-  return Object.keys(PRIMITIVES);
-}
-
-/**
- * All registered primitive schemas keyed by primitive name.
- * Used by agent guidance injection (ui_primitives.py reads primitive_schemas.json
- * which is generated from this registry).
- * @returns {Record<string, object>}
- */
-export function getAllPrimitiveSchemas() {
-  return Object.fromEntries(
-    Object.entries(PRIMITIVES).map(([name, entry]) => [name, entry.schema])
-  );
-}
-
 export { PRIMITIVES };

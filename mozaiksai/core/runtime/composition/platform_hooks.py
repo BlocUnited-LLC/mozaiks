@@ -198,24 +198,6 @@ def _notification_grants(value: Any) -> list[str] | None:
     return list(dict.fromkeys(value))
 
 
-_BUNDLE_KEYS = (
-    "schema_version",
-    "on_startup",
-    "chat_prereqs",
-    "chat_session_fields",
-    "chat_input_authority",
-    "module_permission_resolver",
-    "module_scope_resolver",
-    "notification_scope_resolver",
-    "workflow_ordering",
-    "workflow_name_resolver",
-    "before_module_execution",
-    "module_dispatch_audit",
-    "module_reaction_audit",
-    "ask_context",
-)
-
-
 def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
     if isinstance(bundle, PlatformExtensionBundle):
         if bundle.schema_version != PLATFORM_EXTENSION_SCHEMA_VERSION:
@@ -814,32 +796,12 @@ class PlatformHookRegistry:
     # ------------------------------------------------------------------
 
     @property
-    def has_prereqs(self) -> bool:
-        return bool(self._chat_prereqs_hooks)
-
-    @property
-    def has_session_fields(self) -> bool:
-        return bool(self._chat_session_fields_hooks)
-
-    @property
     def has_chat_input_authority(self) -> bool:
         return bool(self._chat_input_authority_hooks)
 
     @property
-    def has_module_permission_resolver(self) -> bool:
-        return bool(self._module_permission_resolver_hooks)
-
-    @property
-    def has_module_scope_resolver(self) -> bool:
-        return bool(self._module_scope_resolver_hooks)
-
-    @property
     def has_notification_scope_resolver(self) -> bool:
         return bool(self._notification_scope_resolver_hooks)
-
-    @property
-    def has_startup(self) -> bool:
-        return bool(self._startup_hooks)
 
     @property
     def has_before_module_execution(self) -> bool:
@@ -848,14 +810,6 @@ class PlatformHookRegistry:
     @property
     def has_module_dispatch_audit(self) -> bool:
         return bool(self._module_dispatch_audit_hooks)
-
-    @property
-    def has_module_reaction_audit(self) -> bool:
-        return bool(self._module_reaction_audit_hooks)
-
-    @property
-    def has_ask_context(self) -> bool:
-        return bool(self._ask_context_hooks)
 
     def summary(self) -> dict[str, Any]:
         return {

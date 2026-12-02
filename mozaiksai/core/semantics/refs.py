@@ -27,10 +27,6 @@ _NODE_ID = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 MUTABLE_ALIASES = frozenset({"latest", "current", "head", "tip", "newest"})
 
 
-class SemanticRefError(ValueError):
-    """Raised when a reference is structurally invalid."""
-
-
 class SemanticsModel(BaseModel):
     """Base for every compiler-surface model: unknown fields rejected, frozen."""
 
@@ -389,7 +385,6 @@ __all__ = [
     "RefinementPatchRef",
     "SemanticGraphRef",
     "SemanticPayloadRef",
-    "SemanticRefError",
     "SemanticsModel",
     "TaxonomyNamespaceRef",
     "validate_node_id_grammar",

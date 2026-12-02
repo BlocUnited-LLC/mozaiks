@@ -295,16 +295,11 @@ def test_architecture_index_references_appgenerator_output_contract() -> None:
 
 
 def test_generated_workflow_ui_contract_is_co_located_with_workflow_pack() -> None:
-    converter = _read("factory_app/workflows/AgentGenerator/tools/workflow_converter.py")
     registry = _read("chat-ui/src/@chat-workflows/index.js")
     app_vite = _read("web_shell/vite.config.js")
     embed_vite = _read("chat-ui/vite.embed.config.js")
     router = _read("chat-ui/src/core/WorkflowUIRouter.js")
     tailwind = _read("chat-ui/tailwind.config.js")
-
-    assert "ChatUI/src/workflows" not in converter
-    assert 'rel_path.startswith("ui/")' in converter
-    assert '"path": "ui/index.js"' in converter
 
     assert "import workflowModules from 'virtual:mozaiks-workflow-ui'" in registry
     assert "@chat-workflows-root-secondary" not in registry

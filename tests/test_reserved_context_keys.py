@@ -21,9 +21,6 @@ import pytest
 
 from mozaiksai.core.workflow.context.authority import build_context_authority_policy
 from mozaiksai.core.workflow.context.schema import load_context_variables_config
-from mozaiksai.core.workflow.context.structured_output_overlay import (
-    STRUCTURED_OUTPUT_KEY,
-)
 from mozaiksai.core.workflow.declarative import parse_context_variables_config
 from mozaiksai.core.workflow.declarative.contracts import ToolOutcomeSpec
 from mozaiksai.core.workflow.outputs import structured as _so
@@ -53,7 +50,6 @@ def _reserved_definition(**extra: object) -> dict:
 
 def test_shared_vocabulary_is_the_single_authority():
     assert STRUCTURED_OUTPUT_CONTEXT_KEY == "structured_output"
-    assert STRUCTURED_OUTPUT_KEY is STRUCTURED_OUTPUT_CONTEXT_KEY
     assert RUNTIME_RESERVED_CONTEXT_KEYS == frozenset({"structured_output"})
     with pytest.raises(ValueError, match="reserved runtime"):
         require_application_context_name_allowed("structured_output", where="probe")

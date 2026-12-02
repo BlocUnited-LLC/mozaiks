@@ -77,15 +77,6 @@ class ErrorBoundary extends Component {
 }
 
 /**
- * Lightweight error fallback for chat messages
- */
-export const ChatMessageErrorFallback = () => (
-  <div className="px-4 py-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
-    Failed to render message
-  </div>
-);
-
-/**
  * Error fallback for chat interface
  */
 export const ChatInterfaceErrorFallback = ({ onRetry }) => (

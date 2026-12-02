@@ -6,7 +6,6 @@
   Local development runs clear previous-run files on startup by default:
     - clears prior files under logs/logs/*
     - clears prior files under logs/agent_outputs/*
-    - clears prior files under logs/workflow_converter/*
 
   After startup, the current run writes fresh logs and artifacts normally.
   Use -KeepLogsBetweenRuns and/or -KeepRuntimeArtifactsBetweenRuns to preserve

@@ -226,4 +226,3 @@ def test_failed_atomic_publication_removes_only_own_tempfile(completed, monkeypa
     with pytest.raises(OSError, match="publication unavailable"):
         asyncio.run(hooks.get_build_artifacts(context=completed.context))
     assert not list(completed.root.rglob("*.zip"))
-

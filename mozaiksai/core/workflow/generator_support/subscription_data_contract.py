@@ -106,13 +106,13 @@ def ensure_subscription_assignment_stores(
 
     configured = set(stores)
     for entry in aliases:
-        alias = entry.get("alias") or entry.get("data_alias")
+        alias = entry.get("alias")
         if alias in configured:
-            declare(alias, entry.get("collection") or entry.get("mongo_collection"))
+            declare(alias, entry.get("collection"))
     for collection in collections:
-        name = collection.get("mongo_collection") or collection.get("collection") or collection.get("name")
+        name = collection.get("mongo_collection") or collection.get("name")
         collection_aliases = [collection.get("data_alias"), collection.get("primary_alias")]
-        collection_aliases.extend(entry.get("data_alias") or entry.get("alias")
+        collection_aliases.extend(entry.get("data_alias")
                                   for key in ("shared_with", "read_by") for entry in collection.get(key) or [])
         for alias in collection_aliases:
             if alias in configured:
@@ -124,12 +124,12 @@ def ensure_subscription_assignment_stores(
         name = declared.get(alias) or re.sub(r"[.-]", "_", alias)
         declare(alias, name)
         for entry in aliases:
-            if (entry.get("collection") or entry.get("mongo_collection")) == name and (entry.get("alias") or entry.get("data_alias")) != alias:
+            if entry.get("collection") == name and entry.get("alias") != alias:
                 raise ValueError(f"Assignment data alias {alias!r} conflicts with an existing alias for {name!r}")
-        if not any((entry.get("alias") or entry.get("data_alias")) == alias for entry in aliases):
+        if not any(entry.get("alias") == alias for entry in aliases):
             aliases.append({"alias": alias, "collection": name})
         existing = [collection for collection in collections if (
-            collection.get("mongo_collection") or collection.get("collection") or collection.get("name")
+            collection.get("mongo_collection") or collection.get("name")
         ) == name]
         if existing:
             if not explicitly_mapped or len(existing) != 1 or existing[0].get("data_alias", alias) != alias:

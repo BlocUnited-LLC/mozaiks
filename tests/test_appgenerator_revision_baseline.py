@@ -1160,20 +1160,20 @@ async def test_revision_hydrates_only_previously_unrequired_read_timestamps(scop
     context = {**source.context, "data_contract": current, "generated_files": {path: "actions: []"}}
     await revision.hydrate_app_revision_context(context)
     expected = {} if old_timestamp == "required" else {"records": ["get_records"]}
-    assert context["legacy_optional_updated_at_reads"] == expected
+    assert context["revision_optional_updated_at_reads"] == expected
     assert context["revision_source_artifact_version_id"] == source.artifact.id
     assert context["generated_files"][path] == "actions: []"
     if sequence == "app_revision":
         source.artifact.commit_metadata.metadata.pop("acceptance")
         await revision.hydrate_app_revision_context(context)
-        assert context["legacy_optional_updated_at_reads"] == {}
+        assert context["revision_optional_updated_at_reads"] == {}
 
 
 def test_old_read_timestamp_projection_requires_matching_record_and_action(scoped_module_revision):
     from copy import deepcopy
 
     from mozaiksai.core.workflow.generator_support.module_revision import (
-        legacy_optional_updated_at_reads,
+        revision_optional_updated_at_reads,
     )
 
     base = scoped_module_revision.baseline
@@ -1190,14 +1190,14 @@ def test_old_read_timestamp_projection_requires_matching_record_and_action(scope
                       {**good, "output_schema": {"type": "object", "properties": {"items": True}}},
                       {**good, "output_schema": {"type": "object", "properties": {"items": {"items": record}}}}):
         files = {**base.files, path: yaml.safe_dump({"module": {"id": "records"}, "actions": [candidate]})}
-        assert legacy_optional_updated_at_reads(files, current) == {}
+        assert revision_optional_updated_at_reads(files, current) == {}
     files = {**base.files, path: yaml.safe_dump({"module": {"id": "records"}, "actions": [good]})}
-    assert legacy_optional_updated_at_reads(files, current) == {"records": ["list_records"]}
+    assert revision_optional_updated_at_reads(files, current) == {"records": ["list_records"]}
     collection["fields"].append({"name": "record_id", "type": "string", "required": True})
-    assert legacy_optional_updated_at_reads(files, current) == {}
+    assert revision_optional_updated_at_reads(files, current) == {}
     collection["fields"].pop()
     collection["entity"] = "Different"
-    assert legacy_optional_updated_at_reads(files, current) == {}
+    assert revision_optional_updated_at_reads(files, current) == {}
 
 
 def test_first_generation_state_has_closed_authority_and_reaches_generation_agents():
@@ -1208,14 +1208,14 @@ def test_first_generation_state_has_closed_authority_and_reaches_generation_agen
 
     config = yaml.safe_load((Path(__file__).resolve().parents[1] / "factory_app/workflows/AppGenerator/context_variables.yaml").read_text(encoding="utf-8"))
     policy = build_context_authority_policy(workflow_name="AppGenerator", definitions=config["definitions"])
-    for key in ("revision_first_generation", "revision_source_artifact_version_id", "legacy_optional_updated_at_reads"):
+    for key in ("revision_first_generation", "revision_source_artifact_version_id", "revision_optional_updated_at_reads"):
         for writer in ("caller_input", "transition_router", "structured_output", "context_bridge", "agent_text"):
             with pytest.raises(ContextAuthorityError):
                 policy.require_can_write(key, writer_id=writer)
         for writer in ("lifecycle_tool", "deterministic_tool"):
             policy.require_can_write(key, writer_id=writer)
     assert config["definitions"]["revision_first_generation"]["source"]["default"] is False
-    assert config["definitions"]["legacy_optional_updated_at_reads"]["model_visible"] is False
+    assert config["definitions"]["revision_optional_updated_at_reads"]["model_visible"] is False
     for agent in ("InterviewAgent", "AppPlanAgent", "DatabaseAgent"):
         assert {"revision_first_generation", "workflow_sequence"} <= set(config["agents"][agent]["variables"])
 

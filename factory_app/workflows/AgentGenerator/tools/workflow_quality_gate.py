@@ -86,20 +86,6 @@ def _context_set(context_variables: Any | None, key: str, value: Any) -> None:
         context_variables[key] = value
 
 
-def _workflow_result_entries(workflow_bundle_results: Any) -> list[dict[str, Any]]:
-    if not isinstance(workflow_bundle_results, dict):
-        return []
-    return [
-        value
-        for key, value in workflow_bundle_results.items()
-        if isinstance(key, str) and not key.startswith("_") and isinstance(value, dict)
-    ]
-
-
-def workflow_bundle_entries_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
-    return _workflow_result_entries(_context_get(context_variables, "workflow_bundle_results"))
-
-
 def expected_workflows_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
     workflows_spec = _context_get(context_variables, "workflows_spec")
     if isinstance(workflows_spec, list):
@@ -1009,14 +995,6 @@ def _workflow_spec_name(spec: dict[str, Any]) -> str:
     return str(spec.get("name") or spec.get("workflow_name") or spec.get("id") or "").strip()
 
 
-def _repair_task_id_for_spec(spec: dict[str, Any]) -> str:
-    task_id = str(spec.get("task_id") or "").strip()
-    if task_id:
-        return task_id
-    workflow_name = _workflow_spec_name(spec)
-    return re.sub(r"[^a-z0-9]+", "_", workflow_name.lower()).strip("_")
-
-
 
 def _repair_failure_fingerprint(*, repair_kind: str, evidence: Any) -> str:
     """Return a stable digest for deterministic repair no-progress checks.
@@ -1305,5 +1283,4 @@ __all__ = [
     "run_workflow_bundle_quality_gate",
     "validate_agentgenerator_semantic_drift",
     "validate_workflow_bundle_structure",
-    "workflow_bundle_entries_from_context",
 ]

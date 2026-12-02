@@ -2455,10 +2455,8 @@ def _context_has_agent_backend(context_variables: Any | None) -> bool:
         "agent_websocket_url",
         "agent_api_url",
         "agent_repo_url",
-        "agent_names",
         "available_agents",
         "available_tools",
-        "tool_names",
     ):
         try:
             value = detach(context_variables.get(key))

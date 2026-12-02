@@ -14,16 +14,15 @@ import json
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from mozaiksai.core.artifacts.content_store import get_artifact_content_store
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from .context_graph import (
     build_context_graph_from_file_map,
@@ -36,7 +35,6 @@ from .models import AppContextGraph, GraphEdgeType, GraphNodeType, SourceRef, So
 from .scan_policy import (
     SourceScanPolicy,
     SourceScanResult,
-    collect_source_scan_file_map,
     default_context_graph_scan_policy,
 )
 from .source_corpus import (
@@ -89,9 +87,9 @@ class AppContextIndex:
 @dataclass(frozen=True)
 class PersistedAppContextIndex:
     index: AppContextIndex
-    source_context_artifact: ArtifactVersionDoc
-    graph_artifact: ArtifactVersionDoc
-    intelligence_artifact: ArtifactVersionDoc
+    source_context_artifact: BuildRecord
+    graph_artifact: BuildRecord
+    intelligence_artifact: BuildRecord
 
 
 def index_source_scan(
@@ -320,40 +318,10 @@ def merge_app_context_indexes(
     return replace(combined, source_corpus=corpus, app_context_graph=graph, app_intelligence_snapshot=intelligence)
 
 
-def index_workspace_root(
-    *,
-    app_id: str,
-    workspace_root: str | Path,
-    artifact_version_id: str,
-    artifact_kind: str = "app_bundle",
-    artifact_key: str | None = None,
-    scan_policy: SourceScanPolicy | dict[str, Any] | None = None,
-    source_ref: SourceRef | None = None,
-    indexed_at: datetime | None = None,
-) -> AppContextIndex:
-    """Index a local app workspace/repo root through the canonical path."""
-    policy = (
-        default_context_graph_scan_policy(scan_policy)
-        if isinstance(scan_policy, dict)
-        else scan_policy
-    )
-    root = Path(workspace_root).expanduser().resolve()
-    scan_result = collect_source_scan_file_map([("", root)], policy=policy)
-    return index_source_scan(
-        app_id=app_id,
-        scan_result=scan_result,
-        artifact_version_id=artifact_version_id,
-        artifact_kind=artifact_kind,
-        artifact_key=artifact_key,
-        source_ref=source_ref,
-        indexed_at=indexed_at,
-    )
-
-
 async def persist_app_context_index(
     *,
     index: AppContextIndex,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     source_workflow: str | None = None,
     source_chat_id: str | None = None,
     source_context_path: str = "app_context/source_context/source_context_bundle.json",
@@ -410,7 +378,7 @@ async def persist_app_context_index(
 
 async def persist_app_context_payload_artifact(
     *,
-    store: ArtifactStore,
+    store: BuildRecordStore,
     app_id: str,
     build_family: str,
     build_key: str,
@@ -419,7 +387,7 @@ async def persist_app_context_payload_artifact(
     source_workflow: str | None,
     source_chat_id: str | None,
     metadata: dict[str, Any] | None = None,
-) -> ArtifactVersionDoc:
+) -> BuildRecord:
     """Persist a JSON AppContext payload artifact with canonical metadata."""
     raw = _json_bytes(payload)
     content_sha256 = hashlib.sha256(raw).hexdigest()
@@ -505,7 +473,6 @@ __all__ = [
     "PersistedAppContextIndex",
     "index_file_map",
     "index_source_scan",
-    "index_workspace_root",
     "merge_app_context_indexes",
     "persist_app_context_index",
     "persist_app_context_payload_artifact",

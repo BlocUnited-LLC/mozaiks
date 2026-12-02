@@ -468,7 +468,7 @@ async def test_transition_event_round_trip_recomputes_private_inputs_at_http_bou
     monkeypatch.setattr(pack_config, "load_global_pack_graph", lambda: pack)
     monkeypatch.setattr(launcher, "load_global_pack_graph", lambda: pack)
     monkeypatch.setattr(workflow_manager, "get_config", lambda name: configs[name])
-    monkeypatch.setattr(workflow_manager, "list_workflows", lambda: list(configs))
+    monkeypatch.setattr(workflow_manager, "get_all_workflow_names", lambda: list(configs))
     monkeypatch.setattr(artifacts, "get_artifact_store", lambda: SimpleNamespace(get_current_build_record_refs=AsyncMock(return_value={})))
     allocations = []
     hooks = PlatformHookRegistry()

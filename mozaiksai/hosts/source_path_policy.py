@@ -33,7 +33,7 @@ def _reject_http_snapshot_inputs(context_variables: Mapping[str, Any]) -> None:
         return
     from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
-    for workflow_name in workflow_manager.list_workflows():
+    for workflow_name in workflow_manager.get_all_workflow_names():
         definitions = (workflow_manager.get_config(workflow_name).get("context_variables") or {}).get("definitions") or {}
         roots = {
             source["snapshot"].get("context_key")

@@ -185,14 +185,13 @@ async def test_an_interaction_without_a_chat_is_never_released_by_a_chat_reply()
     with contextlib.suppress(ValueError):
         await _emit(transport, None)
     orphan = await _wait(None)
-    transport._input_request_registries[B] = {EVENT: Mock()}
+    await _emit(transport, B)
+    waiter_b = await _wait(B)
 
     assert await _answer(transport, B, B_REPLY) is True
 
     # B's reply answers B's own request; nothing without a chat is released by it.
-    transport.submit_user_input.assert_awaited_once()
-    assert transport.submit_user_input.await_args.kwargs["chat_id"] == B
-    transport._finalize_tool_call_response.assert_not_awaited()
+    assert await _settled(waiter_b) == B_REPLY
     await asyncio.sleep(0)
     assert not orphan.done() or orphan.exception() is not None
     orphan.cancel()

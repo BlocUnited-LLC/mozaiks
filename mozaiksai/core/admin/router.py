@@ -442,26 +442,6 @@ async def get_admin_usage(
         raise HTTPException(status_code=500, detail="Failed to load runtime usage") from e
 
 
-@router.delete("/usage/orphaned")
-async def purge_orphaned_usage(
-    user: UserPrincipal = Depends(_require_admin),
-):
-    """Delete usage events for apps that no longer exist in the app registry."""
-    try:
-        from mozaiksai.core.core_config import get_mongo_client
-        from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE
-        from mozaiksai.core.usage import get_runtime_usage_ledger
-
-        client = get_mongo_client()
-        app_records = await client[SYSTEM_DATABASE]["AppRegistryRecords"].distinct("app_id")
-        known_app_ids = [str(aid) for aid in app_records if aid]
-        deleted = await get_runtime_usage_ledger().purge_orphaned_usage(known_app_ids=known_app_ids)
-        return {"deleted": deleted, "known_apps": len(known_app_ids)}
-    except Exception as e:
-        logger.warning("[admin] orphaned usage purge failed: %s", e)
-        raise HTTPException(status_code=500, detail="Failed to purge orphaned usage") from e
-
-
 # ---------------------------------------------------------------------------
 # Runtime metrics — live AG2 agent/LLM/tool signals from MetricsMiddleware
 # ---------------------------------------------------------------------------

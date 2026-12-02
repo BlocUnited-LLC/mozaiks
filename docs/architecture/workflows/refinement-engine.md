@@ -525,7 +525,7 @@ Each checkpoint declares:
 - `mode`: `ag2_structured_agent` or `deterministic_handler`
 - `entrypoint`
 - `prompt_id` for AG2 structured-agent checkpoints; null for deterministic handlers
-- `output_contract` for AG2 structured-agent checkpoints; null for deterministic handlers
+- no `output_contract` field: the output contract is derived from `event` through `AG2_CHECKPOINT_OUTPUT_CONTRACTS`
 - optional `tool_ids`
 
 There is no extra user-facing Refinement Engine `components` layer. The pack
@@ -989,11 +989,11 @@ workspace into a bundle zip, stores it as a draft `app_bundle`
 `ArtifactVersion`, and threads lineage plus refinement metadata into
 `commit_metadata.metadata`. The artifact uses:
 
-- `artifact_kind="app_bundle"`
-- `artifact_key="app_bundle"`
+- `build_family="app_bundle"`
+- `build_key="app_bundle"`
 - `lifecycle_status="draft"`
-- `parent_version_id` pointing at the source/current app bundle version when
-  available
+- `parent_build_record_id` pointing at the source/current app bundle record
+  when available
 
 Patch-ness stays in metadata, not in a separate artifact kind. The staged
 refinement snapshot carries:
@@ -1010,11 +1010,11 @@ refinement snapshot carries:
 - promotion policy decisions
 
 The staged bundle is still not current until the staged-refinement acceptance
-helper calls `ArtifactStore.accept_artifact_version(...)`. For staged
+helper calls `BuildRecordStore.accept_build_record(...)`. For staged
 refinement drafts, the guarded path is
-`accept_staged_refinement_artifact_version(...)`, which verifies
+`accept_staged_refinement_build_record(...)`, which verifies
 `promotion_ready` + `promotion_allowed=true` before calling
-`ArtifactStore.accept_artifact_version(...)`. Acceptance marks the draft
+`BuildRecordStore.accept_build_record(...)`. Acceptance marks the draft
 `app_bundle` CURRENT and records safe audit metadata, but it still does not
 restore the runnable root.
 
@@ -1387,20 +1387,20 @@ Minimum records:
 
 - `change_request_id`
 - `app_id`
-- `artifact_kind`
-- `artifact_version_id`
+- `build_family`
+- `build_record_id`
 - `raw_user_request`
 - `classification`
 - `scope`
 - `router_decision`
 - `created_at`
 
-### `ArtifactVersion`
+### `BuildRecord`
 
-- `artifact_version_id`
+- `build_record_id`
 - `app_id`
-- `artifact_kind`
-- `parent_version_id`
+- `build_family`
+- `parent_build_record_id`
 - `source_workflow`
 - `canonical_inputs_version`
 - `files_manifest`
@@ -1410,7 +1410,7 @@ Minimum records:
 ### `RefinementSession`
 
 - `session_id`
-- `artifact_version_id`
+- `build_record_id`
 - `sandbox_id`
 - `change_request_id`
 - `status`
@@ -1502,10 +1502,9 @@ from mozaiksai.control_plane import (
     ArtifactKind,    # Enum: app_bundle | workflow_bundle | design_docs | experience_spec | concept
     RefinementRequest,
     RefinementTriggerRouteResolver,
-    get_refinement_trigger_route_resolver,
 )
 
-resolver = get_refinement_trigger_route_resolver()  # module-level singleton
+resolver = RefinementTriggerRouteResolver()
 
 decision = await resolver.route(RefinementRequest(
     artifact_kind=ArtifactKind.APP_BUNDLE,
@@ -1620,7 +1619,7 @@ routing is determined and `_build_context_seed()` runs.
    `file_map`.
 3. Calls `extract_module_inventory(file_map)` to produce a structured
    `ModuleInventoryEntry` list.
-4. Returns `{ modules, count, source_artifact_version_id, warnings }`.
+4. Returns `{ modules, count, source_build_record_id, warnings }`.
 
 **What it does NOT do:**
 
@@ -2145,7 +2144,7 @@ The factory returns a process-wide singleton.
 
 ### Metadata contract
 
-`ArtifactVersionDoc.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
+`BuildRecord.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
 adds two optional keys when a non-local content backend is used:
 
 | Key | Type | Set by | Description |
@@ -2286,7 +2285,7 @@ generation, the generated output wins and the path is recorded in
 |---|---|---|
 | `generated_files` | `assemble_app_tasks` | Flat `{filename: content}` map of all generated output. Read by the resolver for conflict detection. |
 | `carry_forward_additions` | `resolve_carry_forward_preservation` | Preserved files not already in `generated_files`. Merged by `generate_and_download` with generated-wins semantics. |
-| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `ArtifactVersionDoc.commit_metadata.metadata` by `generate_and_download`. |
+| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `BuildRecord.commit_metadata.metadata` by `generate_and_download`. |
 
 #### `carry_forward_report` shape
 
@@ -2323,8 +2322,6 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | `factory_app/workflows/AppGenerator/tools.yaml` | `AssemblyAgent` entry, `auto_tool_call: true` |
 | `factory_app/workflows/AppGenerator/tools/assemble_app_tasks.py` | Writes `generated_files` to context on both schema and task batch paths |
 | `factory_app/workflows/AppGenerator/tools/generate_and_download.py` | Merges `carry_forward_additions`; saves `carry_forward_report` to artifact metadata |
-| `factory_app/app/admin/pages/CarryForwardReportPanel.jsx` | Studio app overview — full audit panel from `commit_metadata.metadata.carry_forward_report` |
-| `factory_app/app/admin/pages/AppOverviewPage.jsx` | Mounts `CarryForwardReportPanel` when the latest artifact contains a `carry_forward_report` |
 | `factory_app/app/admin/pages/CarryForwardReportSummary.jsx` | Compact collapsible carry-forward summary for build review entries |
 | `factory_app/app/admin/pages/AppBuildReviewPage.jsx` | Build Review page — artifact versions, validation state, staged output, and inline `CarryForwardReportSummary` per entry |
 
@@ -2333,7 +2330,7 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | Test file | Coverage |
 |---|---|
 | `tests/test_carry_forward_preservation.py` | 28 tests — Phase 7A resolver logic, allowlist enforcement, context key writes |
-| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `ArtifactVersionDoc.commit_metadata.metadata` and Studio build history `model_dump()` |
+| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `BuildRecord.commit_metadata.metadata` and Studio build history `model_dump()` |
 
 Run:
 ```bash
@@ -2342,18 +2339,14 @@ python -m pytest tests/test_carry_forward_preservation.py tests/test_carry_forwa
 
 #### Studio operator display
 
-`carry_forward_report` is surfaced in two Studio locations:
-
-**App Overview (`AppOverviewPage`):** Full audit panel (`CarryForwardReportPanel`) below the
-build and runtime panels. Hidden when no report is present.
-
-**Build Review (`AppBuildReviewPage`, `/apps/:appId/activity`):** Compact collapsible
-`CarryForwardReportSummary` inline in each artifact version entry. All entries in the
-history list that carry a report show it; entries without a report show a
-"No carry-forward preservation" notice. Both components read
+`carry_forward_report` is surfaced in Studio Build Review (`AppBuildReviewPage`,
+`/apps/:appId/activity`) as a compact collapsible `CarryForwardReportSummary`
+inline in each artifact version entry. All entries in the history list that
+carry a report show it; entries without a report show a
+"No carry-forward preservation" notice. The component reads
 `artifact.commit_metadata.metadata.carry_forward_report` — no schema or API change required.
 
-Both surfaces display:
+The summary displays:
 
 - Reused, adapted, regenerated, and dropped module lists
 - Preserved declarative contract count
@@ -2364,11 +2357,11 @@ Both surfaces display:
 **Operator-facing guarantees:**
 
 - The report is an audit trail only — it does not affect build behavior.
-- Backend Python source is never carried forward in Phase 7A.  Both components
-  explicitly state this.
+- Backend Python source is never carried forward in Phase 7A.  The summary
+  explicitly states this.
 - Paths containing "secret", "credential", or "password" are redacted in
   the display (belt-and-suspenders; the resolver already filters them out).
-- Both components return null when no report is present; callers do not need
+- The summary returns null when no report is present; callers do not need
   to guard before rendering.
 
 **Remaining future work:** Phase 7B — semantic adaptation merging for modules
@@ -2422,7 +2415,7 @@ router's. This is current truthful behavior, documented by the smoke.
 **What is stubbed:**
 
 - Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore` — returns a synthetic CRM artifact doc pointing to the temp dir
+- `BuildRecordStore` — returns a synthetic CRM build record pointing to the temp dir
 - `carry_forward_decisions` — fixture (settings/notifications=reuse, contacts/pipeline=drop)
 
 **Distinction from full live LLM benchmark:** this smoke does not call any
@@ -2446,7 +2439,7 @@ for a conceptual_replan scenario using a real OpenAI model.
 **What is stubbed:**
 
 - Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore.get_artifact_version` — synthetic CRM artifact + temp dir
+- `BuildRecordStore` — synthetic CRM build record + temp dir
 
 This is a single-agent benchmark, not a full `ValueEngine → AppGenerator` workflow sequence run.
 

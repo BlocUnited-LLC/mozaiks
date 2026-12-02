@@ -55,41 +55,6 @@ def close_mongo_client() -> None:
 # MongoDB Collections are obtained via PersistenceManager to avoid early initialization
 
 # -----------------------------
-# App/App ID resolution (for UI tools and persistence)
-# -----------------------------
-def get_app_id_from_chat_or_context(chat_id: str | None = None) -> str | None:
-    """Best-effort app_id lookup for a chat_id.
-
-    Used by UI-tool persistence helpers that do not have direct access to the
-    active WebSocket connection metadata.
-    """
-
-    if not chat_id:
-        return None
-
-    try:
-        from mozaiksai.core.transport.simple_transport import SimpleTransport
-
-        transport = getattr(SimpleTransport, "_instance", None)
-        if not transport or not hasattr(transport, "connections"):
-            return None
-
-        conn = transport.connections.get(chat_id)
-        if not isinstance(conn, dict):
-            return None
-
-        raw_app_id = conn.get("app_id")
-        if raw_app_id is None:
-            return None
-        if isinstance(raw_app_id, str):
-            trimmed = raw_app_id.strip()
-            return trimmed or None
-        return str(raw_app_id) or None
-    except Exception:
-        return None
-
-
-# -----------------------------
 # App backend integration
 # -----------------------------
 MOZAIKS_BACKEND_URL = os.getenv("MOZAIKS_BACKEND_URL", "http://localhost:8000").strip().rstrip("/")
@@ -98,7 +63,6 @@ INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "").strip()
 __all__ = [
     "get_mongo_client",
     "close_mongo_client",
-    "get_app_id_from_chat_or_context",
     "MOZAIKS_BACKEND_URL",
     "INTERNAL_API_KEY",
 ]

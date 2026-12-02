@@ -1,8 +1,7 @@
-"""Chat attachment storage and bundling helpers.
+"""Chat attachment storage helpers.
 
 This module is workflow-agnostic:
 - It persists uploaded file metadata to the ChatSessions document.
-- It reads stored files back as bytes for downstream tools.
 
 Workflow-specific tools decide whether attachments are treated as context-only
 or included in deliverables.
@@ -13,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -198,106 +196,3 @@ async def handle_chat_upload(
         stored_path=str(stored_path),
         bytes_written=bytes_written,
     )
-
-
-async def iter_bundle_attachment_files(
-    *,
-    chat_coll: Any,
-    chat_id: str,
-    app_id: str,
-    allowed_intents: Iterable[str] = ("bundle", "deliverable"),
-    max_bytes_env: str = "UPLOAD_BUNDLE_MAX_BYTES",
-    default_max_bytes: int = 10 * 1024 * 1024,
-) -> list[tuple[str, bytes]]:
-    """Return list of (relative_path, bytes) for attachments tagged for bundling."""
-
-    doc = await chat_coll.find_one(
-        {"_id": chat_id, "app_id": app_id},
-        {"attachments": 1},
-    )
-    attachments = (doc or {}).get("attachments")
-    if not isinstance(attachments, list) or not attachments:
-        return []
-
-    allowed = {a.strip().lower() for a in allowed_intents if a and str(a).strip()}
-    max_bytes = _max_bytes_from_env(max_bytes_env, default_max_bytes)
-
-    out: list[tuple[str, bytes]] = []
-    for att in attachments:
-        if not isinstance(att, dict):
-            continue
-        intent = str(att.get("intent") or "context").strip().lower()
-        if intent not in allowed:
-            continue
-
-        filename = (att.get("filename") or "").strip()
-        stored_path = att.get("stored_path")
-        if not filename or not stored_path:
-            continue
-
-        rel_path = (att.get("bundle_path") or "").strip()
-        if not rel_path:
-            rel_path = f"attachments/{Path(filename).name}"
-        rel_path = str(rel_path).replace("\\", "/").lstrip("/")
-
-        try:
-            fpath = Path(str(stored_path)).resolve()
-            if not fpath.exists() or not fpath.is_file():
-                continue
-            size = fpath.stat().st_size
-            if size > max_bytes:
-                continue
-            raw = await asyncio.to_thread(fpath.read_bytes)
-        except Exception as _read_exc:
-            logger.warning(
-                "BUNDLE_ATTACHMENT_READ_FAILED path=%s rel=%s — skipping: %s",
-                stored_path,
-                rel_path,
-                _read_exc,
-            )
-            continue
-
-        out.append((rel_path, raw))
-
-    return out
-
-
-async def inject_bundle_attachments_into_payload(
-    *,
-    chat_coll: Any,
-    payload: dict[str, Any],
-    chat_id: str,
-    app_id: str,
-) -> int:
-    """Inject bundle-tagged attachments into payload.extra_files as raw bytes.
-
-    Returns number of injected files.
-    """
-
-    pairs = await iter_bundle_attachment_files(
-        chat_coll=chat_coll,
-        chat_id=chat_id,
-        app_id=app_id,
-    )
-    if not pairs:
-        return 0
-
-    existing = payload.get("extra_files")
-    if not isinstance(existing, list):
-        existing = []
-
-    seen = {str(x.get("path") or x.get("filename")) for x in existing if isinstance(x, dict)}
-    injected = 0
-    for rel_path, raw in pairs:
-        if rel_path in seen:
-            continue
-        existing.append({
-            "path": rel_path,
-            "content": raw,
-            "purpose": "user_uploaded_bundle_attachment",
-        })
-        seen.add(rel_path)
-        injected += 1
-
-    payload["extra_files"] = existing
-    return injected

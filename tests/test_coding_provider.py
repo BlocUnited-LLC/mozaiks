@@ -89,7 +89,7 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[Any] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         self.calls.append(call)
         return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id})
 
@@ -132,9 +132,9 @@ def _request(**overrides: Any) -> CodingWorkerRequest:
     payload: dict[str, Any] = {
         "app_id": "app_1",
         "user_id": "user_1",
-        "artifact_kind": "app_bundle",
-        "artifact_key": "app_bundle",
-        "artifact_version_id": "av_123",
+        "build_family": "app_bundle",
+        "build_key": "app_bundle",
+        "build_record_id": "av_123",
         "requested_workflow_id": "AppGenerator",
         "raw_user_request": "Fix the dashboard spacing",
         "source_surface": "app_build",
@@ -298,12 +298,12 @@ class _FakeArtifactStore:
             version_number=1, lineage_root_id=build_record_id,
         )
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.calls.append(dict(kwargs))
         return BuildRecord(id="av_child_1", version_number=1, lineage_root_id="av_parent", **kwargs)
 
 
-async def _fake_candidate_validation_runner(**kwargs):  # noqa: ANN003
+async def _fake_candidate_validation_runner(**kwargs):
     return {
         "success": True,
         "validation_status": "passed",

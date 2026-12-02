@@ -125,10 +125,7 @@ trigger snippets and event metadata are also partial or different contracts;
 they do not acquire workflow document versions. Outer bundle models and generated
 output-model declarations retain their existing fields and schemas.
 
-`DEAD_LEGACY`: `scripts/validate_pattern_examples.py` targets absent
-`docs/pattern_examples` and a retired `OrchestratorAgent` shape. It is not an
-active producer of these documents and is excluded. AgentGenerator
-`WorkflowStrategy` planning examples, integration metadata, provider pricing
+AgentGenerator `WorkflowStrategy` planning examples, integration metadata, provider pricing
 registries, and runtime smoke result records are different contracts.
 `smoke_factory_artifact_lineage.py` and `smoke_appgenerator_live_acceptance.py`
 do not author either governed workflow document. Filename-only markers in

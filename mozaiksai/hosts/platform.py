@@ -131,7 +131,6 @@ async def add_api_version_header(request: Request, call_next):
 
 _DEFAULT_PROFILE_USER_ID = development_default_user_id()
 _ACCOUNT_PREFERENCES_COLLECTION = "UserPreferences"
-_USER_SETTINGS_COLLECTION = "UserSettings"
 
 
 # Module runtime_extensions.yaml routers are mounted in _platform_startup()
@@ -963,123 +962,6 @@ async def update_current_user_preferences(
     return await _load_account_preferences(app_id=resolved_app_id, user_id=user_id)
 
 
-@app.get("/api/me/settings/{module_id}")
-async def get_module_settings_for_user(
-    module_id: str,
-    app_id: str | None = None,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return the settings schema and resolved values for one module, scoped to the calling user.
-
-    Response shape:
-        {
-            "module_id": "commerce",
-            "settings": [
-                {"id": "commerce.checkout.default_provider", "type": "string",
-                 "scope": "user", "label": "...", "default": "mozaikspay", "value": "mozaikspay"}
-            ]
-        }
-
-    Values are resolved in priority order: declared default → stored user override.
-    Only settings with scope="user" are user-editable from this endpoint.
-    """
-    resolved_app_id, user_id = _resolve_profile_scope(principal, app_id=app_id)
-    module_executor = executor_registry.module_executor
-    if module_executor is None:
-        return {"module_id": module_id, "settings": []}
-
-    defs = module_executor.setting_defs(module_id)
-    defaults = module_executor.resolve_settings(module_id)
-    stored = await _load_user_settings(app_id=resolved_app_id, user_id=user_id, module_id=module_id)
-    resolved = {**defaults, **stored}
-
-    return {
-        "module_id": module_id,
-        "settings": [
-            {
-                "id": d.id,
-                "type": d.type,
-                "scope": d.scope,
-                "label": d.label,
-                "description": d.description,
-                "default": d.default,
-                **({"enum_values": d.enum_values} if d.enum_values is not None else {}),
-                "value": resolved.get(d.id, d.default),
-            }
-            for d in defs
-        ],
-    }
-
-
-@app.put("/api/me/settings/{module_id}")
-async def update_module_settings_for_user(
-    module_id: str,
-    body: dict[str, Any],
-    app_id: str | None = None,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Update user-scoped settings for one module.
-
-    Only fields whose declared scope is 'user' may be updated via this endpoint.
-    App-scoped settings are read-only from this surface (they belong in /api/admin/settings).
-    Values are validated against the declared type and enum_values before storage.
-    Stored values are merged on top of any previously saved overrides (partial update semantics).
-    """
-    resolved_app_id, user_id = _resolve_profile_scope(principal, app_id=app_id)
-    module_executor = executor_registry.module_executor
-    if module_executor is None:
-        raise HTTPException(status_code=503, detail="Module executor not ready")
-
-    defs = module_executor.setting_defs(module_id)
-    user_defs = {d.id: d for d in defs if d.scope == "user"}
-
-    errors: list[str] = []
-    validated: dict[str, Any] = {}
-    for key, value in body.items():
-        if key not in user_defs:
-            errors.append(f"{key!r}: not a user-scoped setting for module {module_id!r}")
-            continue
-        d = user_defs[key]
-        if d.type == "boolean" and not isinstance(value, bool):
-            errors.append(f"{key!r}: expected boolean")
-        elif d.type == "integer" and not isinstance(value, int):
-            errors.append(f"{key!r}: expected integer")
-        elif d.type == "enum" and d.enum_values and value not in d.enum_values:
-            errors.append(f"{key!r}: must be one of {d.enum_values}")
-        else:
-            validated[key] = value
-
-    if errors:
-        raise HTTPException(status_code=422, detail={"errors": errors})
-
-    # Merge validated overrides on top of any previously stored values, then persist.
-    stored = await _load_user_settings(
-        app_id=resolved_app_id, user_id=user_id, module_id=module_id
-    )
-    merged_stored = {**stored, **validated}
-    await _save_user_settings(
-        app_id=resolved_app_id, user_id=user_id, module_id=module_id, values=merged_stored
-    )
-
-    resolved = {**module_executor.resolve_settings(module_id), **merged_stored}
-    return {
-        "module_id": module_id,
-        "settings": [
-            {
-                "id": d.id,
-                "type": d.type,
-                "scope": d.scope,
-                "label": d.label,
-                "description": d.description,
-                "default": d.default,
-                **({"enum_values": d.enum_values} if d.enum_values is not None else {}),
-                "value": resolved.get(d.id, d.default),
-            }
-            for d in defs
-        ],
-    }
-
-
 def _relationship_result_rows(data: Any) -> list[Any]:
     if isinstance(data, list):
         return data
@@ -1785,52 +1667,6 @@ async def _account_preferences_collection():
     if client is None:
         raise RuntimeError("Mongo client not initialized")
     return client["mozaiksai"][_ACCOUNT_PREFERENCES_COLLECTION]
-
-
-async def _user_settings_collection():
-    await persistence_manager.persistence._ensure_client()
-    client = persistence_manager.persistence.client
-    if client is None:
-        raise RuntimeError("Mongo client not initialized")
-    return client["mozaiksai"][_USER_SETTINGS_COLLECTION]
-
-
-def _user_settings_doc_id(app_id: str, user_id: str, module_id: str) -> str:
-    return f"{app_id}:{user_id}:{module_id}"
-
-
-async def _load_user_settings(*, app_id: str, user_id: str, module_id: str) -> dict[str, Any]:
-    """Load stored user-scoped setting overrides for one module. Returns {} when none stored."""
-    try:
-        collection = await _user_settings_collection()
-        doc = await collection.find_one({"_id": _user_settings_doc_id(app_id, user_id, module_id)})
-        return dict(doc.get("values") or {}) if doc else {}
-    except Exception as exc:
-        logger.warning("[user-settings] Could not load settings for %s/%s/%s: %s", app_id, user_id, module_id, exc)
-        return {}
-
-
-async def _save_user_settings(
-    *, app_id: str, user_id: str, module_id: str, values: dict[str, Any]
-) -> None:
-    """Upsert user-scoped setting overrides for one module."""
-    collection = await _user_settings_collection()
-    doc_id = _user_settings_doc_id(app_id, user_id, module_id)
-    now = datetime.now(UTC)
-    await collection.update_one(
-        {"_id": doc_id},
-        {
-            "$setOnInsert": {
-                "_id": doc_id,
-                "app_id": app_id,
-                "user_id": user_id,
-                "module_id": module_id,
-                "created_at": now,
-            },
-            "$set": {"values": values, "updated_at": now},
-        },
-        upsert=True,
-    )
 
 
 def _resolve_profile_scope(

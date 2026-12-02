@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any, Literal
@@ -181,37 +180,6 @@ class ControlPlaneConfig(BaseModel):
         )
 
 
-def resolve_ai_config_path(app_root: Path | None = None) -> Path:
-    if app_root is not None:
-        return (app_root / "config" / "ai.json").resolve()
-
-    active_root = resolve_active_app_root()
-    active_path = (active_root / "config" / "ai.json").resolve()
-    if active_path.exists():
-        return active_path
-
-    factory_root = resolve_factory_app_root()
-    if factory_root is not None:
-        factory_path = (factory_root / "app" / "config" / "ai.json").resolve()
-        if factory_path.exists():
-            return factory_path
-
-    return active_path
-
-
-def load_ai_config_json(app_root: Path | None = None) -> dict[str, Any]:
-    ai_path = resolve_ai_config_path(app_root)
-    if not ai_path.exists():
-        return {}
-
-    try:
-        data = json.loads(ai_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("AI_CONFIG_LOAD_FAILED %s: %s", ai_path, exc)
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def resolve_refinement_policy_config_path(app_root: Path | None = None) -> Path:
     """Return the path to the workspace LLM profile config (``app/config/refinement_policy.yaml``).
 
@@ -270,12 +238,5 @@ def load_control_plane_config(app_root: Path | None = None) -> ControlPlaneConfi
     return cfg
 
 
-def load_refinement_policy_config_yaml(app_root: Path | None = None) -> dict[str, Any]:
-    return load_control_plane_config_yaml(app_root)
-
-
 def load_refinement_policy_config(app_root: Path | None = None) -> ControlPlaneConfig:
     return load_control_plane_config(app_root)
-
-
-resolve_control_plane_runtime_config_path = resolve_refinement_policy_config_path

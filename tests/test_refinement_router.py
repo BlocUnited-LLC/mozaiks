@@ -36,7 +36,7 @@ class _FakeChangeClassifier:
             signals=["test_signal"],
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         return self._result
 
 
@@ -403,9 +403,9 @@ async def test_experience_spec_impact_uses_artifact_version_file_manifest(monkey
     import importlib
 
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
     monkeypatch.setattr(
-        store_mod.ArtifactStore,
+        store_mod.BuildRecordStore,
         "get_build_record",
         AsyncMock(
             return_value=SimpleNamespace(
@@ -1395,7 +1395,7 @@ class _CountingClassifier:
     def __init__(self) -> None:
         self.call_count = 0
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         self.call_count += 1
         return SimpleNamespace(change_class="patch", rationale="patch", confidence=0.9, signals=[])
 
@@ -1409,11 +1409,11 @@ def _factory_resolver(classifier=None) -> RefinementTriggerRouteResolver:
 
 
 def _patch_artifact_store(monkeypatch: pytest.MonkeyPatch, stale_families: list) -> None:
-    """Patch ArtifactStore via importlib so the reference is stable across test-suite ordering."""
+    """Patch BuildRecordStore via importlib so the reference is stable across test-suite ordering."""
     import importlib
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
-    monkeypatch.setattr(store_mod.ArtifactStore, "get_stale_artifact_families", AsyncMock(return_value=stale_families))
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "get_stale_artifact_families", AsyncMock(return_value=stale_families))
 
 
 @pytest.mark.asyncio
@@ -1616,7 +1616,7 @@ async def test_stale_route_falls_through_to_llm_when_no_stale_families(monkeypat
         def __init__(self) -> None:
             self.call_count = 0
 
-        async def classify(self, **kwargs):  # noqa: ANN003
+        async def classify(self, **kwargs):
             self.call_count += 1
             return SimpleNamespace(change_class="patch", rationale="scoped patch", confidence=0.9, signals=[])
 

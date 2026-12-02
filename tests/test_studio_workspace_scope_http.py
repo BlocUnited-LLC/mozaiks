@@ -31,7 +31,6 @@ from fastapi.testclient import TestClient
 
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.data.persistence import ConnectorStore
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
@@ -53,7 +52,6 @@ REMOTE = ("198.51.100.9", 50000)
 def _isolated_state(monkeypatch):
     for name in auth_registry._ALL_AUTH_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     paths = list(sys.path)
     modules = dict(sys.modules)
@@ -65,7 +63,6 @@ def _isolated_state(monkeypatch):
                 sys.modules[key] = modules[key]
             else:
                 sys.modules.pop(key, None)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -263,7 +260,6 @@ def studio(monkeypatch):
         for name, value in {"AUTH_ENABLED": "true", "AUTH_PROVIDER": "jwt", "AUTH_ISSUER": "https://auth.test",
                             "AUTH_AUDIENCE": "studio-api", "AUTH_JWKS_URL": "https://auth.test/jwks"}.items():
             monkeypatch.setenv(name, value)
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
         adapter = GenericJWTAdapter(config=JWTAdapterConfig(
             jwks_url="https://auth.test/jwks", issuer="https://auth.test", audience="studio-api",
@@ -275,7 +271,6 @@ def studio(monkeypatch):
 
     def development() -> None:
         monkeypatch.setenv("AUTH_ENABLED", "false")
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
 
     def token(*, workspace: str | None = None, tenant: str | None = None,

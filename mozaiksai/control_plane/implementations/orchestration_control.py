@@ -38,7 +38,7 @@ from mozaiksai.control_plane.metrics import (
 )
 from mozaiksai.control_plane.refinement_tracking import record_refinement_event
 from mozaiksai.control_plane.runtime import ControlPlaneCheckpointRuntime
-from mozaiksai.core.artifacts import ArtifactStore
+from mozaiksai.core.artifacts import BuildRecordStore
 from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.session.model import TriggerInput
 from mozaiksai.core.session.trigger_routing import TriggerRoutingContribution
@@ -594,7 +594,7 @@ class OrchestrationControlHarness:
         refinement_request: RefinementRequest,
         routing_decision: RefinementRoutingDecision,
         change_request_id: str | None,
-        artifact_store: ArtifactStore | None = None,
+        artifact_store: BuildRecordStore | None = None,
     ) -> dict[str, object]:
         return await self._artifact_invalidation.invalidate_for_change_request(
             refinement_request=refinement_request,

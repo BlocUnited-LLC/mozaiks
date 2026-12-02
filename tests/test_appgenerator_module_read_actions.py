@@ -133,19 +133,19 @@ def test_canonical_read_gate_is_preserved_and_contract_is_code_owned():
     assert _closed(closed) == closed
 
 
-@pytest.mark.parametrize("kind,legacy_reads,optional", [
+@pytest.mark.parametrize("kind,revision_reads,optional", [
     ("datetime", {}, set()),
     ("datetime", {MODULE: ["get_tasks"]}, {"get_tasks"}),
     ("date", {MODULE: ["get_tasks", "list_tasks"]}, {"get_tasks", "list_tasks"}),
     ("string", {MODULE: ["get_tasks", "list_tasks"]}, set()),
     ("datetime", {"another_module": ["list_tasks"]}, set()),
 ])
-def test_canonical_reads_preserve_legacy_managed_timestamp_presence(kind, legacy_reads, optional):
+def test_canonical_reads_preserve_revision_managed_timestamp_presence(kind, revision_reads, optional):
     contract = _contract()
     fields = contract["surfaces"][0]["collections"][0]["fields"]
     fields.extend([{"name": "created_at", "type": "datetime", "required": True},
                    {"name": "updated_at", "type": kind, "required": True}])
-    plan = {**_plan(), "legacy_optional_updated_at_reads": legacy_reads}
+    plan = {**_plan(), "revision_optional_updated_at_reads": revision_reads}
     closed = _closed(contract=contract, plan=plan)
     actions = {row["id"]: row for row in closed["module_contract"]["module_yaml"]["actions"]}
     for action_id in ("get_tasks", "list_tasks"):

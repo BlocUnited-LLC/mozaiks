@@ -22,7 +22,7 @@ from typing import Any
 
 from factory_app.refinement_harness.tools._artifact_workspace import load_artifact_workspace
 from mozaiksai.core.artifacts.content_store import ArtifactContentStore, get_artifact_content_store
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 # ---------------------------------------------------------------------------
 # Phase 7A file allowlist — relative paths under modules/{module_id}/
@@ -176,7 +176,7 @@ def _cv_set(context_variables: Any, key: str, value: Any) -> None:
 async def resolve_carry_forward_preservation(
     *,
     context_variables: dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     content_store: ArtifactContentStore | None = None,
 ) -> dict[str, Any]:
     """Inject allowlisted declarative module contract files from the prior app bundle.

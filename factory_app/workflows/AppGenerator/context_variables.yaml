@@ -302,7 +302,7 @@ definitions:
     source:
       type: state
       default: {}
-  legacy_optional_updated_at_reads:
+  revision_optional_updated_at_reads:
     type: object
     description: Existing canonical record reads on the verified revision source that permit a missing updated_at.
     authority_class: closed_writer_quality_state
@@ -979,37 +979,9 @@ definitions:
       fields:
       - repo_url
       default: null
-  agent_names:
-    type: array
-    description: Agent names extracted from the most recent AgentGenerator bundle export
-      (if available).
-    source:
-      type: data_reference
-      database_name: mozaiksai
-      collection: WorkflowExports
-      query_template:
-        app_id: '{{run_build_binding.target_app_id}}'
-        workflow_type: agent-generator
-      fields:
-      - agent_names
-      default: []
-  tool_names:
-    type: array
-    description: Tool names extracted from the most recent AgentGenerator bundle export
-      (if available).
-    source:
-      type: data_reference
-      database_name: mozaiksai
-      collection: WorkflowExports
-      query_template:
-        app_id: '{{run_build_binding.target_app_id}}'
-        workflow_type: agent-generator
-      fields:
-      - tool_names
-      default: []
   available_agents:
     type: array
-    description: Alias for agent_names (preferred downstream name).
+    description: Agent names extracted from the most recent AgentGenerator bundle export (if available).
     source:
       type: data_reference
       database_name: mozaiksai
@@ -1022,7 +994,7 @@ definitions:
       default: []
   available_tools:
     type: array
-    description: Alias for tool_names (preferred downstream name).
+    description: Tool names extracted from the most recent AgentGenerator bundle export (if available).
     source:
       type: data_reference
       database_name: mozaiksai
@@ -1495,14 +1467,6 @@ definitions:
     source:
       type: build_context
       default: []
-  operator_policies:
-    type: object
-    description: >
-      Build-time operator policies such as entitlement mode, billing mode,
-      adapter boundaries, review requirements, or generation constraints.
-    source:
-      type: build_context
-      default: {}
   app_manifest:
     type: object
     description: App manifest metadata used by AppSchemaAgent to persist app.json startup and validate page routes.
@@ -2128,8 +2092,6 @@ agents:
     - agent_websocket_url
     - agent_api_url
     - agent_repo_url
-    - agent_names
-    - tool_names
     - available_agents
     - available_tools
     - bundle_repair_result

@@ -112,42 +112,6 @@ async def record_refinement_event(
         )
 
 
-async def get_refinement_history(
-    *,
-    app_id: str,
-    request_id: str | None = None,
-    limit: int = 50,
-) -> list[dict[str, Any]]:
-    """Return recent refinement events for an app, newest first.
-
-    Args:
-        app_id:     App to query.
-        request_id: Optional filter to a single request's event chain.
-        limit:      Maximum documents to return (capped at 200).
-
-    Returns:
-        List of event documents with ``_id`` excluded. Empty list on error.
-    """
-    bounded_limit = max(1, min(int(limit), 200))
-    try:
-        collection = _get_collection()
-        if collection is None:
-            return []
-        query: dict[str, Any] = {"app_id": app_id}
-        if request_id:
-            query["request_id"] = request_id
-        cursor = (
-            collection.find(query, {"_id": 0})
-            .sort("created_at", -1)
-            .limit(bounded_limit)
-        )
-        return list(await cursor.to_list(length=bounded_limit))  # type: ignore[arg-type]
-    except Exception as exc:
-        logger.debug("refinement_tracking: read failed app_id=%s: %s", app_id, exc)
-        return []
-
-
 __all__ = [
-    "get_refinement_history",
     "record_refinement_event",
 ]

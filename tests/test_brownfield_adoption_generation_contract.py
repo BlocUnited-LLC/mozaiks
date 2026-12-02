@@ -606,7 +606,7 @@ def test_design_docs_brownfield_context_vars_are_state_type() -> None:
 class _Capture:
     """What execution/middleware._run_prompt_middleware hands every hook."""
 
-    def __init__(self, name: str, context_variables) -> None:  # noqa: ANN001
+    def __init__(self, name: str, context_variables) -> None:
         self.name = name
         self.context_variables = context_variables
         self.system_message = "BASE PROMPT"

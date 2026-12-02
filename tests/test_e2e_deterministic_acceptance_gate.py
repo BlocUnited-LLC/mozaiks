@@ -76,7 +76,7 @@ from mozaiksai.core.workflow.generator_support.code_files import materialize_dat
 class _TestAuthAdapter(BaseAuthAdapter):
     name = "test"
 
-    async def validate_token(self, token: str) -> UserClaims:  # noqa: ARG002
+    async def validate_token(self, token: str) -> UserClaims:
         return UserClaims(
             user_id="gate-user-1",
             email="gate@acceptance.test",
@@ -114,7 +114,7 @@ class _FakeCollection:
     async def find_one(
         self,
         query: dict[str, Any],
-        projection: dict[str, int] | None = None,  # noqa: ARG002
+        projection: dict[str, int] | None = None,
     ) -> dict[str, Any] | None:
         for doc in self._docs:
             if all(doc.get(k) == v for k, v in query.items()):

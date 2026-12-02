@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import ipaddress
 import json
 import logging
 import os
@@ -16,7 +15,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import ag2
@@ -39,7 +37,6 @@ from mozaiksai.core.auth import (
     require_user_scope,
 )
 from mozaiksai.core.auth.dependencies import (
-    is_shared_development_identity,
     validate_path_app_id,
     validate_path_id,
 )
@@ -52,7 +49,6 @@ from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceMa
 from mozaiksai.core.events.unified_event_dispatcher import get_event_dispatcher
 from mozaiksai.core.multitenant import build_app_scope_filter
 from mozaiksai.core.ports.event_bus import get_event_bus
-from mozaiksai.core.runtime.persistence.artifact_version import ensure_artifact_version_indexes
 from mozaiksai.core.runtime.persistence.distributed_lock import (
     configure_chat_lock,
     ensure_lock_indexes,
@@ -68,9 +64,7 @@ from mozaiksai.core.transport.request_middleware import (
 from mozaiksai.core.transport.security_headers import SecurityHeadersMiddleware
 from mozaiksai.core.transport.simple_transport import SimpleTransport
 from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
-from mozaiksai.core.workflow.idempotency import ensure_idempotency_indexes
 from mozaiksai.core.workflow.workflow_manager import (
-    get_workflow_tools,
     get_workflow_transport,
     workflow_status_summary,
 )
@@ -367,12 +361,8 @@ async def _runtime_startup() -> None:
         },
     )
 
-    # Ensure enterprise infrastructure indexes exist.
-    await asyncio.gather(
-        ensure_lock_indexes(),
-        ensure_idempotency_indexes(),
-        ensure_artifact_version_indexes(),
-    )
+    # Ensure distributed lock indexes exist.
+    await ensure_lock_indexes()
 
     # Pin the chat execution lock mode for this host process: `required`
     # (fail-closed distributed exclusion) whenever database persistence is
@@ -793,40 +783,6 @@ class TriggerWorkflowRequest(BaseModel):
     build_registry_id: str | None = None
     source_chat_id: str | None = None
     context: dict[str, Any] | None = Field(None, description="Initial context variables")
-    webhook_url: str | None = Field(None, description="Optional completion notification URL (https:// only)")
-
-    @field_validator("webhook_url")
-    @classmethod
-    def validate_webhook_url(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        try:
-            parsed = urlparse(v)
-        except Exception as exc:
-            raise ValueError("webhook_url must be a valid URL") from exc
-        if parsed.scheme != "https":
-            raise ValueError("webhook_url must use the https:// scheme")
-        if not parsed.netloc:
-            raise ValueError("webhook_url must include a hostname")
-        hostname = parsed.hostname or ""
-        # Reject hostnames that are private or reserved IP addresses.
-        # Covers loopback (127.x / ::1), RFC-1918 private ranges (10.x, 172.16-31.x,
-        # 192.168.x), link-local (169.254.x — cloud metadata endpoints), and
-        # IPv6 ULA / link-local ranges.
-        _BLOCKED_HOSTNAMES = {"localhost", "::1", "0.0.0.0"}
-        if hostname in _BLOCKED_HOSTNAMES:
-            raise ValueError("webhook_url must not target a private or reserved address")
-        try:
-            addr = ipaddress.ip_address(hostname)
-            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
-                raise ValueError("webhook_url must not target a private or reserved address")
-        except ValueError as ip_exc:
-            if "webhook_url" in str(ip_exc):
-                # Re-raise our own validation error (not an ipaddress parse error)
-                raise
-            # hostname is a domain name — pass; runtime should use an egress proxy
-            # for comprehensive SSRF protection in production deployments.
-        return v
 
 
 @app.post("/api/workflows/{workflow_name}/trigger")
@@ -867,8 +823,6 @@ async def trigger_workflow(
     context = _validate_context_for_workflow(workflow_name, body.context or {})
 
     extra_fields: dict[str, Any] = {"trigger_mode": "api"}
-    if body.webhook_url:
-        extra_fields["webhook_url"] = body.webhook_url
     extra_fields.update(context)
 
     from mozaiksai.core.session import create_routed_chat_session, get_session_router
@@ -1306,49 +1260,6 @@ async def handle_user_input(
     )
 
 
-@app.post("/chat/{app_id}/{chat_id}/component_action")
-async def handle_component_action(
-    request: Request,
-    app_id: str,
-    chat_id: str,
-    principal: UserPrincipal = Depends(require_user_scope),
-):
-    """Apply a runtime UI component action to workflow context."""
-    validate_path_id(app_id, "app_id")
-    validate_path_id(chat_id, "chat_id")
-    if simple_transport is None:
-        raise HTTPException(status_code=503, detail="Transport service is not available")
-
-    if not is_shared_development_identity(principal):
-        coll = await _chat_coll()
-        owned = await coll.find_one(
-            {"_id": chat_id, "user_id": principal.user_id, **build_app_scope_filter(app_id)},
-            {"_id": 1},
-        )
-        if not owned:
-            raise HTTPException(status_code=404, detail="Chat not found")
-
-    try:
-        data = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
-
-    component_id = data.get("component_id")
-    action_type = data.get("action_type")
-    action_data = data.get("action_data", {})
-    if not component_id or not action_type:
-        raise HTTPException(status_code=400, detail="'component_id' and 'action_type' are required")
-
-    result = await simple_transport.process_component_action(
-        chat_id=chat_id,
-        app_id=app_id,
-        component_id=component_id,
-        action_type=action_type,
-        action_data=action_data or {},
-    )
-    return {"status": "success", "result": result}
-
-
 @app.post("/api/tool-call/respond")
 async def submit_tool_call_response(
     request: Request,
@@ -1409,31 +1320,6 @@ async def get_workflow_transport_info(
     validate_path_id(workflow_name, "workflow_name")
     _ = principal
     return {"workflow_name": workflow_name, "transport": get_workflow_transport(workflow_name)}
-
-
-@app.get("/api/workflows/{workflow_name}/tools")
-async def get_workflow_tools_info(
-    workflow_name: str,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return workflow runtime tool metadata."""
-    validate_path_id(workflow_name, "workflow_name")
-    _ = principal
-    return {"workflow_name": workflow_name, "tools": get_workflow_tools(workflow_name)}
-
-
-@app.get("/api/workflows/{workflow_name}/ui-tools")
-async def get_workflow_ui_tools_manifest(
-    workflow_name: str,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return workflow UI tool manifest metadata."""
-    validate_path_id(workflow_name, "workflow_name")
-    _ = principal
-    from mozaiksai.core.workflow.workflow_manager import workflow_manager
-
-    ui_tools = workflow_manager.get_workflow_tools(workflow_name)
-    return {"workflow_name": workflow_name, "ui_tools": ui_tools}
 
 
 @app.get("/api/workflows")

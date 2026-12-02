@@ -36,13 +36,11 @@ def _load_demo_fleet() -> dict:
         getStudioDemoUsersRecord,
         getStudioDemoWorkflowNames,
         getStudioDemoWorkspaceUsage,
-        listStudioDemoAppConnectors,
       }} from {json.dumps(DEMO_DATA.as_uri())};
 
       const apps = buildStudioDemoApps();
       const records = Object.fromEntries(apps.map((app) => [app.app_id, {{
         summary: buildStudioDemoAppSummary(app.app_id),
-        connectors: listStudioDemoAppConnectors(app.app_id),
         usage: getStudioDemoUsageRecord(app.app_id),
         billing: getStudioDemoBillingRecord(app.app_id),
         deployment: getStudioDemoDeploymentRecord(app.app_id),
@@ -86,7 +84,6 @@ def test_every_demo_portal_uses_the_same_closed_app_fleet() -> None:
 
     for app_id, record in payload["records"].items():
         assert record["summary"]["app"]["functional_acceptance"] == "passed", app_id
-        assert record["connectors"], app_id
         assert record["usage"]["workflow_runs"] > 0, app_id
         assert record["billing"]["active_customers"] > 0, app_id
         assert record["deployment"]["failed"] is False, app_id

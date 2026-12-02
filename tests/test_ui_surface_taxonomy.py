@@ -3,7 +3,6 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 from tests.import_utils import import_module_directly
@@ -48,14 +47,6 @@ def test_ui_surface_guidance_defines_ownership_and_paths() -> None:
         "Do not create placeholder dashboards",
     ):
         assert expected in guidance
-
-
-def test_ui_surface_validation_rejects_unknown_ids() -> None:
-    with pytest.raises(ValueError, match="unsupported UI surfaces"):
-        ui_surface_taxonomy.validate_ui_surface_ids(
-            ["declarative_page", "dashboard_page"],
-            context="test",
-        )
 
 
 def test_appgenerator_pages_have_finite_ui_surface_contract() -> None:

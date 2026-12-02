@@ -153,8 +153,6 @@ async def export_agent_workflow_to_github(
     payload = result.model_dump()
     payload["workflow_type"] = "agent-generator"
     payload["bundle_workflow_name"] = wf_name_in_bundle
-    payload["agent_names"] = agent_names
-    payload["tool_names"] = tool_names
     payload["available_agents"] = agent_names
     payload["available_tools"] = tool_names
     payload["agent_websocket_url"] = websocket_url
@@ -171,15 +169,11 @@ async def export_agent_workflow_to_github(
                 job_id=result.job_id,
                 meta={
                     "bundle_workflow_name": wf_name_in_bundle,
-                    "agent_names": agent_names,
-                    "tool_names": tool_names,
                     "available_agents": agent_names,
                     "available_tools": tool_names,
                 },
                 extra_fields={
                     "bundle_workflow_name": wf_name_in_bundle,
-                    "agent_names": agent_names,
-                    "tool_names": tool_names,
                     "available_agents": agent_names,
                     "available_tools": tool_names,
                     "agent_websocket_url": websocket_url,

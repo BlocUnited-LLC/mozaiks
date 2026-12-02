@@ -26,7 +26,7 @@ from mozaiksai.core.app_context.models import (
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ APP_ROOT = ROOT / "factory_app" / "app"
 
 
 class _MemoryArtifactStore:
-    def __init__(self, versions: dict[str, ArtifactVersionDoc] | None = None) -> None:
+    def __init__(self, versions: dict[str, BuildRecord] | None = None) -> None:
         self.versions = versions or {}
 
     async def get_build_record(
@@ -42,7 +42,7 @@ class _MemoryArtifactStore:
         *,
         app_id: str,
         build_record_id: str,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         artifact = self.versions.get(build_record_id)
         if artifact is None or artifact.app_id != app_id:
             return None
@@ -60,7 +60,7 @@ class _MemoryArtifactStore:
 
 
 class _FailingArtifactStore:
-    async def get_artifact_version(self, **_kwargs: Any) -> ArtifactVersionDoc | None:
+    async def get_artifact_version(self, **_kwargs: Any) -> BuildRecord | None:
         raise RuntimeError("store offline")
 
 
@@ -139,8 +139,8 @@ def _summary(stale_status: str = "current") -> AppContextSummary:
     )
 
 
-def _graph_artifact(graph: AppContextGraph) -> ArtifactVersionDoc:
-    return ArtifactVersionDoc(
+def _graph_artifact(graph: AppContextGraph) -> BuildRecord:
+    return BuildRecord(
         _id="av_graph",
         app_id="sample_app",
         build_family="app_context_graph",
@@ -153,8 +153,8 @@ def _graph_artifact(graph: AppContextGraph) -> ArtifactVersionDoc:
     )
 
 
-def _context_version_artifact(context_version: AppContextVersion) -> ArtifactVersionDoc:
-    return ArtifactVersionDoc(
+def _context_version_artifact(context_version: AppContextVersion) -> BuildRecord:
+    return BuildRecord(
         _id="av_ctx_1",
         app_id="sample_app",
         build_family="app_context_version",

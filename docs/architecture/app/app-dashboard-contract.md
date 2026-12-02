@@ -157,15 +157,13 @@ The OSS runtime provides:
 - `mozaiksai.core.dashboard.DashboardManifest`
 - `load_dashboard_manifest(app_root)`
 - `build_default_dashboard_manifest()`
-- `build_dashboard_shell_routes(manifest)`
 - `validate_dashboard_manifest_routes(manifest, route_pages)`
 - `GET /api/studio/dashboard`
 - `DashboardPortalPage`, the generic factory UI renderer for
   manifest-declared portal panels
 
-`build_dashboard_shell_routes()` is a migration bridge for clients that still
-consume route-manifest-shaped entries. Existing `ui/route_manifest.json` pages
-remain valid while the Dashboard Portal renderer is adopted.
+Existing `ui/route_manifest.json` pages remain valid while the Dashboard Portal
+renderer is adopted.
 
 `DashboardPortalPage` reads the active `mozaiks.dashboard.v1` manifest through
 `/api/studio/dashboard`, matches the current route to an enabled portal, then

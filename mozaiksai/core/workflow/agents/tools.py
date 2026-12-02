@@ -556,48 +556,6 @@ def load_agent_tool_functions(
     logger.debug("[TOOLS][TRACE] Tool binding summary for '%s': %s", workflow_name, summary)
     return mapping
 
-def clear_tool_cache(workflow_name: str | None = None) -> int:
-    """Clear cached tool modules to force fresh reload.
-    
-    Args:
-        workflow_name: If provided, only clear modules for this workflow.
-                      If None, clear all mozaiks_* modules.
-    
-    Returns:
-        Number of modules cleared from sys.modules cache.
-    """
-    cleared_count = 0
-    modules_to_clear = []
-    
-    # Find modules to clear
-    for module_name in sys.modules.keys():
-        if workflow_name:
-            # Clear only specific workflow modules
-            if module_name.startswith(f"mozaiks_{workflow_name}_"):
-                modules_to_clear.append(module_name)
-        else:
-            # Clear all mozaiks modules
-            if module_name.startswith("mozaiks_"):
-                modules_to_clear.append(module_name)
-    
-    # Clear the modules
-    for module_name in modules_to_clear:
-        try:
-            del sys.modules[module_name]
-            cleared_count += 1
-            logger.debug("[TOOLS] Cleared cached module: %s", module_name)
-        except KeyError:
-            # Module was already removed by another thread
-            pass
-    
-    if cleared_count > 0:
-        logger.debug("[TOOLS] Cleared %s cached tool modules", cleared_count)
-    else:
-        logger.debug("[TOOLS] No cached tool modules found to clear")
-    
-    return cleared_count
-
 __all__ = [
     'load_agent_tool_functions',
-    'clear_tool_cache',
 ]

@@ -594,6 +594,18 @@ This project follows a practical pre-1.0 changelog format:
   `ui.page.title`). Generated UI browser docs state that a mocked run is a
   rendering smoke and that only a real-host run on an owned launch can accept
   a candidate. The generated-UI Playwright configuration retries no test.
+- `mozaiksai.core.workflow.generator_support.module_revision`:
+  `legacy_optional_updated_at_reads` is now `revision_optional_updated_at_reads`
+  and `bind_legacy_read_timestamps` is now `bind_revision_read_timestamps`; the
+  AppGenerator context variable of the same name follows.
+- The docs site navigation now lists every decision record (ADR 0000-0028). It also lists the Owner Analytics, Entitlement Dispatch, Workspace Integrations, Register an Existing App and Refinement Live Coding Worker pages, which were previously unreachable. `mkdocs build --strict` passes.
+- `docs/operations/` now describes only what the runtime does:
+  - Monitoring and Alerting covers the health probes, JSON logs, the log events to alert on and optional OpenTelemetry traces.
+  - Backup lists the real MongoDB databases and the Keycloak Postgres volume.
+  - Secrets Rotation reflects Gemini as the default provider.
+  - Deploying a New Version states that a restart interrupts in-flight runs.
+- The self-hosting guide's monitoring section matches this.
+- The Helm chart passes `GEMINI_API_KEY`, the default provider's key, from its secret.
 
 ### Fixed
 
@@ -964,6 +976,104 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Removed
 
+- Unused runtime routes `POST /chat/{app_id}/{chat_id}/component_action` and
+  `POST /api/session/decisions/pending`; no client called either. Pending
+  decisions are still created during revision routing and resolved through
+  `POST /api/session/decisions/resolve`.
+- The `webhook_url` field of `POST /api/workflows/{workflow_name}/trigger`. It
+  was validated and stored but never delivered after the completion dispatcher
+  lost its last caller, so the runtime now ignores it. The unused
+  `mozaiksai.core.transport.webhook_dispatcher` module went with it.
+- Unused runtime modules `mozaiksai.core.ports.artifact_store` (artifact content
+  uses `mozaiksai.core.artifacts.content_store`),
+  `mozaiksai.core.transport.websocket`, `mozaiksai.core.utils.domain_ownership`,
+  `mozaiksai.core.data.persistence.db_manager`,
+  `mozaiksai.core.events.handoff_events`,
+  `mozaiksai.core.runtime.persistence.artifact_version`,
+  `mozaiksai.core.workflow.pack.gating`, `mozaiksai.core.workflow.pack.graph`,
+  `mozaiksai.core.workflow.messages` and `logs.runtime_sanitizer`.
+- Helpers and re-exports that nothing in the runtime, Factory, Studio or hosted
+  product called, across `logs.logging_config`, `mozaiksai.core` and
+  `mozaiksai.control_plane`. Where a replacement exists: construct
+  `RefinementTriggerRouteResolver()` instead of calling
+  `get_refinement_trigger_route_resolver()`, use
+  `get_orchestration_control_harness()` instead of
+  `build_selected_control_plane_harness()`, use `load_control_plane_config()`
+  and `resolve_refinement_policy_config_path()` instead of the removed config
+  path helpers, and use `resolve_factory_refinement_harness_root` /
+  `resolve_app_refinement_harness_root` instead of the `*_control_plane_root`
+  aliases.
+- Retired input aliases: `ContractSurfacePlan` no longer accepts
+  `artifact_kind`, `artifact_key` or `artifact_version_id` (pass
+  `build_family`); ExistingAppDiscovery no longer maps the retired
+  `native_migration` adoption level to gradual modernization and falls back to
+  `observe`; the API-keys setup surface reads only `allowed_setup_lanes`; and
+  the `WorkflowCompletion` transition component reads only
+  `transition.context`.
+- `@mozaiks/chat-ui`: the unexported `runtimeBridge.js`, the React Native screen
+  chain (`ChatScreen`, `ConversationListScreen`, `MessageBubble`,
+  `MessageInput`, `RootNavigator`), `themeProvider.DEFAULT_CHAT_CONFIG`, and the
+  component registry's `getRegisteredComponents`, `getComponentMeta`,
+  `unregisterComponent` and `clearRegistry`. `registerComponent`,
+  `getComponent` and `hasComponent` remain.
+- Environment keys nothing read: `UPLOAD_BUNDLE_MAX_BYTES`,
+  `WORKFLOW_QUEUE_POLL_INTERVAL`, `MOZAIKS_PERSIST_PERF`, `MOZAIKS_PERF_DEBUG`,
+  `AG2_RUNTIME_LOGGER_TYPE`, `AG2_WORKFLOW_DEBUG`, `TOKENS_API_URL`,
+  `CLEAR_TOOL_CACHE_ON_START`, `MCP_REGISTRY_ENABLE_API`,
+  `CONTEXT_VERBOSE_DEBUG`, `RATE_LIMIT_BURST`, and the never-wired Insights push
+  settings (`INSIGHTS_PUSH_ENABLED`, `INSIGHTS_BASE_URL`, `MOZAIKS_API_KEY`,
+  `INSIGHTS_PUSH_INTERVAL_S`, `INSIGHTS_HEARTBEAT_INTERVAL_S`).
+- Unused scripts `scripts/run-mongo.ps1` (use
+  `scripts/run-infra.ps1 -Profile mongo`), `scripts/setup_docs_azure.ps1`,
+  `scripts/smoke_backend_coordination.ps1` and
+  `scripts/validate_workflow_json.py`, plus unregistered Factory tool modules
+  and stale review, handoff and screenshot files.
+- Unused runtime routes `GET /api/workflows/{workflow_name}/tools` and
+  `GET /api/workflows/{workflow_name}/ui-tools`, with the `get_workflow_tools`
+  helper behind them. No client called either route.
+- Unused modules `mozaiksai.core.workflow.idempotency` (the tool-call
+  `IdempotencyGuard`; startup no longer creates indexes on
+  `idempotency_records`), the
+  `factory_app.workflows.AppGenerator.tools.pack_context_schema` re-export
+  (import `validate_pack_context` and the schema constants from
+  `mozaiksai.core.session.build_context_schema`), and the unregistered
+  `get_stale_build_families` refinement-harness tool.
+- More exports nothing called. In `mozaiksai.core.artifacts`:
+  `get_bundle_content_store` (use `get_artifact_content_store`), the
+  `LocalBundleContentStore` and `GridFSBundleContentStore` aliases (use
+  `LocalArtifactContentStore` and `GridFSArtifactContentStore`),
+  `BuildRecordCommitMetadata` (use `ArtifactCommitMetadata`),
+  `persist_summary_build_record`, `resolve_latest_build_record_refs`, and
+  `BuildRecordStore.invalidate_build_record_refs` and
+  `get_current_artifact_version_refs` (use `get_current_build_record_refs`).
+  In `mozaiksai.core.auth`: `list_adapters` and `require_any_role`;
+  `validate_auth_provider_configuration` is imported from
+  `mozaiksai.core.auth.adapters.registry`. Also
+  `llm_fallback.get_healthy_config_list`, the `ARTIFACT_EVENT_*` constants and
+  `build_artifact_lifecycle_event`, `SessionRouter.mark_pending_harness_decision`
+  (pending decisions are created only by revision routing),
+  `ControlPlaneCheckpointManifest.output_contract` (read
+  `AG2_CHECKPOINT_OUTPUT_CONTRACTS[checkpoint.event]`),
+  `APP_DATA_MIGRATIONS_GLOB`, `canonical_write_shapes`, the builder artifact
+  store's `save_build_plan`, `get_design_doc` and `get_latest_data_contract`,
+  AppGenerator's `promote_generated_app` and `SUBSCRIPTION_WRITE_PATH_CAPABILITY`,
+  the CLI's `build_default_control_plane_config`, and `fontImports` from the
+  `@mozaiks/chat-ui` theme index.
+- Settings nothing needed: `OPENAI_MODEL_FALLBACK` is no longer read (set
+  `LLM_PRIMARY_MODEL` and `LLM_FALLBACK_MODELS`); `MOZAIKS_BUNDLE_CONTENT_BACKEND`
+  (`MOZAIKS_ARTIFACT_CONTENT_BACKEND` selects bundle storage);
+  `MOZAIKS_WORKFLOW_CONVERTER_LOG_DIR` and the startup cleanup of
+  `logs/workflow_converter`, which nothing wrote; and the unread
+  `MOZAIKS_APP_CODE_DB`, `MOZAIKS_APP_CODE_SNAPSHOTS_COLLECTION`,
+  `MOZAIKS_APP_CODE_PATCHSETS_COLLECTION`, `MOZAIKS_EXPORTS_DB` and
+  `MOZAIKS_WORKFLOW_EXPORTS_COLLECTION` keys in `.env.example`.
+- Readers with no writer: the chat page, run replay and event dispatcher no
+  longer look for a `_mozaiks_seed_kind` marker that nothing set, and hidden
+  first messages are still recognized by content. AppGenerator's duplicate
+  `agent_names` and `tool_names` context keys are gone (use `available_agents`
+  and `available_tools`), as is ValueEngine's unused `generation_status`
+  context variable. `mozaiks onboard` no longer rewrites a blank placeholder
+  `app/config/shell.json`.
 - The `build_requests`, `artifact_timeline`, `approval_queue`, and
   `workflow_launcher` dashboard panel types, used only by the old Building
   page. A dashboard manifest that still declares one fails validation; use
@@ -1017,6 +1127,144 @@ This project follows a practical pre-1.0 changelog format:
   `useTheme`, which fail closed on an invalid page-title style.
 - The Messages profile tab's Friends list and start-conversation path, and
   the Messaging UI's unprefixed theme tokens with fixed colour fallbacks.
+- Old names left over from the artifact → build-record rename:
+  `ArtifactVersionDoc` (use `BuildRecord`), `ArtifactFileManifestEntry`
+  (`BuildRecordFileEntry`), `ArtifactStore` (`BuildRecordStore`) and
+  `BundleContentStore` (`ArtifactContentStore`) in `mozaiksai.core.artifacts`.
+  `BuildRecord` no longer reads the stored keys `parent_version_id` /
+  `invalidated_by_version_id` or exposes them as properties; the store now
+  writes `invalidated_by_build_record_id`, and `BuildRecordStore` methods take
+  `invalidated_by_build_record_id=`. `RefinementSessionDoc` no longer accepts
+  `artifact_version_id` / `result_artifact_version_id`, and
+  `ControlPlaneToolContext` / `CodingWorkerRequest` no longer accept
+  `artifact_kind` / `artifact_key` / `artifact_version_id` (use
+  `build_family` / `build_key` / `build_record_id`). Local MongoDB data written
+  before this change: rename the stored keys with
+  `db.ArtifactVersions.updateMany({invalidated_by_version_id: {$exists: true}}, {$rename: {invalidated_by_version_id: "invalidated_by_build_record_id"}})`
+  (and the same for `parent_version_id` → `parent_build_record_id`), or drop
+  the collection.
+- The prior staged-refinement promotion API: `DraftAppBundleArtifactVersionResult`,
+  `DraftAppBundleArtifactVersionError` (now `DraftAppBundleBuildRecordError`),
+  `AcceptedStagedAppBundleArtifactVersionResult`,
+  `AcceptedStagedAppBundleArtifactVersionError` and
+  `accept_staged_refinement_artifact_version` (use
+  `accept_staged_refinement_build_record`).
+  `create_draft_app_bundle_from_staged_refinement` drops its `artifact_store`,
+  `source_artifact_version_id` and `artifact_key` parameters and always returns
+  `DraftAppBundleBuildRecordResult`; `accept_staged_refinement_build_record`
+  drops `artifact_store`.
+- The environment-reading auth configuration: `mozaiksai.core.auth.AuthConfig`,
+  `get_auth_config`, `clear_auth_config_cache` (the `mozaiksai.core.auth.config`
+  module), `mozaiksai.core.auth.discovery.get_discovery_client` /
+  `reset_discovery_client`, `OIDCDiscoveryClient(consult_environment=...)`, and
+  the `JWKSClient` parameters `use_discovery`, `consult_environment` and
+  `discovery_client` (`jwks_url` is now required). Auth adapters already read
+  their own configuration; neither client reads the environment any more.
+- `ENV` / `ENVIRONMENT` short names `dev`, `prod` and `stage`. They are no
+  longer aliases for `development`, `production` and `staging`; they classify
+  as unknown deployments, which allow no unauthenticated mode.
+- `mozaiksai.core.workflow.context.structured_output_overlay.STRUCTURED_OUTPUT_KEY`;
+  use `mozaiksai.core.workflow.reserved_context_keys.STRUCTURED_OUTPUT_CONTEXT_KEY`.
+- Second spellings in data contracts. `aliases[]` entries read only `alias`
+  and `collection` (no `data_alias` / `mongo_collection`); collection rows and
+  `shared_collections[]` read the literal Mongo name only from
+  `mongo_collection` (no `collection`); `shared_with[]` / `read_by[]` entries
+  read only `data_alias` (no `alias`).
+- `scripts/inventory_connector_vault.py`, the inventory of pre-0.2.0
+  unscoped connector vault records, with its guide section, and the unlisted
+  `scripts/test-example.ps1` launcher.
+- The `LoadingState` `message` prop in `@mozaiks/chat-ui` and the page-schema
+  `LoadingState` `config.message`; both were aliases for `label`. Pages that
+  pass `message` now show the default "Loading..." text, and page validation
+  rejects `config.message`.
+- `DELETE /api/admin/usage/orphaned` and the `purge_orphaned_usage` helpers
+  behind it; nothing called the route.
+- `mozaiksai.core.contract_identity` and `scripts/verify_contract_identity.py`.
+  Nothing ever recorded a contract identity in generated provenance, so the
+  verifier checked metadata no build produced.
+- `mozaiksai.core.policy_hooks` (`load_policy_hook_providers`). No host loaded
+  it; `contracts/policy_hooks.yaml` is still validated, materialized and
+  carried forward.
+- `PlanPriceDef.monthly_amount_cents()`, which nothing called.
+- `GET` and `PUT /api/me/settings/{module_id}`. No client called them and
+  module dispatch never read the stored overrides; handlers still receive each
+  setting's declared default in `ModuleContext.settings`.
+- Studio routes `POST /api/studio/apps/{app_id}/context/app-intelligence/index`,
+  `GET .../context/app-intelligence/index/latest`,
+  `GET .../context/app-intelligence/index/{job_id}` and
+  `POST .../context/validation/run`. No Studio screen called them; index jobs
+  start from `POST .../context/source-import` and promotion and report through
+  `GET /api/studio/apps/{app_id}/context`, and validation runs through the
+  refinement harness tool.
+- The input-request registry left from the stream layer that the AG2 run model
+  replaced in June: `SimpleTransport.register_input_request`,
+  `SimpleTransport.submit_user_input`, `TransportProtocol.submit_user_input`,
+  `mozaiksai.core.workflow.runtime_signals` (`SYSTEM_RESUME_SIGNAL`),
+  `AG2PersistenceManager.save_pending_input_request` /
+  `clear_pending_input_request` / `get_pending_input_request`,
+  `extract_pending_input_request`, `WorkflowUIPendingInputState` and the
+  `WorkflowUIState.pending_input_request` field. Nothing had written them since
+  June; a paused run receives replies through its live AG2 run. Local chat
+  documents created earlier carry `workflow_ui_state.pending_input_request:
+  null`; clear it with `db.ChatSessions.updateMany({}, {$unset:
+  {"workflow_ui_state.pending_input_request": ""}})` or reopening them reports
+  saved state that cannot be verified.
+- The per-chat usage summary: `TokenManager.emit_usage_summary`,
+  `USAGE_SUMMARY_EVENT_TYPE`, the `chat.usage_summary` event
+  (`MozaiksEventType.CHAT_USAGE_SUMMARY`) and its chat-ui handler, and the
+  unconfigured control-plane ingest `mozaiksai.core.events.usage_ingest`
+  (`CONTROL_PLANE_USAGE_INGEST_ENABLED` / `_URL`). Nothing emitted the event;
+  live usage is reported by `chat.usage_delta`.
+- Unwired AG2 media input conversion: `MediaInputRef`,
+  `media_input_ref_to_ag2_input`, `media_input_refs_to_ag2_inputs`,
+  `attachment_to_media_input_ref`, `multimodal_inputs_enabled`,
+  `is_ag2_input_media_type`, `AG2_INPUT_MIME_TYPES` and
+  `AG2_IMAGE_INPUT_MIME_TYPES` from `mozaiksai.core.media`, and the no-op
+  `agents.yaml` field `multimodal_inputs_enabled`, which workflow validation now
+  rejects. Chat attachment upload and image generation are unchanged.
+- `BuildRecordStore.mark_artifact_version_stale()` and
+  `BuildRecordStore.set_validation_status()`; use
+  `mark_build_record_stale(build_record_id=...)` and
+  `set_validation_status_for_build_record(build_record_id=...)`. The index
+  setup no longer drops the pre-rename unique indexes `av_app_kind_key_version`
+  and `avc_app_kind_key`; a local database that still has them must drop them
+  by hand (`db.ArtifactVersions.dropIndex("av_app_kind_key_version")`,
+  `db.ArtifactVersionCounters.dropIndex("avc_app_kind_key")`).
+- The `factory_app.refinement_harness.tools.get_artifact_summary` module. The
+  `get_artifact_summary` tool id is unchanged and now runs
+  `get_build_record_summary`, which reports `parent_build_record_id` instead of
+  `parent_version_id`.
+- Persistence index and ownership lookups falling back to a collection row's
+  `entity_name`; the data-contract loader already rejected that key.
+- The page renderer's `InlineEmptyState` fallback from `config.message` to
+  `description`; page validation already rejected `message` there.
+- Scripts that nothing ran, documented or tested:
+  - `scripts/bootstrap-builder.sh`. Its documented entry was removed in July, and `scripts/bootstrap-builder.ps1` remains the documented bootstrap.
+  - `scripts/capture-logs.ps1`
+  - `scripts/run_connector_vault_smoke.py`. `tests/test_connector_vault_real_mongo.py` covers the vault.
+  - `scripts/smoke_appplan_mozaikspay.py`. The hosted product keeps its own maintained copy, and recorded live plans in `tests/fixtures/appplan_review_live_*.json` cover MozaiksPay planning.
+  - `scripts/test_e2b_connection.py`
+  - `scripts/validate-ui-primitive-usage.js`, a shim for `web_shell/scripts/validate-ui-primitive-usage.cjs`.
+  - `scripts/validate_openai_usage_pricing.py`. `scripts/update_usage_pricing_catalog.py` maintains the catalog.
+  - `scripts/validate_pattern_examples.py`, which targeted the absent `docs/pattern_examples`.
+- Tests that could never run in CI:
+  - `tests/test_appplanagent_managed_wallet_live_smoke.py` and its `scripts/smoke_appplan_managed_wallet.py`. The replay fixture was never committed, so all 28 tests skipped on every run.
+  - `tests/test_marketplace_page_contract.py`, which checks a hosted-product page that is not in this repository.
+- The unregistered refinement-harness tools `get_bundle_workspace_catalog` and `get_bundle_workspace_scope`, and their loader `factory_app/refinement_harness/tools/_bundle_workspace.py` (`load_bundle_workspace`, `read_bundle_zip`, `read_bundle_zip_bytes`). They were older twins of the registered `get_artifact_workspace_catalog` / `get_artifact_workspace_scope` tools and `_artifact_workspace.py`, which remain.
+- The unused Studio brand asset `factory_app/app/brand/assets/chat_bg_template.png`. Studio's theme sets no chat background.
+- Docs that no page linked to and that described superseded designs, finished reviews or agent handoffs:
+  - `docs/capability-pack-extension-pattern.md`
+  - `docs/guides/entitlement/infra-scaffold-templates.md`
+  - `docs/reference/index.md`
+  - `docs/runtime-failed-run-durability.md`
+  - four dated `docs/reviews/` snapshots. Their still-open findings moved to #1170.
+- Operations material for metrics the runtime never produced:
+  - `docs/operations/scaling.md`
+  - `docs/operations/runbooks/llm-api-down.md`
+  - `infra/grafana/mozaiks-dashboard.json`, which charted `mozaiks_*` Prometheus metrics that do not exist
+  - the dated `docs/enterprise-readiness-report.md`
+  - the Helm chart's `prometheus.io/*` pod annotations, which pointed at a `/metrics` endpoint the runtime does not serve
+- The Helm chart's unread `ARTIFACT_STORE_BACKEND` setting and the unread `JWT_SECRET_KEY` secret key.
 
 ### Security
 

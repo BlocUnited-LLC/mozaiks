@@ -41,7 +41,7 @@ apps and runtimes. Hosts can stop granting new writes by removing the declaratio
 Framework invariants 1, 3, 4 and 6 apply. The provider-neutral contract,
 review, and ownership enforcement are public infrastructure for one app.
 Keep private provider credentials, raw customer data and host-specific
-authorization policy outside generated artifacts. [Architectural invariants](../../ARCHITECTURAL_INVARIANTS.md)
+authorization policy outside generated artifacts. [Architectural invariants](https://github.com/BlocUnited-LLC/mozaiks/blob/main/ARCHITECTURAL_INVARIANTS.md)
 
 ## Verification
 

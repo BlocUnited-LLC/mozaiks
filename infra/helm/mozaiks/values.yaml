@@ -106,7 +106,6 @@ env:
   MOZAIKS_MAX_PARALLEL_WORKFLOWS: "10"
   EVENT_BUS_BACKEND: "redis"
   WORKFLOW_QUEUE_BACKEND: "mongo"
-  ARTIFACT_STORE_BACKEND: "local"
   REDIS_CACHE_ENABLED: "true"
   AG2_METRICS_ENABLED: "false"
   LLM_FALLBACK_ENABLED: "true"
@@ -128,16 +127,15 @@ env:
 # default), because Studio manages workspaces and builds for whoever calls it.
 # Create the secret before deploying:
 #   kubectl create secret generic mozaiks-secrets \
-#     --from-literal=OPENAI_API_KEY=sk-... \
+#     --from-literal=GEMINI_API_KEY=... \
 #     --from-literal=MONGO_URI=mongodb+srv://... \
-#     --from-literal=JWT_SECRET_KEY=... \
 #     --from-literal=INTERNAL_API_KEY=...
 secretRef:
   name: mozaiks-secrets
   keys:
+    - GEMINI_API_KEY
     - OPENAI_API_KEY
     - MONGO_URI
-    - JWT_SECRET_KEY
     - INTERNAL_API_KEY
     - REDIS_URL
     - AUTH_AUDIENCE
@@ -166,10 +164,7 @@ serviceAccount:
 # ──────────────────────────────────────────────────────────────────────────────
 # Pod-level settings
 # ──────────────────────────────────────────────────────────────────────────────
-podAnnotations:
-  prometheus.io/scrape: "true"
-  prometheus.io/port: "8000"
-  prometheus.io/path: "/metrics"
+podAnnotations: {}
 
 podSecurityContext:
   runAsNonRoot: true

@@ -4,7 +4,6 @@ from .executor_registry import Executor, ExecutorRegistry, ExecutorType
 from .extensions import (
     get_workflow_lifecycle_hooks,
     mount_declared_routers,
-    start_declared_services,
     stop_services,
 )
 from .module_authority import (
@@ -45,7 +44,6 @@ from .platform_hooks import (
 
 __all__ = [
     "mount_declared_routers",
-    "start_declared_services",
     "stop_services",
     "get_workflow_lifecycle_hooks",
     "get_platform_hooks",

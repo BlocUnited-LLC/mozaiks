@@ -21,7 +21,7 @@ from factory_app.workflows.AppGenerator.tools import app_runtime_smoke, app_vali
 from mozaiksai.core.artifacts import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 from tests.import_utils import import_module_directly
 
@@ -48,7 +48,7 @@ def _load_subprocess_json_payload(stdout: str) -> dict[str, Any]:
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self._versions: dict[tuple[str, str], list[ArtifactVersionDoc]] = {}
+        self._versions: dict[tuple[str, str], list[BuildRecord]] = {}
         self.create_calls: list[dict[str, Any]] = []
         self._counter = 0
 
@@ -58,10 +58,10 @@ class _MemoryArtifactStore:
         app_id: str,
         build_family: str,
         build_key: str | None = None,
-    ) -> ArtifactVersionDoc:
+    ) -> BuildRecord:
         build_key = build_key or build_family
         self._counter += 1
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=f"av_{build_family}_{self._counter}",
             app_id=app_id,
             build_family=build_family,
@@ -83,11 +83,11 @@ class _MemoryArtifactStore:
         build_key: str | None = None,
         lifecycle_status: ArtifactLifecycleStatus | None = None,
         limit: int = 1,
-    ) -> list[ArtifactVersionDoc]:
+    ) -> list[BuildRecord]:
         keys = [(build_family, build_key)] if build_key else [
             key for key in self._versions if key[0] == build_family
         ]
-        versions: list[ArtifactVersionDoc] = []
+        versions: list[BuildRecord] = []
         for key in keys:
             versions.extend(self._versions.get(key, []))
         versions = [item for item in versions if item.app_id == app_id]
@@ -95,10 +95,10 @@ class _MemoryArtifactStore:
             versions = [item for item in versions if item.lifecycle_status == lifecycle_status]
         return versions[:limit]
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         self.create_calls.append(dict(kwargs))
         self._counter += 1
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=f"av_{kwargs['build_family']}_{self._counter}",
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],

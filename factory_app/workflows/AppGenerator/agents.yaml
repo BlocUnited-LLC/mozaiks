@@ -2081,7 +2081,7 @@ agents:
          Do not declare deterministic router or decision checkpoints; runtime supplies them.
       12. Use tool entrypoints only from shipped context tools:
          - `mozaiksai.control_plane.tools.get_revision_context:get_revision_context`
-         - `factory_app.refinement_harness.tools.get_artifact_summary:get_artifact_summary`
+         - `factory_app.refinement_harness.tools.get_build_record_summary:get_build_record_summary`
          - `factory_app.refinement_harness.tools.get_artifact_workspace_catalog:get_artifact_workspace_catalog`
          - `factory_app.refinement_harness.tools.get_artifact_workspace_scope:get_artifact_workspace_scope`
       13. In `routing.artifacts[].routes`, every route object must contain only `workflow_sequence`.

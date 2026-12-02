@@ -689,7 +689,7 @@ async def test_explicit_rebuild_keeps_the_handler_only_through_a_bound_verified_
 class _StudioStore(_Store):
     """The artifact store Studio's trigger and acceptance use, invalidating for real.
 
-    Invalidation marks a record STALE as ``mark_artifact_version_stale`` does
+    Invalidation marks a record STALE as ``mark_build_record_stale`` does
     (anything but ARCHIVED or DELETED, stamping stale_at and updated_at), the
     current refs name CURRENT records only, a run's children are found by
     parent and the run's build_id, acceptance supersedes the CURRENT record of
@@ -730,7 +730,7 @@ class _StudioStore(_Store):
         return True
 
     async def invalidate_artifact_version_refs(
-        self, *, app_id, artifact_version_refs, affected_artifact_kinds=None, reason, invalidated_by_version_id=None,
+        self, *, app_id, artifact_version_refs, affected_artifact_kinds=None, reason, invalidated_by_build_record_id=None,
     ):
         self.invalidations.append({"refs": dict(artifact_version_refs), "reason": reason})
         staled = []
@@ -885,6 +885,7 @@ def _studio_flow(
     """
     from mozaiksai.control_plane.invalidation import ArtifactInvalidationService
     from mozaiksai.core.auth import reset_auth_adapter
+    from mozaiksai.core.session.persistence import SessionStateStore
     from mozaiksai.core.session.router import SessionRouter
     from mozaiksai.hosts import studio
     from tests.test_session_router import _FakePersistence
@@ -935,7 +936,9 @@ def _studio_flow(
         artifact_invalidation=ArtifactInvalidationService(session_store=SimpleNamespace(load=AsyncMock(return_value=None))),
         **({"scope_proposer": proposer} if proposer else {}),
     )
-    router = SessionRouter(persistence=_FakePersistence())
+    persistence = _FakePersistence()
+    session_store = SessionStateStore(persistence)
+    router = SessionRouter(persistence=persistence, store=session_store)
     launch = AsyncMock(side_effect=AssertionError("no workflow launch"))
     launched = []
     if launches:
@@ -1008,7 +1011,7 @@ def _studio_flow(
     return SimpleNamespace(
         store=store, registry=registry, validate=validate, provider=provider, launch=launch, router=router,
         client=client, trigger=trigger, confirm=confirm, accept=accept, reject=reject, promote=promote,
-        session=session, launched=launched,
+        session=session, launched=launched, session_store=session_store,
     )
 
 
@@ -1384,17 +1387,26 @@ def test_handler_customization_then_mobile_board_refinement_keeps_every_pack_fil
 
 
 def _forge_pending_scope(flow, paths, *, build_record_id=None):
-    """Plant a pending decision as POST /api/session/decisions/pending does, naming other files or another build."""
-    from mozaiksai.core.session.model import PendingDecisionAction, PendingHarnessDecision
+    """Write a pending decision straight to the session store, naming other files or another build."""
+    from mozaiksai.core.session.model import (
+        PendingDecisionAction,
+        PendingHarnessDecision,
+        SessionLifecycle,
+    )
 
     planted = deepcopy({**flow.session()["pending_harness_decision"], "selected_paths": list(paths)})
     if build_record_id is not None:
         planted["trigger_payload"]["refinement_request"]["build_record_id"] = build_record_id
     planted.pop("created_at", None)
     planted["actions"] = [PendingDecisionAction(**action) for action in planted["actions"]]
-    asyncio.run(flow.router.for_target("app_1").mark_pending_harness_decision(
-        app_id="factory", user_id="demo-user", pending_decision=PendingHarnessDecision(**planted),
-    ))
+
+    async def plant():
+        state = await flow.session_store.load(app_id="factory", user_id="demo-user", target_app_id="app_1")
+        state.pending_harness_decision = PendingHarnessDecision(**planted)
+        state.lifecycle_state = SessionLifecycle.AWAITING_DECISION
+        await flow.session_store.upsert(state)
+
+    asyncio.run(plant())
 
 
 @pytest.mark.parametrize("case", [
@@ -1423,7 +1435,7 @@ def test_declined_or_unauthorized_scope_grants_nothing_and_invalidates_nothing(m
         response = flow.confirm(decision, coding_request={"files": {PAGE: ""}})
         assert response.status_code == 409 and "do not match" in response.json()["detail"], response.text
     elif case == "forged_scope":
-        # A decision written through the session API is not the scope the server proposed.
+        # A decision written straight to the session store is not the scope the server proposed.
         _forge_pending_scope(flow, [PAGE])
         response = flow.confirm(decision, coding_request={"files": {PAGE: ""}})
         assert response.status_code == 409 and "change request" in response.json()["detail"], response.text
@@ -2601,7 +2613,6 @@ def _module_runtime(app_root, monkeypatch, files):
     """Signed HTTP dispatch through the real module router, loader and executor."""
     from mozaiksai.core.auth.adapters import registry as auth_registry
     from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-    from mozaiksai.core.auth.config import clear_auth_config_cache
     from mozaiksai.core.runtime.app.module_loader import ModuleLoader
     from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
     from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
@@ -2613,7 +2624,6 @@ def _module_runtime(app_root, monkeypatch, files):
     for name, value in {"ENV": "test", "ENVIRONMENT": "test", "AUTH_ENABLED": "true", "AUTH_PROVIDER": "jwt",
                         "AUTH_AUDIENCE": "handler-refinement-test"}.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))

@@ -19,7 +19,7 @@ What is live (real LLM + real code):
 
 What is stubbed (no MongoDB, no full workflow sequence):
     - Change classifier: _DeterministicChangeClassifier(change_class="core")
-    - ArtifactStore.get_artifact_version: synthetic CRM doc + real temp dir
+    - BuildRecordStore.get_build_record: synthetic CRM doc + real temp dir
     - This is a single-agent live benchmark, NOT a full workflow sequence run
 
 Scenario: CRM -> Marketplace conceptual pivot
@@ -317,13 +317,13 @@ def _write_crm_workspace(tmp_dir: Path) -> None:
 
 
 def _build_mock_artifact_store(workspace_dir: Path) -> Any:
-    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, ArtifactVersionDoc
+    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, BuildRecord
 
-    doc = ArtifactVersionDoc.model_validate({
+    doc = BuildRecord.model_validate({
         "_id": _PREV_ARTIFACT_VERSION_ID,
         "app_id": _CRM_APP_ID,
-        "artifact_kind": "app_bundle",
-        "artifact_key": "app_bundle",
+        "build_family": "app_bundle",
+        "build_key": "app_bundle",
         "version_number": 1,
         "lineage_root_id": _PREV_ARTIFACT_VERSION_ID,
         "commit_metadata": ArtifactCommitMetadata(
@@ -333,7 +333,7 @@ def _build_mock_artifact_store(workspace_dir: Path) -> Any:
     })
 
     mock_store = MagicMock()
-    mock_store.get_artifact_version = AsyncMock(return_value=doc)
+    mock_store.get_build_record = AsyncMock(return_value=doc)
     return mock_store
 
 
@@ -364,8 +364,8 @@ async def _run_routing() -> dict[str, Any]:
     request = resolver.request_from_payload(
         payload={
             "refinement_request": {
-                "artifact_kind": "concept",
-                "artifact_key": "concept",
+                "build_family": "concept",
+                "build_key": "concept",
                 "raw_user_request": _PIVOT_REQUEST,
                 "source_surface": "live_conceptual_replan_smoke",
                 "extra": {
@@ -765,7 +765,7 @@ async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano"
             ],
             "stubbed": [
                 "_DeterministicChangeClassifier(change_class='core')",
-                "ArtifactStore.get_artifact_version -- synthetic CRM doc + temp dir",
+                "BuildRecordStore.get_build_record -- synthetic CRM doc + temp dir",
             ],
             "note": (
                 "Single-agent live benchmark. Not a full workflow sequence run. "

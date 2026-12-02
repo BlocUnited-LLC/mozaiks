@@ -62,10 +62,6 @@ class ControlPlaneCheckpointManifest(BaseModel):
     def mode(self) -> ControlPlaneCheckpointMode:
         return "ag2_structured_agent" if self.event in AG2_CHECKPOINT_OUTPUT_CONTRACTS else "deterministic_handler"
 
-    @property
-    def output_contract(self) -> RefinementHarnessOutputContract | None:
-        return AG2_CHECKPOINT_OUTPUT_CONTRACTS.get(self.event)
-
     @model_validator(mode="after")
     def _validate_mode_contract(self) -> ControlPlaneCheckpointManifest:
         if self.mode == "ag2_structured_agent" and not self.prompt_id:
@@ -253,12 +249,6 @@ class LoadedControlPlanePack(BaseModel):
         for tool in self.tools.tools:
             if tool.id == tool_id:
                 return tool
-        return None
-
-    def checkpoint_by_id(self, checkpoint_id: str) -> ControlPlaneCheckpointManifest | None:
-        for checkpoint in self.manifest.checkpoints:
-            if checkpoint.id == checkpoint_id:
-                return checkpoint
         return None
 
     def checkpoint_by_event(self, event_name: str) -> ControlPlaneCheckpointManifest | None:

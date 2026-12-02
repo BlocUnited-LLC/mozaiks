@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: E402
 import argparse
 import asyncio
 import json
@@ -43,20 +42,6 @@ DEFAULT_WORKFLOW_NAME = "TicketBatchTriageWorkflow"
 DEFAULT_WORKFLOW_CAPABILITY_ID = "ticket-batch-triage-workflow"
 DEFAULT_TRIGGER_EVENT_TYPE = "domain.support_ticket.batch_requested"
 SUPPORT_HANDLER_PATH = "modules/support_tickets/backend/handler.py"
-
-
-class SmokeContext:
-    def __init__(self, initial: dict[str, Any]) -> None:
-        self.data = dict(initial)
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.data.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.data[key] = value
-
-    def to_dict(self) -> dict[str, Any]:
-        return dict(self.data)
 
 
 def _json_safe(value: Any) -> Any:

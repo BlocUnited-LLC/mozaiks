@@ -486,42 +486,6 @@ def build_semantic_annotation_request(
     }
 
 
-def apply_semantic_annotations(
-    *,
-    graph: AppContextGraph,
-    annotations: list[dict[str, Any]],
-    annotated_at: datetime | None = None,
-) -> AppContextGraph:
-    """Return a graph copy with advisory semantic annotations merged into nodes."""
-    by_node_id = {_annotation_node_id(item): item for item in annotations if _annotation_node_id(item)}
-    if not by_node_id:
-        return graph
-    timestamp = (annotated_at or datetime.now(UTC)).isoformat()
-    nodes: list[AppContextGraphNode] = []
-    for node in graph.nodes:
-        raw_annotation = by_node_id.get(node.node_id)
-        if not raw_annotation or node.node_type != GraphNodeType.SYMBOL:
-            nodes.append(node)
-            continue
-        metadata = dict(node.metadata or {})
-        metadata["semantic_annotation"] = _normalize_semantic_annotation(
-            raw_annotation,
-            annotated_at=timestamp,
-        )
-        nodes.append(node.model_copy(update={"metadata": metadata}))
-    payload = {
-        "nodes": [node.model_dump(mode="json") for node in nodes],
-        "edges": [edge.model_dump(mode="json") for edge in graph.edges],
-    }
-    return graph.model_copy(
-        update={
-            "nodes": nodes,
-            "indexed_at": annotated_at or graph.indexed_at,
-            "graph_hash": f"sha256:{_sha256_json(payload)}",
-        }
-    )
-
-
 def context_graph_parser_status() -> dict[str, Any]:
     """Report deterministic parser availability and fallback behavior."""
     return parser_status()
@@ -1961,63 +1925,10 @@ def _symbol_path(node: AppContextGraphNode) -> str | None:
     return str(path) if path else None
 
 
-def _annotation_node_id(item: dict[str, Any]) -> str | None:
-    node_id = item.get("node_id") if isinstance(item, dict) else None
-    return str(node_id).strip() if node_id else None
-
-
-def _normalize_semantic_annotation(item: dict[str, Any], *, annotated_at: str) -> dict[str, Any]:
-    risk = str(item.get("risk_level") or "unknown").lower()
-    if risk not in {"low", "medium", "high", "unknown"}:
-        risk = "unknown"
-    confidence = item.get("confidence", 0.0)
-    try:
-        confidence_value = max(0.0, min(1.0, float(confidence)))
-    except (TypeError, ValueError):
-        confidence_value = 0.0
-    return _clean_metadata(
-        {
-            "schema_version": _SEMANTIC_ANNOTATION_SCHEMA_VERSION,
-            "source": "llm_advisory",
-            "annotated_at": annotated_at,
-            "purpose": _short_text(item.get("purpose"), max_length=240),
-            "domain_concepts": _string_list(item.get("domain_concepts"), max_items=8),
-            "side_effects": _string_list(item.get("side_effects"), max_items=8),
-            "invariants": _string_list(item.get("invariants"), max_items=8),
-            "risk_level": risk,
-            "test_targets": _string_list(item.get("test_targets"), max_items=8),
-            "confidence": confidence_value,
-        }
-    )
-
-
-def _short_text(value: Any, *, max_length: int) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).split())
-    if not text:
-        return None
-    return text[:max_length]
-
-
-def _string_list(value: Any, *, max_items: int) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        text = _short_text(item, max_length=120)
-        if text and text not in out:
-            out.append(text)
-        if len(out) >= max_items:
-            break
-    return out
-
-
 __all__ = [
     "ExtractedFileContext",
     "ExtractedReference",
     "ExtractedSymbol",
-    "apply_semantic_annotations",
     "build_context_graph_from_file_map",
     "build_semantic_annotation_request",
     "context_graph_file_node_id",

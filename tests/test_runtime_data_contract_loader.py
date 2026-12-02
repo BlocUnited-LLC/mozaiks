@@ -190,7 +190,8 @@ def test_invalid_present_partial_metadata_still_fails_runtime_load(tmp_path, met
         load_data_contract(tmp_path)
 
 
-def test_legacy_entity_name_index_is_metadata_only(tmp_path):
+def test_obsolete_entity_name_row_is_metadata_indexed_by_name(tmp_path):
+    """entity_name is not a collection key: such a row loads as metadata under its name."""
     intent = _valid_intent()
     collection = intent["surfaces"][0]["collections"][0]
     for field in ("entity", "tenancy", "owner_field"):
@@ -198,7 +199,9 @@ def test_legacy_entity_name_index_is_metadata_only(tmp_path):
     collection.update(entity_name="project_metadata", scope="workspace", scope_field="app_id")
     _write_intent(tmp_path, intent)
     assert load_data_contract(tmp_path) == intent
-    assert index_data_contract_by_entity(intent)[("projects", "project_metadata")] == collection
+    index = index_data_contract_by_entity(intent)
+    assert index[("projects", collection["name"])] == collection
+    assert ("projects", "project_metadata") not in index
     assert list(iter_data_contract_collections(intent)) == []
 
 

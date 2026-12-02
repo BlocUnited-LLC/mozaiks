@@ -57,7 +57,7 @@ Yes — at every layer, not just on paper.
 | **Modules** | Self-contained YAML manifest + handler/service/repo/policy/schemas. No module touches another's internals. | `modules/{id}/module.yaml` + 5-file backend pattern |
 | **Workflows** | Pure YAML declaration split across 7 files. Agents, routing, tools, structured outputs are all swappable independently. | `agents.yaml`, `transition_graph.yaml`, `tools.yaml`, `structured_outputs.yaml` |
 | **Auth** | Protocol-based — Keycloak, Supabase, JWKS, anonymous all swap via one adapter file, zero runtime changes. | `core/auth/adapters/` |
-| **Persistence** | Port/adapter — local filesystem, S3, MongoDB; same `ArtifactStore` interface. | `core/ports/artifact_store.py` |
+| **Persistence** | Port/adapter — local filesystem or MongoDB GridFS behind one `ArtifactContentStore` interface. | `core/artifacts/content_store.py` |
 | **Event bus** | No-op, Mongo change streams, Redis pub/sub — one environment variable switches backend. | `core/ports/event_bus.py` |
 | **Collaboration** | Hosted-product capability owned by app modules and platform hooks; OSS exposes generic module dispatch and scope hooks only. | `app/modules/*`, `app/services/platform_hooks.py` in hosted workspaces |
 | **Host layers** | Runtime → Platform → Studio are independently composable. Hosted products add a layer on top without touching the OSS runtime. | `hosts/runtime.py`, `hosts/platform.py`, `hosts/studio.py` |

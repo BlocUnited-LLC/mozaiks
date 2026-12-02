@@ -465,8 +465,11 @@ It is neither completed nor failed. The aggregate acceptance remains `pending`
 with `passed: false` until required checks complete; an actual contract failure
 still makes it `failed`. A skipped smoke contributes no app-code repair
 diagnostic. Missing validation infrastructure must be restored before a build
-can become ready. There is no persisted-draft revalidation endpoint yet: run
-the build workflow to produce a new validated artifact; this may use model calls.
+can become ready. A saved inline refinement draft can then be revalidated with
+`POST /api/studio/build/artifacts/{artifact_version_id}/revalidate` (Studio's
+**Revalidate draft**), which reruns the Docker checks without model calls. Any
+other build must run the build workflow again to produce a new validated
+artifact; this may use model calls.
 No accepted snapshot
 digest is issued for an unverified candidate.
 

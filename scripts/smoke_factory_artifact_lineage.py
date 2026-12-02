@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: E402
 import argparse
 import asyncio
 import hashlib
@@ -34,8 +33,8 @@ from factory_app.workflows.AppGenerator.tools.app_validation import validate_app
 from factory_app.workflows.AppGenerator.tools.export_app_code import resolve_export_gate
 from mozaiksai.core.artifacts import (
     ArtifactLifecycleStatus,
-    ArtifactStore,
-    ArtifactVersionDoc,
+    BuildRecord,
+    BuildRecordStore,
     extract_summary_payload,
     persist_summary_artifact,
 )
@@ -66,7 +65,7 @@ ALLOWED_REAL_STORE_SMOKE_APP_ID_PREFIXES = (
 
 class MemoryArtifactStore:
     def __init__(self) -> None:
-        self._versions: dict[tuple[str, str], list[ArtifactVersionDoc]] = {}
+        self._versions: dict[tuple[str, str], list[BuildRecord]] = {}
         self.create_calls: list[dict[str, Any]] = []
         self._counter = 0
 
@@ -79,7 +78,7 @@ class MemoryArtifactStore:
         lifecycle_status: ArtifactLifecycleStatus | None = None,
         limit: int = 50,
         **_: Any,
-    ) -> list[ArtifactVersionDoc]:
+    ) -> list[BuildRecord]:
         if build_family is None:
             keys = list(self._versions)
         elif build_key is None:
@@ -87,7 +86,7 @@ class MemoryArtifactStore:
         else:
             keys = [(build_family, build_key)]
 
-        versions: list[ArtifactVersionDoc] = []
+        versions: list[BuildRecord] = []
         for key in keys:
             versions.extend(self._versions.get(key, []))
         versions = [item for item in versions if item.app_id == app_id]
@@ -100,14 +99,14 @@ class MemoryArtifactStore:
         *,
         app_id: str,
         build_record_id: str,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         for versions in self._versions.values():
             for artifact in versions:
                 if artifact.app_id == app_id and artifact.id == build_record_id:
                     return artifact
         return None
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         self.create_calls.append(dict(kwargs))
         self._counter += 1
         build_family = str(kwargs["build_family"])
@@ -118,7 +117,7 @@ class MemoryArtifactStore:
                 if item.app_id == kwargs["app_id"] and item.lifecycle_status == ArtifactLifecycleStatus.CURRENT:
                     item.lifecycle_status = ArtifactLifecycleStatus.SUPERSEDED
 
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=f"av_{build_family}_{self._counter}",
             app_id=kwargs["app_id"],
             build_family=build_family,
@@ -308,7 +307,7 @@ async def _seed_summary_artifacts(
     *,
     app_id: str,
     artifact_store: Any,
-) -> tuple[ArtifactVersionDoc, ArtifactVersionDoc, ArtifactVersionDoc]:
+) -> tuple[BuildRecord, BuildRecord, BuildRecord]:
     files = build_appgenerator_acceptance_files(app_id=app_id)
     design_docs = await persist_summary_artifact(
         app_id=app_id,
@@ -411,9 +410,9 @@ async def _run_lineage_smoke_with_store(
     app_id: str,
     store: Any,
     mode: str,
-    design_docs: ArtifactVersionDoc,
-    subscription_contract: ArtifactVersionDoc,
-    theme_capture: ArtifactVersionDoc,
+    design_docs: BuildRecord,
+    subscription_contract: BuildRecord,
+    theme_capture: BuildRecord,
     workflow_integration_metadata: dict[str, Any] | None = None,
     workflow_archive: Path | None = None,
     workflow_registry: dict[str, Any] | None = None,
@@ -743,7 +742,7 @@ async def _run_real_store_factory_artifact_lineage_smoke(
 
     from mozaiksai.core.core_config import close_mongo_client, get_mongo_client
 
-    store = ArtifactStore()
+    store = BuildRecordStore()
     try:
         client = get_mongo_client()
         await client.admin.command("ping")
@@ -861,7 +860,7 @@ def main() -> int:
     parser.add_argument(
         "--real-store",
         action="store_true",
-        help="Use the real Mongo-backed ArtifactStore instead of the in-memory store.",
+        help="Use the real Mongo-backed BuildRecordStore instead of the in-memory store.",
     )
     parser.add_argument(
         "--app-id",

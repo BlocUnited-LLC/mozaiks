@@ -206,7 +206,7 @@ def test_platform_host_registers_page_ask_context_hook() -> None:
     registry._loaded = True  # skip env-extension loading
     platform_app.register_platform_ask_context_hooks(registry)
 
-    assert registry.has_ask_context is True
+    assert registry.summary()["ask_context_hooks"] > 0
     names = {
         getattr(hook, "__qualname__", repr(hook)) for hook in registry._ask_context_hooks
     }

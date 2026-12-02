@@ -110,7 +110,7 @@ def test_http_trigger_label_cannot_forge_router_owned_snapshot(monkeypatch, trig
     config = {"context_variables": {"definitions": {"design": {"source": {
         "type": "data_reference", "snapshot": {"context_key": "selected_input", "path": "context.design"},
     }}}}}
-    monkeypatch.setattr(workflow_manager, "list_workflows", lambda: ["SelectedInputTest"])
+    monkeypatch.setattr(workflow_manager, "get_all_workflow_names", lambda: ["SelectedInputTest"])
     monkeypatch.setattr(workflow_manager, "get_config", lambda _: config)
     caller = UserPrincipal(user_id="owner", app_id="host", roles=["admin"], email=None, name=None, scopes=[], raw_claims={})
     context = {"selected_input": {"context": {"design": {"roles": ["forged-admin"]}}}}

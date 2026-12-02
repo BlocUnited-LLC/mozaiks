@@ -1,147 +1,88 @@
 # Backup and Recovery
 
-Procedures for backing up Mozaiks data and recovering from failures.
+This page lists what holds state in a Mozaiks deployment and how to back it up
+with the tools in the shipped Compose stack. The repository ships no backup
+script or schedule.
 
----
+## What Holds State
 
-## What to Back Up
+| Store | Contents |
+|---|---|
+| MongoDB database `mozaiksai` | Runtime and builder state, including `ChatSessions` (sessions and their messages) and `AppDataMigrations`. The framework collection names are listed in `mozaiksai/core/data/persistence/namespaces.py`. |
+| MongoDB database `mozaiks_apps` (`MOZAIKS_APP_DATABASE_NAME`) | App module data written through `ctx.persistence`, and `feature_flags` |
+| MongoDB database `mozaiks_audit` (`MOZAIKS_AUDIT_DATABASE_NAME`) | `audit_log` |
+| MongoDB database `mozaiksai_artifacts` | Artifact bundles in the GridFS bucket `artifact_bundles`, only when `MOZAIKS_ARTIFACT_CONTENT_BACKEND=gridfs` |
+| MongoDB database `mozaiksai_media` | Generated media, only when `MOZAIKS_MEDIA_CONTENT_BACKEND=gridfs` |
+| Filesystem | Artifact bundles under `generated_artifacts/` when `MOZAIKS_ARTIFACT_CONTENT_BACKEND` is `local` (the default). Generated media under `MOZAIKS_MEDIA_STORAGE_DIR` (default `generated_media/`) when `MOZAIKS_MEDIA_CONTENT_BACKEND` is `local` (the default). Both default paths are relative to the process working directory, which is `/app` in the image. |
+| Postgres, Compose volume `MozaiksAI_keycloak_db` | Keycloak users, clients, credentials and realm settings |
 
-| Data | Location | Criticality | Backup Frequency |
-|------|----------|-------------|-----------------|
-| Chat sessions + history | MongoDB `mozaiks_apps` | Critical | Daily + continuous oplog |
-| Audit log | MongoDB `mozaiks_audit` | Critical | Daily |
-| Generated artifacts | MongoDB or object store | High | Daily |
-| Feature flags | MongoDB `mozaiks_apps.feature_flags` | Medium | Weekly |
-| Keycloak realm | Keycloak + Postgres | High | Daily |
-| Application config | `app/` bundle files | Medium | Git-based (committed) |
+`MOZAIKS_MEDIA_CONTENT_BACKEND=azure_blob` stores media in Azure Blob Storage
+instead.
 
----
+In `infra/compose/docker-compose.prod.yml` the runtime container mounts only
+the log directory and the workflow packs. With the `local` backends, artifact
+and media content lives in the container filesystem and is lost when the
+container is recreated. Use `gridfs` there, or add a volume.
 
-## MongoDB Backup
+## MongoDB
 
-### Using mongodump (point-in-time)
+The Compose MongoDB is a standalone `mongo:7` server named `mozaiksai-mongo`,
+with its data in the Compose volume `MozaiksAI_mongo_data`. It runs without
+authentication and without a replica set, so `mongodump --oplog` and
+point-in-time restore are not available. Stop the runtime first if you need a
+consistent dump. The image includes `mongodump`, `mongorestore` and `mongosh`.
+
+Back up every database to a compressed archive on the host:
 
 ```bash
-#!/bin/bash
-# infra/scripts/backup-mongo.sh
-set -euo pipefail
-
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-BACKUP_DIR="/backups/mongo/${TIMESTAMP}"
-S3_BUCKET="${BACKUP_S3_BUCKET:-mozaiks-backups}"
-S3_PREFIX="mongodb"
-MONGO_URI="${MONGO_URI:?MONGO_URI must be set}"
-
-echo "Starting MongoDB backup at ${TIMESTAMP}"
-mkdir -p "${BACKUP_DIR}"
-
-# Dump all databases
-mongodump --uri="${MONGO_URI}" --out="${BACKUP_DIR}" --gzip
-
-# Upload to S3
-aws s3 sync "${BACKUP_DIR}" "s3://${S3_BUCKET}/${S3_PREFIX}/${TIMESTAMP}/" \
-    --storage-class STANDARD_IA
-
-# Clean up local files older than 7 days
-find /backups/mongo -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +
-
-echo "Backup complete: s3://${S3_BUCKET}/${S3_PREFIX}/${TIMESTAMP}/"
+docker exec mozaiksai-mongo mongodump --archive --gzip > mongo-$(date +%Y%m%d-%H%M%S).archive.gz
 ```
 
-Schedule with cron (daily at 3 AM):
+Restore with the runtime stopped. `--drop` replaces each restored collection:
+
 ```bash
-0 3 * * * /infra/scripts/backup-mongo.sh >> /var/log/mozaiks-backup.log 2>&1
+docker exec -i mozaiksai-mongo mongorestore --archive --gzip --drop < mongo-<timestamp>.archive.gz
 ```
 
-### Using MongoDB Atlas (managed)
-
-If using MongoDB Atlas, enable:
-- **Continuous Cloud Backup** (point-in-time recovery, 1-hour resolution)
-- **Scheduled Snapshots** (daily retention: 7 days, weekly: 4 weeks)
-
-### Restore Procedure
+Check the result:
 
 ```bash
-# Restore from mongodump backup
-mongorestore --uri="${MONGO_URI}" --gzip --drop /backups/mongo/<TIMESTAMP>/
-
-# Verify restore
-mongo "${MONGO_URI}" --eval 'db.adminCommand({listDatabases: 1})'
-```
-
----
-
-## Keycloak Backup
-
-```bash
-#!/bin/bash
-# Export realm configuration
-REALM_NAME="${KEYCLOAK_REALM:-mozaiks}"
-KC_URL="${KEYCLOAK_URL:-http://localhost:8080}"
-KC_TOKEN=$(curl -s -X POST "${KC_URL}/realms/master/protocol/openid-connect/token" \
-    -d "grant_type=password&client_id=admin-cli&username=${KC_ADMIN}&password=${KC_ADMIN_PASSWORD}" \
-    | jq -r '.access_token')
-
-curl -s -H "Authorization: Bearer ${KC_TOKEN}" \
-    "${KC_URL}/admin/realms/${REALM_NAME}/partial-export?exportClients=true&exportGroupsAndRoles=true" \
-    > "infra/keycloak/realm-export-$(date +%Y%m%d).json"
-```
-
-Commit realm exports to git after each significant change:
-```bash
-git add infra/keycloak/realm-export-*.json
-git commit -m "chore: update Keycloak realm export $(date +%Y-%m-%d)"
-```
-
----
-
-## Object Store Backup (if using S3ArtifactStore)
-
-S3 artifact backups via cross-region replication:
-```bash
-# Enable versioning on the bucket
-aws s3api put-bucket-versioning \
-    --bucket mozaiks-artifacts \
-    --versioning-configuration Status=Enabled
-
-# Enable cross-region replication
-aws s3api put-bucket-replication \
-    --bucket mozaiks-artifacts \
-    --replication-configuration file://infra/s3-replication.json
-```
-
----
-
-## Recovery Testing
-
-Run monthly recovery tests:
-
-```bash
-#!/bin/bash
-# Test restore from most recent backup
-LATEST_BACKUP=$(aws s3 ls s3://${BACKUP_S3_BUCKET}/mongodb/ | sort | tail -1 | awk '{print $2}')
-aws s3 sync "s3://${BACKUP_S3_BUCKET}/mongodb/${LATEST_BACKUP}" /tmp/restore-test/
-
-mongorestore --uri="${TEST_MONGO_URI}" --gzip --drop /tmp/restore-test/
-
-# Verify critical collections
-mongo "${TEST_MONGO_URI}" --eval '
-  print("Sessions:", db.getSiblingDB("mozaiks_apps").chat_sessions.countDocuments());
-  print("Audit logs:", db.getSiblingDB("mozaiks_audit").audit_log.countDocuments());
+docker exec mozaiksai-mongo mongosh --quiet --eval '
+  print("ChatSessions:", db.getSiblingDB("mozaiksai").ChatSessions.countDocuments());
+  print("audit_log:", db.getSiblingDB("mozaiks_audit").audit_log.countDocuments());
 '
-
-echo "Recovery test completed"
 ```
 
-Log recovery test results and store with the backup manifest.
+For a MongoDB outside Compose, run the same tools with `--uri "$MONGO_URI"`.
 
----
+## Keycloak
 
-## RTO / RPO Targets
+Keycloak keeps its state in Postgres: the `keycloak-db` service, container
+`mozaiksai-keycloak-db`, database and user `keycloak`, and the Compose volume
+`MozaiksAI_keycloak_db`. Docker prefixes the volume with the Compose project
+name; `docker volume ls` shows the full name.
 
-| Scenario | Target RTO | Target RPO |
-|----------|-----------|-----------|
-| Single instance failure | < 2 min (auto-restart) | 0 (stateless) |
-| MongoDB primary failure | < 5 min (replica set failover) | < 1s (oplog) |
-| Full MongoDB cluster failure | < 30 min | < 24h (daily snapshot) |
-| Complete data center failure | < 2 hours | < 1h (continuous backup) |
+Back up:
+
+```bash
+docker exec mozaiksai-keycloak-db pg_dump -U keycloak -d keycloak -Fc > keycloak-$(date +%Y%m%d-%H%M%S).dump
+```
+
+Restore with Keycloak stopped:
+
+```bash
+docker compose --env-file .env -f infra/compose/docker-compose.yml stop keycloak
+docker exec -i mozaiksai-keycloak-db pg_restore -U keycloak -d keycloak --clean --if-exists < keycloak-<timestamp>.dump
+docker compose --env-file .env -f infra/compose/docker-compose.yml start keycloak
+```
+
+`infra/keycloak/export.sh` writes the realm settings to
+`factory_app/app/brand/realm-export.json`, the seed that Compose imports with
+`--import-realm`. That file holds the realm settings and the `mozaiks-studio`
+and `mozaiks-api` client definitions without secrets, but no users or
+credentials. It is not a backup. See [Keycloak unreachable](runbooks/keycloak-unreachable.md).
+
+## Files
+
+When the `local` backends are in use, include `generated_artifacts/` and the
+media directory in the host's file backups.

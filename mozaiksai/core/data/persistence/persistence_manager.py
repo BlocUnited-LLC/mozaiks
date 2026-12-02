@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pydantic import TypeAdapter
-from pymongo import ReturnDocument, UpdateOne
+from pymongo import ReturnDocument
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.core_config import current_mongo_client, get_mongo_client
@@ -110,11 +110,6 @@ def extract_workflow_ui_state(chat_doc: Any) -> dict[str, Any]:
 def extract_last_artifact(chat_doc: Any) -> dict[str, Any] | None:
     artifact = extract_workflow_ui_state(chat_doc).get("last_artifact")
     return artifact if isinstance(artifact, dict) else None
-
-
-def extract_pending_input_request(chat_doc: Any) -> dict[str, Any] | None:
-    pending = extract_workflow_ui_state(chat_doc).get("pending_input_request")
-    return pending if isinstance(pending, dict) else None
 
 
 def _context_authority_policy_for_workflow(workflow_name: str):
@@ -232,67 +227,6 @@ class PersistenceManager:
         self._init_lock = asyncio.Lock()
         logger.info("PersistenceManager created (lazy init)")
 
-    async def _backfill_chat_sessions_workflow_ui_state(self, coll: Any) -> None:
-        query = {
-            "$or": [
-                {"workflow_ui_state": {"$exists": False}},
-                {"workflow_ui_state.schema_version": {"$exists": False}},
-                {"last_artifact": {"$exists": True}},
-                {"pending_input_request": {"$exists": True}},
-            ]
-        }
-        projection = {
-            "workflow_ui_state": 1,
-            "last_artifact": 1,
-            "pending_input_request": 1,
-        }
-
-        operations: list[UpdateOne] = []
-        migrated = 0
-        async for doc in coll.find(query, projection):
-            if not isinstance(doc, dict):
-                continue
-            chat_id = doc.get("_id")
-            if not chat_id:
-                continue
-
-            workflow_ui_state = extract_workflow_ui_state(doc)
-            legacy_last_artifact = doc.get("last_artifact")
-            legacy_pending_input = doc.get("pending_input_request")
-
-            if workflow_ui_state.get("last_artifact") is None and isinstance(legacy_last_artifact, dict):
-                workflow_ui_state["last_artifact"] = deepcopy(legacy_last_artifact)
-            if workflow_ui_state.get("pending_input_request") is None and isinstance(legacy_pending_input, dict):
-                workflow_ui_state["pending_input_request"] = deepcopy(legacy_pending_input)
-
-            operations.append(
-                UpdateOne(
-                    {"_id": chat_id},
-                    {
-                        "$set": {"workflow_ui_state": workflow_ui_state},
-                        "$unset": {
-                            "last_artifact": "",
-                            "pending_input_request": "",
-                        },
-                    },
-                )
-            )
-
-            if len(operations) >= 200:
-                await coll.bulk_write(operations, ordered=False)
-                migrated += len(operations)
-                operations = []
-
-        if operations:
-            await coll.bulk_write(operations, ordered=False)
-            migrated += len(operations)
-
-        if migrated > 0:
-            logger.info(
-                "[WORKFLOW_UI_STATE] Migrated %d ChatSessions docs to canonical workflow_ui_state",
-                migrated,
-            )
-
     def _holds_usable_client(self) -> bool:
         # Managers held by module and router singletons outlive a host, and
         # host shutdown closes the process client. A process client this
@@ -366,12 +300,7 @@ class PersistenceManager:
                 general_indexes = await general_coll.list_indexes().to_list(length=None)
                 general_index_names = [idx["name"] for idx in general_indexes]
                 app_user_created_keys = [("app_id", 1), ("user_id", 1), ("created_at", -1)]
-                if "gc_ent_user_created" in general_index_names and "gc_app_user_created" not in general_index_names:
-                    # Rename: drop the old name so the canonical name can be created.
-                    await general_coll.drop_index("gc_ent_user_created")
-                    await general_coll.create_index(app_user_created_keys, name="gc_app_user_created")
-                    logger.debug("Migrated gc_ent_user_created → gc_app_user_created")
-                elif "gc_app_user_created" not in general_index_names and "gc_ent_user_created" not in general_index_names:
+                if "gc_app_user_created" not in general_index_names:
                     await general_coll.create_index(app_user_created_keys, name="gc_app_user_created")
                     logger.debug("Created general chat app/user index")
 
@@ -383,19 +312,9 @@ class PersistenceManager:
                 counter_indexes = await counter_coll.list_indexes().to_list(length=None)
                 counter_names = [idx["name"] for idx in counter_indexes]
                 app_user_counter_keys = [("app_id", 1), ("user_id", 1)]
-                if "gc_counter_ent_user" in counter_names and "gc_counter_app_user" not in counter_names:
-                    # Rename: drop the old name so the canonical name can be created.
-                    await counter_coll.drop_index("gc_counter_ent_user")
-                    await counter_coll.create_index(app_user_counter_keys, name="gc_counter_app_user", unique=True)
-                    logger.debug("Migrated gc_counter_ent_user → gc_counter_app_user")
-                elif "gc_counter_app_user" not in counter_names and "gc_counter_ent_user" not in counter_names:
+                if "gc_counter_app_user" not in counter_names:
                     await counter_coll.create_index(app_user_counter_keys, name="gc_counter_app_user", unique=True)
                     logger.debug("Created general chat counter unique index")
-
-                try:
-                    await self._backfill_chat_sessions_workflow_ui_state(coll)
-                except Exception as migration_err:
-                    logger.warning("Workflow UI-state backfill skipped: %s", migration_err)
             except Exception as e:  # pragma: no cover
                 logger.warning("Index ensure issue: %s", e)
 
@@ -618,7 +537,6 @@ class AG2PersistenceManager:
                     "workflow_model",
                     "workflow_model_rebind_pending",
                     "last_artifact",
-                    "pending_input_request",
                 }
                 for k, v in list(extra_fields.items()):
                     if not isinstance(k, str) or not k.strip():
@@ -730,7 +648,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         extra: dict[str, Any] = {}
         for k, v in doc.items():
@@ -849,7 +766,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         candidate_updates: dict[str, Any] = {}
         for key, value in variables.items():
@@ -1160,7 +1076,6 @@ class AG2PersistenceManager:
                 # Mongo can return naive datetimes when tz_aware=False; treat them as UTC.
                 created_at = created_at.replace(tzinfo=UTC)
             dur = float((now - created_at).total_seconds()) if isinstance(created_at, datetime) else 0.0
-            # Use dot-path write so unrecognized workflow_ui_state fields are preserved.
             res = await coll.update_one({
                 "_id": chat_id, **build_app_scope_filter(resolved_app_id),
                 "status": int(WorkflowStatus.IN_PROGRESS),
@@ -1170,7 +1085,6 @@ class AG2PersistenceManager:
                     "failed_at" if status is WorkflowStatus.FAILED else "completed_at": now,
                     "last_updated_at": now,
                     "duration_sec": dur,
-                    "workflow_ui_state.pending_input_request": None,
                 },
                 "$inc": {"session_version": 1},
             })
@@ -1659,66 +1573,6 @@ class AG2PersistenceManager:
         result["messages"] = messages[:limit]
         return result
 
-    async def get_user_workflow_statuses(self, *, app_id: str | None = None, user_id: str) -> dict[str, dict[str, Any]]:
-        """Return a mapping of workflow_name -> { chat_id, status } for a given user.
-
-        - Queries `ChatSessions` for the app/user and returns a simple dict
-          suitable for seeding the `workflows` field in the pattern context contract.
-        - `status` is normalized to the canonical strings: `not_started`,
-          `in_progress`, `completed`, `failed`, or `unknown`.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        try:
-            coll = await self._coll()
-            # Deterministic selection: when multiple sessions exist for the same workflow,
-            # we treat the *most recently created* session as canonical (prevents cross-run bleed).
-            cursor = (
-                coll.find(
-                    {"user_id": user_id, **build_app_scope_filter(str(resolved_app_id))},
-                    {"_id": 1, "workflow_name": 1, "status": 1, "created_at": 1},
-                )
-                .sort("created_at", -1)
-                .limit(500)
-            )
-            docs = await cursor.to_list(length=500)
-            result: dict[str, dict[str, Any]] = {}
-            for d in docs:
-                wf = d.get("workflow_name") or d.get("workflow") or "unnamed_workflow"
-                if wf in result:
-                    continue
-                chat_id = d.get("_id")
-                status_int = int(d.get("status", -1))
-                try:
-                    status_name = WorkflowStatus(status_int).name.lower()
-                except Exception:
-                    status_name = "unknown"
-                # normalize to expected minimal set
-                if status_name not in ("not_started", "in_progress", "completed", "failed"):
-                    if status_name == "unknown":
-                        normalized = "unknown"
-                    else:
-                        normalized = "in_progress"
-                else:
-                    normalized = status_name
-
-                result[wf] = {"chat_id": chat_id, "status": normalized}
-            return result
-        except Exception as e:
-            logger.warning("[GET_WORKFLOW_STATUSES] Failed to fetch workflows for app_id=%s user=%s: %s", resolved_app_id, user_id, e)
-            return {}
-
-    async def build_pattern_context_from_user(self, *, app_id: str | None = None, user_id: str) -> dict[str, Any]:
-        """Build the minimal pattern-context payload (app_id, user_id, workflows)
-
-        This helper wraps `get_user_workflow_statuses` and returns the small
-        shape expected by generators per the `PATTERN_CONTEXT_CONTRACT`.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-
 #############################################
     # used for generate_and_download
 #############################################
@@ -1860,21 +1714,6 @@ class AG2PersistenceManager:
             if agent_name:
                 logger.debug("[JSON_PARSE] %s: exception during parse: %s", agent_name, ex)
             return None
-
-    @staticmethod
-    def _normalize_structured_output(agent_name: str | None, payload: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(payload, dict) or not agent_name:
-            return payload
-
-        adjusted = deepcopy(payload)
-
-        try:
-            if agent_name == "ToolsManagerAgent":
-                return adjusted
-        except Exception as normalize_err:
-            logger.debug("[SAVE_EVENT] Structured output normalization skipped agent=%s: %s", agent_name, normalize_err)
-
-        return adjusted
 
     async def gather_latest_agent_jsons(
         self,
@@ -2206,122 +2045,6 @@ class AG2PersistenceManager:
                     event_id, chat_id)
         except Exception as e:
             logger.error("[TOOL_CALL_STATE] Failed to update tool_call state for %s: %s", chat_id, e, exc_info=True)
-
-    # Pending Input Request Persistence ------------------------------------
-    async def save_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-        request_id: str,
-        agent: str,
-        prompt: str,
-        component_type: str | None = None,
-        workflow_name: str | None = None,
-        tool_name: str | None = None,
-        display: str = "composer",
-        interaction_type: str = "input_request",
-        password: bool = False,
-        raw_payload: dict[str, Any] | None = None,
-    ) -> None:
-        """Save pending input request state to the chat document.
-
-        When an input_request is issued, we persist its metadata so that
-        on resume, the UI can be notified that user input is still needed.
-
-        Args:
-            chat_id: Chat session identifier
-            app_id: App identifier
-            request_id: The input request ID
-            agent: The agent that requested input
-            prompt: The prompt text shown to the user
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": {
-                            "request_id": request_id,
-                            "agent": agent,
-                            "prompt": prompt,
-                            "component_type": component_type,
-                            "workflow_name": workflow_name,
-                            "tool_name": tool_name,
-                            "display": display,
-                            "interaction_type": interaction_type,
-                            "password": bool(password),
-                            "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
-                            "created_at": datetime.now(UTC).isoformat(),
-                        },
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Saved pending input request %s for chat %s", request_id, chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to save pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def clear_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> None:
-        """Clear pending input request state from the chat document.
-
-        Called when user provides input or the workflow completes.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": None,
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Cleared pending input request for chat %s", chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to clear pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def get_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Get pending input request state from the chat document.
-
-        Returns:
-            The pending input request dict if exists, None otherwise.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            return None
-        try:
-            coll = await self._coll()
-            doc = await coll.find_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {"workflow_ui_state.pending_input_request": 1}
-            )
-            return extract_pending_input_request(doc)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to get pending input request for %s: %s", chat_id, e, exc_info=True)
-            return None
 
 
 #############################################

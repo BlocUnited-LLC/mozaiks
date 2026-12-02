@@ -435,7 +435,7 @@ class SessionRouter:
         if pack is None:
             return None
 
-        # Sync artifact_version_refs from ArtifactStore so that
+        # Sync artifact_version_refs from BuildRecordStore so that
         # ArtifactInvalidationService has accurate version IDs for future
         # refinement requests — even after a normal (non-revision) workflow run.
         try:
@@ -723,36 +723,6 @@ class SessionRouter:
         if not app or not user:
             raise ValueError("app_id and user_id are required")
         state = await self._load_or_create_state(app_id=app, user_id=user)
-        return self._serialize_state(state)
-
-    async def mark_pending_harness_decision(
-        self,
-        *,
-        app_id: str,
-        user_id: str,
-        pending_decision: PendingHarnessDecision,
-        workflow_id: str | None = None,
-        chat_id: str | None = None,
-    ) -> dict[str, Any]:
-        app = str(app_id or "").strip()
-        user = str(user_id or "").strip()
-        workflow = str(workflow_id or "").strip() or None
-        chat = str(chat_id or "").strip() or None
-        if not app or not user:
-            raise ValueError("app_id and user_id are required")
-        decision_id = str(pending_decision.decision_id or "").strip()
-        if not decision_id:
-            raise ValueError("pending_decision.decision_id is required")
-
-        state = await self._load_or_create_state(app_id=app, user_id=user)
-        state.lifecycle_state = SessionLifecycle.AWAITING_DECISION
-        state.pending_harness_decision = pending_decision
-        if workflow:
-            state.current_workflow_id = workflow
-        if chat:
-            state.current_chat_id = chat
-        state.updated_at = datetime.now(UTC)
-        await self._store.upsert(state)
         return self._serialize_state(state)
 
     async def resolve_pending_harness_decision(

@@ -550,7 +550,7 @@ def wait_ready(base_url: str, pid: int, timeout: float) -> bool:
         if not process_state(pid)[0]:
             return False
         try:
-            with urllib.request.urlopen(base_url + READINESS_PATH, timeout=2) as response:  # noqa: S310 - loopback
+            with urllib.request.urlopen(base_url + READINESS_PATH, timeout=2) as response:
                 if response.status == 200:
                     return True
         except (urllib.error.URLError, OSError):

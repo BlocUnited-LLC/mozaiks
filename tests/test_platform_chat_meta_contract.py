@@ -6,7 +6,7 @@ import pytest
 
 
 class _FakeCollection:
-    async def find_one(self, query, projection=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None):
         _ = query
         _ = projection
         return {
@@ -17,7 +17,6 @@ class _FakeCollection:
             "workflow_ui_state": {
                 "schema_version": 1,
                 "last_artifact": {"tool_name": "RenderPlan"},
-                "pending_input_request": None,
                 "tool_calls": {},
             },
         }

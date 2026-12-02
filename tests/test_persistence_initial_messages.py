@@ -37,7 +37,7 @@ class _FakeInsertResult:
         self.acknowledged = acknowledged
 
 
-def _apply_set(target: dict, dotted_path: str, value) -> None:  # noqa: ANN001
+def _apply_set(target: dict, dotted_path: str, value) -> None:
     cursor = target
     parts = dotted_path.split(".")
     for part in parts[:-1]:
@@ -65,7 +65,7 @@ class _FakeCollection:
         self.find_filters: list[dict] = []
         self.update_filters: list[dict] = []
 
-    async def find_one(self, filter_doc, projection=None):  # noqa: ANN001
+    async def find_one(self, filter_doc, projection=None):
         self.find_filters.append(deepcopy(filter_doc))
         if self.find_error is not None:
             raise self.find_error
@@ -79,7 +79,7 @@ class _FakeCollection:
             return None
         return deepcopy(self.doc)
 
-    async def update_one(self, filter_doc, update_doc, array_filters=None):  # noqa: ANN001
+    async def update_one(self, filter_doc, update_doc, array_filters=None):
         self.update_filters.append(deepcopy(filter_doc))
         if self.update_error is not None:
             raise self.update_error
@@ -96,64 +96,11 @@ class _FakeCollection:
             _apply_set(self.doc, dotted_path, value)
         return self.update_result or _FakeUpdateResult(1, matched_count=1)
 
-    async def insert_one(self, document):  # noqa: ANN001
+    async def insert_one(self, document):
         if self.insert_error is not None:
             raise self.insert_error
         self.doc = deepcopy(document)
         return self.insert_result or _FakeInsertResult()
-
-
-def _apply_unset(target: dict, dotted_path: str) -> None:
-    cursor = target
-    parts = dotted_path.split(".")
-    for part in parts[:-1]:
-        next_cursor = cursor.get(part)
-        if not isinstance(next_cursor, dict):
-            return
-        cursor = next_cursor
-    cursor.pop(parts[-1], None)
-
-
-class _FakeCursor:
-    def __init__(self, docs: list[dict]):
-        self._docs = [deepcopy(doc) for doc in docs]
-        self._index = 0
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if self._index >= len(self._docs):
-            raise StopAsyncIteration
-        doc = self._docs[self._index]
-        self._index += 1
-        return doc
-
-
-class _FakeLegacyCollection:
-    def __init__(self, docs: list[dict]):
-        self.docs = {doc["_id"]: deepcopy(doc) for doc in docs}
-        self.bulk_write_calls = 0
-
-    def find(self, query, projection=None):  # noqa: ANN001
-        _ = query
-        _ = projection
-        return _FakeCursor(list(self.docs.values()))
-
-    async def bulk_write(self, operations, ordered=False):  # noqa: ANN001
-        _ = ordered
-        self.bulk_write_calls += 1
-        for op in operations:
-            filter_doc = getattr(op, "_filter", {})
-            update_doc = getattr(op, "_doc", {})
-            doc = self.docs.get(filter_doc.get("_id"))
-            if not isinstance(doc, dict):
-                continue
-            for dotted_path, value in (update_doc.get("$set") or {}).items():
-                _apply_set(doc, dotted_path, deepcopy(value))
-            for dotted_path in (update_doc.get("$unset") or {}).keys():
-                _apply_unset(doc, dotted_path)
-        return _FakeUpdateResult(len(operations))
 
 
 @pytest.fixture
@@ -782,7 +729,7 @@ async def test_append_run_assistant_message_persists_model_response_to_ag2_strea
         def __init__(self, *, app_id: str):
             captured["app_id"] = app_id
 
-        async def save_event(self, event, context):  # noqa: ANN001
+        async def save_event(self, event, context):
             captured["event"] = event
             captured["stream_id"] = context.stream.id
 
@@ -814,7 +761,7 @@ async def test_append_run_user_message_persists_text_input_to_ag2_stream(monkeyp
         def __init__(self, *, app_id: str):
             captured["app_id"] = app_id
 
-        async def save_event(self, event, context):  # noqa: ANN001
+        async def save_event(self, event, context):
             captured["event"] = event
             captured["stream_id"] = context.stream.id
 
@@ -946,51 +893,6 @@ async def test_update_tool_call_state_updates_workflow_ui_state(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pending_input_request_persists_inside_workflow_ui_state(monkeypatch):
-    manager = AG2PersistenceManager()
-    doc = {
-        "_id": "chat-1",
-        "app_id": "app-1",
-        "workflow_ui_state": {
-            "schema_version": 1,
-            "last_artifact": None,
-            "pending_input_request": None,
-            "tool_calls": {},
-        },
-    }
-    coll = _FakeCollection(doc)
-
-    async def _fake_coll():
-        return coll
-
-    monkeypatch.setattr(manager, "_coll", _fake_coll)
-
-    await manager.save_pending_input_request(
-        chat_id="chat-1",
-        app_id="app-1",
-        request_id="req-1",
-        agent="InterviewAgent",
-        prompt="Tell me more.",
-        component_type="UserInputRequest",
-        workflow_name="AppGenerator",
-        tool_name="UserInputRequest",
-        raw_payload={"resume_ui_kind": "awaiting_reply"},
-    )
-
-    pending = doc["workflow_ui_state"]["pending_input_request"]
-    assert pending["request_id"] == "req-1"
-    assert pending["agent"] == "InterviewAgent"
-    assert pending["workflow_name"] == "AppGenerator"
-    assert pending["raw_payload"] == {"resume_ui_kind": "awaiting_reply"}
-
-    loaded = await manager.get_pending_input_request(chat_id="chat-1", app_id="app-1")
-    assert loaded == pending
-
-    await manager.clear_pending_input_request(chat_id="chat-1", app_id="app-1")
-    assert doc["workflow_ui_state"]["pending_input_request"] is None
-
-
-@pytest.mark.asyncio
 async def test_update_last_artifact_persists_inside_workflow_ui_state(monkeypatch):
     manager = AG2PersistenceManager()
     doc = {
@@ -999,7 +901,6 @@ async def test_update_last_artifact_persists_inside_workflow_ui_state(monkeypatc
         "workflow_ui_state": {
             "schema_version": 1,
             "last_artifact": None,
-            "pending_input_request": None,
             "tool_calls": {},
         },
     }
@@ -1029,79 +930,6 @@ async def test_update_last_artifact_persists_inside_workflow_ui_state(monkeypatc
     assert artifact["workflow_name"] == "AgentGenerator"
     assert artifact["payload"] == {"plan": "v1"}
     assert isinstance(artifact["updated_at"], str)
-
-
-@pytest.mark.asyncio
-async def test_persistence_manager_backfills_pre_migration_workflow_ui_state_without_read_fallbacks():
-    manager = PersistenceManager()
-    coll = _FakeLegacyCollection(
-        [
-            {
-                "_id": "chat-pre-migration-1",
-                "app_id": "app-1",
-                "last_artifact": {"tool_name": "RenderPlan"},
-                "pending_input_request": {
-                    "request_id": "req-1",
-                    "agent": "InterviewAgent",
-                    "prompt": "Tell me more.",
-                },
-            },
-            {
-                "_id": "chat-pre-migration-2",
-                "app_id": "app-1",
-                "workflow_ui_state": {
-                    "tool_calls": {},
-                    "last_artifact": {"tool_name": "NestedArtifact"},
-                },
-                "last_artifact": {"tool_name": "LegacyArtifact"},
-                "pending_input_request": {
-                    "request_id": "req-2",
-                    "agent": "Planner",
-                    "prompt": "Approve this.",
-                },
-            },
-            {
-                "_id": "chat-modern",
-                "app_id": "app-1",
-                "workflow_ui_state": {
-                    "schema_version": 1,
-                    "last_artifact": {"tool_name": "CurrentArtifact"},
-                    "pending_input_request": None,
-                    "tool_calls": {},
-                },
-            },
-        ]
-    )
-
-    await manager._backfill_chat_sessions_workflow_ui_state(coll)
-
-    migrated = coll.docs["chat-pre-migration-1"]
-    assert migrated["workflow_ui_state"]["schema_version"] == 1
-    assert migrated["workflow_ui_state"]["last_artifact"] == {"tool_name": "RenderPlan"}
-    assert migrated["workflow_ui_state"]["pending_input_request"] == {
-        "request_id": "req-1",
-        "agent": "InterviewAgent",
-        "prompt": "Tell me more.",
-    }
-    assert "last_artifact" not in migrated
-    assert "pending_input_request" not in migrated
-
-    merged = coll.docs["chat-pre-migration-2"]
-    assert merged["workflow_ui_state"]["schema_version"] == 1
-    assert merged["workflow_ui_state"]["last_artifact"] == {"tool_name": "NestedArtifact"}
-    assert merged["workflow_ui_state"]["pending_input_request"] == {
-        "request_id": "req-2",
-        "agent": "Planner",
-        "prompt": "Approve this.",
-    }
-    assert "last_artifact" not in merged
-    assert "pending_input_request" not in merged
-
-    modern = coll.docs["chat-modern"]
-    assert modern["workflow_ui_state"]["schema_version"] == 1
-    assert modern["workflow_ui_state"]["last_artifact"] == {"tool_name": "CurrentArtifact"}
-    assert coll.bulk_write_calls == 1
-
 
 
 @pytest.mark.asyncio

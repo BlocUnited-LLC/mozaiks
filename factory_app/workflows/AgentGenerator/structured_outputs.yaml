@@ -896,105 +896,6 @@ models:
         items: str
         description: Agent names this workflow stage requires (guidance list; full specs
           defined in StageAgents).
-  WorkflowTaskBatchSource:
-    type: model
-    fields:
-      kind:
-        type: literal
-        values:
-        - context_variable
-        - structured_output
-        description: Where the batch executor reads task items from.
-      path:
-        type: str
-        description: Dot path to the task list, such as PlannerOutput.tasks.
-      task_model:
-        type: str
-        description: Structured output model name for each task item.
-  WorkflowTaskBatchWorker:
-    type: model
-    fields:
-      mode:
-        type: literal
-        values:
-        - ag2_agent
-        description: Worker execution mode for lightweight parallel AG2 agent calls.
-      agent_field:
-        type: str
-        description: Task item field containing the worker agent name.
-      prompt_field:
-        type: str
-        description: Task item field containing the task-specific prompt.
-      context_fields:
-        type: list
-        items: str
-        description: Task item fields copied into the worker context.
-  WorkflowTaskBatchExecution:
-    type: model
-    fields:
-      concurrency:
-        type: int
-        description: Maximum concurrent worker calls for this batch.
-      dependency_field:
-        type: str
-        description: Task item field containing prerequisite task ids.
-      failure_policy:
-        type: literal
-        values:
-        - fail_batch
-        - continue_with_available
-        - collect_errors
-        description: How the executor handles failed task items.
-      retry_limit:
-        type: int
-        description: Maximum per-task retries.
-      timeout_seconds:
-        type: union
-        variants:
-        - int
-        - 'null'
-        description: Optional per-task timeout.
-  WorkflowTaskBatchResult:
-    type: model
-    fields:
-      context_key:
-        type: str
-        description: Context variable that receives normalized task results. Must
-          be explicit and workflow-owned.
-      status_key:
-        type: str
-        description: Context variable that receives batch status. Must not use
-          hidden runtime prefixes.
-      merge_strategy:
-        type: literal
-        values:
-        - collect_task_outputs
-        - collect_outputs
-        description: Deterministic merge strategy for worker outputs.
-      require_owned_paths:
-        type: bool
-        description: Whether every task result must stay within declared owned_paths.
-  WorkflowTaskBatchSpec:
-    type: model
-    fields:
-      id:
-        type: str
-        description: Stable batch id.
-      trigger_agent:
-        type: str
-        description: Agent whose completed output makes the task source available.
-      source:
-        type: WorkflowTaskBatchSource
-        description: Task-list source for this batch.
-      worker:
-        type: WorkflowTaskBatchWorker
-        description: Worker-call mapping for each task item.
-      execution:
-        type: WorkflowTaskBatchExecution
-        description: Dependency, concurrency, and failure policy.
-      result:
-        type: WorkflowTaskBatchResult
-        description: Result keys and merge policy.
   WorkflowTaskConveyorSpec:
     type: model
     fields:
@@ -1203,70 +1104,6 @@ models:
         items: str
         description: External packages required for this file. Use [] when none
           are needed.
-  RequiredContextVariable:
-    type: model
-    fields:
-      name:
-        type: str
-        description: Variable name (snake_case, e.g., 'routing_started', 'current_iteration')
-      type:
-        type: literal
-        values:
-        - config
-        - data_reference
-        - data_entity
-        - computed
-        - state
-        - external
-        description: 'Variable type: config (deployment configuration from env vars),
-          data_reference (read existing MongoDB data), data_entity (create new MongoDB
-          data), computed (business logic outputs), state (workflow orchestration
-          state with triggers), external (third-party API data with caching/retry)'
-      trigger_hint:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Simple description of when/how this variable gets set (e.g.,
-          'Set when DownloadAgent completes download', 'User provides city name').
-          Use null when no natural language description is available.
-      purpose:
-        type: str
-        description: What this variable tracks and why it's needed (1-2 sentences)
-  WorkflowAsset:
-    type: model
-    fields:
-      attachment_id:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: If the asset was uploaded, the attachment_id from ChatSessions.attachments;
-          otherwise null. Set only when you can uniquely match the uploaded file
-          by filename (case-insensitive); otherwise leave null (no guessing).
-      filename:
-        type: str
-        description: Original filename (no paths).
-      description:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Short user-provided description of what the asset is / how
-          it will be used.
-      usage:
-        type: literal
-        values:
-        - context
-        - bundle
-        description: Whether the asset should be used as context only, or bundled
-          into the generated app as a file.
-      asset_type:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional classification (e.g., csv, pdf, image, template).
   WorkflowUIComponent:
     type: model
     fields:
@@ -1460,12 +1297,6 @@ models:
         type: PatternSelection
         description: Pack-aware pattern selection with workflow partition decision and
           per-workflow patterns
-  WorkflowStrategyOutput:
-    type: model
-    fields:
-      WorkflowStrategy:
-        type: WorkflowStrategy
-        description: High-level workflow architecture
   MermaidSequenceDiagramOutput:
     type: model
     fields:
@@ -1499,29 +1330,6 @@ models:
       agents:
         type: list
         items: AgentDefinition
-  UIToolsFilesOutput:
-    type: model
-    fields:
-      tools:
-        type: list
-        items: CodeFile
-        description: Ordered list of UI tool files (Python async functions + React
-          components) to write to disk.
-  AgentToolsFilesOutput:
-    type: model
-    fields:
-      tools:
-        type: list
-        items: CodeFile
-        description: Ordered list of backend agent tool implementation files to
-          write to disk.
-  ContextVariablesPlanOutput:
-    type: model
-    fields:
-      ContextVariablesPlan:
-        type: ContextVariablesPlan
-        description: Complete plan with definitions dict (all variables) and agents
-          dict (exposure mappings).
   TransitionRulesOutput:
     type: model
     fields:
@@ -1629,83 +1437,6 @@ models:
         items: MiddlewareFile
         description: Array of middleware file objects (can be empty [] if no custom middleware
           needed)
-  LifecycleRequirements:
-    type: model
-    fields:
-      before_chat:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Name of the lifecycle hook that must run before the chat session
-          starts, or null when no initialization is required.
-      after_chat:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Name of the lifecycle hook that runs after the workflow completes,
-          or null when no teardown is needed.
-  TenancyRequirements:
-    type: model
-    fields:
-      tenant_id:
-        type: str
-        description: Canonical tenant identifier name used for scoping (typically tenant_id).
-      app_id:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Canonical app identifier name used for scoping (typically app_id), or null when not applicable.
-      user_id:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Canonical user identifier name used for scoping (typically user_id), or null when not applicable.
-      notes:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional notes about scoping rules and where these identifiers must appear.
-  ConsistencyRequirements:
-    type: model
-    fields:
-      scope:
-        type: literal
-        values:
-        - session
-        - user
-        - app
-        - tenant
-        description: The intended sharing scope for stateful artifacts and data.
-      consistency_profile:
-        type: literal
-        values:
-        - realtime
-        - revalidate_on_resume
-        - eventual
-        description: Expected cross-session consistency behavior.
-      versioning_required:
-        type: bool
-        description: Whether shared state must be versioned (ETag/stateVersion) to detect conflicts/stale patches.
-      version_field:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Name of the version field or header (e.g., stateVersion), or null when not applicable.
-      fanout_required:
-        type: bool
-        description: Whether cross-session fanout/notification is required for correctness.
-      notes:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Optional notes about invalidation/refetch behavior and failure recovery.
   AgentRoster:
     type: model
     fields:
@@ -1732,92 +1463,6 @@ models:
         type: list
         items: WorkflowUIComponent
         description: Per-workflow-stage UI surface decisions (inline vs artifact) derived from WorkflowStrategy workflow_stages.
-  DatabaseColumn:
-    type: model
-    fields:
-      name:
-        type: str
-        description: Field name.
-      type:
-        type: literal
-        values:
-        - ObjectId
-        - String
-        - Integer
-        - Boolean
-        - Float
-        - Double
-        - Timestamp
-        - Array
-        - Object
-        description: MongoDB/BSON type.
-      itemType:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: 'For Array type: the type of items (e.g., String, ObjectId).'
-      constraints:
-        type: optional_list
-        items: str
-        description: 'Constraints like PK, Not Null, Check: IN (''val1'',''val2'').'
-  DatabaseCollectionConstraints:
-    type: model
-    fields:
-      unique:
-        type: optional_list
-        items: str
-        description: Fields that should have unique indexes.
-  DatabaseCollection:
-    type: model
-    fields:
-      name:
-        type: str
-        description: Collection name (lowercase, plural).
-      columns:
-        type: list
-        items: DatabaseColumn
-        description: Field definitions.
-      constraints:
-        type: union
-        variants:
-        - DatabaseCollectionConstraints
-        - 'null'
-        description: Collection constraints (unique indexes, etc.).
-      indices:
-        type: optional_list
-        items: str
-        description: Fields to index (non-unique).
-  DataContractDefinition:
-    type: model
-    fields:
-      collections:
-        type: list
-        items: DatabaseCollection
-        description: Array of collection intent definitions (fields + indexes).
-      access_patterns:
-        type: optional_list
-        items: str
-        description: Query/access patterns the app expects (read/write emphasis).
-  DataContractOutput:
-    type: model
-    description: Data contract bundle output (data_contract_bundle.json).
-    fields:
-      DataContract:
-        type: DataContractDefinition
-        description: Data contract (no schema/seed enforcement).
-  AgentRosterOutput:
-    type: model
-    fields:
-      AgentRoster:
-        type: AgentRoster
-        description: Agent Roster
-  ToolPlanningOutput:
-    type: model
-    fields:
-      ToolPlanning:
-        type: ToolPlanning
-        description: Tool & Hook Planning
   PlannedAgentTool:
     type: model
     fields:
@@ -1844,64 +1489,6 @@ models:
         - none
         description: 'Interaction surface: inline (chat), artifact (panel), none
           (backend).'
-  PackWorkflowEntry:
-    type: model
-    fields:
-      name:
-        type: str
-        description: Workflow name (PascalCase)
-      description:
-        type: str
-        description: Brief description of the workflow
-      role:
-        type: literal
-        values:
-        - primary
-        - supporting
-        description: Role in the pack
-      startup_mode:
-        type: literal
-        values:
-        - UserDriven
-        - AgentDriven
-        - BackendOnly
-        description: How this workflow starts
-  PackManifest:
-    type: model
-    fields:
-      pack_name:
-        type: str
-        description: Name of the workflow pack (Title Case)
-      pack_description:
-        type: str
-        description: Brief description of what the pack does
-      version:
-        type: str
-        description: Semantic version (e.g., '1.0.0')
-      entry_point:
-        type: str
-        description: Name of the primary workflow (entry point)
-      workflows:
-        type: list
-        items: PackWorkflowEntry
-        description: List of workflows in this pack
-      ui_config:
-        type: PackUIConfig
-        description: UI configuration for workflow transitions
-  PackUIConfig:
-    type: model
-    fields:
-      show_workflow_transitions:
-        type: bool
-        description: Whether to show workflow transition messages to user
-      transition_style:
-        type: literal
-        values:
-        - dropdown
-        - inline
-        - hidden
-        description: 'How to display workflow transitions: dropdown (visual stack),
-          inline (text message), hidden (seamless)'
   PackGraphStartupMode:
     type: literal
     values:
@@ -2278,51 +1865,6 @@ models:
         type: list
         items: PackGraphTransition
         description: Optional router-driven transition surfaces between workflow phases
-  SharedContextVariable:
-    type: model
-    fields:
-      name:
-        type: str
-        description: Variable name (snake_case)
-      type:
-        type: literal
-        values:
-        - state
-        - config
-        - data_reference
-        - data_entity
-        - computed
-        - external
-        - content
-        - collection
-        description: Variable type from the 6+2 type taxonomy
-      owner:
-        type: str
-        description: Workflow that creates/owns this variable
-      consumers:
-        type: list
-        items: str
-        description: Workflows that read this variable
-      description:
-        type: str
-        description: What this variable represents
-  SharedContext:
-    type: model
-    fields:
-      variables:
-        type: list
-        items: SharedContextVariable
-        description: Variables shared across workflows
-      refresh_strategy:
-        type: literal
-        values:
-        - db_watch
-        - polling
-        - explicit
-        description: How consuming workflows detect changes
-      db_collection:
-        type: str
-        description: MongoDB collection name for shared context
   PackMetadata:
     type: model
     fields:
@@ -2336,38 +1878,6 @@ models:
       PackMetadata:
         type: PackMetadata
         description: Pack metadata wrapper
-  WorkflowUIQualityReviewRequest:
-    type: model
-    fields:
-      status:
-        type: literal
-        values:
-        - passed
-        - needs_revision
-        - blocked
-        description: Agent's expected status hint before review_workflow_ui_quality runs.
-      warnings:
-        type: optional_list
-        items: str
-        description: Warning snapshot from context, if visible to the agent.
-      revision_count:
-        type: int
-        description: Current revision count snapshot.
-        default: 0
-      max_revision_attempts:
-        type: int
-        description: Maximum automated UIFileGenerator revision loops before blocking.
-        default: 2
-      revision_request:
-        type: union
-        variants:
-        - str
-        - 'null'
-        description: Current revision request snapshot, if any.
-      agent_message:
-        type: str
-        description: Concise quality-gate message before review_workflow_ui_quality runs.
-
   WorkflowParticipantImplementationOutput:
     type: model
     description: Exact agents.yaml implementation for one declared workflow.

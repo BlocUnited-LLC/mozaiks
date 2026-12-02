@@ -13,7 +13,6 @@ from mozaiksai.control_plane.context_graph import (
 )
 from mozaiksai.core.app_context import _source_syntax
 from mozaiksai.core.app_context.context_graph import (
-    apply_semantic_annotations,
     build_context_graph_from_file_map,
     build_semantic_annotation_request,
     context_graph_parser_status,
@@ -98,7 +97,7 @@ def test_context_graph_maps_module_actions_to_handler_symbols() -> None:
     )
 
 
-def test_semantic_annotation_request_and_apply_are_advisory_metadata() -> None:
+def test_semantic_annotation_request_selects_existing_symbol_nodes() -> None:
     graph = build_context_graph_from_file_map(
         app_id="app_1",
         artifact_version_id="av_1",
@@ -111,27 +110,7 @@ def test_semantic_annotation_request_and_apply_are_advisory_metadata() -> None:
 
     request = build_semantic_annotation_request(graph=graph, max_items=10)
     item = next(item for item in request["items"] if item["contract_role"] == "module_action_handler")
-    annotated = apply_semantic_annotations(
-        graph=graph,
-        annotations=[
-            {
-                "node_id": item["node_id"],
-                "purpose": "Completes a task action request.",
-                "domain_concepts": ["task"],
-                "side_effects": ["writes_persistence"],
-                "invariants": ["Only completes an existing task."],
-                "risk_level": "medium",
-                "test_targets": ["modules/tasks/backend/test_handler.py"],
-                "confidence": 0.8,
-            }
-        ],
-    )
-
-    annotated_node = graph_node(annotated, item["node_id"])
-    semantic = annotated_node.metadata["semantic_annotation"]
-    assert semantic["source"] == "llm_advisory"
-    assert semantic["risk_level"] == "medium"
-    assert semantic["domain_concepts"] == ["task"]
+    assert graph_node(graph, item["node_id"]).node_type == GraphNodeType.SYMBOL
 
 
 def test_context_graph_catalog_and_scope_return_llm_context_packs() -> None:

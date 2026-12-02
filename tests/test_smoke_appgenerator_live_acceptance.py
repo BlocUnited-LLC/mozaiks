@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,7 +15,6 @@ from scripts.smoke_appgenerator_live_acceptance import (
     DEFAULT_TRIGGER_EVENT_TYPE,
     DEFAULT_WORKFLOW_CAPABILITY_ID,
     SUPPORT_HANDLER_PATH,
-    SmokeContext,
     build_appgenerator_acceptance_files,
     build_appgenerator_acceptance_task_state,
     default_workflow_integration,
@@ -23,6 +23,20 @@ from scripts.smoke_appgenerator_live_acceptance import (
     validate_appgenerator_acceptance_handoff,
 )
 from tests._generated_acceptance_fixtures import stub_contained_generated_runtime
+
+
+class SmokeContext:
+    def __init__(self, initial: dict[str, Any]) -> None:
+        self.data = dict(initial)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = value
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.data)
 
 
 def _live_appgenerator_acceptance_smoke_enabled() -> bool:

@@ -59,22 +59,6 @@ async def create_workflow_session(app_id: str, user_id: str, workflow_name: str)
 # Resume is automatic when reconnecting to an existing chat_id
 
 
-async def complete_workflow_session(chat_id: str, app_id: str) -> None:
-    """
-    Mark an existing WorkflowSession as COMPLETED.
-    
-    Args:
-        chat_id: Chat/session ID to complete
-        app_id: App ID for multi-tenant isolation
-    """
-    pm = AG2PersistenceManager()
-    coll = await _runtime_collection(pm, WORKFLOW_SESSIONS_COLLECTION)
-    await coll.update_one(
-        {"_id": chat_id, "app_id": app_id},
-        {"$set": {"status": "COMPLETED", "updated_at": time.time()}}
-    )
-
-
 async def create_artifact_instance(
     app_id: str,
     workflow_name: str,

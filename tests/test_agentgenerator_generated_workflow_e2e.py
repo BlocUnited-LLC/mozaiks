@@ -37,42 +37,40 @@ def _ag2_task_context(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _write_agentgenerator_bundle(source_dir: Path, workflow_name: str) -> list[dict[str, Any]]:
-    transition_rules = _workflow_converter._normalize_transition_rules(
-        [
-            {
-                "source_agent": "PlannerAgent",
-                "target_agent": "ToolRouteAgent",
-                "transition_type": "condition",
-                "condition_type": "tool_called",
-                "tool_name": "route_to_tool_agent",
-            },
-            {
-                "source_agent": "PlannerAgent",
-                "target_agent": "user",
-                "transition_type": "condition",
-                "condition_type": "context_equals",
-                "condition_key": "plan_ready",
-                "condition_value": False,
-                "transition_target": "RevertToUserTarget",
-            },
-            {
-                "source_agent": "PlannerAgent",
-                "target_agent": "SynthesisAgent",
-                "transition_type": "condition",
-                "condition_type": "context_expression",
-                "context_expression": (
-                    "${plan_ready} and ${complexity} == 'heavy' "
-                    "and len(${selected_capabilities}) > 0"
-                ),
-            },
-            {
-                "source_agent": "SynthesisAgent",
-                "target_agent": "terminate",
-                "transition_type": "after_turn",
-                "transition_target": "TerminateTarget",
-            },
-        ]
-    )
+    transition_rules = [
+        {
+            "source_agent": "PlannerAgent",
+            "target_agent": "ToolRouteAgent",
+            "transition_type": "condition",
+            "condition_type": "tool_called",
+            "tool_name": "route_to_tool_agent",
+        },
+        {
+            "source_agent": "PlannerAgent",
+            "target_agent": "user",
+            "transition_type": "condition",
+            "condition_type": "context_equals",
+            "condition_key": "plan_ready",
+            "condition_value": False,
+            "transition_target": "RevertToUserTarget",
+        },
+        {
+            "source_agent": "PlannerAgent",
+            "target_agent": "SynthesisAgent",
+            "transition_type": "condition",
+            "condition_type": "context_expression",
+            "context_expression": (
+                "${plan_ready} and ${complexity} == 'heavy' "
+                "and len(${selected_capabilities}) > 0"
+            ),
+        },
+        {
+            "source_agent": "SynthesisAgent",
+            "target_agent": "terminate",
+            "transition_type": "after_turn",
+            "transition_target": "TerminateTarget",
+        },
+    ]
 
     _write_yaml(
         source_dir / "orchestrator.yaml",

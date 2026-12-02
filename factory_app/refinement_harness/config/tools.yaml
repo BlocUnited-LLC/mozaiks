@@ -11,7 +11,7 @@ tools:
   - id: get_artifact_summary
     kind: context_tool
     description: Load artifact lineage, validation status, and recent change history for the current refinement target.
-    entrypoint: factory_app.refinement_harness.tools.get_artifact_summary:get_artifact_summary
+    entrypoint: factory_app.refinement_harness.tools.get_build_record_summary:get_build_record_summary
     available_to:
       - request_submitted
       - scope_requested

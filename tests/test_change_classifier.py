@@ -58,7 +58,7 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         assert isinstance(context, ControlPlaneToolContext)
         self.calls.append({"call": call, "context": context})
         return ControlPlaneToolResult(success=True, output={"tool_id": call.tool_id, "app_id": context.app_id})

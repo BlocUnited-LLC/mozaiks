@@ -74,12 +74,8 @@ async def test_refinement_tool_cannot_start_host_commands_with_auth_enabled(
             ],
         }
 
-    def forbidden_host_runner(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("Repository command reached the host subprocess runner")
-
     monkeypatch.setattr(core_validation, "get_latest_app_intelligence_index_job", latest_job)
     monkeypatch.setattr(core_validation, "_current_framework_detection", framework_detection)
-    monkeypatch.setattr(core_validation, "_run_subprocess_command", forbidden_host_runner)
 
     result = await app_validation.run_app_source_validation(
         confirm_execution=True,

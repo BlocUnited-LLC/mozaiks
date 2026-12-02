@@ -19,7 +19,6 @@ from mozaiksai.core.app_context.refresh import (
 from mozaiksai.core.auth import UserPrincipal
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 
 
 @pytest.fixture
@@ -103,15 +102,9 @@ def _selected_app_routes(app_id: str):
         ("POST", connector + "/analytics_provider/health-check" + query, None),
         ("DELETE", connector + "/analytics_provider" + query, None),
         ("GET", context, None),
-        ("POST", context + "/app-intelligence/index", {
-            "source_kind": "git_repository", "repo_url": "https://github.com/example/app",
-        }),
         ("POST", context + "/source-import", {
             "source_kind": "git_repository", "repo_url": "https://github.com/example/app",
         }),
-        ("GET", context + "/app-intelligence/index/latest", None),
-        ("GET", context + "/app-intelligence/index/job-1", None),
-        ("POST", context + "/validation/run", {"confirm_execution": True}),
         ("POST", context + "/refresh-plan", {"reason": "refresh"}),
         ("POST", context + "/refresh-launch", {"plan": plan, "confirm_launch": True}),
         ("POST", context + "/refresh-complete", {"plan": plan}),
@@ -128,7 +121,7 @@ def _selected_app_routes(app_id: str):
 def test_selected_app_routes_require_registry_owner_with_signed_tokens(studio_client, monkeypatch) -> None:
     studio, client, headers, registry = studio_client
     routes = _selected_app_routes("alice-app")
-    assert len(routes) == 17
+    assert len(routes) == 13
     health_check = AsyncMock()
     monkeypatch.setattr(studio, "run_connector_health_check", health_check)
 
@@ -179,10 +172,8 @@ def test_owned_app_reaches_every_selected_route_with_signed_token(studio_client,
     monkeypatch.setattr(studio, "get_current_app_context_summary", AsyncMock(return_value=summary))
     monkeypatch.setattr(studio, "get_current_app_context_graph", AsyncMock(return_value=AppContextGraphLookupResult(graph=None)))
     monkeypatch.setattr(studio, "get_latest_app_intelligence_index_job", AsyncMock(return_value=None))
-    monkeypatch.setattr(studio, "get_app_intelligence_index_job", AsyncMock(return_value=object()))
     monkeypatch.setattr(studio, "public_app_intelligence_index_job", lambda job: {"job_id": "job-1"} if job else None)
     monkeypatch.setattr(studio, "_start_studio_app_intelligence_index_job", AsyncMock(return_value={"app_id": app_id, "accepted": True}))
-    monkeypatch.setattr(studio, "run_current_app_source_validation", AsyncMock(side_effect=dumped))
     monkeypatch.setattr(studio, "build_context_refresh_request", dumped)
     monkeypatch.setattr(studio, "build_context_refresh_plan", dumped)
     monkeypatch.setattr(studio, "get_session_router", lambda: object())
@@ -192,7 +183,7 @@ def test_owned_app_reaches_every_selected_route_with_signed_token(studio_client,
     for method, path, body in routes:
         for bound_app_id in (None, app_id):
             response = client.request(method, path, headers=headers("alice", bound_app_id), json=body)
-            expected = 202 if path.endswith(("/app-intelligence/index", "/source-import")) else 200
+            expected = 202 if path.endswith("/source-import") else 200
             assert response.status_code == expected, (method, path, bound_app_id, response.text)
 
     assert registry.lookups == [(app_id, "alice")] * (2 * len(routes))
@@ -265,7 +256,6 @@ def test_local_development_uses_the_single_developer_as_registry_owner(monkeypat
     monkeypatch.setenv("AUTH_ANON_ACCESS", "local")
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
     monkeypatch.setattr(studio.platform_app, "_DEFAULT_PROFILE_USER_ID", "demo-user")
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     class Registry:
@@ -289,7 +279,6 @@ def test_local_development_uses_the_single_developer_as_registry_owner(monkeypat
         assert (owned.status_code, foreign.status_code) == (200, 404)
         assert registry.lookups == [("owned-app", "demo-user"), ("foreign-app", "demo-user")]
     finally:
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
 
 

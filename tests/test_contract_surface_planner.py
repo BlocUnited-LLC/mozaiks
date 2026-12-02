@@ -742,7 +742,7 @@ def test_for_contract_surface_plan_targeted_regeneration():
         ],
         summary="Add export_projects action and expose on projects page.",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         confidence=0.88,
         fallback_to_workflow=False,
     )
@@ -768,7 +768,7 @@ def test_for_contract_surface_plan_fallback_to_workflow_reentry():
     plan = ContractSurfacePlan(
         summary="Change too broad.",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         fallback_to_workflow=True,
         fallback_reason="confidence below threshold",
         confidence=0.45,
@@ -792,7 +792,7 @@ def test_for_contract_surface_plan_empty_surfaces_falls_back():
         surfaces=[],
         summary="no surfaces resolved",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         fallback_to_workflow=False,  # planner didn't set fallback but surfaces are empty
         confidence=0.8,
     )

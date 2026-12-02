@@ -23,8 +23,6 @@ from mozaiksai.core.workflow.context.frozen import detach
 
 logger = logging.getLogger(__name__)
 
-_VALID_CONNECTOR_STATUSES = frozenset({"ready", "not_configured", "partial"})
-
 
 def _context_get(context_variables: Any, key: str, default: Any = None) -> Any:
     if context_variables is None:

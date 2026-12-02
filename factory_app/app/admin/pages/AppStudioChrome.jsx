@@ -309,9 +309,6 @@ export function AppStudioHero({
   actions = null,
   onAction = null,
   summaryItems = [],
-  // compat — handled at page level now
-  nextStep: _nextStep,
-  nextStepAction: _nextStepAction,
   children,
 }) {
   return (

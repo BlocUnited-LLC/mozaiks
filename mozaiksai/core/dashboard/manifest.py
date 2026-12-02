@@ -745,51 +745,6 @@ def validate_dashboard_manifest_routes(
     return DashboardRouteValidationResult(issues=issues)
 
 
-def build_dashboard_shell_routes(
-    manifest: DashboardManifest,
-    *,
-    scopes: Iterable[DashboardScope] | None = None,
-    component: str = "DashboardPortalPage",
-) -> list[dict[str, Any]]:
-    """Build route-manifest-compatible entries from enabled dashboard portals."""
-    selected_scopes = set(scopes or ("workspace", "app"))
-    routes: list[dict[str, Any]] = []
-    for surface in (manifest.workspace, manifest.app):
-        if surface.scope not in selected_scopes:
-            continue
-        group = "workspace-studio" if surface.scope == "workspace" else "app-studio"
-        for portal in surface.enabled_portals():
-            routes.append(
-                {
-                    "path": portal.route,
-                    "component": component,
-                    "label": portal.label,
-                    "order": portal.order,
-                    "meta": {
-                        "surfaces": ["studio"],
-                        "requiresAuth": True,
-                        "requiresRole": "admin",
-                        "title": portal.label,
-                        "appShell": True,
-                        "shellMode": "workspace",
-                        "dashboard": {
-                            "surface": surface.id,
-                            "scope": surface.scope,
-                            "portal": portal.id,
-                            "panel_count": len(portal.panels),
-                        },
-                        "navigation": {
-                            "group": group,
-                            "scope": "local",
-                            "icon": portal.icon,
-                            "include": portal.show_in_navigation,
-                        },
-                    },
-                }
-            )
-    return sorted(routes, key=lambda item: (item["order"], item["path"]))
-
-
 __all__ = [
     "DASHBOARD_MANIFEST_RELATIVE_PATH",
     "DASHBOARD_SCHEMA_VERSION",
@@ -800,7 +755,6 @@ __all__ = [
     "DashboardRouteValidationIssue",
     "DashboardRouteValidationResult",
     "DashboardSurface",
-    "build_dashboard_shell_routes",
     "build_default_dashboard_manifest",
     "load_dashboard_manifest",
     "merge_dashboard_manifest_overlay",

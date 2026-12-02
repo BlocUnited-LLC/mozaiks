@@ -561,7 +561,7 @@ def _setup_environment(repo_root: Path, staging_workflows: Path, output_dir: Pat
     # Point the workflow manager at our staging directory
     os.environ["MOZAIKS_WORKFLOWS_PATH"] = str(staging_workflows)
 
-    # Point artifact-writing tools (workflow_converter et al.) at the CLI
+    # Point artifact-writing tools (generate_and_download et al.) at the CLI
     # output directory, so the post-run empty-output check inspects the
     # directory the tools actually write to (issue #379).
     os.environ["MOZAIKS_GENERATED_ARTIFACTS_PATH"] = str(output_dir)

@@ -306,9 +306,9 @@ secret with your credentials:
 
 ```bash
 kubectl create secret generic mozaiks-secrets \
-  --from-literal=OPENAI_API_KEY=sk-... \
+  --from-literal=GEMINI_API_KEY=... \
   --from-literal=MONGO_URI=mongodb+srv://... \
-  --from-literal=JWT_SECRET_KEY=your-secret-key
+  --from-literal=INTERNAL_API_KEY=$(openssl rand -hex 32)
 ```
 
 The chart picks up that secret automatically via `secretRef.name: mozaiks-secrets`
@@ -348,24 +348,23 @@ helm install mozaiks ./infra/helm/mozaiks -f my-values.yaml
 
 ---
 
-## Monitoring with Grafana
+## Monitoring
 
-`infra/grafana/mozaiks-dashboard.json` is a pre-built monitoring dashboard you
-can import into [Grafana](https://grafana.com) to see live charts for your running
-Mozaiks instance.
+Mozaiks exposes health probes, a log file and optional traces. It exports no
+Prometheus metrics.
 
-**Grafana** is a free tool for visualizing metrics — think of it as a live
-dashboard showing request rates, error rates, latency, and token usage.
+- Use `GET /api/health/live` for liveness and `GET /api/health/readiness` for
+  readiness. Readiness returns 503 when MongoDB, the transport or app startup is
+  not healthy.
+- Logs are written to `mozaiks.log` under `LOGS_BASE_DIR` (`/app/logs` in the
+  container). Set `LOGS_AS_JSON=true` to write that file as JSON lines for a
+  log collector.
+- To send agent and LLM-call traces to an OpenTelemetry collector, set
+  `AG2_OTEL_ENABLED=true`, `AG2_OTEL_EXPORTER=otlp` and
+  `OTEL_EXPORTER_OTLP_ENDPOINT`, and install `pip install "mozaiks[tracing]"`.
 
-The Mozaiks container exposes AG2-level Prometheus metrics at `/metrics/ag2` when
-`AG2_METRICS_ENABLED=true` (requires `pip install "ag2[metrics]"`). Grafana reads
-those metrics and renders the charts. Set `AG2_METRICS_PATH` to override the path.
-
-To use it:
-
-1. Install Grafana (or use [Grafana Cloud](https://grafana.com/products/cloud/) — free tier available)
-2. Add a Prometheus data source pointing at your metrics endpoint
-3. Go to **Dashboards → Import** and upload `infra/grafana/mozaiks-dashboard.json`
+[Monitoring and Alerting](https://github.com/BlocUnited-LLC/mozaiks/blob/main/docs/operations/alerting.md)
+lists the log events to alert on and every setting.
 
 ---
 

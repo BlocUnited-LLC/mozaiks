@@ -67,8 +67,8 @@ temperature settings.
 
 The canonical Factory loader uses the existing provider config builder for
 `LLM_PRIMARY_API_TYPE` and `LLM_PRIMARY_MODEL`, with the matching secret handle.
-OpenAI's `DEFAULT_LLM_MODEL` and `OPENAI_MODEL_FALLBACK` order remain available
-when no explicit primary model is selected. Stored provider entries retain
+`DEFAULT_LLM_MODEL` applies when no explicit primary model is selected;
+`LLM_FALLBACK_MODELS` lists additional entries. Stored provider entries retain
 `api_type`, `base_url`, and native output/retry limits; an untyped stored entry
 keeps the historical OpenAI default. Provider order, type, URL, key, and limits
 participate in cache invalidation, and raw TTL refresh precedes derived-cache

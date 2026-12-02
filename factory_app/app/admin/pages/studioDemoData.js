@@ -40,60 +40,6 @@ const DEMO_APPS = [
   },
 ]
 
-const DEMO_RUNTIME_SUMMARY = {
-  integrations: {
-    llm: {
-      label: 'LLM Provider',
-      kind: 'llm',
-      configured: true,
-      primary_model: 'gpt-5-nano',
-    },
-    database: {
-      label: 'MongoDB',
-      kind: 'database',
-      configured: true,
-    },
-    sandbox: {
-      label: 'Sandbox',
-      kind: 'sandbox',
-      configured: true,
-    },
-    auth: {
-      label: 'Authentication',
-      kind: 'auth',
-      configured: true,
-      enabled: true,
-      provider: 'mock',
-    },
-    backend: {
-      label: 'App Backend',
-      kind: 'backend',
-      configured: true,
-      url: 'http://localhost:8000',
-    },
-    connector_vault: {
-      label: 'Connector Vault',
-      kind: 'vault',
-      configured: true,
-      provider: 'local',
-      mode: 'demo',
-    },
-  },
-}
-
-const DEMO_APP_CONNECTORS = {
-  'partner-delivery-studio': [
-    { service: 'github', display_name: 'GitHub', secret_available: true, status: 'active' },
-  ],
-  'member-growth-studio': [
-    { service: 'slack', display_name: 'Slack', secret_available: true, status: 'active' },
-    { service: 'segment', display_name: 'Segment', secret_available: true, status: 'active' },
-  ],
-  'campaign-revision-workbench': [
-    { service: 'slack', display_name: 'Slack', secret_available: true, status: 'active' },
-  ],
-}
-
 const DEMO_USAGE_BY_APP = {
   'partner-delivery-studio': {
     tokens_used: 348000,
@@ -588,19 +534,6 @@ export function buildStudioDemoAppSummary(appId) {
             : 'Continue Build to move this app toward its next lifecycle gate.',
     },
   }
-}
-
-export function buildStudioDemoRuntimeSummary() {
-  return JSON.parse(JSON.stringify({
-    ...DEMO_RUNTIME_SUMMARY,
-    runtime_integrations: DEMO_RUNTIME_SUMMARY.integrations,
-    app_connectors: [],
-    connector_summary: {},
-  }))
-}
-
-export function listStudioDemoAppConnectors(appId) {
-  return (DEMO_APP_CONNECTORS[appId] || []).map((connector) => ({ ...connector }))
 }
 
 export function getStudioDemoUsageRecord(appId) {
