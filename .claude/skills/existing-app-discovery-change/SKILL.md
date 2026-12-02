@@ -66,7 +66,6 @@ Boundary rules:
 - Do not copy provider-specific or proprietary implementation into OSS fixtures, examples, or tests.
 - Use neutral fixture apps in tests.
 - Do not copy existing-app code directly into generated apps as an implicit migration strategy.
-- When old in-flight outputs use `native_migration` adoption level, treat that as retired historical discovery evidence feeding the `AdoptionPlan` / `AppContextVersion` contracts — not as a canonical artifact kind to preserve or extend.
 - Keep `workflow_sequence`, transition routing, and workflow-local `transition_graph.yaml` distinct.
 - Do not assume later factory workflows are part of the brownfield path unless `extension_registry.json` and the saved artifact contracts explicitly say so.
 

@@ -56,7 +56,7 @@ async def test_refinement_artifact_lookups_keep_target_scope_and_host_guard(monk
         get_build_record=AsyncMock(return_value=None),
         get_stale_artifact_families=AsyncMock(return_value=[]),
     )
-    monkeypatch.setattr("mozaiksai.core.artifacts.store.ArtifactStore", lambda: store)
+    monkeypatch.setattr("mozaiksai.core.artifacts.store.BuildRecordStore", lambda: store)
     request = RefinementRequest(
         app_id=host_app_id, target_app_id="artifact-target",
         build_family="app_bundle", build_record_id="record-one",

@@ -307,8 +307,7 @@
     "avoid": "Do not use decorative skeletons when a plain loading state is enough.",
     "required": [],
     "properties": {
-      "label": "string",
-      "message": "string — alias for label"
+      "label": "string"
     }
   },
   "ErrorState": {

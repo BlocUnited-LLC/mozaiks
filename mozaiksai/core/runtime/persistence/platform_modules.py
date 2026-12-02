@@ -31,7 +31,6 @@ from .ownership import collection_bindings, collection_ownership
 
 CollectionKey = tuple[str, str]
 _GRANT_FIELDS = ("shared_with", "read_by")
-_LITERAL_FIELDS = ("mongo_collection", "collection")
 
 
 @dataclass(frozen=True)
@@ -61,7 +60,7 @@ class _SharedGrant:
 
 
 def _storage_name(collection: Mapping[str, Any]) -> str:
-    return str(collection.get("name") or collection.get("entity") or collection.get("entity_name") or "").strip()
+    return str(collection.get("name") or collection.get("entity") or "").strip()
 
 
 def _owned_collections(contract: DataContract | None) -> dict[CollectionKey, tuple[str, dict[str, Any]]]:
@@ -75,9 +74,8 @@ def _owned_collections(contract: DataContract | None) -> dict[CollectionKey, tup
 
 
 def _literal_names(collection: Mapping[str, Any]) -> frozenset[str]:
-    return frozenset(
-        str(collection[key]).strip() for key in _LITERAL_FIELDS if str(collection.get(key) or "").strip()
-    )
+    literal = str(collection.get("mongo_collection") or "").strip()
+    return frozenset({literal}) if literal else frozenset()
 
 
 def _shared_grants(contract: DataContract | None) -> list[_SharedGrant]:

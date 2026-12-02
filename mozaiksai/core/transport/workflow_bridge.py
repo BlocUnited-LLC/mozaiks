@@ -78,14 +78,11 @@ class WorkflowBridgeMixin:
     """Mixin providing workflow integration functionality.
 
     Expects the following attributes on the class:
-        - _input_request_registries: Dict[str, Dict[str, Any]]
         - _workflow_spawn_semaphore: asyncio.Semaphore
         - _background_tasks: Dict[str, asyncio.Task]
         - connections: Dict[str, Dict[str, Any]]
-        - submit_user_input(request_id, input): method
         - process_incoming_user_message(...): method
         - send_error(message, code, chat_id): method
-        - _build_resume_signal(chat_id, request_id): method
     """
 
     # ==================================================================================
@@ -106,12 +103,6 @@ class WorkflowBridgeMixin:
         conn = getattr(self, "connections", {}).get(chat_id)
         return bool(isinstance(conn, dict) and conn.get("ui_run_complete_sent"))
 
-    def _mark_ui_run_complete_sent(self, chat_id: str) -> None:
-        self._ui_run_complete_registry()[chat_id] = True
-        conn = getattr(self, "connections", {}).get(chat_id)
-        if isinstance(conn, dict):
-            conn["ui_run_complete_sent"] = True
-
     async def _emit_synthetic_run_complete_if_needed(
         self,
         *,
@@ -123,28 +114,6 @@ class WorkflowBridgeMixin:
             return
         if self._has_ui_run_complete_sent(chat_id):
             return
-        pending_registry = getattr(self, "_input_request_registries", {}).get(chat_id)
-        if isinstance(pending_registry, dict) and pending_registry:
-            return
-        persistence_manager = None
-        if hasattr(self, "_get_or_create_persistence_manager"):
-            try:
-                persistence_manager = self._get_or_create_persistence_manager()
-            except Exception:
-                persistence_manager = None
-        if persistence_manager is not None:
-            conn = getattr(self, "connections", {}).get(chat_id) or {}
-            app_id = conn.get("app_id")
-            if app_id:
-                try:
-                    pending_input = await persistence_manager.get_pending_input_request(
-                        chat_id=chat_id,
-                        app_id=str(app_id),
-                    )
-                except Exception:
-                    pending_input = None
-                if isinstance(pending_input, dict) and pending_input:
-                    return
         await self.send_event_to_ui(
             {
                 "kind": "run_complete",
@@ -267,7 +236,7 @@ class WorkflowBridgeMixin:
             # Existing platform hooks revalidate the saved target/build binding.
             await get_session_router_for_chat(app_id=app_id, user_id=user_id, chat_id=chat_id)
             live_run = self.get_live_ag2_workflow_run(chat_id)
-            if live_run is not None or self._input_request_registries.get(chat_id):
+            if live_run is not None:
                 # A connected human waiter must receive an explicit response,
                 # never a synthetic resume signal caused by passive navigation.
                 return {"status": "success", "chat_id": chat_id, "route": "passive_reopen"}
@@ -276,11 +245,7 @@ class WorkflowBridgeMixin:
             if ui_state.schema_version != 1:
                 raise ValueError("Unsupported workflow UI state version")
             status = doc.get("status")
-            empty_ui = (
-                ui_state.pending_input_request is None
-                and ui_state.last_artifact is None
-                and not ui_state.tool_calls
-            )
+            empty_ui = ui_state.last_artifact is None and not ui_state.tool_calls
             if isinstance(status, int) and not isinstance(status, bool) and status == 0 and empty_ui:
                 events = await pm.load_run_events(chat_id=chat_id, app_id=app_id)
                 if not isinstance(events, list):
@@ -362,7 +327,7 @@ class WorkflowBridgeMixin:
         Checks if there's an active workflow run waiting for input. If yes,
         passes message to the existing run. If no, starts a new workflow run.
         """
-        input_accepted: bool | None = False
+        input_accepted = False
 
         async def mark_input_admitted() -> None:
             nonlocal input_accepted
@@ -405,80 +370,7 @@ class WorkflowBridgeMixin:
             _emit_execution_completed = lifecycle.get("on_complete")
             _emit_execution_failed = lifecycle.get("on_fail")
 
-            # Check if there's an active AG2 session waiting for user input
-            has_active_session = bool(self._input_request_registries.get(chat_id))
-
-            # Also check if there are pending input callbacks for this chat
-            active_callbacks = False
-            if chat_id in self._input_request_registries:
-                active_callbacks = bool(self._input_request_registries[chat_id])
-
-            logger.debug("[SMART_ROUTING] chat=%s has_registry=%s has_callbacks=%s", chat_id, has_active_session, active_callbacks)
-
-            live_run = None
             get_live_run = getattr(self, "get_live_ag2_workflow_run", None)
-            if callable(get_live_run):
-                live_run = get_live_run(chat_id)
-            has_live_text = live_run is not None and isinstance(message, str) and bool(message.strip())
-            if not has_live_text and has_active_session and active_callbacks and not passive_start:
-                rejection = await self._reject_terminal_session(chat_id=chat_id, app_id=app_id)
-                if rejection is None:
-                    rejection = await self._reject_unauthorized_input(chat_id=chat_id, app_id=app_id, user_id=user_id)
-                if rejection is not None:
-                    return sender_error(rejection)
-                # Route to existing AG2 session via WebSocket callback mechanism
-                logger.debug("[SMART_ROUTING] Continuing existing AG2 session for chat %s", chat_id)
-
-                # Get any available request_id from the registry
-                registry = self._input_request_registries.get(chat_id, {})
-                if registry:
-                    # Get the first available request_id
-                    request_id = next(iter(registry.keys()))
-
-                    normalized_message = message
-                    resume_signal = False
-                    if not normalized_message or (isinstance(normalized_message, str) and not normalized_message.strip()):
-                        normalized_message = self._build_resume_signal(chat_id, request_id)
-                        resume_signal = True
-
-                    # A callback can fail after delivering the message. Only an
-                    # explicit acceptance can resolve that ambiguity.
-                    input_accepted = None
-                    success = await self.submit_user_input(
-                        request_id, str(normalized_message), chat_id=chat_id,
-                        **({"acknowledge_request": False} if on_input_admitted is not None else {}),
-                    )
-
-                    if success:
-                        await mark_input_admitted()
-                        route = "existing_session_resume" if resume_signal else "existing_session"
-                        # Don't persist/echo resume signal messages - they're internal coordination only
-                        if not resume_signal:
-                            # Persist actual user messages to the canonical AG2 run stream.
-                            try:
-                                pm = self._get_or_create_persistence_manager()
-                                append_user_message = getattr(pm, "append_run_user_message", None)
-                                if append_user_message is not None:
-                                    await append_user_message(
-                                        chat_id=chat_id,
-                                        app_id=app_id,
-                                        content=str(message or ""),
-                                        metadata={"source": "workflow_user", "user_id": user_id},
-                                    )
-                                await self.process_incoming_user_message(
-                                    chat_id=chat_id,
-                                    user_id=user_id,
-                                    content=message,
-                                    source='http'
-                                )
-                            except Exception as persist_err:
-                                logger.debug("User message persistence failed (non-fatal): %s", persist_err)
-                        return {"status": "success", "chat_id": chat_id, "message": "Input passed to existing AG2 session.", "route": route}
-                    else:
-                        # A failed callback may have partially delivered this text.
-                        # Later contention cannot prove it is safe to offer a resend.
-                        direct_refusals = False
-                        logger.warning("[SMART_ROUTING] Failed to submit input to existing session, falling back to new workflow")
 
             # Start, restore, and live continuation share one execution lease.
             logger.debug("[SMART_ROUTING] Resolving workflow execution for chat %s", chat_id)
@@ -879,29 +771,9 @@ class WorkflowBridgeMixin:
 
         if on_input_admitted is not None:
             await on_input_admitted()
-        if message or is_resume_request:
-            try:
-                pm = self._get_or_create_persistence_manager()
-                pending = await pm.get_pending_input_request(
-                    chat_id=chat_id,
-                    app_id=app_id,
-                )
-                if pending:
-                    await pm.clear_pending_input_request(
-                        chat_id=chat_id,
-                        app_id=app_id,
-                    )
-                    logger.debug(
-                        "[SMART_ROUTING] Cleared persisted pending input request %s before launching workflow for chat %s",
-                        pending.get("request_id"),
-                        chat_id,
-                    )
-            except Exception as clear_err:
-                logger.debug(
-                    "[SMART_ROUTING] Failed clearing persisted pending input request for %s: %s", chat_id, clear_err)
 
         # Only persist and echo user message when starting NEW workflows
-        # For existing sessions, the message goes directly to AG2 via callback
+        # A paused live run receives its message through _continue_live_ag2_workflow_run
         if message:
             try:
                 await self._apply_user_text_context_updates(

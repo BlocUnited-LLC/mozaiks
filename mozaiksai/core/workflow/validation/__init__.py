@@ -25,7 +25,7 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:  # pragma: no cover - for type checkers only
-    from .tools import (  # noqa: F401
+    from .tools import (
         SENTINEL_AGENT_KEY,
         SENTINEL_ERRORS_KEY,
         SENTINEL_EXPECTED_MODEL_KEY,

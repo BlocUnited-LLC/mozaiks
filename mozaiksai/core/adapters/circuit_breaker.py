@@ -86,10 +86,6 @@ class CircuitBreaker:
     def state(self) -> CircuitState:
         return self._state
 
-    @property
-    def is_open(self) -> bool:
-        return self._state == CircuitState.OPEN
-
     def _should_attempt_reset(self) -> bool:
         """OPEN → HALF_OPEN after recovery_timeout."""
         if self._opened_at is None:
@@ -166,16 +162,6 @@ class CircuitBreaker:
 # ---------------------------------------------------------------------------
 
 _breakers: dict[str, CircuitBreaker] = {}
-_registry_lock = asyncio.Lock()
-
-
-async def get_circuit_breaker(name: str) -> CircuitBreaker:
-    """Return or create a named circuit breaker (process-wide singleton)."""
-    if name not in _breakers:
-        async with _registry_lock:
-            if name not in _breakers:
-                _breakers[name] = CircuitBreaker(name=name)
-    return _breakers[name]
 
 
 def get_circuit_breaker_sync(name: str) -> CircuitBreaker:
@@ -189,6 +175,5 @@ __all__ = [
     "CircuitBreaker",
     "CircuitOpenError",
     "CircuitState",
-    "get_circuit_breaker",
     "get_circuit_breaker_sync",
 ]

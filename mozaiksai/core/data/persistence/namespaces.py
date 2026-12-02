@@ -31,7 +31,6 @@ class RuntimeCollections:
 
 class BuilderCollections:
     CONCEPTS = "BuilderConcepts"
-    BUILD_PLANS = "BuilderBuildPlans"
     DESIGN_DOCUMENTS = "DesignDocuments"
     THEME_CAPTURES = "ThemeCaptures"
     DATA_CONTRACTS = "DataContracts"

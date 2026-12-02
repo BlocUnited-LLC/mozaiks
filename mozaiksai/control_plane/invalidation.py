@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from logs.logging_config import get_core_logger
-from mozaiksai.core.artifacts import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts import BuildRecordStore, get_artifact_store
 from mozaiksai.core.session.persistence import SessionStateStore
 from mozaiksai.core.workflow.pack.config import load_global_pack_graph
 
@@ -49,7 +49,7 @@ class ArtifactInvalidationService:
         self,
         *,
         session_store: SessionStateStore | None = None,
-        artifact_store: ArtifactStore | None = None,
+        artifact_store: BuildRecordStore | None = None,
     ) -> None:
         self._session_store = session_store
         self._artifact_store = artifact_store
@@ -60,7 +60,7 @@ class ArtifactInvalidationService:
         refinement_request: RefinementRequest,
         routing_decision: RefinementRoutingDecision,
         change_request_id: str | None,
-        artifact_store: ArtifactStore | None = None,
+        artifact_store: BuildRecordStore | None = None,
     ) -> dict[str, object]:
         resolved_change_request_id = str(change_request_id or "").strip() or None
         affected_build_families = [

@@ -9,7 +9,12 @@ from uuid import uuid4
 
 import pytest
 
-from mozaiksai.core.session.model import PendingDecisionAction, PendingHarnessDecision, SessionState
+from mozaiksai.core.session.model import (
+    PendingDecisionAction,
+    PendingHarnessDecision,
+    SessionLifecycle,
+    SessionState,
+)
 from mozaiksai.core.session.persistence import SessionStateStore
 from mozaiksai.core.session.router import SessionRouter
 from tests.test_session_router import _FakePersistence
@@ -19,11 +24,6 @@ async def _pending_router(target="target-a", persistence=None, decision_override
     persistence = persistence or _FakePersistence()
     store = SessionStateStore(persistence)
     router = SessionRouter(persistence=persistence, store=store, target_app_id=target)
-    await store.upsert(SessionState(
-        session_id=store.session_id_for_scope("host", "alice", target),
-        app_id="host", user_id="alice", target_app_id=target,
-        active_revision_id="rev-1", active_change_request_id="change-1",
-    ))
     decision = PendingHarnessDecision(
         decision_id="decision", decision_type="scope_selection", message="Apply these files",
         rationale="Bounded patch", revision_id="rev-1", change_request_id="change-1",
@@ -31,10 +31,14 @@ async def _pending_router(target="target-a", persistence=None, decision_override
     )
     for key, value in (decision_overrides or {}).items():
         setattr(decision, key, deepcopy(value))
-    snapshot = await router.mark_pending_harness_decision(
-        app_id="host", user_id="alice",
-        pending_decision=decision,
-    )
+    await store.upsert(SessionState(
+        session_id=store.session_id_for_scope("host", "alice", target),
+        app_id="host", user_id="alice", target_app_id=target,
+        active_revision_id="rev-1", active_change_request_id="change-1",
+        lifecycle_state=SessionLifecycle.AWAITING_DECISION,
+        pending_harness_decision=decision,
+    ))
+    snapshot = await router.get_session_snapshot(app_id="host", user_id="alice")
     return router, store, persistence, snapshot["pending_harness_decision"]
 
 

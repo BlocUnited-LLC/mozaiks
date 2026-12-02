@@ -22,7 +22,6 @@ from tests.test_workflow_bridge import (
     _ag2_mod,
     _bridge_mod,
     _DummyTransport,
-    _FakeAdapter,
     _FakePersistenceManager,
 )
 
@@ -115,7 +114,6 @@ class _Adapter:
 @pytest.fixture
 def delivery(monkeypatch):
     persistence = _DeliveryPersistence()
-    persistence.pending_input_request = None
     transport = _DummyTransport(persistence)
     provider_inputs = []
     adapter = _Adapter(transport, persistence, provider_inputs)
@@ -209,7 +207,7 @@ async def test_waiting_live_message_refuses_after_prior_message_completes(delive
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.PAUSED])
-async def test_recovery_announces_once_before_refusing_undeliverable_input(live_send_path, status):  # noqa: F811 - imported pytest fixture
+async def test_recovery_announces_once_before_refusing_undeliverable_input(live_send_path, status):
     """Input refusal must not emit another outcome after recovery announced it."""
     path = live_send_path
     path.persistence.chat_has_resumable_run = AsyncMock(return_value=True)
@@ -244,7 +242,7 @@ async def test_recovery_announces_once_before_refusing_undeliverable_input(live_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ready_type", ["chat.awaiting_reply", "chat.run_complete"])
-async def test_immediate_socket_reply_is_admitted_after_each_persisted_pause(live_send_path, monkeypatch, ready_type):  # noqa: F811
+async def test_immediate_socket_reply_is_admitted_after_each_persisted_pause(live_send_path, monkeypatch, ready_type):
     """The user can reply from the first ready frame, even before the prior socket task returns."""
     p = live_send_path
     transport, chat_id = p.transport, dispatch_tests.CHAT_ID
@@ -309,32 +307,3 @@ async def test_immediate_socket_reply_is_admitted_after_each_persisted_pause(liv
             if not task.done():
                 task.cancel()
         await asyncio.gather(launch, *tasks, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("message", [None, "   "])
-async def test_explicit_empty_input_still_resumes_callback_when_live_handle_exists(
-    monkeypatch, message,
-):
-    persistence = _FakePersistenceManager()
-    transport = _DummyTransport(persistence)
-    adapter = _FakeAdapter()
-    transport.register_live_ag2_workflow_run(CHAT, object())
-    transport._input_request_registries[CHAT] = {"pending-request": object()}
-    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _name: {})
-    monkeypatch.setattr(_ag2_mod, "get_ag2_adapter", lambda: adapter)
-
-    result = await transport.handle_user_input_from_api(
-        chat_id=CHAT, app_id=APP, user_id="delivery-user",
-        workflow_name=WORKFLOW, message=message,
-        initial_agent_name_override="ValueInterviewAgent",
-    )
-
-    assert result["status"] == "success"
-    assert result["route"] == "existing_session_resume"
-    assert transport.submitted_inputs == [{
-        "request_id": "pending-request",
-        "user_input": f"resume:{CHAT}:pending-request",
-    }]
-    assert adapter.run_requests == adapter.resume_requests == []
-    assert persistence.run_user_messages == transport.persisted_messages == []

@@ -21,16 +21,7 @@ def test_plan_price_parses_and_defaults_to_monthly() -> None:
     )
     assert plan.price is not None
     assert plan.price.interval == "month"
-    assert plan.price.monthly_amount_cents() == 2900.0
-
-
-def test_plan_price_normalizes_intervals_to_monthly() -> None:
-    yearly = PlanPriceDef(amount_cents=12000, interval="year")
-    assert yearly.monthly_amount_cents() == 1000.0
-    weekly = PlanPriceDef(amount_cents=700, interval="week")
-    assert abs(weekly.monthly_amount_cents() - 700 * ((365.0 / 12.0) / 7.0)) < 1e-9
-    daily = PlanPriceDef(amount_cents=100, interval="day")
-    assert abs(daily.monthly_amount_cents() - 100 * (365.0 / 12.0)) < 1e-9
+    assert plan.price.amount_cents == 2900
 
 
 def test_plan_price_rejects_invalid_currency_and_amount() -> None:

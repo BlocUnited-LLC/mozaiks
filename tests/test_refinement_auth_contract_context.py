@@ -29,7 +29,7 @@ from mozaiksai.control_plane import (
     StructuredOutputCodingProvider,
 )
 from mozaiksai.control_plane.loader import load_refinement_harness
-from mozaiksai.core.artifacts.models import ArtifactVersionDoc
+from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.runtime.app.auth_contract import (
     AppAuthContract,
     AppAuthContractError,
@@ -59,7 +59,7 @@ def workspace_store(tmp_path, auth_document, *, include_auth=True, family="app_b
             bundle.writestr("GeneratedApp/config/auth.yaml", yaml.safe_dump(auth_document))
         bundle.writestr("GeneratedApp/modules/notes/module.yaml", "actions: []\n")
         bundle.writestr("GeneratedApp/brand/theme_config.json", "{}\n")
-    record = ArtifactVersionDoc(
+    record = BuildRecord(
         _id="av_auth",
         app_id="app_1",
         build_family=family,

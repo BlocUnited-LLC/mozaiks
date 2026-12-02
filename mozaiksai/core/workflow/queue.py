@@ -54,7 +54,6 @@
 #   WORKFLOW_QUEUE_BACKEND          -- "mongo" | "noop" (default: "noop")
 #   WORKFLOW_QUEUE_MAX_CONCURRENCY  -- global max concurrent workflows (default: 20)
 #   WORKFLOW_QUEUE_ITEM_TTL_SECONDS -- max age of a queued item before it expires (default: 3600)
-#   WORKFLOW_QUEUE_POLL_INTERVAL    -- worker poll interval in seconds (default: 1.0)
 #   WORKFLOW_QUEUE_LEASE_SECONDS    -- claim lease duration (default: 300, bounds: [10, 3600])
 # ==============================================================================
 from __future__ import annotations
@@ -74,7 +73,6 @@ logger = get_core_logger("workflow_queue")
 _BACKEND = os.getenv("WORKFLOW_QUEUE_BACKEND", "noop").strip().lower()
 _MAX_CONCURRENCY = int(os.getenv("WORKFLOW_QUEUE_MAX_CONCURRENCY", "20").strip() or "20")
 _ITEM_TTL = int(os.getenv("WORKFLOW_QUEUE_ITEM_TTL_SECONDS", "3600").strip() or "3600")
-_POLL_INTERVAL = float(os.getenv("WORKFLOW_QUEUE_POLL_INTERVAL", "1.0").strip() or "1.0")
 _DEFAULT_LEASE_SECONDS = int(
     (os.getenv("WORKFLOW_QUEUE_LEASE_SECONDS") or "300").strip() or "300"
 )

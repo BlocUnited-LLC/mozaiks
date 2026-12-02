@@ -63,7 +63,6 @@ from mozaiksai.control_plane import (
     get_orchestration_control_harness,
     index_workspace_app_intelligence,
     resolve_source_import,
-    run_current_app_source_validation,
     source_import_scan_policy,
 )
 from mozaiksai.control_plane.app_context import (
@@ -430,7 +429,7 @@ def _decode_text_bundle_entries(
     return files, skipped
 
 
-async def _inline_refinement_baseline(version) -> tuple[dict[str, str], dict[str, bytes]]:  # noqa: ANN001
+async def _inline_refinement_baseline(version) -> tuple[dict[str, str], dict[str, bytes]]:
     assets: dict[str, bytes] = {}
     try:
         files, skipped = _decode_text_bundle_entries(await _verified_app_bundle(version), preserved_assets=assets)
@@ -441,7 +440,7 @@ async def _inline_refinement_baseline(version) -> tuple[dict[str, str], dict[str
     return files, assets
 
 
-def _artifact_bundle_path_from_version(version) -> Path | None:  # noqa: ANN001
+def _artifact_bundle_path_from_version(version) -> Path | None:
     artifact_path = (version.commit_metadata.metadata or {}).get("artifact_path")
     if not artifact_path:
         return None
@@ -449,7 +448,7 @@ def _artifact_bundle_path_from_version(version) -> Path | None:  # noqa: ANN001
     return path if path.exists() else None
 
 
-async def _verified_app_bundle(version, *, max_bytes: int | None = None) -> bytes:  # noqa: ANN001
+async def _verified_app_bundle(version, *, max_bytes: int | None = None) -> bytes:
     try:
         if max_bytes is not None:
             return await read_verified_artifact_bundle(version, max_bytes=max_bytes)
@@ -464,7 +463,7 @@ async def _verified_app_bundle(version, *, max_bytes: int | None = None) -> byte
         ) from exc
 
 
-async def _bundle_source_for_review(version) -> bytes | Path | None:  # noqa: ANN001
+async def _bundle_source_for_review(version) -> bytes | Path | None:
     if version.build_family == "app_bundle":
         return await _verified_app_bundle(version)
     return _artifact_bundle_path_from_version(version)
@@ -493,7 +492,7 @@ def _artifact_build_binding(version: BuildRecord, *, build_registry_id: str, tar
     return binding
 
 
-def _refinement_metadata_from_version(version) -> dict[str, Any] | None:  # noqa: ANN001
+def _refinement_metadata_from_version(version) -> dict[str, Any] | None:
     metadata = _version_metadata(version)
     refinement = metadata.get("refinement")
     if isinstance(refinement, dict):
@@ -501,7 +500,7 @@ def _refinement_metadata_from_version(version) -> dict[str, Any] | None:  # noqa
     return None
 
 
-def _load_refinement_review_record_for_version(version):  # noqa: ANN001
+def _load_refinement_review_record_for_version(version):
     refinement = _refinement_metadata_from_version(version)
     if refinement is None:
         return None
@@ -514,7 +513,7 @@ def _load_refinement_review_record_for_version(version):  # noqa: ANN001
         return None
 
 
-def _refinement_acceptance_ready(version) -> bool:  # noqa: ANN001
+def _refinement_acceptance_ready(version) -> bool:
     refinement = _refinement_metadata_from_version(version)
     if refinement is None:
         return True
@@ -531,12 +530,12 @@ def _refinement_acceptance_ready(version) -> bool:  # noqa: ANN001
     )
 
 
-def _validation_override_required(version) -> bool:  # noqa: ANN001
+def _validation_override_required(version) -> bool:
     return version.validation_status in {ArtifactValidationStatus.PENDING, ArtifactValidationStatus.SKIPPED}
 
 
 def _enforce_artifact_validation_gate(
-    version,  # noqa: ANN001
+    version,
     *,
     action: str,
 ) -> None:
@@ -560,7 +559,7 @@ def _enforce_artifact_validation_gate(
     )
 
 
-def _resolve_bundle_restore_target(version) -> Path:  # noqa: ANN001
+def _resolve_bundle_restore_target(version) -> Path:
     if version.build_family != "app_bundle":
         raise HTTPException(status_code=400, detail=f"Unsupported artifact kind for restore: {version.build_family}")
     target_id = TypeAdapter(BuildIdentity).validate_python(version.app_id)
@@ -686,7 +685,7 @@ def _build_bundle_diff_summary(
     return changed
 
 
-async def _verified_review_snapshots(*, app_id: str, version, artifact_store) -> dict[str, bytes]:  # noqa: ANN001
+async def _verified_review_snapshots(*, app_id: str, version, artifact_store) -> dict[str, bytes]:
     """Verify app archives before changing review state; reuse these bytes in the response."""
     snapshots = {}
     if version.build_family == "app_bundle":
@@ -706,7 +705,7 @@ async def _build_artifact_review_payload(
     version,
     artifact_store,
     verified_bundle_snapshots: dict[str, bytes] | None = None,
-) -> dict[str, Any]:  # noqa: ANN001
+) -> dict[str, Any]:
     # Review mutations reuse the selected and parent records' verified snapshots.
     snapshots = verified_bundle_snapshots or {}
     current_zip: bytes | Path | None = snapshots.get(version.id)
@@ -1579,14 +1578,6 @@ class AppIntelligenceIndexRequest(BaseModel):
     scan_policy: dict[str, Any] | None = None
 
 
-class AppSourceValidationRequest(BaseModel):
-    allowed_kinds: list[Literal["install", "lint", "test", "build", "typecheck"]] = Field(default_factory=list)
-    include_install: bool = False
-    max_commands: int = Field(default=4, ge=1, le=12)
-    timeout_seconds: int = Field(default=120, ge=5, le=900)
-    confirm_execution: bool = False
-
-
 class AppContextPolicyOverrideRequest(BaseModel):
     request_id: str = Field(..., min_length=1)
     context_version_id: str | None = None
@@ -1718,24 +1709,6 @@ async def get_studio_app_context_status(
     )
 
 
-@app.post("/api/studio/apps/{app_id}/context/app-intelligence/index", status_code=202)
-async def index_studio_app_intelligence_context(
-    app_id: str,
-    body: AppIntelligenceIndexRequest,
-    background_tasks: BackgroundTasks,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    resolved_app_id, user_id = await _resolve_owned_app_scope(principal, app_id=app_id)
-    _authorize_http_source_import(body, principal=principal)
-    return await _start_studio_app_intelligence_index_job(
-        app_id=resolved_app_id,
-        user_id=user_id,
-        body=body,
-        background_tasks=background_tasks,
-    )
-
-
 @app.post("/api/studio/apps/{app_id}/context/source-import", status_code=202)
 async def import_studio_app_source_context(
     app_id: str,
@@ -1751,63 +1724,6 @@ async def import_studio_app_source_context(
         user_id=user_id,
         body=body,
         background_tasks=background_tasks,
-    )
-
-
-@app.get("/api/studio/apps/{app_id}/context/app-intelligence/index/latest")
-async def get_latest_studio_app_intelligence_index_job(
-    app_id: str,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    job = await get_latest_app_intelligence_index_job(app_id=resolved_app_id)
-    return _redact_secret_fields({"app_id": resolved_app_id, "index_job": public_app_intelligence_index_job(job)})
-
-
-@app.get("/api/studio/apps/{app_id}/context/app-intelligence/index/{job_id}")
-async def get_studio_app_intelligence_index_job(
-    app_id: str,
-    job_id: str,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    validate_path_id(job_id, "job_id")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    job = await get_app_intelligence_index_job(app_id=resolved_app_id, job_id=job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="App Intelligence index job not found.")
-    return _redact_secret_fields({"app_id": resolved_app_id, "index_job": public_app_intelligence_index_job(job)})
-
-
-@app.post("/api/studio/apps/{app_id}/context/validation/run")
-async def run_studio_app_source_validation(
-    app_id: str,
-    body: AppSourceValidationRequest,
-    principal: UserPrincipal = Depends(require_studio_user),
-):
-    validate_path_id(app_id, "app_id")
-    if not body.confirm_execution:
-        raise HTTPException(status_code=400, detail="confirm_execution=true is required to run app validation.")
-    resolved_app_id, _ = await _resolve_owned_app_scope(principal, app_id=app_id)
-    try:
-        result = await run_current_app_source_validation(
-            app_id=resolved_app_id,
-            artifact_store=get_artifact_store(),
-            allowed_kinds=body.allowed_kinds,
-            include_install=body.include_install,
-            max_commands=body.max_commands,
-            timeout_seconds=body.timeout_seconds,
-            confirm_execution=body.confirm_execution,
-        )
-    except ValueError as exc:
-        logger.warning("run_app_source_validation validation error app=%s: %s", app_id, exc)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _redact_secret_fields(
-        {
-            "app_id": resolved_app_id,
-            "validation": result.model_dump(mode="json"),
-        }
     )
 
 
@@ -2946,7 +2862,7 @@ def _changed_workspace_pack_paths(version) -> list[str]:  # noqa: ANN001
     return sorted(str(path) for path in paths) if isinstance(paths, list) else []
 
 
-def _workspace_acceptance_guard(app_id: str, version) -> AbstractAsyncContextManager[Any]:  # noqa: ANN001
+def _workspace_acceptance_guard(app_id: str, version) -> AbstractAsyncContextManager[Any]:
     if version.build_family != "app_bundle" and not _changed_workspace_pack_paths(version):
         return nullcontext()
     return _WORKSPACE_ACCEPTANCE_LOCKS.setdefault(app_id, Lock())
@@ -3003,7 +2919,7 @@ def _app_bundle_entries(zip_source: bytes, paths: set[str]) -> dict[str, bytes]:
     return entries
 
 
-async def _saved_parent_theme(version) -> dict[str, Any]:  # noqa: ANN001
+async def _saved_parent_theme(version) -> dict[str, Any]:
     """Get visual context from the same verified app archive the owner selected."""
     entries = _app_bundle_entries(await _verified_app_bundle(version), {APP_THEME_PATH})
     if APP_THEME_PATH not in entries:
@@ -3034,11 +2950,11 @@ def _recorded_workspace_pack_paths(provenance_entry: bytes | None) -> set[str]:
 _CURRENT_BUILDS_SCAN_LIMIT = 32
 
 
-async def _current_builds_in_scope(version, *, app_id: str, artifact_store: Any) -> list[Any]:  # noqa: ANN001
+async def _current_builds_in_scope(version, *, app_id: str, artifact_store: Any) -> list[Any]:
     """The CURRENT records of ``version``'s build family and key, sorted by id; a failed read refuses.
 
     That is the scope in which accepting ``version`` supersedes the current
-    build (``ArtifactStore.accept_build_record``), so a CURRENT record under
+    build (``BuildRecordStore.accept_build_record``), so a CURRENT record under
     another key of the same family, such as the App Intelligence index a
     promotion saves under ``app_intelligence_workspace``, is not the app's
     build here.
@@ -3062,7 +2978,7 @@ async def _current_builds_in_scope(version, *, app_id: str, artifact_store: Any)
     return sorted(current, key=lambda record: record.id)
 
 
-async def _require_current_app_owned_pack_code(version, *, app_id: str, artifact_store: Any) -> None:  # noqa: ANN001
+async def _require_current_app_owned_pack_code(version, *, app_id: str, artifact_store: Any) -> None:
     """Reject a stale version that would replace app-owned pack code accepted since its parent.
 
     Acceptance replaces the whole bundle. A version made from a build that is
@@ -3078,7 +2994,7 @@ async def _require_current_app_owned_pack_code(version, *, app_id: str, artifact
             await _require_same_app_owned_pack_code(version, current)
 
 
-async def _require_same_app_owned_pack_code(version, current) -> None:  # noqa: ANN001
+async def _require_same_app_owned_pack_code(version, current) -> None:
     """Refuse ``version`` when its app-owned pack code differs from the current build's."""
     current_zip = await _verified_app_bundle(current)
     version_zip = await _verified_app_bundle(version)
@@ -3122,7 +3038,7 @@ async def _require_same_app_owned_pack_code(version, current) -> None:  # noqa: 
 
 
 async def _require_accepted_workspace_parent(
-    version, *, app_id: str, owner_user_id: str, build_registry_id: str | None, artifact_store: Any,  # noqa: ANN001
+    version, *, app_id: str, owner_user_id: str, build_registry_id: str | None, artifact_store: Any,
 ) -> None:
     """Recheck at acceptance the authority an app-owned pack code change was admitted under.
 
@@ -3182,7 +3098,7 @@ async def _require_accepted_workspace_parent(
 _ACCEPTANCE_LINEAGE_MAX_DEPTH = 32
 
 
-def _commit_metadata_with_acceptance(version, *, accepted_by: str) -> dict[str, Any]:  # noqa: ANN001
+def _commit_metadata_with_acceptance(version, *, accepted_by: str) -> dict[str, Any]:
     """The version's commit metadata with the acceptance evidence this acceptance writes.
 
     Acceptance is the authorized transition that makes a build current, so it
@@ -3207,7 +3123,7 @@ def _commit_metadata_with_acceptance(version, *, accepted_by: str) -> dict[str, 
     return payload
 
 
-async def _require_current_build_in_lineage(version, *, app_id: str, artifact_store: Any) -> None:  # noqa: ANN001
+async def _require_current_build_in_lineage(version, *, app_id: str, artifact_store: Any) -> None:
     """Refuse an app bundle made from a build older than the app's latest accepted work.
 
     Acceptance replaces the whole bundle. Within the version's build family
@@ -3303,7 +3219,7 @@ async def accept_imported_genesis_artifact(
     }
 
 
-def _is_revalidatable_refinement_draft(version) -> bool:  # noqa: ANN001
+def _is_revalidatable_refinement_draft(version) -> bool:
     return (
         version.build_family == "app_bundle"
         and version.lifecycle_status == ArtifactLifecycleStatus.DRAFT
@@ -4626,7 +4542,7 @@ def _utc_instant(value: Any) -> datetime | None:
     return (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).astimezone(UTC)
 
 
-def _baseline_state(version) -> dict[str, Any]:  # noqa: ANN001
+def _baseline_state(version) -> dict[str, Any]:
     """The selected build's lifecycle state, saved on the proposal's ChangeRequest.
 
     Every write to a build record (staling, superseding, accepting, rejecting)
@@ -4648,7 +4564,7 @@ def _baseline_state(version) -> dict[str, Any]:  # noqa: ANN001
 
 
 async def _require_unchanged_confirmation_baseline(
-    source_version, change: Any, *, app_id: str, artifact_store: Any,  # noqa: ANN001
+    source_version, change: Any, *, app_id: str, artifact_store: Any,
 ) -> None:
     """Refuse a confirmation whose build changed after the proposal, or was overtaken by newer accepted work.
 

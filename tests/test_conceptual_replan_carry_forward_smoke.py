@@ -21,7 +21,7 @@ Levels:
   F — carry_forward_report shape
   G — final bundle safety
 
-No live LLM. No live ArtifactStore. No mozaiks-app references. No Phase 7B.
+No live LLM. No live BuildRecordStore. No mozaiks-app references. No Phase 7B.
 """
 from __future__ import annotations
 

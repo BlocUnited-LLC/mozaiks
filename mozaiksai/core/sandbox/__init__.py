@@ -4,7 +4,6 @@ from mozaiksai.core.sandbox.preview_sessions import (
     get_artifact_preview_sessions,
     is_valid_artifact_id,
     is_valid_sandbox_id,
-    reset_artifact_preview_sessions,
 )
 
 __all__ = [
@@ -13,5 +12,4 @@ __all__ = [
     "get_artifact_preview_sessions",
     "is_valid_artifact_id",
     "is_valid_sandbox_id",
-    "reset_artifact_preview_sessions",
 ]

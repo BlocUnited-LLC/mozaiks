@@ -24,11 +24,11 @@ from mozaiksai.core.events.runtime_events import (
 )
 from mozaiksai.core.workflow.context.adapter import create_context_container
 from mozaiksai.core.workflow.context.structured_output_overlay import (
-    STRUCTURED_OUTPUT_KEY,
     StructuredOutputOverlay,
     StructuredOutputWriteError,
 )
 from mozaiksai.core.workflow.outputs import structured as _so
+from mozaiksai.core.workflow.reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
 AutoToolEventHandler = _auto_tool_mod.AutoToolEventHandler
@@ -352,15 +352,15 @@ PAYLOAD = {"title": "Exact Title", "status": "ready"}
 def test_overlay_reads_exact_payload_and_delegates_other_keys():
     base = create_context_container({"declared_key": "value"})
     overlay = StructuredOutputOverlay(base, PAYLOAD)
-    assert dict(overlay.get(STRUCTURED_OUTPUT_KEY)) == PAYLOAD
+    assert dict(overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)) == PAYLOAD
     # The tool receives the EXACT validated result: a plain dict, never a
     # frozen view whose shape consumers' isinstance guards reject.
-    assert isinstance(overlay.get(STRUCTURED_OUTPUT_KEY), dict)
-    assert not isinstance(overlay.get(STRUCTURED_OUTPUT_KEY), MappingProxyType)
+    assert isinstance(overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY), dict)
+    assert not isinstance(overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY), MappingProxyType)
     assert overlay.get("declared_key") == "value"
-    assert overlay.contains(STRUCTURED_OUTPUT_KEY)
-    assert STRUCTURED_OUTPUT_KEY in overlay
-    assert STRUCTURED_OUTPUT_KEY not in list(overlay.keys())
+    assert overlay.contains(STRUCTURED_OUTPUT_CONTEXT_KEY)
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY in overlay
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in list(overlay.keys())
     overlay.set("another_key", 5)
     assert base.get("another_key") == 5
 
@@ -368,18 +368,18 @@ def test_overlay_reads_exact_payload_and_delegates_other_keys():
 def test_overlay_fails_every_projection_mutation_closed():
     overlay = StructuredOutputOverlay(create_context_container({}), PAYLOAD)
     with pytest.raises(StructuredOutputWriteError):
-        overlay.set(STRUCTURED_OUTPUT_KEY, {"forged": True})
+        overlay.set(STRUCTURED_OUTPUT_CONTEXT_KEY, {"forged": True})
     with pytest.raises(StructuredOutputWriteError):
-        overlay.remove(STRUCTURED_OUTPUT_KEY)
+        overlay.remove(STRUCTURED_OUTPUT_CONTEXT_KEY)
     with pytest.raises(StructuredOutputWriteError):
-        overlay[STRUCTURED_OUTPUT_KEY] = {"forged": True}
+        overlay[STRUCTURED_OUTPUT_CONTEXT_KEY] = {"forged": True}
     with pytest.raises(StructuredOutputWriteError):
-        del overlay[STRUCTURED_OUTPUT_KEY]
+        del overlay[STRUCTURED_OUTPUT_CONTEXT_KEY]
     # Each read returns a fresh private deep copy: mutating what a tool
     # received cannot reach canonical state, the overlay, or any later read.
-    received = overlay.get(STRUCTURED_OUTPUT_KEY)
+    received = overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)
     received["title"] = "mutated"
-    assert dict(overlay.get(STRUCTURED_OUTPUT_KEY)) == PAYLOAD
+    assert dict(overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)) == PAYLOAD
 
 
 def test_overlay_snapshot_and_to_dict_never_expose_the_projection():
@@ -387,7 +387,7 @@ def test_overlay_snapshot_and_to_dict_never_expose_the_projection():
     overlay = StructuredOutputOverlay(base, PAYLOAD)
     overlay.set("written_by_tool", True)
     for snap in (overlay.snapshot(), overlay.to_dict()):
-        assert STRUCTURED_OUTPUT_KEY not in snap
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snap
         assert snap["declared_key"] == "value"
         assert snap["written_by_tool"] is True
     with pytest.raises(AttributeError):
@@ -398,19 +398,19 @@ def test_overlay_shadows_caller_seeded_projection_without_erasing_base():
     """A stale/caller-planted/replayed base structured_output key is shadowed
     for reads and excluded from every enumeration-derived durable view."""
     base = _PatternContext(
-        {STRUCTURED_OUTPUT_KEY: {"planted": "by-caller"}, "declared_key": "value"}
+        {STRUCTURED_OUTPUT_CONTEXT_KEY: {"planted": "by-caller"}, "declared_key": "value"}
     )
     overlay = StructuredOutputOverlay(base, PAYLOAD)
     # get() serves the runtime transient projection, never the planted value.
-    assert dict(overlay.get(STRUCTURED_OUTPUT_KEY)) == PAYLOAD
+    assert dict(overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)) == PAYLOAD
     # keys(), snapshot(), and to_dict() never expose the colliding base key.
-    assert STRUCTURED_OUTPUT_KEY not in list(overlay.keys())
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in list(overlay.keys())
     assert "declared_key" in list(overlay.keys())
-    assert STRUCTURED_OUTPUT_KEY not in overlay.snapshot()
-    assert STRUCTURED_OUTPUT_KEY not in overlay.to_dict()
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in overlay.snapshot()
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in overlay.to_dict()
     assert overlay.snapshot()["declared_key"] == "value"
     # The base is not silently erased; only the turn-local view is shadowed.
-    assert base.data[STRUCTURED_OUTPUT_KEY] == {"planted": "by-caller"}
+    assert base.data[STRUCTURED_OUTPUT_CONTEXT_KEY] == {"planted": "by-caller"}
     assert base.data["declared_key"] == "value"
 
 
@@ -430,11 +430,11 @@ async def test_context_only_auto_tool_sees_structured_output_and_succeeds(
     assert pattern.data["observed_structured_output"] == PAYLOAD
     assert pattern.data["context_only_runs"] == 1
     # structured_output never became pattern/workflow state.
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     # Persistence captured the tool's declared writes, never the projection.
     assert persisted_snapshots, "context persistence did not run"
     for snapshot in persisted_snapshots:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
     assert persisted_snapshots[-1]["observed_structured_output"] == PAYLOAD
 
 
@@ -447,7 +447,7 @@ async def test_explicit_param_auto_tool_receives_matching_fields(
         _event("ExplicitAgent", structured_data=PAYLOAD, pattern_context=pattern)
     )
     assert pattern.data["explicit_matches_context"] is True
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
 
 
 async def test_auto_tool_cannot_mutate_or_replace_the_projection(
@@ -464,7 +464,7 @@ async def test_auto_tool_cannot_mutate_or_replace_the_projection(
     assert outcomes["received_type"] == "dict"
     assert outcomes["item_assignment"] == "allowed"
     assert outcomes["value_after_attempts"] == PAYLOAD
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
 
 
 async def test_caller_cannot_seed_or_replace_the_transient_projection(
@@ -479,13 +479,13 @@ async def test_caller_cannot_seed_or_replace_the_transient_projection(
             "ContextOnlyAgent",
             structured_data=PAYLOAD,
             pattern_context=None,
-            context_variables={STRUCTURED_OUTPUT_KEY: {"planted": "by-caller"}},
+            context_variables={STRUCTURED_OUTPUT_CONTEXT_KEY: {"planted": "by-caller"}},
         )
     )
     assert persisted_snapshots, "context persistence did not run"
     last = persisted_snapshots[-1]
     assert last["observed_structured_output"] == PAYLOAD
-    assert STRUCTURED_OUTPUT_KEY not in last
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in last
 
 
 async def test_duplicate_runtime_event_cannot_duplicate_tool_execution(
@@ -590,7 +590,7 @@ async def test_explicit_mutation_cannot_contaminate_other_bindings(
     # Event audit data keeps the exact accepted content — no shared alias.
     assert event["structured_data"] == NESTED_PAYLOAD
     assert "injected_temp" not in event["structured_data"]["meta"]
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
 
 
 # ---------------------------------------------------------------------------
@@ -681,4 +681,4 @@ async def test_valid_payload_emits_the_runtime_event_exactly_once(probe_manager,
     assert payload["structured_data"] == PAYLOAD
     assert payload["auto_tool_call"] is True
     # The event's context snapshot carries declared context only.
-    assert STRUCTURED_OUTPUT_KEY not in payload["context"].get("context_variables", {})
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in payload["context"].get("context_variables", {})

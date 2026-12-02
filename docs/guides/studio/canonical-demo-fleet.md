@@ -12,7 +12,7 @@ instead of accumulating unrelated placeholder rows.
 
 All three records represent accepted, runnable archetypes from the generated-app
 acceptance matrix. Demo usage, billing, deployment, users, activity, workflows,
-runs, sessions, connectors, and artifact history must stay closed over these
+runs, sessions, and artifact history must stay closed over these
 same three app IDs. A new demo app is therefore a fleet-contract change, not a
 one-page fixture addition.
 

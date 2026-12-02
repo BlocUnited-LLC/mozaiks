@@ -8,13 +8,13 @@ from mozaiksai.core.app_context import (
     build_app_intelligence_catalog,
     search_app_intelligence_snapshot,
 )
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
 from ._context_graph import (
     load_context_graph_for_tool,
-    normalize_graph_context,
     normalize_selected_paths,
 )
+from ._shared import normalize_context
 
 
 async def get_app_intelligence_context(
@@ -22,10 +22,10 @@ async def get_app_intelligence_context(
     query: str | None = None,
     max_results: int = 12,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return compact App Intelligence for refinement planning."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     loaded = await _load_app_intelligence_snapshot(
         tool_context=tool_context,
         artifact_store=artifact_store,
@@ -69,7 +69,7 @@ async def get_app_intelligence_context(
 async def _load_app_intelligence_snapshot(
     *,
     tool_context: ControlPlaneToolContext,
-    artifact_store: ArtifactStore | None,
+    artifact_store: BuildRecordStore | None,
 ) -> dict[str, Any]:
     app_id = str(tool_context.artifact_app_id or "").strip()
     if not app_id:

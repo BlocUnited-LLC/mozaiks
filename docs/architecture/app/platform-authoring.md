@@ -413,7 +413,7 @@ collections such as `projects`, `tasks`, `audit_logs`, or `notifications`.
 
 The generator emits `data_contract` and stages it as
 `app/data/contract.json`. The platform runtime loads it with the app,
-indexes entities by `(module_id, entity_name)`, and applies declared indexes
+indexes collections by owning surface and `entity`, and applies declared indexes
 idempotently. Invalid JSON or invalid shape fails app load.
 
 Example collection intent:
@@ -429,7 +429,7 @@ Example collection intent:
         {
           "module_id": "tasks",
           "name": "tasks",
-          "entity_name": "tasks",
+          "entity": "tasks",
           "indexes": [
             {
               "name": "task_project_status",

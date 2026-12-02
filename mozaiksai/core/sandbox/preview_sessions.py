@@ -978,13 +978,8 @@ def get_artifact_preview_sessions() -> ArtifactPreviewSessionManager:
     return _manager
 
 
-def reset_artifact_preview_sessions() -> None:
-    global _manager
-    _manager = None
-
-
 __all__ = [
     "ArtifactPreviewSessionManager", "PreviewSessionState", "get_artifact_preview_sessions",
-    "is_valid_artifact_id", "is_valid_sandbox_id", "reset_artifact_preview_sessions", "resolve_preview_provider",
+    "is_valid_artifact_id", "is_valid_sandbox_id", "resolve_preview_provider",
     "PreviewCapacityError", "preview_sessions_lifespan",
 ]

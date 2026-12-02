@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from mozaiksai.control_plane import app_validation as validation_module
 from mozaiksai.control_plane.app_validation import (
     plan_app_source_validation_commands,
     run_app_source_validation,
@@ -107,6 +106,14 @@ def test_app_source_validation_runs_safe_detected_commands_in_copy(tmp_path: Pat
     assert result.workspace_root_present is True
 
 
+def _run_subprocess(
+    argv: list[str], cwd: Path, timeout_seconds: int, env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, cwd=str(cwd), check=False, capture_output=True, text=True, timeout=timeout_seconds, env=env,
+    )
+
+
 def test_validation_child_process_does_not_receive_host_secret(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MOZAIKS_TEST_HOST_SECRET", "sentinel")
     (tmp_path / "check_env.py").write_text(
@@ -123,7 +130,7 @@ def test_validation_child_process_does_not_receive_host_secret(tmp_path: Path, m
             [{"kind": "test", "command": "python check_env.py", "working_directory": "."}]
         ),
         confirm_execution=True,
-        command_runner=validation_module._run_subprocess_command,
+        command_runner=_run_subprocess,
     )
 
     assert result.validation_status == "passed", result.command_results

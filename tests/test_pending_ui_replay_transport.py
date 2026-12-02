@@ -71,7 +71,6 @@ class _Transport(UIToolsMixin, WebSocketProtocolMixin):
         self._message_queues = {}
         self._max_queue_size = 100
         self._ui_tool_metadata = {}
-        self._input_request_registries = {}
         self.pending_tool_call_responses = {}
         self._background_tasks = {}
 
@@ -145,7 +144,7 @@ async def test_pending_review_emit_persist_and_replay_reaches_actual_socket(repl
     payload = await _emit_review(transport)
     future = asyncio.get_running_loop().create_future() if live else None
     if future is not None:
-        transport.pending_tool_call_responses["original-event"] = future
+        transport.pending_tool_call_responses[("chat", "original-event")] = future
     stored = next(iter(collection.doc["workflow_ui_state"]["tool_calls"].values()))
     assert stored["payload"] == payload
     assert "message_index" not in stored
@@ -168,7 +167,7 @@ async def test_pending_review_emit_persist_and_replay_reaches_actual_socket(repl
     assert event["response_available"] is live
     assert len(transport.pending_tool_call_responses) == int(live)
     if future is not None:
-        assert transport.pending_tool_call_responses["original-event"] is future
+        assert transport.pending_tool_call_responses[("chat", "original-event")] is future
         assert not future.done()
     assert collection.doc == before
     assert all(query["app_id"] == "app" for query in collection.queries)
@@ -228,33 +227,3 @@ async def test_actual_replay_adapters_keep_history_tool_deduplication(replay_tra
     assert tool["tool_call_id"] == "original-event"
     assert tool["payload"] == payload
     assert tool["response_available"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["connect", "switch"])
-async def test_actual_replay_adapters_forward_canonical_composer_tool_call(replay_transport, mode):
-    transport, socket, collection, _ = replay_transport
-    transport.pm.load_run_events.return_value = [
-        ModelResponse(ModelMessage("Please reply", metadata={"agent_name": "Reviewer"}), model="test"),
-    ]
-    await transport.pm.save_pending_input_request(
-        chat_id="chat", app_id="app", request_id="original-input", agent="Reviewer",
-        prompt="Explain the change", workflow_name="DesignDocs", component_type="UserInputRequest",
-        raw_payload={"input_mode": "text"},
-    )
-    before = deepcopy(collection.doc)
-
-    await _reconnect(transport, socket, mode)
-
-    events = [event["data"] for event in socket.events if event["type"] == "chat.tool_call"]
-    assert len(events) == 1
-    event = events[0]
-    assert event["tool_call_id"] == event["corr"] == "original-input"
-    assert event["component_type"] == "UserInputRequest"
-    assert event["display"] == "composer"
-    assert event["interaction_type"] == "input_request"
-    assert event["awaiting_response"] is True
-    assert event["response_available"] is False
-    assert event["payload"]["prompt"] == "Explain the change"
-    assert event["payload"]["input_mode"] == "text"
-    assert collection.doc == before

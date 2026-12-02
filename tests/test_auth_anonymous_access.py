@@ -33,7 +33,6 @@ from mozaiksai.core.auth.anonymous_access import (
     local_only_message,
     resolve_anonymous_grant,
 )
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.auth.dependencies import (
     development_default_user_id,
     is_shared_development_identity,
@@ -66,10 +65,8 @@ _JWT = {
 def _fresh_auth_state(monkeypatch):
     for name in auth_registry._ALL_AUTH_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
     yield
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -79,7 +76,6 @@ def _auth(monkeypatch, **values: str) -> None:
         monkeypatch.delenv(name, raising=False)
     for name, value in values.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -976,70 +972,6 @@ def test_general_chat_transcript_scopes_every_principal_but_the_shared_developme
         assert (response.status_code, response.json()) == (403, {"detail": "Forbidden"})
 
 
-_ACTION_SERVED = (200, {"status": "success", "result": {"applied": True}})
-_CHAT_NOT_FOUND = (404, {"detail": "Chat not found"})
-
-
-def _component_actions(monkeypatch, principal: UserPrincipal) -> tuple[Any, list[str]]:
-    """Post component actions as ``principal``: victim owns chat-1 and mallory chat-2, both in app-1."""
-    from mozaiksai.hosts import runtime as runtime_app
-
-    chats = (
-        {"_id": "chat-1", "user_id": "victim", "app_id": "app-1"},
-        {"_id": "chat-2", "user_id": "mallory", "app_id": "app-1"},
-    )
-    applied: list[str] = []
-
-    class _Chats:
-        async def find_one(self, query, projection=None):
-            # A record matches only when it equals every field the query names.
-            return next((dict(chat) for chat in chats if all(chat.get(k) == v for k, v in query.items())), None)
-
-    async def chat_coll():
-        return _Chats()
-
-    class _Transport:
-        async def process_component_action(self, **action):
-            applied.append(f"{action['app_id']}/{action['chat_id']}")
-            return {"applied": True}
-
-    monkeypatch.setattr(runtime_app, "_chat_coll", chat_coll)
-    monkeypatch.setattr(runtime_app, "simple_transport", _Transport())
-    monkeypatch.setitem(runtime_app.app.dependency_overrides, runtime_app.require_user_scope, lambda: principal)
-    client = TestClient(runtime_app.app, raise_server_exceptions=False, base_url=HERE)
-
-    def act(app_id: str, chat_id: str) -> tuple[int, Any]:
-        response = client.post(
-            f"/chat/{app_id}/{chat_id}/component_action", json={"component_id": "approval", "action_type": "approve"}
-        )
-        return response.status_code, response.json()
-
-    return act, applied
-
-
-@_VICTIMS_RECORD
-def test_component_action_scopes_every_principal_but_the_shared_development_identity(
-    monkeypatch, principal, served
-) -> None:
-    act, applied = _component_actions(monkeypatch, principal)
-
-    if served:
-        assert act("app-1", "chat-1") == _ACTION_SERVED
-        assert applied == ["app-1/chat-1"]
-    else:
-        assert act("app-1", "chat-1") == _CHAT_NOT_FOUND
-        assert applied == []
-
-
-def test_component_action_ownership_names_the_chat_and_its_app(monkeypatch) -> None:
-    act, applied = _component_actions(monkeypatch, _principal("victim", provenance="token_validated"))
-
-    assert act("app-1", "chat-1") == _ACTION_SERVED
-    assert act("app-2", "chat-1") == _CHAT_NOT_FOUND  # the owner's chat, under another app
-    assert act("app-1", "chat-2") == _CHAT_NOT_FOUND  # another owner's chat in the same app
-    assert applied == ["app-1/chat-1"]
-
-
 def _mint_local_development_authority():
     from mozaiksai.core.runtime.composition.module_authority import ModuleDispatchAuthority
 
@@ -1347,7 +1279,7 @@ async def test_ui_tool_owner_waiver_needs_the_shared_development_identity() -> N
             return collection
 
         instance._get_or_create_persistence_manager = lambda: SimpleNamespace(_coll=coll)
-        instance._ui_tool_metadata["evt-owned"] = {"chat_id": "chat-owner", "tool_name": "Card", "display": "artifact"}
+        instance._ui_tool_metadata[("chat-owner", "evt-owned")] = {"chat_id": "chat-owner", "tool_name": "Card", "display": "artifact"}
         return instance
 
     async def answers(principal) -> bool:
@@ -1750,11 +1682,7 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/dashboard",
         "GET /api/studio/integrations",
         "GET /api/studio/apps/{app_id}/context",
-        "POST /api/studio/apps/{app_id}/context/app-intelligence/index",
         "POST /api/studio/apps/{app_id}/context/source-import",
-        "GET /api/studio/apps/{app_id}/context/app-intelligence/index/latest",
-        "GET /api/studio/apps/{app_id}/context/app-intelligence/index/{job_id}",
-        "POST /api/studio/apps/{app_id}/context/validation/run",
         "POST /api/studio/apps/{app_id}/context/refresh-plan",
         "POST /api/studio/apps/{app_id}/context/refresh-launch",
         "POST /api/studio/apps/{app_id}/context/refresh-complete",
@@ -1829,9 +1757,9 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         | workspace_model_policy_routes.keys()
         | routes_without_app_scope
     )
-    assert len(direct_route_list) == len(direct_routes) == 48
+    assert len(direct_route_list) == len(direct_routes) == 44
     assert direct_routes.keys() == classified
-    assert len(owned_app_routes) == 12
+    assert len(owned_app_routes) == 8
     for key in owned_app_routes:
         assert "_resolve_owned_app_scope" in named_calls(direct_routes[key].endpoint, awaited_only=True), key
     for key in connector_routes:

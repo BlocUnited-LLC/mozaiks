@@ -5,7 +5,6 @@ from mozaiksai.core.transport.event_contract import (
     EVENT_ENVELOPE_SCHEMA_VERSION,
     MozaiksEventEnvelope,
     MozaiksEventType,
-    compute_event_id,
     send_event_envelope,
 )
 
@@ -33,7 +32,7 @@ def test_all_ns_map_kinds_covered():
     expected_outbound = {
         "chat.print", "chat.text", "chat.input_ack", "chat.input_timeout",
         "chat.select_speaker", "chat.resume_boundary", "chat.usage_delta",
-        "chat.usage_summary", "chat.run_complete", "chat.error", "chat.tool_call",
+        "chat.run_complete", "chat.error", "chat.tool_call",
         "chat.tool_response", "chat.tool_progress", "chat.token_budget_alert",
         "chat.agent_output_validated", "chat.run_start", "chat.tool_call_dismiss",
         "chat.awaiting_reply", "chat.activity", "chat.attachment_uploaded",
@@ -43,31 +42,6 @@ def test_all_ns_map_kinds_covered():
     valid = set(MozaiksEventType)
     for type_str in expected_outbound:
         assert type_str in valid, f"{type_str!r} from ns_map is not in MozaiksEventType"
-
-
-def test_compute_event_id_is_deterministic():
-    id1 = compute_event_id("tenant_a", "run_1", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("tenant_a", "run_1", None, 0, MozaiksEventType.CHAT_TEXT)
-    assert id1 == id2
-    assert isinstance(id1, str)
-
-
-def test_compute_event_id_changes_with_sequence():
-    id1 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", "r", None, 1, MozaiksEventType.CHAT_TEXT)
-    assert id1 != id2
-
-
-def test_compute_event_id_changes_with_event_type():
-    id1 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", "r", None, 0, MozaiksEventType.CHAT_TOOL_CALL)
-    assert id1 != id2
-
-
-def test_compute_event_id_uses_session_when_no_run():
-    id1 = compute_event_id("t", None, "sess_1", 0, MozaiksEventType.CHAT_TEXT)
-    id2 = compute_event_id("t", None, "sess_1", 0, MozaiksEventType.CHAT_TEXT)
-    assert id1 == id2
 
 
 def test_envelope_accepts_extra_fields():
@@ -102,7 +76,7 @@ def test_envelope_accepts_grandfathered_error_type():
 @pytest.mark.asyncio
 async def test_direct_websocket_boundary_rejects_missing_schema_version():
     class _WebSocket:
-        async def send_json(self, _payload):  # noqa: ANN001
+        async def send_json(self, _payload):
             raise AssertionError("invalid envelope reached socket")
 
     with pytest.raises(ValueError, match="schema_version"):

@@ -38,7 +38,7 @@ class _FakeAgentRunner:
         }
         self.calls: list[dict] = []
 
-    async def run(self, **kwargs):  # noqa: ANN003
+    async def run(self, **kwargs):
         self.calls.append(kwargs)
         return kwargs["response_schema"].model_validate(self._proposal)
 
@@ -47,9 +47,9 @@ class _FakeToolExecutor:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def execute_tool(self, call, *, context=None):  # noqa: ANN001, ANN003
+    async def execute_tool(self, call, *, context=None):
         self.calls.append({"call": call, "context": context})
-        if call.tool_id == "get_bundle_workspace_catalog":
+        if call.tool_id == "get_artifact_workspace_catalog":
             return ControlPlaneToolResult(
                 success=True,
                 output={
@@ -96,7 +96,7 @@ def _pack() -> LoadedControlPlanePack:
                 ControlPlaneCheckpointManifest(
                     event="scope_requested",
                     prompt_id="coding_scope_selection_system",
-                    tool_ids=["get_revision_context", "get_build_record_summary", "get_bundle_workspace_catalog"],
+                    tool_ids=["get_revision_context", "get_build_record_summary", "get_artifact_workspace_catalog"],
                 )
             ],
         ),
@@ -127,10 +127,10 @@ def _pack() -> LoadedControlPlanePack:
                     available_to=["scope_requested"],
                 ),
                 ControlPlaneToolDefinition(
-                    id="get_bundle_workspace_catalog",
+                    id="get_artifact_workspace_catalog",
                     kind="context_tool",
                     description="workspace catalog",
-                    entrypoint="example.tools:get_bundle_workspace_catalog",
+                    entrypoint="example.tools:get_artifact_workspace_catalog",
                     available_to=["scope_requested"],
                 ),
             ],

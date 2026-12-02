@@ -259,19 +259,3 @@ def test_provider_wire_projection_parse_matches_its_advertised_schema(probe_mana
     nested_extra["child"] = {"label": "leaf-1", "note": None, "undeclared": 1}
     with pytest.raises(ValidationError):
         wire.model_validate(nested_extra)
-
-
-def test_dynamic_models_share_the_exact_acceptance_contract():
-    dynamic = _so.build_dynamic_models(
-        [
-            {
-                "model_name": "DynamicProbe",
-                "fields": [{"name": "value", "type": "str"}],
-            }
-        ],
-        existing_models={},
-    )
-    model_cls = dynamic["DynamicProbe"]
-    assert model_cls.model_config.get("extra") == "forbid"
-    with pytest.raises(ValidationError):
-        model_cls.model_validate({"value": "ok", "undeclared": 1})

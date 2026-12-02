@@ -13,7 +13,6 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -340,105 +339,6 @@ def build_context_graph_from_file_map(
     return graph.to_graph(indexed_at=resolved_indexed_at)
 
 
-def merge_context_graphs(
-    *,
-    app_id: str,
-    graph_id: str,
-    graphs: Iterable[AppContextGraph | None],
-    indexed_at: datetime | None = None,
-) -> AppContextGraph:
-    """Merge ordered projections, dropping older graphs whose source changed.
-
-    A conflicting FILE checksum invalidates the earlier projection as a whole:
-    its symbols and relationships cannot safely be attached to the newer bytes.
-    Compatible structural/parser projections enrich the same FILE identities.
-    """
-    source_refs: dict[str, SourceRef] = {}
-    nodes: dict[str, AppContextGraphNode] = {}
-    edges: dict[str, AppContextGraphEdge] = {}
-    aliases_by_graph: list[dict[str, str]] = []
-    stale_status = AppContextStaleStatus.CURRENT
-    snapshots = []
-    checksums: dict[str, str] = {}
-    for graph in reversed([graph for graph in graphs if graph is not None]):
-        file_checksums = {
-            path: _normalized_file_checksum(node.checksum)
-            for node in graph.nodes
-            if node.node_type == GraphNodeType.FILE and node.checksum
-            and (path := safe_scan_relpath(node.metadata.get("path") or node.metadata.get("source_path") or ""))
-        }
-        if any(path in checksums and checksums[path] != checksum for path, checksum in file_checksums.items()):
-            continue
-        snapshots.append(graph)
-        for path, checksum in file_checksums.items():
-            checksums.setdefault(path, checksum)
-    snapshots.reverse()
-
-    for graph in snapshots:
-        aliases: dict[str, str] = {}
-        aliases_by_graph.append(aliases)
-        for ref in graph.source_refs:
-            source_refs.setdefault(ref.source_ref_id, ref)
-        for node in graph.nodes:
-            path = safe_scan_relpath(node.metadata.get("path") or node.metadata.get("source_path") or "")
-            if node.node_type == GraphNodeType.FILE and path:
-                canonical_id = context_graph_file_node_id(path)
-                if node.node_id in aliases and aliases[node.node_id] != canonical_id:
-                    raise ValueError("One graph contains conflicting FILE paths for the same node ID")
-                aliases[node.node_id] = canonical_id
-                existing = nodes.get(canonical_id)
-                if existing is not None:
-                    nodes[canonical_id] = existing.model_copy(update={
-                        "metadata": {**node.metadata, **existing.metadata, "path": path, "source_path": path},
-                        "checksum": existing.checksum or node.checksum,
-                        "artifact_version_id": existing.artifact_version_id or node.artifact_version_id,
-                        "source_ref_id": existing.source_ref_id or node.source_ref_id,
-                    })
-                else:
-                    nodes[canonical_id] = node.model_copy(update={
-                        "node_id": canonical_id,
-                        "label": path,
-                        "metadata": {**node.metadata, "path": path, "source_path": path},
-                    })
-                continue
-            nodes.setdefault(node.node_id, node)
-        if graph.stale_status != AppContextStaleStatus.CURRENT:
-            stale_status = graph.stale_status
-
-    for graph, aliases in zip(snapshots, aliases_by_graph, strict=True):
-        for edge in graph.edges:
-            source_id = aliases.get(edge.source_node_id, edge.source_node_id)
-            target_id = aliases.get(edge.target_node_id, edge.target_node_id)
-            key = _stable_id(
-                "edge",
-                f"{edge.edge_type.value}:{source_id}:{target_id}",
-            )
-            edges.setdefault(key, edge.model_copy(update={
-                "edge_id": key, "source_node_id": source_id, "target_node_id": target_id,
-            }))
-
-    payload = {
-        "nodes": [node.model_dump(mode="json") for node in nodes.values()],
-        "edges": [edge.model_dump(mode="json") for edge in edges.values()],
-    }
-    return AppContextGraph(
-        graph_id=graph_id,
-        app_id=app_id,
-        source_refs=list(source_refs.values()),
-        indexed_at=indexed_at or datetime.now(UTC),
-        nodes=list(nodes.values()),
-        edges=list(edges.values()),
-        stale_status=stale_status,
-        graph_hash=f"sha256:{_sha256_json(payload)}",
-    )
-
-
-def _normalized_file_checksum(checksum: str) -> str:
-    value = checksum.strip()
-    digest = value[7:] if value.lower().startswith("sha256:") else value
-    return digest.lower() if re.fullmatch(r"[0-9a-fA-F]{64}", digest) else value
-
-
 def build_semantic_annotation_request(
     *,
     graph: AppContextGraph,
@@ -481,42 +381,6 @@ def build_semantic_annotation_request(
         },
         "items": items,
     }
-
-
-def apply_semantic_annotations(
-    *,
-    graph: AppContextGraph,
-    annotations: list[dict[str, Any]],
-    annotated_at: datetime | None = None,
-) -> AppContextGraph:
-    """Return a graph copy with advisory semantic annotations merged into nodes."""
-    by_node_id = {_annotation_node_id(item): item for item in annotations if _annotation_node_id(item)}
-    if not by_node_id:
-        return graph
-    timestamp = (annotated_at or datetime.now(UTC)).isoformat()
-    nodes: list[AppContextGraphNode] = []
-    for node in graph.nodes:
-        raw_annotation = by_node_id.get(node.node_id)
-        if not raw_annotation or node.node_type != GraphNodeType.SYMBOL:
-            nodes.append(node)
-            continue
-        metadata = dict(node.metadata or {})
-        metadata["semantic_annotation"] = _normalize_semantic_annotation(
-            raw_annotation,
-            annotated_at=timestamp,
-        )
-        nodes.append(node.model_copy(update={"metadata": metadata}))
-    payload = {
-        "nodes": [node.model_dump(mode="json") for node in nodes],
-        "edges": [edge.model_dump(mode="json") for edge in graph.edges],
-    }
-    return graph.model_copy(
-        update={
-            "nodes": nodes,
-            "indexed_at": annotated_at or graph.indexed_at,
-            "graph_hash": f"sha256:{_sha256_json(payload)}",
-        }
-    )
 
 
 def context_graph_parser_status() -> dict[str, Any]:
@@ -1847,67 +1711,13 @@ def _symbol_path(node: AppContextGraphNode) -> str | None:
     return str(path) if path else None
 
 
-def _annotation_node_id(item: dict[str, Any]) -> str | None:
-    node_id = item.get("node_id") if isinstance(item, dict) else None
-    return str(node_id).strip() if node_id else None
-
-
-def _normalize_semantic_annotation(item: dict[str, Any], *, annotated_at: str) -> dict[str, Any]:
-    risk = str(item.get("risk_level") or "unknown").lower()
-    if risk not in {"low", "medium", "high", "unknown"}:
-        risk = "unknown"
-    confidence = item.get("confidence", 0.0)
-    try:
-        confidence_value = max(0.0, min(1.0, float(confidence)))
-    except (TypeError, ValueError):
-        confidence_value = 0.0
-    return _clean_metadata(
-        {
-            "schema_version": _SEMANTIC_ANNOTATION_SCHEMA_VERSION,
-            "source": "llm_advisory",
-            "annotated_at": annotated_at,
-            "purpose": _short_text(item.get("purpose"), max_length=240),
-            "domain_concepts": _string_list(item.get("domain_concepts"), max_items=8),
-            "side_effects": _string_list(item.get("side_effects"), max_items=8),
-            "invariants": _string_list(item.get("invariants"), max_items=8),
-            "risk_level": risk,
-            "test_targets": _string_list(item.get("test_targets"), max_items=8),
-            "confidence": confidence_value,
-        }
-    )
-
-
-def _short_text(value: Any, *, max_length: int) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).split())
-    if not text:
-        return None
-    return text[:max_length]
-
-
-def _string_list(value: Any, *, max_items: int) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        text = _short_text(item, max_length=120)
-        if text and text not in out:
-            out.append(text)
-        if len(out) >= max_items:
-            break
-    return out
-
-
 __all__ = [
     "ExtractedFileContext",
     "ExtractedReference",
     "ExtractedSymbol",
-    "apply_semantic_annotations",
     "build_context_graph_from_file_map",
     "build_semantic_annotation_request",
     "context_graph_file_node_id",
     "context_graph_parser_status",
     "extract_file_context",
-    "merge_context_graphs",
 ]

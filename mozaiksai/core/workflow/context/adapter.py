@@ -64,7 +64,7 @@ class _RuntimeContextVariables:
         removed = self.__data.pop(key, None)
         return removed is not None
 
-    def keys(self) -> Iterable[str]:  # noqa: D401
+    def keys(self) -> Iterable[str]:
         return self.__data.keys()
 
     def contains(self, key: str) -> bool:

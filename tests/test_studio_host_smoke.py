@@ -121,7 +121,7 @@ def test_studio_endpoints_work_without_auth_user_id(monkeypatch):
         def __init__(self) -> None:
             self._app = None
 
-        async def create_app_record(self, **kwargs):  # noqa: ANN003
+        async def create_app_record(self, **kwargs):
             self._app = {
                 "app_id": kwargs.get("app_id") or "smoke-app",
                 "chat_app_id": kwargs.get("chat_app_id"),
@@ -142,7 +142,7 @@ def test_studio_endpoints_work_without_auth_user_id(monkeypatch):
         async def get_app_record(self, **_kwargs):
             return {"app": self._app}
 
-        async def update_build_status(self, **kwargs):  # noqa: ANN003
+        async def update_build_status(self, **kwargs):
             self._app = {
                 **(self._app or {}),
                 "build_registry_id": kwargs.get("build_registry_id"),
@@ -438,8 +438,8 @@ def test_studio_host_registers_its_platform_hooks(monkeypatch):
     def _names(hooks: list) -> set[str]:
         return {getattr(hook, "__qualname__", repr(hook)) for hook in hooks}
 
-    assert registry.has_ask_context is True
+    assert registry.summary()["ask_context_hooks"] > 0
     assert "studio_ask_context" in _names(registry._ask_context_hooks)
-    assert registry.has_session_fields is True
+    assert registry.summary()["chat_session_fields_hooks"] > 0
     assert "bind_factory_session" in _names(registry._chat_session_fields_hooks)
     assert "factory_onboarding_scope" in _names(registry._module_scope_resolver_hooks)

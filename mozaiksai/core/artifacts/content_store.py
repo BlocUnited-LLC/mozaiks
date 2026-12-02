@@ -336,10 +336,8 @@ class GridFSArtifactContentStore:
 
 
 _CONTENT_BACKEND_ENV_VAR = "MOZAIKS_ARTIFACT_CONTENT_BACKEND"
-_BUNDLE_CONTENT_BACKEND_ENV_VAR = "MOZAIKS_BUNDLE_CONTENT_BACKEND"
 
 _content_store: ArtifactContentStore | None = None
-_bundle_content_store: ArtifactContentStore | None = None
 
 
 def get_artifact_content_store() -> ArtifactContentStore:
@@ -361,27 +359,6 @@ def get_artifact_content_store() -> ArtifactContentStore:
         else:
             _content_store = LocalArtifactContentStore()
     return _content_store
-
-
-def get_bundle_content_store() -> ArtifactContentStore:
-    """Return the process-wide bundle content store singleton.
-
-    Backend selection is driven by the ``MOZAIKS_BUNDLE_CONTENT_BACKEND``
-    environment variable:
-
-    - ``"local"`` (default) — :class:`LocalArtifactContentStore`
-    - ``"gridfs"`` — :class:`GridFSArtifactContentStore`
-
-    Unknown values fall back to ``"local"``.
-    """
-    global _bundle_content_store
-    if _bundle_content_store is None:
-        backend = os.environ.get(_BUNDLE_CONTENT_BACKEND_ENV_VAR, "local").strip().lower()
-        if backend == "gridfs":
-            _bundle_content_store = GridFSArtifactContentStore()
-        else:
-            _bundle_content_store = LocalArtifactContentStore()
-    return _bundle_content_store
 
 
 async def read_verified_artifact_bundle(
@@ -422,12 +399,6 @@ async def read_verified_artifact_bundle(
     return raw
 
 
-# New-API name aliases (bundle naming)
-BundleContentStore = ArtifactContentStore
-LocalBundleContentStore = LocalArtifactContentStore
-GridFSBundleContentStore = GridFSArtifactContentStore
-
-
 __all__ = [
     "ContentIntegrityError",
     "ContentNotFoundError",
@@ -435,9 +406,5 @@ __all__ = [
     "LocalArtifactContentStore",
     "GridFSArtifactContentStore",
     "get_artifact_content_store",
-    "BundleContentStore",
-    "LocalBundleContentStore",
-    "GridFSBundleContentStore",
-    "get_bundle_content_store",
     "read_verified_artifact_bundle",
 ]

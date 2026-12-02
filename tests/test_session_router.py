@@ -19,7 +19,7 @@ TriggerInput = _session_model.TriggerInput
 SessionRouter = _session_router.SessionRouter
 SessionStateStore = _session_persist.SessionStateStore
 WorkflowStatus = _data_models.WorkflowStatus
-get_refinement_trigger_route_resolver = _control_plane.get_refinement_trigger_route_resolver
+RefinementTriggerRouteResolver = _control_plane.RefinementTriggerRouteResolver
 get_orchestration_control_harness = _control_plane.get_orchestration_control_harness
 
 
@@ -39,7 +39,7 @@ class _FakeChangeClassifier:
             signals=list(signals or []),
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         return self._result
 
 
@@ -65,13 +65,13 @@ class _MemoryCollection:
                 return False
         return True
 
-    async def find_one(self, query, projection=None, sort=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None, sort=None):
         for doc in self._docs.values():
             if self._matches(doc, query):
                 return deepcopy(doc)
         return None
 
-    async def update_one(self, filter_query, update, upsert=False):  # noqa: ANN001
+    async def update_one(self, filter_query, update, upsert=False):
         doc_id = filter_query.get("_id")
         if doc_id and not self._matches(self._docs.get(doc_id, {}), filter_query) and not upsert:
             return SimpleNamespace(matched_count=0, modified_count=0)
@@ -97,7 +97,7 @@ class _FakePersistence:
         self._default = _MemoryCollection()
         self._named = {}
 
-    async def _coll(self, name=None):  # noqa: ANN001
+    async def _coll(self, name=None):
         if not name:
             return self._default
         if name not in self._named:
@@ -219,7 +219,7 @@ async def test_route_trigger_keeps_requested_workflow_when_dependencies_met(monk
 async def test_route_trigger_refinement_uses_injected_trigger_route_resolver(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -282,7 +282,7 @@ async def test_route_trigger_refinement_uses_injected_trigger_route_resolver(mon
 async def test_route_trigger_refinement_classifier_uses_authoritative_llm_result(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -1324,16 +1324,20 @@ async def test_resolve_resume_keeps_requested_missing_chat_when_no_prior_run(mon
 
 
 @pytest.mark.asyncio
-async def test_mark_and_resolve_pending_harness_decision_updates_session_state(monkeypatch):
+async def test_resolve_pending_harness_decision_updates_session_state(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
     router = SessionRouter(persistence=persistence, store=store)
     monkeypatch.setattr(_session_router, "load_global_pack_graph", lambda: _make_pack())
 
-    awaiting = await router.mark_pending_harness_decision(
+    await store.upsert(_session_model.SessionState(
+        session_id=store.session_id_for_scope("app_1", "user_1"),
         app_id="app_1",
         user_id="user_1",
-        pending_decision=_session_model.PendingHarnessDecision(
+        lifecycle_state=_session_model.SessionLifecycle.AWAITING_DECISION,
+        current_workflow_id="DesignDocs",
+        current_chat_id="chat_design_1",
+        pending_harness_decision=_session_model.PendingHarnessDecision(
             decision_id="decision_123",
             decision_type="core_restart",
             message="Run ValueEngine",
@@ -1353,9 +1357,8 @@ async def test_mark_and_resolve_pending_harness_decision_updates_session_state(m
                 )
             ],
         ),
-        workflow_id="DesignDocs",
-        chat_id="chat_design_1",
-    )
+    ))
+    awaiting = await router.get_session_snapshot(app_id="app_1", user_id="user_1")
 
     assert awaiting["lifecycle_state"] == "awaiting_decision"
     assert awaiting["pending_harness_decision"]["decision_id"] == "decision_123"
@@ -1385,7 +1388,7 @@ async def test_mark_and_resolve_pending_harness_decision_updates_session_state(m
 async def test_persist_revision_intent_reuses_active_revision_for_follow_up_launch(monkeypatch):
     persistence = _FakePersistence()
     store = SessionStateStore(persistence)
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",
@@ -1524,7 +1527,7 @@ async def test_fail_active_revision_clears_revision_state_and_sets_stale(monkeyp
     monkeypatch.setattr(_session_router, "load_global_pack_graph", lambda: pack)
 
     # Seed an active revision via route_trigger so the state is realistic.
-    resolver = get_refinement_trigger_route_resolver()
+    resolver = RefinementTriggerRouteResolver()
     monkeypatch.setattr(
         resolver,
         "_classifier",

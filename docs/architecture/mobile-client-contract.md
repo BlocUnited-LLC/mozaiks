@@ -170,7 +170,6 @@ Common `type` values:
 - `chat.tool_response`
 - `chat.awaiting_reply`
 - `chat.usage_delta`
-- `chat.usage_summary`
 - `chat.run_complete`
 - `chat.resume_boundary`
 - `chat.custom_event`

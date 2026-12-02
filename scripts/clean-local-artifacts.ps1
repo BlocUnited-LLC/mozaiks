@@ -190,8 +190,7 @@ function Get-CleanupTargets {
     $directories += @(
       ".logs",
       "logs/agent_outputs",
-      "logs/logs",
-      "logs/workflow_converter"
+      "logs/logs"
     )
   }
 

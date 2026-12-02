@@ -256,7 +256,7 @@ async def _assert_contended_socket_admission(monkeypatch, app_id, chat_id):
         assert refusal["data"]["client_message_id"] == "second"
         other.send_error.assert_not_awaited()  # The owner and observers receive no duplicate notice.
         other.process_incoming_user_message.assert_not_awaited()
-        assert other_pm.pending_lookups == other_pm.pending_clears == other_pm.run_user_messages == []
+        assert other_pm.run_user_messages == []
         assert [m["content"] for m in owner_pm.run_user_messages] == ["First turn"]
         run.assert_awaited_once()
     finally:
@@ -356,20 +356,14 @@ async def test_provider_failure_after_admission_never_marks_input_resendable(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("callback_attempted", [False, True])
-async def test_failure_before_admission_distinguishes_an_undelivered_turn_from_a_partial_callback(monkeypatch, callback_attempted):
+async def test_failure_before_admission_reports_an_undelivered_turn(monkeypatch):
     from mozaiksai.core.tokens.guard import TokenUsageDecision, TokenUsageDenied
     from tests.test_chat_execution_lease import _bridge_mod
 
     chat_id = "admission-error"
     transport, websocket, pm = _workflow_socket(monkeypatch, "app-1", chat_id)
     denial = TokenUsageDenied(TokenUsageDecision(allowed=False, reason="insufficient_balance", error_code="INSUFFICIENT_TOKENS"))
-    if callback_attempted:
-        monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _: {})
-        transport._input_request_registries[chat_id] = {"request": AsyncMock()}
-        monkeypatch.setattr(transport, "submit_user_input", AsyncMock(side_effect=denial))
-    else:
-        monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", Mock(side_effect=denial))
+    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", Mock(side_effect=denial))
     await handle_user_input_submit(transport, {
         "text": "My question", "context": {"client_message_id": "first"},
     }, chat_id, websocket)
@@ -377,29 +371,7 @@ async def test_failure_before_admission_distinguishes_an_undelivered_turn_from_a
     receipt, = websocket.sent
     assert receipt["type"] == "chat.error"
     assert receipt["data"]["client_message_id"] == "first" and receipt["data"]["chat_id"] == chat_id
-    assert receipt["data"]["delivery_state"] == ("unknown" if callback_attempted else "refused")
+    assert receipt["data"]["delivery_state"] == "refused"
     assert receipt["data"]["error_code"] == "INSUFFICIENT_TOKENS"
     assert pm.run_user_messages == []
-
-
-@pytest.mark.asyncio
-async def test_pending_callback_freeform_emits_one_correlated_ack(monkeypatch):
-    from tests.test_chat_execution_lease import _bridge_mod
-
-    app_id, chat_id = "app-1", "callback-socket"
-    transport, websocket, _ = _workflow_socket(monkeypatch, app_id, chat_id)
-    recipient = AsyncMock()
-    transport._input_request_registries[chat_id] = {"request": recipient}
-    monkeypatch.setattr(_bridge_mod, "get_workflow_lifecycle_hooks", lambda _: {})
-    monkeypatch.setattr(transport, "_resolve_chat_context", AsyncMock(return_value=(app_id, "AppGenerator")))
-    monkeypatch.setattr(transport, "send_event_to_ui", AsyncMock())
-    await handle_user_input_submit(transport, {
-        "text": "My callback reply", "context": {"client_message_id": "callback"},
-    }, chat_id, websocket)
-    await transport._background_tasks[chat_id]
-    recipient.assert_awaited_once_with("My callback reply")
-    transport.send_event_to_ui.assert_not_awaited()
-    assert [(f["type"], f["data"]) for f in websocket.sent] == [
-        ("chat.input_ack", {"chat_id": chat_id, "client_message_id": "callback", "status": "accepted"}),
-    ]
 

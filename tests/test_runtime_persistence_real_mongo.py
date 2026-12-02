@@ -78,7 +78,6 @@ def _data_contract(app_id: str) -> dict:
                     {
                         "module_id": "projects",
                         "name": "projects",
-                        "entity_name": "projects",
                         "indexes": [
                             {
                                 "name": "project_owner_idx",

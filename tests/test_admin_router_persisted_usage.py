@@ -316,7 +316,7 @@ async def test_admin_usage_endpoint_delegates_to_runtime_usage_ledger(monkeypatc
         "mozaiksai.core.usage.get_runtime_token_budget_alert_ledger",
         lambda: _FakeAlertLedger(),
     )
-    async def passthrough_usage(usage):  # noqa: ANN001
+    async def passthrough_usage(usage):
         return usage
 
     monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)

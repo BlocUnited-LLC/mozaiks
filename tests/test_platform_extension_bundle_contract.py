@@ -28,15 +28,15 @@ def test_typed_platform_extension_bundle_registers_hooks() -> None:
         )
     )
 
-    assert reg.has_startup is True
-    assert reg.has_prereqs is True
+    assert reg.summary()["startup_hooks"] > 0
+    assert reg.summary()["chat_prereqs_hooks"] > 0
 
 
 def test_legacy_dict_platform_extension_bundle_remains_supported() -> None:
     reg = _fresh()
     reg._register_bundle({"module_permission_resolver": MagicMock(return_value=[])})
 
-    assert reg.has_module_permission_resolver is True
+    assert reg.summary()["module_permission_resolver_hooks"] > 0
 
 
 def test_before_module_execution_hook_registers_from_typed_bundle() -> None:
@@ -63,7 +63,7 @@ def test_module_reaction_audit_hook_registers_from_typed_bundle() -> None:
     reg = _fresh()
     reg._register_bundle(PlatformExtensionBundle(module_reaction_audit=hook))
 
-    assert reg.has_module_reaction_audit is True
+    assert reg.summary()["module_reaction_audit_hooks"] > 0
 
 
 @pytest.mark.asyncio
@@ -100,11 +100,11 @@ def test_ask_context_hook_registers_from_dict_and_typed_bundle() -> None:
 
     reg = _fresh()
     reg._register_bundle({"ask_context": hook})
-    assert reg.has_ask_context is True
+    assert reg.summary()["ask_context_hooks"] > 0
 
     typed = _fresh()
     typed._register_bundle(PlatformExtensionBundle(ask_context=hook))
-    assert typed.has_ask_context is True
+    assert typed.summary()["ask_context_hooks"] > 0
 
 
 @pytest.mark.asyncio

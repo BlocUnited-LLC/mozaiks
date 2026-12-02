@@ -280,7 +280,6 @@ def test_prompt_catalogs_are_not_in_workflow_runtime_roots() -> None:
 def test_factory_catalog_resolver_is_shared_hook_utility() -> None:
     assert (FACTORY_WORKFLOWS / "_shared" / "hook_utils.py").is_file()
     assert not (FACTORY_WORKFLOWS / "_shared" / "catalogs").exists()
-    assert (FACTORY_WORKFLOWS / "AgentGenerator" / "tools" / "ag2_patterns.py").is_file()
 
 
 def test_appgenerator_hook_tools_use_factory_catalog_resolver() -> None:

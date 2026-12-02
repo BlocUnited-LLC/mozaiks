@@ -43,7 +43,7 @@ from mozaiksai.core.app_context.context_graph import build_context_graph_from_fi
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     ChangeClassification,
     ChangeIntentDoc,
     ChangeRequestDoc,
@@ -111,7 +111,7 @@ class _FakeChangeRequest:
 
 class _FakeArtifactStore:
     async def get_build_record(self, *, app_id: str, build_record_id: str):
-        return ArtifactVersionDoc(
+        return BuildRecord(
             _id=build_record_id,
             app_id=app_id,
             build_family="app_bundle",
@@ -127,7 +127,7 @@ class _FakeArtifactStore:
             },
         )
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         return []
 
     async def list_change_requests(self, *, app_id: str, build_record_id: str | None = None, artifact_version_id: str | None = None, limit: int):
@@ -212,7 +212,7 @@ def _revision_pack() -> LoadedControlPlanePack:
 class _RevisionArtifactStore(_FakeArtifactStore):
     async def get_build_record(self, *, app_id: str, build_record_id: str):
         if build_record_id == "av_bp_2":
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="business_plan_bundle",
@@ -237,7 +237,7 @@ class _RevisionArtifactStore(_FakeArtifactStore):
                 },
             )
         if build_record_id == "av_exec_1":
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="executive_summary",
@@ -251,7 +251,7 @@ class _RevisionArtifactStore(_FakeArtifactStore):
                 commit_metadata={"metadata": {}},
             )
         if build_record_id == "av_market_1":
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="market_research",
@@ -271,7 +271,7 @@ class _RevisionArtifactStore(_FakeArtifactStore):
                 },
             )
         if build_record_id == "av_persona_1":
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="customer_persona",
@@ -291,7 +291,7 @@ class _RevisionArtifactStore(_FakeArtifactStore):
             )
         return None
 
-    async def list_build_records(self, **kwargs):  # noqa: ANN003
+    async def list_build_records(self, **kwargs):
         build_family = kwargs.get("build_family")
         if build_family == "business_plan_bundle":
             artifact = await self.get_build_record(app_id=kwargs["app_id"], build_record_id="av_bp_2")
@@ -400,7 +400,7 @@ async def test_workspace_scope_tool_reads_artifact_zip_and_related_files(tmp_pat
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -455,7 +455,7 @@ async def test_workspace_catalog_tool_ranks_request_matched_files(tmp_path: Path
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -504,7 +504,7 @@ async def test_context_graph_catalog_tool_ranks_graph_files_from_artifact_zip(tm
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -561,7 +561,7 @@ async def test_app_intelligence_tool_summarizes_artifact_zip(tmp_path: Path) -> 
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -637,7 +637,7 @@ async def test_context_graph_scope_tool_returns_symbols_and_related_imports(
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -692,7 +692,7 @@ async def test_source_context_tools_search_read_and_related_files_from_artifact_
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",
@@ -770,7 +770,7 @@ async def test_contract_surface_context_uses_canonical_context_graph_loader(tmp_
 
     class _ZipArtifactStore(_FakeArtifactStore):
         async def get_build_record(self, *, app_id: str, build_record_id: str):
-            return ArtifactVersionDoc(
+            return BuildRecord(
                 _id=build_record_id,
                 app_id=app_id,
                 build_family="app_bundle",

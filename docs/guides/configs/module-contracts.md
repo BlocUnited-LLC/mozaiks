@@ -13,7 +13,7 @@ contracts when the module needs that surface.
 | `events.yaml` | Domain events this module may publish. |
 | `reactions.yaml` | Event reactions owned by this module. |
 | `notifications.yaml` | Notification rules derived from events. |
-| `settings.yaml` | User or app settings schema for this module. |
+| `settings.yaml` | Settings schema for this module; handlers receive each setting's declared default. |
 | `admin.yaml` | Module admin panels mounted inside `/admin`. |
 | `profile.yaml` | User profile panels contributed by this module. |
 | `relationships.yaml` | Cross-module relationship metadata. |

@@ -10,7 +10,6 @@ import pytest
 from mozaiksai.core.auth import UserPrincipal
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.runtime.composition import platform_hooks
-from mozaiksai.core.transport.simple_transport import SimpleTransport
 from tests.test_ui_response_ownership import _Transport as _UIToolsTransport
 from tests.test_workflow_bridge import (
     _ag2_mod,
@@ -99,10 +98,10 @@ def _refuse(calls):
 def _untouched(transport, adapter):
     persistence = transport._persistence_manager
     assert persistence.run_user_messages == transport.persisted_messages == persistence.persisted_context == []
-    assert persistence.pending_clears == persistence.failed == persistence.completed == []
+    assert persistence.failed == persistence.completed == []
     assert persistence.status == 0
     assert adapter.run_requests == adapter.resume_requests == []
-    assert transport.submitted_inputs == transport.sent_ui_events == []
+    assert transport.sent_ui_events == []
     assert [error["error_code"] for error in transport.errors] == [DENIED]
 
 
@@ -140,15 +139,6 @@ async def test_refused_resume_request_changes_nothing(hooked, bridge):
     transport, adapter = bridge(_session())
     result = await _send(transport, message=None, initial_agent_name_override="Planner")
     assert result["error_code"] == DENIED
-    _untouched(transport, adapter)
-
-
-@pytest.mark.asyncio
-async def test_refused_text_does_not_answer_a_waiting_request(hooked, bridge):
-    hooked(_refuse([]))
-    transport, adapter = bridge(_session())
-    transport._input_request_registries = {CHAT: {"req-1": SimpleNamespace()}}
-    assert (await _send(transport))["error_code"] == DENIED
     _untouched(transport, adapter)
 
 
@@ -236,7 +226,7 @@ def _reply_transport(document):
     transport = _UIToolsTransport()
     persistence = _Persistence(document)
     transport._get_or_create_persistence_manager = lambda: persistence
-    transport._ui_tool_metadata["evt-1"] = {"chat_id": CHAT, "tool_name": "Card", "display": "artifact"}
+    transport._ui_tool_metadata[(CHAT, "evt-1")] = {"chat_id": CHAT, "tool_name": "Card", "display": "artifact"}
     return transport
 
 
@@ -254,7 +244,7 @@ async def test_a_refused_reply_is_not_delivered(hooked, monkeypatch):
     transport = _reply_transport(_session())
     delivered = []
 
-    async def deliver(*args):
+    async def deliver(*args, **_kwargs):
         delivered.append(args)
         return True
 
@@ -272,7 +262,7 @@ async def test_a_refused_reply_is_not_delivered(hooked, monkeypatch):
 async def test_refused_feedback_is_neither_stored_nor_delivered(hooked, monkeypatch):
     hooked(_refuse([]))
     transport = _reply_transport(_session())
-    transport._ui_tool_metadata["evt-1"].update(
+    transport._ui_tool_metadata[(CHAT, "evt-1")].update(
         workflow_primitive="outcome_feedback", workflow_name="OperatorOnly", feedback_agent_name="Reviewer",
         outcome_id="outcome-1",
     )
@@ -282,7 +272,7 @@ async def test_refused_feedback_is_neither_stored_nor_delivered(hooked, monkeypa
         stored.append(receipt)
         return True
 
-    async def deliver(*args):
+    async def deliver(*args, **_kwargs):
         delivered.append(args)
         return True
 
@@ -298,17 +288,6 @@ async def test_refused_feedback_is_neither_stored_nor_delivered(hooked, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_input_is_delivered_only_to_the_chat_that_was_checked():
-    transport = object.__new__(SimpleTransport)
-    answered = []
-    other = {"req-1": lambda text: answered.append(("other", text))}
-    transport._input_request_registries = {"other": other}
-    transport._recent_input_submit_chats = set()
-    assert await transport.submit_user_input("req-1", "", chat_id=CHAT) is False
-    assert answered == [] and "req-1" in other
-
-
-@pytest.mark.asyncio
 async def test_the_shared_development_identity_replies_as_the_chat_owner(hooked, monkeypatch):
     calls = []
 
@@ -319,7 +298,7 @@ async def test_the_shared_development_identity_replies_as_the_chat_owner(hooked,
     hooked(admit)
     transport = _reply_transport(_session())
 
-    async def deliver(*_args):
+    async def deliver(*_args, **_kwargs):
         return True
 
     monkeypatch.setattr(transport, "submit_tool_call_response", deliver)

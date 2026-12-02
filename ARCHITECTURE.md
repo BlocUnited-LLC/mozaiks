@@ -412,9 +412,9 @@ factory_app/refinement_harness/
 │   ├── coding_refinement_system.yaml
 │   └── contract_surface_selection_system.yaml
 └── tools/
-    ├── get_artifact_summary.py
     ├── get_artifact_workspace_catalog.py
     ├── get_artifact_workspace_scope.py
+    ├── get_build_record_summary.py
     ├── get_context_graph_catalog.py
     └── get_context_graph_scope.py
 ```

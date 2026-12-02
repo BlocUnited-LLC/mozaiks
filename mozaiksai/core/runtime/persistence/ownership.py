@@ -46,7 +46,7 @@ def collection_ownership(
             else None
         )
         names = {collection_name_for(app_id=app_id, app_slug=app_slug, module_id=module_id, entity_name=name)}
-        literal = collection.get("mongo_collection") or collection.get("collection")
+        literal = collection.get("mongo_collection")
         if literal:
             names.add(str(literal))
         for physical_name in names:

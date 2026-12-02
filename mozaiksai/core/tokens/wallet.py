@@ -60,6 +60,16 @@ _RESERVATION_ATTEMPTS = 5
 _SETTLEMENT_ATTEMPTS = 64
 
 
+class TokenWalletAllowanceAttributionError(ValueError):
+    """A period's earlier allowance cannot be attributed to one product.
+
+    An allocation recorded without a product, in a wallet several products now
+    grant, whose plan is in more than one of those catalogs or in none. Counting
+    it for one product could deny or duplicate another product's allowance, so
+    the grant is refused until the entry's ``metadata.product_id`` is set.
+    """
+
+
 class TokenWalletReservationUnavailable(RuntimeError):
     """The durable reservation for a movement could not be acquired.
 
@@ -88,6 +98,55 @@ _SUBJECT_REVISIONS_FIELD = "subject_revisions"
 # It is written by the same update that moves the balance, so an interrupted
 # charge can still be finalized with the amount that really moved.
 _PARTIAL_SETTLEMENTS_FIELD = "partial_settlements"
+
+# Sub-document on the balance holding the highest subscription allowance already
+# granted per product, wallet, cadence and period. A plan change inside a period
+# tops the balance up to the new plan's allowance instead of granting it again,
+# so moving between plans in one month never adds the allowances together.
+_ALLOWANCE_LEVELS_FIELD = "allowance_levels"
+
+# Sub-document on the balance listing, per allowance period, the entries that
+# raised its level. Written by the same update, so a grant interrupted before
+# its entry was marked applied can be found by id instead of by a scan.
+_ALLOWANCE_LEVEL_ENTRIES_FIELD = "allowance_level_entries"
+
+# Rejection reason for an allowance grant whose observed level changed before it
+# committed. It is never persisted: the grant re-reads the level and retries.
+ALLOWANCE_LEVEL_MOVED_REASON = "allowance_level_moved"
+
+# Re-reads of a period's level that may find it unchanged before a grant gives
+# up. A lost attempt normally finds the level risen, which does not count.
+_ALLOWANCE_LEVEL_ATTEMPTS = 8
+
+
+@dataclass(frozen=True)
+class _AllowanceLevel:
+    """Compare-and-set of one period's allowance level, applied with the credit."""
+
+    key: str
+    observed: int | None
+    target: int
+
+    @property
+    def path(self) -> str:
+        return f"{_ALLOWANCE_LEVELS_FIELD}.{self.key}"
+
+    @property
+    def entries_path(self) -> str:
+        return f"{_ALLOWANCE_LEVEL_ENTRIES_FIELD}.{self.key}"
+
+
+def _allowance_level_key(
+    *, product_id: str | None, wallet_id: str, cadence: str, period_key: str
+) -> str:
+    """Field name for one allowance period, safe to use as a Mongo key."""
+    identity = f"{product_id or ''}|{wallet_id}|{cadence}|{period_key}"
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
+def _allowance_level_value(balance: Mapping[str, Any] | None, key: str) -> int | None:
+    value = ((balance or {}).get(_ALLOWANCE_LEVELS_FIELD) or {}).get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _subject_revision_path(subject_key: str | None) -> str | None:
@@ -349,6 +408,8 @@ def public_balance(balance: dict[str, Any] | None, scope: TokenWalletScope | Non
     # Internal ordering state, never part of the public balance surface.
     data.pop(_SUBJECT_REVISIONS_FIELD, None)
     data.pop(_PARTIAL_SETTLEMENTS_FIELD, None)
+    data.pop(_ALLOWANCE_LEVELS_FIELD, None)
+    data.pop(_ALLOWANCE_LEVEL_ENTRIES_FIELD, None)
     for key in ("balance", "total_allocated", "total_credited", "total_spent", "total_refunded", "entry_count"):
         data[key] = _positive_int(data.get(key))
     if "_id" in data:
@@ -495,6 +556,7 @@ class TokenWalletLedger:
         subject_key: str | None = None,
         subject_revision: int | None = None,
         settle_available: bool = False,
+        allowance_level: _AllowanceLevel | None = None,
     ) -> TokenWalletEntryResult:
         """Record one idempotent wallet movement.
 
@@ -511,9 +573,16 @@ class TokenWalletLedger:
         interprets ``subject_key``; it is an opaque identity owned by whatever
         ordering authority the caller uses. Omit both for unordered movements
         (the default), which behave exactly as before.
+
+        ``allowance_level`` commits only while the period's allowance level is
+        still the one observed, and raises it to ``target`` in the same update.
+        A level that moved is reported as rejected with
+        ``ALLOWANCE_LEVEL_MOVED_REASON`` and leaves no entry behind.
         """
         if operation not in _CREDIT_OPERATIONS and operation not in _DEBIT_OPERATIONS:
             raise ValueError(f"unsupported token wallet operation: {operation}")
+        if allowance_level is not None and operation != "allocation":
+            raise ValueError("allowance_level applies only to allocations")
         resolved_amount = _positive_int(amount)
         if resolved_amount <= 0:
             raise ValueError("amount must be greater than zero")
@@ -637,6 +706,12 @@ class TokenWalletLedger:
         }
         if fenced:
             update_document["$max"] = {revision_path: subject_revision}
+        if allowance_level is not None:
+            # The level read before this grant must still hold when the balance
+            # moves; a None match also covers a period with no level yet.
+            update_filter[allowance_level.path] = allowance_level.observed
+            update_document["$set"][allowance_level.path] = allowance_level.target
+            update_document["$addToSet"][allowance_level.entries_path] = entry_id
 
         # Usage on a wallet that may go negative is owed even when nothing was
         # ever credited to it.
@@ -703,6 +778,30 @@ class TokenWalletLedger:
                 return TokenWalletEntryResult(
                     status="rejected",
                     entry=public_entry(stale_entry),
+                    balance=public_balance(current_balance, scope),
+                )
+            if allowance_level is not None and (
+                _allowance_level_value(current_balance, allowance_level.key)
+                != allowance_level.observed
+            ):
+                # Another grant for this period committed first. This entry's
+                # amount was computed from the old level, so it must not stay
+                # behind under its key; the caller re-reads and retries.
+                await entries.delete_one(
+                    {
+                        "_id": entry_id,
+                        "status": "pending",
+                        "reservation_owner": reservation_owner,
+                    }
+                )
+                moved_entry = {
+                    **entry,
+                    "status": "rejected",
+                    "rejection_reason": ALLOWANCE_LEVEL_MOVED_REASON,
+                }
+                return TokenWalletEntryResult(
+                    status="rejected",
+                    entry=public_entry(moved_entry),
                     balance=public_balance(current_balance, scope),
                 )
             rejected_entry = await self._mark_entry_rejected(
@@ -1127,12 +1226,19 @@ class TokenWalletLedger:
                 resolved_plan_label = plan.label if plan is not None else resolved_plan_id
 
         period = period_start or _now()
+        plan_owners: dict[str, frozenset[str]] = {}
+        for owning_product in config.products:
+            for owned_plan in owning_product.plans:
+                plan_owners[owned_plan.plan_id] = plan_owners.get(
+                    owned_plan.plan_id, frozenset()
+                ) | {owning_product.product_id}
         results: list[TokenWalletEntryResult] = []
         for allowance in allowances:
             if allowance.amount <= 0 or allowance.cadence == "manual":
                 continue
             allowance_product_id = product_id
             shared_wallet = False
+            owners: set[str] = set()
             if config.products:
                 declared_products = {product.product_id for product in config.products}
                 if allowance_product_id and allowance_product_id not in declared_products:
@@ -1163,34 +1269,303 @@ class TokenWalletLedger:
                 if allowance.cadence == "monthly"
                 else "one_time"
             )
-            results.append(
-                await self.record_entry(
-                    app_id=app_id,
-                    wallet_id=allowance.wallet_id,
-                    amount=allowance.amount,
-                    operation="allocation",
-                    idempotency_key=(
-                        "subscription_allowance:"
-                        + (f"{allowance_product_id}:" if shared_wallet else "")
-                        + f"{resolved_plan_id}:{allowance.wallet_id}:"
-                        f"{allowance.cadence}:{period_key}"
-                    ),
-                    user_id=user_id,
-                    tenant_id=tenant_id,
-                    preferred_scope=preferred_scope,
-                    source="subscription_allowance",
-                    reason=allowance.label or f"{resolved_plan_label} allowance",
-                    metadata={
-                        "plan_id": resolved_plan_id,
-                        "cadence": allowance.cadence,
-                        "period_key": period_key,
-                        **({"product_id": product_id} if product_id else {}),
-                    },
+            # The allowance level belongs to the product that grants it. A
+            # single-owner wallet's grants all belong to that owner, whether or
+            # not the caller named it.
+            level_product_id = allowance_product_id or (
+                next(iter(owners)) if len(owners) == 1 else None
+            )
+            result = await self._grant_allowance_level(
+                app_id=app_id,
+                allowance=allowance,
+                target=allowance.amount,
+                level_product_id=level_product_id,
+                shared_wallet=shared_wallet,
+                plan_owners=plan_owners,
+                period_key=period_key,
+                base_key=(
+                    "subscription_allowance:"
+                    + (f"{allowance_product_id}:" if shared_wallet else "")
+                    + f"{resolved_plan_id}:{allowance.wallet_id}:"
+                    f"{allowance.cadence}:{period_key}"
+                ),
+                user_id=user_id,
+                tenant_id=tenant_id,
+                preferred_scope=preferred_scope,
+                reason=allowance.label or f"{resolved_plan_label} allowance",
+                metadata={
+                    "plan_id": resolved_plan_id,
+                    "cadence": allowance.cadence,
+                    "period_key": period_key,
+                    **({"product_id": product_id} if product_id else {}),
+                },
+                subject_key=subject_key,
+                subject_revision=subject_revision,
+            )
+            if result is not None:
+                results.append(result)
+        return results
+
+    async def _grant_allowance_level(
+        self,
+        *,
+        app_id: str,
+        allowance: TokenAllowanceDef,
+        target: int,
+        level_product_id: str | None,
+        shared_wallet: bool,
+        plan_owners: Mapping[str, frozenset[str]],
+        period_key: str,
+        base_key: str,
+        user_id: str | None,
+        tenant_id: str | None,
+        preferred_scope: Literal["user", "tenant"] | None,
+        reason: str,
+        metadata: dict[str, Any],
+        subject_key: str | None,
+        subject_revision: int | None,
+    ) -> TokenWalletEntryResult | None:
+        """Top one period's allowance up to ``target``; None when already there.
+
+        The first grant of a period keeps the historical idempotency key, so a
+        replay of a grant made before levels existed still finds its entry. A
+        later grant in the same period credits only the difference and names
+        the level it started from, so each step up is its own idempotent entry
+        and stepping down never credits anything.
+        """
+        scope = _scope_for(
+            app_id=app_id,
+            wallet_id=allowance.wallet_id,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            preferred_scope=preferred_scope,
+        )
+        level_key = _allowance_level_key(
+            product_id=level_product_id,
+            wallet_id=allowance.wallet_id,
+            cadence=allowance.cadence,
+            period_key=period_key,
+        )
+        balances, entries = await self._collections()
+        entry_id = ""
+        previous_level = -1
+        stalls = 0
+        # A lost attempt means another grant for this period raised the level
+        # first, and the level only ever rises, to a distinct allowance each
+        # time. So contention ends after at most one round per distinct
+        # allowance; giving up earlier would leave an owed top-up unpaid. Only
+        # a level that did not rise counts against the bound.
+        while stalls < _ALLOWANCE_LEVEL_ATTEMPTS:
+            balance = await balances.find_one({"_id": scope.balance_id})
+            observed = _allowance_level_value(balance, level_key)
+            level = observed
+            if level is None:
+                level = await self._granted_before_levels(
+                    entries,
+                    scope=scope,
+                    balance=balance,
+                    product_id=level_product_id,
+                    shared_wallet=shared_wallet,
+                    plan_owners=plan_owners,
+                    cadence=allowance.cadence,
+                    period_key=period_key,
+                )
+                if target <= level and balance is not None:
+                    # Record what the period already holds, so later grants
+                    # (every metered call re-checks its allowance) read the
+                    # level instead of scanning the wallet's history again.
+                    level_path = f"{_ALLOWANCE_LEVELS_FIELD}.{level_key}"
+                    await balances.update_one(
+                        {"_id": scope.balance_id, level_path: None},
+                        {"$set": {level_path: level}},
+                    )
+            if level <= previous_level:
+                stalls += 1
+            previous_level = level
+            if target <= level:
+                return await self._settle_reached_level(
+                    entries,
+                    scope=scope,
+                    balance=balance,
+                    level_key=level_key,
+                    level_product_id=level_product_id,
+                    plan_id=metadata.get("plan_id"),
+                    target=target,
+                    metadata=metadata,
                     subject_key=subject_key,
                     subject_revision=subject_revision,
                 )
+            idempotency_key = base_key + (f":from:{level}" if level else "")
+            entry_id = _entry_id(scope, idempotency_key)
+            result = await self.record_entry(
+                app_id=app_id,
+                wallet_id=allowance.wallet_id,
+                amount=target - level,
+                operation="allocation",
+                idempotency_key=idempotency_key,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                preferred_scope=preferred_scope,
+                source="subscription_allowance",
+                reason=reason,
+                metadata={
+                    **metadata,
+                    **(
+                        {"allowance_product_id": level_product_id}
+                        if level_product_id
+                        else {}
+                    ),
+                    "allowance_level_from": level,
+                    "allowance_level_to": target,
+                },
+                subject_key=subject_key,
+                subject_revision=subject_revision,
+                allowance_level=_AllowanceLevel(
+                    key=level_key, observed=observed, target=target
+                ),
             )
-        return results
+            if (
+                result.status == "rejected"
+                and result.entry.get("rejection_reason") == ALLOWANCE_LEVEL_MOVED_REASON
+            ):
+                continue
+            return result
+        raise TokenWalletReservationUnavailable(entry_id=entry_id)
+
+    async def _settle_reached_level(
+        self,
+        entries: Any,
+        *,
+        scope: TokenWalletScope,
+        balance: Mapping[str, Any] | None,
+        level_key: str,
+        level_product_id: str | None,
+        plan_id: Any,
+        target: int,
+        metadata: dict[str, Any],
+        subject_key: str | None,
+        subject_revision: int | None,
+    ) -> TokenWalletEntryResult | None:
+        """Answer a grant whose period already holds its allowance.
+
+        A grant interrupted after the balance moved but before its entry was
+        marked applied is finished here: the balance lists the entries that
+        raised this period's level, and its applied set proves they committed,
+        so they are read by id rather than found by scanning the wallet. A
+        stale revision is still reported as stale, so a superseded command is
+        not recorded as applied.
+        """
+        own: TokenWalletEntryResult | None = None
+        raised_by = list(
+            ((balance or {}).get(_ALLOWANCE_LEVEL_ENTRIES_FIELD) or {}).get(level_key) or []
+        )
+        if raised_by:
+            applied = set((balance or {}).get("applied_entry_ids") or [])
+            cursor = entries.find({"_id": {"$in": raised_by}, "status": "pending"})
+            for entry in await cursor.to_list(length=None):
+                entry_id = entry.get("_id") or entry.get("entry_id")
+                if entry_id not in applied:
+                    continue
+                finalized = await self._mark_entry_applied(
+                    entries, entry_id, dict(balance or {}), entry=entry
+                )
+                details = entry.get("metadata") or {}
+                if (
+                    details.get("plan_id") == plan_id
+                    and details.get("allowance_product_id") == level_product_id
+                    and details.get("allowance_level_to") == target
+                ):
+                    own = TokenWalletEntryResult(
+                        status="applied",
+                        entry=public_entry({**finalized, "_id": entry_id}),
+                        balance=public_balance(dict(balance or {}), scope),
+                    )
+        if own is not None:
+            return own
+        revision_path = _subject_revision_path(subject_key)
+        if _subject_revision_is_stale(
+            dict(balance) if balance is not None else None, revision_path, subject_revision
+        ):
+            return TokenWalletEntryResult(
+                status="rejected",
+                entry=public_entry(
+                    {
+                        "balance_id": scope.balance_id,
+                        "app_id": scope.app_id,
+                        "wallet_id": scope.wallet_id,
+                        "operation": "allocation",
+                        "direction": "credit",
+                        "amount": 0,
+                        "source": "subscription_allowance",
+                        "metadata": metadata,
+                        "status": "rejected",
+                        "rejection_reason": STALE_SUBJECT_REVISION_REASON,
+                    }
+                ),
+                balance=public_balance(dict(balance or {}), scope),
+            )
+        return None
+
+    async def _granted_before_levels(
+        self,
+        entries: Any,
+        *,
+        scope: TokenWalletScope,
+        balance: Mapping[str, Any] | None,
+        product_id: str | None,
+        shared_wallet: bool,
+        plan_owners: Mapping[str, frozenset[str]],
+        cadence: str,
+        period_key: str,
+    ) -> int:
+        """Allowance a period received before its level was recorded.
+
+        Counts applied subscription allocations for the same product, cadence
+        and period. Membership in the balance's applied set is the proof the
+        balance moved, so an entry interrupted before it was marked applied
+        still counts, and is marked applied here. An entry that names no
+        product belongs to the product whose catalog alone holds its plan;
+        when no single product does, the grant is refused rather than guessed.
+        Runs once per period: the caller records the level it finds.
+        """
+        applied = set((balance or {}).get("applied_entry_ids") or [])
+        if not applied:
+            return 0
+        cursor = entries.find(
+            {
+                "app_id": scope.app_id,
+                "wallet_id": scope.wallet_id,
+                "scope_type": scope.scope_type,
+                "scope_id": scope.scope_id,
+                "source": "subscription_allowance",
+                "operation": "allocation",
+            }
+        )
+        granted = 0
+        for entry in await cursor.to_list(length=None):
+            entry_id = entry.get("_id") or entry.get("entry_id")
+            if entry_id not in applied:
+                continue
+            details = entry.get("metadata") or {}
+            if details.get("cadence") != cadence or details.get("period_key") != period_key:
+                continue
+            if entry.get("status") == "pending":
+                await self._mark_entry_applied(entries, entry_id, dict(balance or {}), entry=entry)
+            entry_product = details.get("allowance_product_id") or details.get("product_id")
+            if entry_product is None and shared_wallet:
+                plan = str(details.get("plan_id") or "")
+                owners = plan_owners.get(plan, frozenset())
+                if len(owners) != 1:
+                    raise TokenWalletAllowanceAttributionError(
+                        f"allowance entry {entry_id!r} names no product and plan {plan!r} "
+                        f"belongs to {len(owners)} products granting this wallet; set "
+                        "its metadata.product_id before granting this period"
+                    )
+                entry_product = next(iter(owners))
+            if entry_product is not None and entry_product != product_id:
+                continue
+            granted += _positive_int(entry.get("amount"))
+        return granted
 
     async def ensure_resolved_wallet_allowances(
         self,

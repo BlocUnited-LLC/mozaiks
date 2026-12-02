@@ -1,25 +1,16 @@
 from .content_store import (
     ArtifactContentStore,
-    BundleContentStore,
     ContentIntegrityError,
     ContentNotFoundError,
     GridFSArtifactContentStore,
-    GridFSBundleContentStore,
     LocalArtifactContentStore,
-    LocalBundleContentStore,
     get_artifact_content_store,
-    get_bundle_content_store,
 )
-
-# Prior-api aliases — kept so callers that import old names still work during migration
 from .models import (
     ArtifactCommitMetadata,
-    ArtifactFileManifestEntry,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
     BuildRecord,
-    BuildRecordCommitMetadata,
     BuildRecordFileEntry,
     BuildRecordStatus,
     BuildRecordValidationStatus,
@@ -31,35 +22,26 @@ from .models import (
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
-from .store import ArtifactStore, BuildRecordStore, get_artifact_store, get_build_record_store
+from .store import BuildRecordStore, get_artifact_store, get_build_record_store
 from .summary_artifacts import (
     extract_summary_payload,
     persist_summary_artifact,
-    persist_summary_build_record,
     resolve_latest_artifact_version_refs,
-    resolve_latest_build_record_refs,
 )
 
 __all__ = [
-    # Content store — new names
-    "BundleContentStore",
-    "GridFSBundleContentStore",
-    "LocalBundleContentStore",
-    "get_bundle_content_store",
-    # Content store — prior-api names
+    # Content store
     "ArtifactContentStore",
     "ContentIntegrityError",
     "ContentNotFoundError",
     "GridFSArtifactContentStore",
     "LocalArtifactContentStore",
     "get_artifact_content_store",
-    # Models — new names
+    # Models
     "BuildRecord",
-    "BuildRecordCommitMetadata",
     "BuildRecordFileEntry",
     "BuildRecordStatus",
     "BuildRecordValidationStatus",
-    # Models — shared/unchanged
     "ArtifactCommitMetadata",
     "ChangeClassification",
     "ChangeIntentDoc",
@@ -68,21 +50,16 @@ __all__ = [
     "RefinementRequestPayload",
     "RefinementSessionDoc",
     "RefinementSessionStatus",
-    # Models — prior-api aliases
-    "ArtifactFileManifestEntry",
+    # Prior-api status aliases and store accessor, still used by callers that
+    # open PRs also edit; see the notes in models.py and store.py.
     "ArtifactLifecycleStatus",
     "ArtifactValidationStatus",
-    "ArtifactVersionDoc",
-    # Store — new names
+    "get_artifact_store",
+    # Store
     "BuildRecordStore",
     "get_build_record_store",
-    # Store — prior-api aliases
-    "ArtifactStore",
-    "get_artifact_store",
     # Summary artifacts
     "extract_summary_payload",
     "persist_summary_artifact",
-    "persist_summary_build_record",
     "resolve_latest_artifact_version_refs",
-    "resolve_latest_build_record_refs",
 ]

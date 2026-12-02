@@ -49,7 +49,6 @@ def durable(monkeypatch):
     pm = AG2PersistenceManager()
     monkeypatch.setattr(pm, "persist_context_variables", AsyncMock())
     monkeypatch.setattr(pm, "get_workflow_tool_call_states", AsyncMock(return_value=[]))
-    monkeypatch.setattr(pm, "get_pending_input_request", AsyncMock(return_value=None))
     monkeypatch.setattr(auto_tool_handler, "AG2PersistenceManager", lambda: pm)
     transport = SimpleNamespace(send_event_to_ui=AsyncMock())
     monkeypatch.setattr(auto_tool_handler, "_get_simple_transport", AsyncMock(return_value=transport))

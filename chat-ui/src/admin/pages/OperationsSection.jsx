@@ -15,7 +15,7 @@ import { formatDuration, formatTimestamp, sessionStatus } from '../adminUsage.js
  * Recent sessions: what is running and how recent ones ended. Token and cost
  * numbers live on the Usage page; this endpoint carries none.
  */
-export function SessionsPanel() {
+function SessionsPanel() {
   const { data, loading, error } = useAdminFetch('/api/admin/sessions?limit=25', 15000)
 
   if (!data && loading) return <Spinner />

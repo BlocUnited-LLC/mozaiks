@@ -70,10 +70,7 @@ from mozaiksai.core.runtime.composition.platform_hooks import (
     PlatformHookRegistry,
     get_platform_hooks,
 )
-from mozaiksai.core.runtime.composition.schema_validation import (
-    normalize_nullable_schema,
-    validate_json_schema,
-)
+from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
 from mozaiksai.core.runtime.composition.workflow_result import (
     WorkflowResultActionContext,
     WorkflowResultGrant,
@@ -216,11 +213,6 @@ def _bounded_for_audit(value: Any, *, max_length: int = _AUDIT_ACTION_MAX_LENGTH
     if len(sanitized) > max_length:
         return sanitized[:max_length] + "..."
     return sanitized
-
-
-def _normalize_nullable_schema(schema: Any) -> Any:
-    """Translate OpenAPI-style nullable fields into JSON Schema."""
-    return normalize_nullable_schema(schema)
 
 
 def _validate_schema(value: Any, schema: dict[str, Any] | bool | None) -> str | None:
@@ -425,10 +417,8 @@ class ModuleExecutor:
     def resolve_settings(self, module: str) -> dict[str, Any]:
         """Resolve settings to a concrete value dict for use in ModuleContext.
 
-        Resolution order (each layer overrides the previous):
-          1. Declared defaults from settings.yaml
-          (future) 2. App-scoped operator overrides from AppSettings collection
-          (future) 3. User-scoped overrides from UserSettings collection
+        Each setting resolves to its declared ``default`` from settings.yaml;
+        nothing overrides those defaults at runtime.
 
         Returns an empty dict when the module declares no settings.
         """

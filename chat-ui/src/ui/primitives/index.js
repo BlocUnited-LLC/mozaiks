@@ -10,10 +10,6 @@
  * Agents NEVER import raw base components. All composition goes through
  * primitives. Page schemas reference primitives by type name (e.g. "DataTable").
  *
- * Event bus:
- *   import { mountAppEventBridge } from '../hooks/useAppEventBus.js';
- *   mountAppEventBridge(ws); // call once when WS connects
- *
  * Layer 3 (page renderer):
  *   TODO — PrimitiveRegistry and PageRenderer will be added here.
  */
@@ -70,7 +66,5 @@ export { VisuallyHidden } from './VisuallyHidden.jsx';
 export { SkipLink }       from './SkipLink.jsx';
 export { FocusTrap }      from './FocusTrap.jsx';
 
-// Event bus — exported so App.jsx / providers can wire the WebSocket bridge
-export { mountAppEventBridge, useAppEvent, emitAppEvent } from '../hooks/useAppEventBus.js';
-
-export const _PRIMITIVES_LAYER_READY = true;
+// Event bus — lets pages and providers emit ui.* events to mounted primitives
+export { emitAppEvent } from '../hooks/useAppEventBus.js';

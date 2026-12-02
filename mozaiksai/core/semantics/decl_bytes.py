@@ -24,12 +24,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import yaml
-
-JSON_DECL_BYTES_VERSION: Literal["mozaiks.json_decl_bytes.v1"] = "mozaiks.json_decl_bytes.v1"
-YAML_DECL_BYTES_VERSION: Literal["mozaiks.yaml_decl_bytes.v1"] = "mozaiks.yaml_decl_bytes.v1"
 
 
 class DeclBytesError(ValueError):
@@ -72,8 +69,6 @@ def yaml_decl_bytes(document: Mapping[str, Any]) -> bytes:
 
 __all__ = [
     "DeclBytesError",
-    "JSON_DECL_BYTES_VERSION",
-    "YAML_DECL_BYTES_VERSION",
     "json_decl_bytes",
     "yaml_decl_bytes",
 ]

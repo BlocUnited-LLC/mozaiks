@@ -12,7 +12,7 @@ import yaml
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 from mozaiksai.core.workflow.context.adapter import create_context_container
 from tests.factory_context import factory_context
@@ -48,11 +48,11 @@ class _Context(dict):
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self.created: list[ArtifactVersionDoc] = []
+        self.created: list[BuildRecord] = []
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         artifact_id = f"av_{len(self.created) + 1}"
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=artifact_id,
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
@@ -69,7 +69,7 @@ class _MemoryArtifactStore:
         self.created.append(artifact)
         return artifact
 
-    async def get_build_record(self, *, app_id: str, build_record_id: str) -> ArtifactVersionDoc | None:
+    async def get_build_record(self, *, app_id: str, build_record_id: str) -> BuildRecord | None:
         for artifact in self.created:
             if artifact.app_id == app_id and artifact.id == build_record_id:
                 return artifact
@@ -84,7 +84,7 @@ class _MemoryArtifactStore:
         lifecycle_status: ArtifactLifecycleStatus | None = None,
         limit: int = 50,
         **_kwargs: Any,
-    ) -> list[ArtifactVersionDoc]:
+    ) -> list[BuildRecord]:
         rows = [
             artifact
             for artifact in self.created
@@ -101,7 +101,7 @@ class _MemoryArtifactStore:
         app_id: str,
         build_record_id: str,
         commit_metadata: dict[str, Any] | None = None,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         artifact = await self.get_build_record(app_id=app_id, build_record_id=build_record_id)
         if artifact is None:
             return None
@@ -1933,7 +1933,7 @@ def test_v2_features_derived_from_catalog_capabilities() -> None:
     for f in features:
         for key in ("name", "category", "description", "files"):
             assert key in f, f"Feature missing key: {key!r}"
-        assert f["category"] in module.FEATURE_CATEGORIES, f"Invalid category: {f['category']!r}"
+        assert f["category"] in set(module._CATEGORY_KEYWORDS) | {"other"}, f"Invalid category: {f['category']!r}"
 
 
 def test_v2_graph_nodes_match_capabilities_and_surfaces() -> None:
@@ -1967,7 +1967,7 @@ def test_v2_graph_nodes_match_capabilities_and_surfaces() -> None:
 
 
 def test_classify_category_returns_closed_enum_values() -> None:
-    """_classify_category always returns a value from FEATURE_CATEGORIES."""
+    """_classify_category always returns a keyword category or "other"."""
     module = _load_emit_module("_classify_enum")
 
     test_cases = [
@@ -1986,7 +1986,7 @@ def test_classify_category_returns_closed_enum_values() -> None:
 
     for label, expected_cat in test_cases:
         result = module._classify_category(label)
-        assert result in module.FEATURE_CATEGORIES, f"Category not in closed enum: {result!r}"
+        assert result in set(module._CATEGORY_KEYWORDS) | {"other"}, f"Category not in closed enum: {result!r}"
         assert result == expected_cat, f"_classify_category({label!r}) = {result!r}, want {expected_cat!r}"
 
 
@@ -2311,7 +2311,7 @@ def test_monorepo_fixture_produces_intentional_payload() -> None:
 
     assert len(payload["features"]) == 5
     for f in payload["features"]:
-        assert f["category"] in module.FEATURE_CATEGORIES
+        assert f["category"] in set(module._CATEGORY_KEYWORDS) | {"other"}
 
     matched_ids = {s["id"] for s in payload["services"]}
     assert "stripe" in matched_ids

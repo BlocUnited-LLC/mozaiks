@@ -1017,7 +1017,7 @@ async def run_workflow_orchestration(
         derived_context_manager: Any | None = None
         try:
             derived_context_manager = DerivedContextManager(workflow_name, agents, context)  # type: ignore[misc]
-            if derived_context_manager.has_variables():
+            if derived_context_manager.has_trigger_bindings():
                 derived_context_manager.seed_defaults()
 
                 def _derived_listener(payload: dict[str, Any]) -> None:

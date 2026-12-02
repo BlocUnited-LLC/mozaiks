@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from mozaiksai.core.admin.router import build_admin_config, is_app_admin_path
 from mozaiksai.core.auth import UserPrincipal
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
-from tests.test_admin_email_verified import _token  # noqa: F401
+from tests.test_admin_email_verified import _token
 from tests.test_admin_email_verified import admin_client as admin_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ APP_ID = "support-app"
 
 
 @pytest.fixture
-def support_portal(admin_client, monkeypatch):  # noqa: F811 - shared signed-auth fixture
+def support_portal(admin_client, monkeypatch):
     import os
 
     root = Path(os.environ["PLATFORM_PATH"])

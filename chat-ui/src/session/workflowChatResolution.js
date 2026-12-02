@@ -10,7 +10,7 @@ function uniqueTruthy(values) {
   return result;
 }
 
-export function normalizeWorkflowCandidate(workflowConfig, workflowName) {
+function normalizeWorkflowCandidate(workflowConfig, workflowName) {
   const raw = String(workflowName || '').trim();
   if (!raw) {
     return null;

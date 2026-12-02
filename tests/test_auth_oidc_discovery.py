@@ -3,11 +3,13 @@ Tests for OSS auth OIDC discovery — provider-neutrality and configuration hygi
 
 Covers:
   1. No proprietary CIAM URL/tenant ID in OSS defaults.
-  2. Missing authority produces a clear RuntimeError, not silent CIAM fallback.
-  3. Explicit MOZAIKS_OIDC_DISCOVERY_URL configures discovery correctly.
-  4. MOZAIKS_OIDC_AUTHORITY + MOZAIKS_OIDC_TENANT_ID builds the right URL.
-  5. MOZAIKS_OIDC_AUTHORITY alone (no tenant) uses bare well-known endpoint.
-  6. AuthConfig defaults carry no proprietary authority or scope.
+  2. A missing discovery URL produces a clear RuntimeError, not silent CIAM fallback.
+  3. The error names the configuration variables to set.
+  4. The discovery client is bound to its constructor input and never reads the
+     environment.
+  5. The JWT adapter composes its discovery URL from explicit
+     MOZAIKS_OIDC_DISCOVERY_URL, or MOZAIKS_OIDC_AUTHORITY (+ TENANT_ID).
+  6. JWT adapter defaults carry no proprietary authority or scope.
   7. Explicit AUTH_REQUIRED_SCOPE and OIDC authority still load.
   8. Auth adapter registry auto-detection behavior is unchanged.
   9. Hygiene scan: no proprietary strings appear in auth source files.
@@ -70,246 +72,119 @@ class TestNoProprietaryStringsInOssAuthSources:
 
 
 # ---------------------------------------------------------------------------
-# 2 & 3. OIDCDiscoveryClient — missing authority raises, does not fall back
+# 2 & 3. OIDCDiscoveryClient — missing URL raises, does not fall back
 # ---------------------------------------------------------------------------
 
-class TestDiscoveryClientWithNoAuthority:
-    def _make_client(self, env: dict[str, str] | None = None) -> Any:
-        """Import discovery fresh (avoiding module-level singleton state)."""
-        # Patch env before import to control what the constructor sees.
-        clean_env = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        if env:
-            clean_env.update(env)
+class TestDiscoveryClientWithNoUrl:
+    def test_no_url_sets_discovery_url_to_none(self) -> None:
+        from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
 
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-        with patch.dict(os.environ, clean_env, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            return OIDCDiscoveryClient()
-
-    def test_no_authority_sets_discovery_url_to_none(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert client.discovery_url is None
+        assert OIDCDiscoveryClient().discovery_url is None
 
     @pytest.mark.asyncio
-    async def test_no_authority_get_discovery_raises_runtime_error(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
+    async def test_no_url_get_discovery_raises_runtime_error(self) -> None:
+        from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
 
         with pytest.raises(RuntimeError, match="OIDC discovery is not configured"):
-            await client.get_discovery()
+            await OIDCDiscoveryClient().get_discovery()
 
     @pytest.mark.asyncio
     async def test_error_message_names_env_vars(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
+        from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
 
         with pytest.raises(RuntimeError) as exc_info:
-            await client.get_discovery()
+            await OIDCDiscoveryClient().get_discovery()
 
         msg = str(exc_info.value)
         assert "MOZAIKS_OIDC_AUTHORITY" in msg or "MOZAIKS_OIDC_DISCOVERY_URL" in msg
 
 
 # ---------------------------------------------------------------------------
-# 4. Explicit MOZAIKS_OIDC_DISCOVERY_URL configures the client correctly
+# 4. The client is bound to its constructor input and never reads the env
 # ---------------------------------------------------------------------------
 
-class TestExplicitDiscoveryUrl:
-    def test_explicit_env_url_is_used(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
+class TestDiscoveryClientBinding:
+    def test_constructor_url_is_used(self) -> None:
+        from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
 
-        env = {"MOZAIKS_OIDC_DISCOVERY_URL": "https://idp.example.com/.well-known/openid-configuration"}
-        with patch.dict(os.environ, env):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert client.discovery_url == "https://idp.example.com/.well-known/openid-configuration"
-
-    def test_explicit_constructor_url_is_used(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("MOZAIKS_OIDC")}
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient(
-                discovery_url="https://auth.example.org/openid-configuration"
-            )
-
+        client = OIDCDiscoveryClient(discovery_url="https://auth.example.org/openid-configuration")
         assert client.discovery_url == "https://auth.example.org/openid-configuration"
 
-    def test_constructor_url_takes_priority_over_env_url(self) -> None:
-        """Authority contract: explicit constructor input always wins.
-
-        A client built with a caller-owned discovery URL must keep it, so an
-        adapter's lazily created client can never be repointed by a later
-        environment change. (This inverts the previous env-precedence rule,
-        which allowed a live environment value to override the snapshot the
-        adapter was identified and constructed with.)
-        """
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        env = {"MOZAIKS_OIDC_DISCOVERY_URL": "https://env-override.example.com/.well-known"}
-        with patch.dict(os.environ, env):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient(
-                discovery_url="https://constructor-arg.example.com/.well-known"
-            )
-
-        assert client.discovery_url == "https://constructor-arg.example.com/.well-known"
-
-    def test_env_url_used_only_when_no_constructor_url(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        env = {"MOZAIKS_OIDC_DISCOVERY_URL": "https://env-only.example.com/.well-known"}
-        with patch.dict(os.environ, env):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert client.discovery_url == "https://env-only.example.com/.well-known"
-
-    def test_snapshot_bound_client_never_reads_environment(self) -> None:
-        """consult_environment=False fully binds the client to what it was given."""
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
+    def test_client_never_reads_environment(self) -> None:
         env = {
             "MOZAIKS_OIDC_DISCOVERY_URL": "https://env.example.com/.well-known",
             "MOZAIKS_OIDC_AUTHORITY": "https://env-authority.example.com",
             "AUTH_DISCOVERY_CACHE_TTL": "99",
         }
         with patch.dict(os.environ, env):
+            from mozaiksai.core.auth.cache_ttl import DEFAULT_DISCOVERY_CACHE_TTL_SECONDS
             from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
+
             bound = OIDCDiscoveryClient(
                 discovery_url="https://snapshot.example.com/.well-known",
                 cache_ttl=31,
-                consult_environment=False,
             )
-            empty = OIDCDiscoveryClient(consult_environment=False)
+            empty = OIDCDiscoveryClient()
 
         assert bound.discovery_url == "https://snapshot.example.com/.well-known"
         assert bound.cache_ttl_seconds == 31
-        # Nothing supplied and no environment allowed: discovery is unavailable.
+        # Nothing supplied: discovery is unavailable, whatever the environment says.
         assert empty.discovery_url is None
+        assert empty.cache_ttl_seconds == DEFAULT_DISCOVERY_CACHE_TTL_SECONDS
 
 
 # ---------------------------------------------------------------------------
-# 5. MOZAIKS_OIDC_AUTHORITY + MOZAIKS_OIDC_TENANT_ID builds the right URL
+# 5. The JWT adapter composes its discovery URL from its configuration
 # ---------------------------------------------------------------------------
 
-class TestAuthorityAndTenantDiscoveryUrl:
+def _adapter_discovery_url(settings: dict[str, str]) -> str | None:
+    from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
+
+    adapter = GenericJWTAdapter(config=JWTAdapterConfig.from_env({"AUTH_AUDIENCE": "api", **settings}))
+    return adapter._get_discovery_client().discovery_url
+
+
+class TestAdapterDiscoveryUrl:
+    def test_explicit_discovery_url_is_used(self) -> None:
+        assert _adapter_discovery_url({
+            "MOZAIKS_OIDC_DISCOVERY_URL": "https://idp.example.com/.well-known/openid-configuration",
+            "MOZAIKS_OIDC_AUTHORITY": "https://ignored.example.com",
+        }) == "https://idp.example.com/.well-known/openid-configuration"
+
     def test_authority_and_tenant_compose_discovery_url(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        env = {
+        assert _adapter_discovery_url({
             "MOZAIKS_OIDC_AUTHORITY": "https://login.example.com",
             "MOZAIKS_OIDC_TENANT_ID": "tenant-abc-123",
-        }
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        clean.update(env)
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert client.discovery_url == (
-            "https://login.example.com/tenant-abc-123/v2.0/.well-known/openid-configuration"
-        )
+        }) == "https://login.example.com/tenant-abc-123/v2.0/.well-known/openid-configuration"
 
     def test_authority_without_tenant_uses_bare_well_known(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        env = {"MOZAIKS_OIDC_AUTHORITY": "https://auth.example.org"}
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        clean.update(env)
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert client.discovery_url == "https://auth.example.org/.well-known/openid-configuration"
+        assert _adapter_discovery_url({
+            "MOZAIKS_OIDC_AUTHORITY": "https://auth.example.org",
+        }) == "https://auth.example.org/.well-known/openid-configuration"
 
     def test_trailing_slash_on_authority_is_stripped(self) -> None:
-        import mozaiksai.core.auth.discovery as mod
-        mod.reset_discovery_client()
-
-        env = {
+        url = _adapter_discovery_url({
             "MOZAIKS_OIDC_AUTHORITY": "https://login.example.com/",
             "MOZAIKS_OIDC_TENANT_ID": "t1",
-        }
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith(("MOZAIKS_OIDC", "AUTH_DISCOVERY"))
-        }
-        clean.update(env)
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.discovery import OIDCDiscoveryClient
-            client = OIDCDiscoveryClient()
-
-        assert "//" not in client.discovery_url.replace("https://", ""), (
+        })
+        assert url is not None
+        assert "//" not in url.replace("https://", ""), (
             "Double-slash in discovery URL from trailing slash on authority"
         )
 
+    def test_no_authority_leaves_discovery_unconfigured(self) -> None:
+        assert _adapter_discovery_url({}) is None
+
 
 # ---------------------------------------------------------------------------
-# 6. AuthConfig defaults carry no proprietary authority or scope
+# 6. JWT adapter defaults carry no proprietary authority or scope
 # ---------------------------------------------------------------------------
 
-class TestAuthConfigProviderNeutralDefaults:
+class TestJwtAdapterConfigProviderNeutralDefaults:
     def _load_config(self) -> Any:
-        import mozaiksai.core.auth.config as mod
-        mod.clear_auth_config_cache()
-        clean = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith((
-                "MOZAIKS_OIDC", "AUTH_AUDIENCE", "AUTH_REQUIRED_SCOPE",
-                "AUTH_ISSUER", "AUTH_JWKS_URL",
-            ))
-        }
-        with patch.dict(os.environ, clean, clear=True):
-            from mozaiksai.core.auth.config import get_auth_config
-            config = get_auth_config()
-        mod.clear_auth_config_cache()
-        return config
+        from mozaiksai.core.auth.adapters.jwt_adapter import JWTAdapterConfig
+
+        return JWTAdapterConfig.from_env({})
 
     def test_default_oidc_authority_is_empty(self) -> None:
         config = self._load_config()
@@ -334,10 +209,11 @@ class TestAuthConfigProviderNeutralDefaults:
             + config.oidc_tenant_id
             + config.oidc_discovery_url
             + config.required_scope
+            + config.audience
         )
         for s in _PROPRIETARY_STRINGS:
             assert s not in all_values, (
-                f"Proprietary string {s!r} found in AuthConfig defaults"
+                f"Proprietary string {s!r} found in JWT adapter defaults"
             )
 
 
@@ -345,23 +221,17 @@ class TestAuthConfigProviderNeutralDefaults:
 # 7. Explicit AUTH_REQUIRED_SCOPE and OIDC authority still load
 # ---------------------------------------------------------------------------
 
-class TestAuthConfigExplicitValues:
+class TestJwtAdapterConfigExplicitValues:
     def test_explicit_required_scope_is_loaded(self) -> None:
-        import mozaiksai.core.auth.config as mod
-        mod.clear_auth_config_cache()
-        with patch.dict(os.environ, {"AUTH_REQUIRED_SCOPE": "read:data"}):
-            from mozaiksai.core.auth.config import get_auth_config
-            config = get_auth_config()
-        mod.clear_auth_config_cache()
+        from mozaiksai.core.auth.adapters.jwt_adapter import JWTAdapterConfig
+
+        config = JWTAdapterConfig.from_env({"AUTH_REQUIRED_SCOPE": "read:data"})
         assert config.required_scope == "read:data"
 
     def test_explicit_oidc_authority_is_loaded(self) -> None:
-        import mozaiksai.core.auth.config as mod
-        mod.clear_auth_config_cache()
-        with patch.dict(os.environ, {"MOZAIKS_OIDC_AUTHORITY": "https://idp.myorg.com"}):
-            from mozaiksai.core.auth.config import get_auth_config
-            config = get_auth_config()
-        mod.clear_auth_config_cache()
+        from mozaiksai.core.auth.adapters.jwt_adapter import JWTAdapterConfig
+
+        config = JWTAdapterConfig.from_env({"MOZAIKS_OIDC_AUTHORITY": "https://idp.myorg.com"})
         assert config.oidc_authority == "https://idp.myorg.com"
 
 

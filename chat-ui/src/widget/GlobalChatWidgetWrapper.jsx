@@ -91,7 +91,7 @@ const GlobalChatWidgetWrapper = () => {
 
   // Ensure widget mode is active on non-chat routes.
   // This keeps the persistent widget available across module/admin/discovery pages
-  // without requiring each page to call useWidgetMode().
+  // without any per-page opt-in.
   useEffect(() => {
     if (!isAppRoute) {
       if (isWidgetVisible) setIsWidgetVisible(false);
