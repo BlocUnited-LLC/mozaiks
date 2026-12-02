@@ -18,8 +18,6 @@ exclude_docs: |
   reviews/**
   operations/**
   prism/**
-  yc-alignment.md
-  mozaiks-framework-analysis.md
   architecture/mozaiksai/cash-to-token-loop-0-1-10.md
 
 extra:

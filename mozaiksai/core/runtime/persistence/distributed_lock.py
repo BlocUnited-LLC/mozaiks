@@ -6,7 +6,7 @@
 #              so two instances cannot interleave session writes and WAL
 #              sequence allocation for the same chat.
 #
-# Lease semantics (same idiom as core/workflow/queue.py):
+# Lease semantics:
 #   Acquire: atomic insert / steal-expired findOneAndUpdate on a unique
 #            (resource) index. Exactly one holder wins.
 #   Renew:   a background task extends expires_at while the protected

@@ -41,7 +41,6 @@ def test_load_default_factory_refinement_harness() -> None:
         "get_revision_context",
         "get_artifact_summary",
         "get_app_intelligence_context",
-        "get_stale_artifact_families",
     ]
     route = pack.checkpoint_by_event("route_requested")
     assert route is not None
@@ -96,7 +95,6 @@ def test_load_default_factory_refinement_harness() -> None:
         "search_app_source_context",
         "read_app_source_file",
         "get_related_app_source_files",
-        "get_stale_artifact_families",
         "get_contract_surface_context",
         "get_carry_forward_candidates",
         "read_artifact_file",

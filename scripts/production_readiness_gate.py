@@ -164,9 +164,6 @@ SOURCE_HYGIENE_FORBIDDEN = [
     _source_hygiene_pattern("placeholder ", "key", flags=re.IGNORECASE),
 ]
 SOURCE_HYGIENE_ALLOWED_SNIPPETS: dict[str, tuple[str, ...]] = {
-    "docs/yc-alignment.md": (
-        "The next generation will replace legacy SaaS with AI-native software.",
-    ),
     # Audit document that meta-discusses forbidden terminology — exempted so the audit can name the patterns.
     "docs/reviews/dead-code-legacy-audit.md": (
         "Dead Code And Legacy Logic Audit",

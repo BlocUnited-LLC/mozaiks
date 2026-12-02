@@ -367,9 +367,9 @@ The `request_submitted` checkpoint classifies the request:
 | `feature` | new or changed capability within the same app direction | workflow sequence re-entry or targeted regeneration |
 | `core` | product premise, audience, model, or value change | concept-level restart/replan |
 
-Classification reads App Intelligence and artifact state. It must account for
-stale upstream artifact families. A small app-bundle patch can become `design`
-if design docs or experience intent are stale.
+Classification reads App Intelligence and artifact state. Stale build records
+do not change the class; staleness is recorded only on the selected build
+record and is not propagated to upstream or downstream families.
 
 ### 4. Route Is Resolved
 

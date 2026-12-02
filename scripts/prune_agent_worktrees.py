@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -136,14 +137,72 @@ def build_plan(keep_paths: set[str]) -> Plan:
     return plan
 
 
+def _is_link(entry: os.DirEntry) -> bool:
+    if entry.is_symlink():
+        return True
+    # Windows junctions are reparse points that is_symlink() does not report on
+    # Python 3.11, so check the attribute directly.
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def is_link_path(path: str) -> bool:
+    """True when ``path`` itself is a symlink or junction, checked without following it."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def remove_links(root: str) -> int:
+    """Delete every symlink and junction under ``root`` without following it.
+
+    A recursive delete, including ``git worktree remove``, can follow a Windows
+    junction and empty the directory it points at; an agent worktree once took
+    the main checkout's node_modules with it. Removing only the link entries
+    first leaves every link target intact.
+    """
+    if is_link_path(root):
+        raise OSError(f"{root} is itself a link; refusing to walk its target")
+    removed = 0
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if _is_link(entry):
+                    try:
+                        os.unlink(entry.path)
+                    except OSError:
+                        os.rmdir(entry.path)
+                    removed += 1
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+    return removed
+
+
 def apply_plan(plan: Plan) -> tuple[int, int, list[str]]:
     removed = 0
     failures: list[str] = []
     for tree in plan.removable:
+        # A worktree path that is itself a link would lead every check below,
+        # and the removal, into whatever directory it points at.
+        if is_link_path(tree.path):
+            failures.append(f"{tree.path}: is a link, skipped")
+            continue
         # Re-check immediately before deleting; state can change after planning.
         if os.path.isdir(tree.path) and not is_clean(tree.path):
             failures.append(f"{tree.path}: became dirty, skipped")
             continue
+        if os.path.isdir(tree.path):
+            try:
+                remove_links(tree.path)
+            except OSError as exc:
+                failures.append(f"{tree.path}: could not remove links ({exc}), skipped")
+                continue
         result = git("worktree", "remove", "--force", tree.path)
         if result.returncode == 0:
             removed += 1

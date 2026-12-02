@@ -68,7 +68,7 @@ def _output():
             },
             **{name: None for name in (
                 "events_yaml", "reactions_yaml", "notifications_yaml", "settings_yaml", "admin_yaml",
-                "profile_yaml", "relationships_yaml", "policy_hooks_yaml", "runtime_extensions_yaml",
+                "profile_yaml", "relationships_yaml", "runtime_extensions_yaml",
             )},
             "python_stubs": [], "js_stubs": [],
         },

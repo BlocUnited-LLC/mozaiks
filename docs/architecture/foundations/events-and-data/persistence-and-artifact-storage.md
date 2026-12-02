@@ -545,8 +545,11 @@ repair, clear, retry, mutate migration records, or take over locks.
 
 ### Real Mongo Smoke
 
-Normal CI does not require MongoDB for generated-app persistence. The real
-Mongo-backed smoke is opt-in and validates the production adapter path:
+The real Mongo-backed tests validate the production adapter path. CI runs them
+in every test shard against its MongoDB service with
+`MOZAIKS_RUN_REAL_MONGO_TESTS=1` and `MOZAIKS_REQUIRE_REAL_MONGO=1`, so an
+unreachable database fails the run instead of skipping. Locally they are
+opt-in:
 
 ```powershell
 $env:MONGO_URI="mongodb://localhost:27017"

@@ -84,7 +84,7 @@ Mozaiks stages code context by workflow/checkpoint:
 | --- | --- |
 | Existing-app discovery | App Intelligence catalog, compact graph pack, source catalog, retrieval tools, and repo/API/runtime evidence as fallback diagnostics |
 | App and workflow generation revisions | App Intelligence catalog and compact graph pack from the current AppContext or selected artifact |
-| Refinement classification | revision state, artifact summary, stale families, App Intelligence freshness, and context freshness |
+| Refinement classification | revision state, artifact summary, App Intelligence freshness, and context freshness |
 | Scope selection | App Intelligence catalog, graph catalog, workspace catalog, and bounded source search |
 | Contract surface selection | contract-aware graph context, App Intelligence catalog, and bounded source search |
 | Coding refinement | explicit scoped files, graph scope, exact source reads, and related files as read-only context |
