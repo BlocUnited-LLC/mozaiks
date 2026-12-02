@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Generated app validation accepts the shared auth facade across LF, CRLF and
+  CR line endings while preserving source bytes and rejecting code changes.
+- AgentGenerator guidance distinguishes concurrent bundle generation from
+  runtime phase launches and retains required producers for user-facing workflows.
 - Declarative workflow actions can select a registered sequence. Factory checks
   exact sequence membership through generation, assembly and final wiring.
   Direct starts receive independent journey identities, and final review

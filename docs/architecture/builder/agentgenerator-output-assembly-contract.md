@@ -186,6 +186,14 @@ Each task receives one `WorkflowInPack` entry from `workflows_spec`. Its optiona
 `design_surface_id` references the approved DesignDocs workflow surface.
 The runtime injects it as `context_variables["structured_output"]` for the worker.
 
+The reviewed `depends_on` values serve both generation and runtime contracts.
+The task batch uses them to schedule bundle-generation tasks within its configured
+concurrency limit. `PackMetadataAgent` copies the same prerequisites into the
+runtime registry. Required producers remain dependencies regardless of role:
+`primary` means user-facing, not prerequisite-free. An empty dependency list
+permits independent bundle generation; it does not start the generated workflow.
+Runtime sequences begin with one workflow and may fan out in later declared phases.
+
 ---
 
 ## WorkflowBundleBuilderOutput

@@ -1265,10 +1265,13 @@ models:
         type: optional_list
         items: str
         description: >
-          Names of other workflows in this pack that must complete before this workflow
-          starts. Use PascalCase workflow names matching the name field. Empty list means
-          this workflow can run immediately in parallel with others. The task batch executor
-          uses this to build the DAG and parallelise independent workflows.
+          Approved prerequisite workflows in this pack, using PascalCase names matching
+          the name field. Preserve required producers regardless of role. The task batch
+          executor waits for those bundle-generation tasks before dispatching this builder.
+          PackMetadata copies the same prerequisites into runtime dependencies. An empty
+          list permits independent bundle generation within executor limits; it does not
+          automatically launch the generated workflow. Runtime sequences start with one
+          workflow and may fan out in later declared phases.
   PatternSelection:
     type: model
     fields:
