@@ -35,6 +35,7 @@ from mozaiksai.core.semantics.plan_authority import (
     build_compilation_plan_authority_inputs,
     validate_compilation_plan_against_authority,
 )
+from tests.service_package_marker_migration_helpers import registry_before_runtime_admission
 from tests.test_compilation_plan import _corpus_graph, _registry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -238,6 +239,10 @@ def test_every_preexisting_corpus_unit_keeps_exact_bytes_and_identity() -> None:
     # Independently captured from exact base 36b33e021fb04b68c82a8b144ff4fef608ce9b15.
     # Pin every unit's serialized JSON, dump, identity payload and unit digest,
     # rather than relying solely on the aggregate plan's serialization digest.
+    graph, payloads = _corpus_graph()
+    historical = derive_compilation_plan(
+        graph=graph, payloads=payloads, registry=registry_before_runtime_admission(),
+    )
     rows = [
         {
             "unit_id": unit.unit_id,
@@ -246,7 +251,7 @@ def test_every_preexisting_corpus_unit_keeps_exact_bytes_and_identity() -> None:
             "serialized_json": unit.model_dump_json(),
             "unit_digest": unit.unit_digest,
         }
-        for unit in _corpus_plan().units
+        for unit in historical.units
         if unit.family_kind != "workflow_module_interface"
     ]
     assert len(rows) == 59

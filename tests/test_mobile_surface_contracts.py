@@ -292,10 +292,18 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "GenesisImportReview",
         # Project page parts (DashboardPortalPage) and My Apps' builds in progress (AppsPage)
         "AppProjectPanel",
+        "ProjectDocumentWorkspace",
         "ProjectBuildButton",
         "ReadableDocument",
         "BuildsInProgress",
     }
+    # Exact-version Docs is nested in Project, not another route. Its dedicated
+    # browser proof opens the real Project panel at both supported viewport sizes.
+    document_browser = _read("web_shell/tests/projectDocuments.browser.test.js")
+    assert "for (const width of [390, 1280])" in document_browser
+    assert "Project opens exact historical versions, revises or resumes" in document_browser
+    scripts = json.loads(_read("web_shell/package.json"))["scripts"]
+    assert "tests/projectDocuments.browser.test.js" in scripts["test:ui-contracts"]
 
 
 def test_factory_app_react_files_are_classified() -> None:
@@ -333,6 +341,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/GenesisImportReview.jsx",
         # Project page parts and My Apps' builds in progress
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
+        "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
         "factory_app/app/admin/pages/ReadableDocument.jsx",
         "factory_app/app/admin/pages/BuildsInProgress.jsx",

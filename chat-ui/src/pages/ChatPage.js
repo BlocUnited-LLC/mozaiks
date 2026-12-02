@@ -6299,10 +6299,7 @@ const ChatPage = () => {
         return true;
       }
 
-      const mergedContext = {
-        ...(pendingTransitionContext || {}),
-        ...(contextVariables || {}),
-      };
+      const callerContext = { ...(contextVariables || {}) };
       const resolvedAppId = (
         appId ||
         user?.app_id ||
@@ -6321,7 +6318,7 @@ const ChatPage = () => {
             transition_id: pendingTransitionId,
             source_chat_id: currentChatId || null,
             option_id,
-            context_variables: mergedContext,
+            context_variables: callerContext,
             app_id: resolvedAppId,
             user_id: resolvedUserId,
           }),
@@ -6347,7 +6344,7 @@ const ChatPage = () => {
         };
 
         if (data.resolution_type === 'transition' && data.transition?.id) {
-          setPendingTransitionContext(data.context_variables ?? mergedContext);
+          setPendingTransitionContext(data.context_variables ?? callerContext);
           setPendingTransitionId(data.transition.id);
           return true;
         }
@@ -6417,7 +6414,6 @@ const ChatPage = () => {
       auth,
       config,
       navigate,
-      pendingTransitionContext,
       pendingTransitionId,
       connectionInProgressRef,
       currentChatId,

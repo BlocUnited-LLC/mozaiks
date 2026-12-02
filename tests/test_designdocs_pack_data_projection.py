@@ -85,7 +85,7 @@ def _bundle(*, custom_collection="reports"):
 
 def _repair_prompt(context):
     entries = yaml.safe_load((WORKFLOW / "middleware.yaml").read_text(encoding="utf-8"))["prompt_middleware"]
-    hooks = [_resolve_import("DesignDocs", entry["filename"], entry["function"], WORKFLOW)[0]
+    hooks = [_resolve_import("DesignDocs", entry.get("filename"), entry["function"], WORKFLOW)[0]
              for entry in entries if entry["agent"] == "DesignDocsAgent"]
     assert all(hooks)
     runner = MozaiksPromptMiddleware(

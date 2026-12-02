@@ -7,11 +7,13 @@ copies had already drifted to three different exception types.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from mozaiksai.core.utils.path_containment import (
     contains_symlink_component,
+    is_link_or_reparse_point,
     is_relative_to,
     resolve_inside,
 )
@@ -65,6 +67,26 @@ class TestResolveInside:
 
 
 class TestContainsSymlinkComponent:
+    def test_windows_reparse_metadata_is_checked_without_following(self, monkeypatch, tmp_path):
+        import stat
+
+        monkeypatch.setattr(Path, "lstat", lambda _: SimpleNamespace(
+            st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+        ))
+        assert is_link_or_reparse_point(tmp_path)
+        assert contains_symlink_component(tmp_path, "not/read")
+
+    def test_dangling_symlink_is_detected(self, tmp_path):
+        link = tmp_path / "dangling"
+        try:
+            link.symlink_to(tmp_path / "missing", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation not permitted on this host")
+        try:
+            assert contains_symlink_component(tmp_path, "dangling/file.txt")
+        finally:
+            link.unlink()
+
     def test_plain_path_has_no_symlink(self, tmp_path):
         (tmp_path / "a").mkdir()
         (tmp_path / "a" / "f.txt").write_text("x", encoding="utf-8")

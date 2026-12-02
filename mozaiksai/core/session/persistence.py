@@ -223,6 +223,7 @@ class SessionStateStore:
             current_chat_id=doc.get("current_chat_id"),
             journey_instance_id=doc.get("journey_instance_id"),
             journey_key=doc.get("journey_key"),
+            journey_registry_digest=doc.get("journey_registry_digest"),
             journey_position=int(doc.get("journey_position") or 0),
             journey_total_steps=int(doc.get("journey_total_steps") or 0),
             pending_transition_id=doc.get("pending_transition_id"),
@@ -270,6 +271,27 @@ class SessionStateStore:
              "current_workflow_id": workflow_id, "current_chat_id": replacement_chat_id},
             {"$set": {"current_chat_id": failed_chat_id, "updated_at": datetime.now(UTC)}},
         )
+
+    async def claim_journey_advance(self, state: SessionState, *, expected: dict[str, Any]) -> bool:
+        """Advance this exact existing phase once; never create a cursor or rewind it."""
+        coll = await self._coll()
+        fields = (
+            "journey_instance_id", "journey_key", "journey_registry_digest", "journey_position", "journey_total_steps",
+            "current_workflow_id", "current_chat_id", "pending_transition_id", "sequence_completed_at",
+            "active_revision_id", "active_change_request_id", "current_revision_scope", "revision_history",
+            "revision_origin_workflow", "restart_from_workflow", "updated_at", "artifact_version_refs", "stale_layers",
+        )
+        data = asdict(state)
+        updates = {key: data[key] for key in fields}
+        updates.update(lifecycle_state=state.lifecycle_state.value, sequence_status=state.sequence_status.value)
+        result = await coll.update_one(
+            {"_id": state.session_id, "app_id": state.app_id, "user_id": state.user_id,
+             "target_app_id": state.target_app_id, **expected},
+            {"$set": updates}, upsert=False,
+        )
+        if result.matched_count == 1:
+            return True
+        return False
 
     async def consume_pending_harness_decision(self, state: SessionState, *, explanation: str) -> bool:
         """Clear precisely the decision read by this caller, once and without upsert."""

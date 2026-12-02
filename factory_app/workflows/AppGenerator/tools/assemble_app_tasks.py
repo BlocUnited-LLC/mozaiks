@@ -30,6 +30,7 @@ from mozaiksai.core.workflow.generator_support.module_revision import (
 )
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     generated_workflow_names,
+    generated_workflow_sequences,
     planned_page_writes,
     validate_required_page_writes,
 )
@@ -165,7 +166,8 @@ def _apply_planned_page_contracts(
 
     file_map = {str(f["filename"]): str(f["content"]) for f in code_files if f.get("filename") and f.get("content") is not None}
     modules = module_action_index(file_map)
-    workflows = generated_workflow_names(file_map, context_variables)
+    workflows = generated_workflow_names(file_map, context_variables, for_page_launch=True)
+    sequences = generated_workflow_sequences(file_map, context_variables)
     # Typed page output is re-materialized here from the worker's structured
     # answer, so the same contract-determined constructions the worker's compile
     # wrote must be written again from the same approved inputs.
@@ -227,7 +229,7 @@ def _apply_planned_page_contracts(
                 continue
             try:
                 file_map[path] = normalize_planned_page_content(
-                    file_map[path], path=path, modules=modules, workflow_names=workflows,
+                    file_map[path], path=path, modules=modules, workflow_names=workflows, workflow_sequences=sequences,
                     data_contract=data_contract, design_surface_map=surface_map,
                 )
                 validate_planned_page(file_map[path], planned_by_stem[stem], path)
@@ -242,7 +244,7 @@ def _apply_planned_page_contracts(
         if not template_stem or path not in file_map:
             continue
         errors = pack_template_page_errors(
-            file_map[path], path=path, modules=modules, workflow_names=workflows,
+            file_map[path], path=path, modules=modules, workflow_names=workflows, workflow_sequences=sequences,
             planned=planned_by_stem.get(template_stem),
         )
         if errors:

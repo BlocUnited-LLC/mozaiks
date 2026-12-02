@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import re
 import zipfile
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -19,12 +20,14 @@ from mozaiksai.core.artifacts.models import (
     BuildRecord,
     BuildRecordStatus,
     canonical_bundle_archive_path,
+    validate_canonical_bundle_name,
 )
 from mozaiksai.core.runtime.app.module_loader import (
     CANONICAL_EVENT_PREFIX_LABEL,
     CANONICAL_EVENT_PREFIXES,
     ModuleReactionResultWrite,
 )
+from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     MISSING_FEATURE_SELECTION_MESSAGE,
@@ -201,6 +204,12 @@ def _normalize_workflow_item(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         "startup_mode": startup_mode,
         "trigger_events": trigger_events,
     }
+    if "launch_context_variables" in raw:
+        launch = raw["launch_context_variables"]
+        if (not isinstance(launch, dict)
+                or any(not isinstance(key, str) or not isinstance(value, str) for key, value in launch.items())):
+            raise WorkflowEventBindingError(workflow_name, "Workflow launch context must map declared names to types")
+        workflow["launch_context_variables"] = dict(launch)
     plans = workflow_result_write_plans(raw)
     if plans:
         from mozaiksai.core.runtime.app.result_schema import result_object_schema
@@ -355,6 +364,23 @@ def extract_workflow_integration_metadata_from_bundle_entries(
             "startup_mode": startup_mode,
             "trigger_events": trigger_events,
         }
+        context_manifest = _load_manifest(entry.get("files"), "context_variables.yaml")
+        if context_manifest:
+            from mozaiksai.core.workflow.context.authority import (
+                CALLER_INPUT_WRITER,
+                build_context_authority_policy,
+            )
+
+            definitions = context_manifest.get("definitions") or {}
+            policy = build_context_authority_policy(
+                workflow_name=workflow_name, definitions=definitions,
+                transition_rules=(_load_manifest(entry.get("files"), "transition_graph.yaml").get("transition_rules") or []),
+            )
+            workflow["launch_context_variables"] = {
+                name: str(definition.get("type") or "string")
+                for name, definition in sorted(definitions.items())
+                if isinstance(definition, dict) and policy.can_write(name, writer_id=CALLER_INPUT_WRITER)
+            }
         if result_plans := workflow_result_write_plans(entry):
             workflow["result_write_plans"] = entry["result_write_plans"]
             workflow["result_output_schema"] = workflow_result_output_schema(entry, result_plans[0])
@@ -531,6 +557,29 @@ def workflow_integration_metadata_from_artifact(artifact: Any) -> dict[str, Any]
     return metadata
 
 
+def require_workflow_bundle_provenance(record: BuildRecord) -> RunBuildBinding:
+    """Validate one executable Factory export, including historical exact pins."""
+    from mozaiksai.core.validation.compilation_inputs import record_build_binding
+
+    binding = record_build_binding(record)
+    if (record.build_family != "workflow_bundle" or record.source_workflow != "AgentGenerator"
+            or not record.source_chat_id or record.commit_metadata.source_workflow != record.source_workflow
+            or record.commit_metadata.source_chat_id != record.source_chat_id
+            or not record.commit_metadata.author_user_id or binding.target_app_id != record.app_id
+            or record.lifecycle_status not in {"draft", "current", "superseded", "stale"}
+            or record.validation_status == "failed"):
+        raise ValueError("Workflow context source has no valid export provenance")
+    return binding
+
+
+def is_approved_empty_workflow_partition(record: BuildRecord) -> bool:
+    metadata = record.commit_metadata.metadata
+    catalog = metadata.get("workflow_integration_metadata") or {}
+    return (not record.files_manifest and metadata.get("workflow_registry") is None and metadata.get("workflow_registry_sha256") is None
+            and catalog.get("workflows") == [] and catalog.get("primary_workflow") is None
+            and (metadata.get("workflow_plan_review") or {}).get("status") in {"approved", "not_required"})
+
+
 def read_verified_workflow_archive(record: BuildRecord) -> bytes:
     """Read this workflow pack's single, manifest-bound archive."""
     from factory_app.workflows._shared.artifact_bundle import APP_BUNDLE_MAX_TOTAL_BYTES
@@ -554,6 +603,62 @@ def read_verified_workflow_archive(record: BuildRecord) -> bytes:
     except OSError as exc:
         raise ValueError("Could not read the recorded workflow archive") from exc
     return raw
+
+
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: Literal[False] = False) -> dict[str, str]: ...
+
+
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: Literal[True]) -> dict[str, str | bytes]: ...
+
+
+@overload
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: bool) -> dict[str, str | bytes]: ...
+
+
+def canonical_workflow_file_map(record: BuildRecord, *, include_binary: bool = False) -> dict[str, str] | dict[str, str | bytes]:
+    """Mount one verified workflow pack and its declared registry into a workspace."""
+    from factory_app.workflows._shared.artifact_bundle import _unpack_bundle
+    from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph
+
+    catalog = workflow_integration_metadata_from_artifact(record)
+    if catalog is None:
+        raise ValueError("Workflow pack has no recorded integration catalog")
+    names = [validate_canonical_bundle_name(item["workflow_name"]) for item in catalog["workflows"]]
+    if "extended_orchestration" in {name.casefold() for name in names} or len({name.casefold() for name in names}) != len(names):
+        raise ValueError("Pinned workflow catalog contains a reserved or duplicate root")
+    roots = {name: f"workflows/{name}/" for name in names}
+    metadata = record.commit_metadata.metadata
+    registry = metadata.get("workflow_registry")
+    registry_digest = metadata.get("workflow_registry_sha256")
+    has_registry = registry is not None or registry_digest is not None
+    if has_registry:
+        if not isinstance(registry, dict) or not isinstance(registry_digest, str):
+            raise ValueError("Workflow registry metadata is incomplete")
+        pack = parse_global_pack_graph(registry)
+        if {entry.id for entry in pack.workflows} != set(names):
+            raise ValueError("Workflow registry differs from the recorded workflow catalog")
+        roots["extended_orchestration"] = "workflows/extended_orchestration/"
+    try:
+        mounted, diagnostics = _unpack_bundle(read_verified_workflow_archive(record), roots=roots, include_binary=include_binary)
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Recorded workflow archive is invalid") from exc
+    if any(item["blocking"] for item in diagnostics) or any(f"workflows/{name}/orchestrator.yaml" not in mounted for name in names):
+        raise ValueError("Pinned workflow archive does not contain its declared workspace files")
+    if has_registry:
+        registry_path = "workflows/extended_orchestration/extension_registry.json"
+        registry_content = mounted.get(registry_path)
+        if (not isinstance(registry_content, str)
+                or any(path.startswith("workflows/extended_orchestration/") and path != registry_path for path in mounted)
+                or hashlib.sha256(registry_content.encode("utf-8")).hexdigest() != registry_digest):
+            raise ValueError("Recorded workflow registry digest differs from its archive")
+        try:
+            if json.loads(registry_content) != registry:
+                raise ValueError("Recorded workflow registry differs from its archive")
+        except json.JSONDecodeError as exc:
+            raise ValueError("Recorded workflow registry is invalid") from exc
+    return mounted
 
 
 def _restore_archived_result_schemas(record: BuildRecord, catalog: Mapping[str, Any]) -> dict[str, Any]:
@@ -607,6 +712,8 @@ async def hydrate_workflow_integration_context_from_latest_artifact(
         # Lifecycle hooks may log lookup failures and continue into workers.
         apply_workflow_integration_context(context_variables, {"workflows": []})
         _context_set(context_variables, "workflow_integration_metadata", None)
+        _context_set(context_variables, "workflow_registry", None)
+        _context_set(context_variables, "workflow_registry_source_artifact_version_id", None)
 
     from factory_app.workflows._shared.platform.build_target import require_build_binding
 
@@ -676,6 +783,12 @@ async def hydrate_workflow_integration_context_from_latest_artifact(
         if not metadata or (workflow_ref and metadata.get("source_artifact_version_id") != workflow_ref):
             continue
         apply_workflow_integration_context(context_variables, metadata)
+        record = BuildRecord.model_validate(artifact)
+        if record.commit_metadata.metadata.get("workflow_registry") is not None:
+            mounted = await asyncio.to_thread(canonical_workflow_file_map, record)
+            registry = json.loads(mounted["workflows/extended_orchestration/extension_registry.json"])
+            _context_set(context_variables, "workflow_registry", registry)
+            _context_set(context_variables, "workflow_registry_source_artifact_version_id", record.id)
         if handoff and upstream:
             # App registration later advances artifact_version_id to its own output.
             _context_set(context_variables, "workflow_integration_source_app", {
@@ -705,10 +818,13 @@ async def hydrate_workflow_integration_context_from_latest_artifact(
 __all__ = [
     "CONTRACT_VERSION",
     "apply_workflow_integration_context",
+    "canonical_workflow_file_map",
     "extract_workflow_integration_metadata_from_bundle_entries",
     "hydrate_workflow_integration_context_from_latest_artifact",
+    "is_approved_empty_workflow_partition",
     "normalize_workflow_integration_metadata",
     "read_verified_workflow_archive",
+    "require_workflow_bundle_provenance",
     "validate_pricing_workflow_features",
     "workflow_integration_metadata_from_artifact",
     "workflow_integration_source_error",

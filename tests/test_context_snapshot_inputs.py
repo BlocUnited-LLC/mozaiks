@@ -60,6 +60,18 @@ async def test_missing_snapshot_retains_existing_data_reference_path(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_required_missing_snapshot_fails_before_database_or_fallback(monkeypatch):
+    parsed = plan()
+    parsed.definitions["design"].source.required = True
+    monkeypatch.setattr(variables, "_load_workflow_plan", lambda _: (parsed, {}))
+    adapter = SimpleNamespace(fetch_one=AsyncMock(return_value={"name": "latest"}))
+    monkeypatch.setattr(variables, "get_db_adapter", lambda _: adapter)
+    with pytest.raises(ValueError, match="missing its admitted"):
+        await variables._load_context_async("RequiredSnapshot", "host", persisted_context={})
+    adapter.fetch_one.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_malformed_snapshot_never_falls_back_to_newer_input(monkeypatch):
     with pytest.raises(ValueError, match="no projection"):
         await load(monkeypatch, {"context": {}})

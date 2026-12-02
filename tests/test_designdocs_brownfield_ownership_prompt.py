@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
 from mozaiksai.core.workflow.outputs import structured
+from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "factory_app/workflows/DesignDocs"
 
@@ -28,9 +28,7 @@ def test_brownfield_prompt_preserves_protected_sources_without_inventing_owner(m
     assert 'owner: "external"' not in guidance
 
     config = yaml.safe_load((WORKFLOW / "structured_outputs.yaml").read_text(encoding="utf-8"))
-    monkeypatch.setattr(structured, "workflow_manager", SimpleNamespace(
-        get_config=lambda workflow: {"structured_outputs": config} if workflow == "DesignDocs" else None,
-    ))
+    monkeypatch.setattr(workflow_manager, "get_config", lambda workflow: {"structured_outputs": config} if workflow == "DesignDocs" else None)
     for name in ("_workflow_models", "_workflow_registries", "_workflow_structured_agents"):
         monkeypatch.setattr(structured, name, {})
     models, registry = structured.load_workflow_structured_outputs("DesignDocs")

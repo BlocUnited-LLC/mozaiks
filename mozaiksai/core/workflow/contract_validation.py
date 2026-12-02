@@ -32,6 +32,17 @@ def validate_workflow_context_contract(
 ) -> None:
     """Validate context references, including on-disk task batches when supplied."""
 
+    roster = workflow_config.get("agents") or {}
+    if isinstance(roster, dict) and isinstance(roster.get("agents"), dict):
+        nested = roster["agents"]
+        if not isinstance(nested.get("name"), str):
+            roster = nested
+    agent_names = set(roster) if isinstance(roster, dict) else {agent["name"] for agent in roster}
+    remote_names = {agent["name"] for agent in (workflow_config.get("a2a") or {}).get("agents", [])
+                    if agent.get("enabled", True)}
+    if remote_names - agent_names:
+        raise ValueError(f"{workflow_name} a2a.yaml enabled agents require declared roster entries: {sorted(remote_names - agent_names)}")
+
     context_config = workflow_config.get("context_variables")
     definitions = (context_config or {}).get("definitions") or {}
     declared = set(definitions)

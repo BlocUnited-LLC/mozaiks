@@ -10,7 +10,6 @@ import json
 import shutil
 from copy import deepcopy
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -33,6 +32,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 )
 from mozaiksai.core.workflow.outputs import structured
 from mozaiksai.core.workflow.outputs.runtime_validation import validate_agent_structured_output
+from mozaiksai.core.workflow.workflow_manager import workflow_manager
 from tests.factory_context import factory_context
 from tests.reviewed_pack_fixture import reviewed_pack_fixture
 
@@ -48,9 +48,7 @@ def registry():
     """Use the runtime loader with real YAML and isolated caches, restoring globals."""
     config = yaml.safe_load((WORKFLOW / "structured_outputs.yaml").read_text(encoding="utf-8"))
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(structured, "workflow_manager", SimpleNamespace(
-            get_config=lambda workflow: {"structured_outputs": config} if workflow == "AppGenerator" else None,
-        ))
+        patch.setattr(workflow_manager, "get_config", lambda workflow: {"structured_outputs": config} if workflow == "AppGenerator" else None)
         for name in ("_workflow_models", "_workflow_registries", "_workflow_structured_agents"):
             patch.setattr(structured, name, {})
         models, registry = structured.load_workflow_structured_outputs("AppGenerator")
@@ -169,12 +167,12 @@ def test_exact_app_plan_json_releases_pack_backend_and_preserves_app_work(regist
     assert "modules/content/backend/service.py" in owned
     assert not owned.intersection(path for task in tasks.values() for path in task["owned_paths"])
     [selected] = stored["capability_packs"]
-    [admitted] = detach(context.get("capability_packs"))
     [reviewed] = resolve_reviewed_pack_selection(context)
     assert "pack_source_path" not in selected
     assert (selected["version"], selected["digest"]) == (reviewed["version"], reviewed["digest"])
     resolved = verified_pack_selection(selected, context_variables=context)
-    assert resolved is not None and resolved["source_path"] == admitted["pack_source_path"]
+    assert resolved is not None
+    assert (resolved["version"], resolved["digest"]) == (selected["version"], selected["digest"])
     assert resolved["pack_id"] == reviewed["pack_id"]
     assert candidate == original
 

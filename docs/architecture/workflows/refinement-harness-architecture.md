@@ -1,5 +1,13 @@
 # Refinement Harness Architecture
 
+Selected Project document revisions use the existing refinement route and
+decision lifecycle. An explicitly selected historical design may branch into a
+new draft only after its owned source and input snapshot are verified and the
+registered current build is unchanged at confirmation and allocation. This
+specific admission does not make other stale or changed proposals confirmable.
+The selected document remains the parent; current input lookups cannot replace
+its captured inputs. See [Saved Document Work](../app/app-dashboard-contract.md#saved-document-work).
+
 This document describes the canonical refinement harness shape for Mozaiks.
 
 The Refinement Engine is the framework layer that sits above workflow-local AG2

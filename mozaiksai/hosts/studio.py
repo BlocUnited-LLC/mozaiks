@@ -28,14 +28,24 @@ import yaml
 from anyio import CancelScope
 from fastapi import BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 from factory_app.app.modules.app_registry.backend.schemas import GenesisImportClaim
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.artifact_bundle import (
     APP_BUNDLE_MAX_FILE_BYTES,
+    APP_BUNDLE_MAX_FILES,
     APP_BUNDLE_MAX_TOTAL_BYTES,
     add_preview_workflow_files,
+    compose_pinned_workflow_workspace,
     read_artifact_bundle,
 )
 from factory_app.workflows._shared.platform.genesis_import import (
@@ -208,6 +218,14 @@ from mozaiksai.hosts.source_path_policy import (
     authorize_http_workflow_source_paths,
     require_http_local_source_mode,
 )
+from mozaiksai.hosts.studio_documents import (
+    ProjectDocumentDescriptor,
+    ProjectDocumentInput,
+    ProjectDocumentOrigin,
+    ProjectDocumentRefinement,
+    ProjectDocumentResume,
+    project_document_routes,
+)
 from mozaiksai.hosts.studio_model_policy import (
     StudioModelPolicy,
     save_studio_model_policy,
@@ -329,6 +347,37 @@ def _restore_entry_name(name: str) -> tuple[str | None, str | None]:
 def _zipinfo_is_symlink(info: zipfile.ZipInfo) -> bool:
     mode = (info.external_attr >> 16) & 0o170000
     return mode == stat.S_IFLNK
+
+
+def _registered_restore_source(path: str) -> bool:
+    """Classify verified workspace metadata/source through the layout registry."""
+    from mozaiksai.core.runtime.app.layout_registry import (
+        ArtifactKind,
+        PathScope,
+        SecurityClass,
+        validate_registered_path,
+    )
+
+    if PurePosixPath(path).suffix.lower() in APP_BINARY_ASSET_SUFFIXES:
+        return True
+    relative, scope = path, PathScope.DEPLOYMENT_DERIVED
+    if path.startswith("app/"):
+        relative, scope = path[4:], PathScope.APP_BUNDLE_ROOT
+    elif path.startswith("workflows/"):
+        parts = path.split("/", 2)
+        if len(parts) != 3:
+            return False
+        relative, scope = parts[2], PathScope.WORKFLOW_RELATIVE
+    try:
+        family = validate_registered_path(relative, None, scope).family
+    except ValueError:
+        return False
+    return family.security_class in {SecurityClass.EXECUTABLE_STUB, SecurityClass.DEPLOYMENT_METADATA} or family.kind in {
+        ArtifactKind.WORKFLOW_MANIFEST, ArtifactKind.WORKFLOW_MODULE_INTERFACE,
+        ArtifactKind.WORKFLOW_CONFIG, ArtifactKind.WORKFLOW_TASK_BATCH,
+        ArtifactKind.MODULE_MANIFEST, ArtifactKind.MODULE_CONTRACT,
+        ArtifactKind.MODULE_RUNTIME_EXTENSIONS, ArtifactKind.APP_UI_PAGE_SCHEMA,
+    }
 
 
 
@@ -561,6 +610,8 @@ def _resolve_bundle_restore_target(version) -> Path:
     target_id = TypeAdapter(BuildIdentity).validate_python(version.app_id)
     version_id = TypeAdapter(BuildIdentity).validate_python(version.id)
     workspace_root = Path(os.getenv("MOZAIKS_WORKSPACES_PATH", ".local/workspaces")).resolve()
+    if contains_symlink_component(workspace_root, f"{target_id}/{version_id}"):
+        raise HTTPException(status_code=409, detail="Build promotion target contains a symlinked component")
     target = (workspace_root / target_id / version_id).resolve()
     active_root = resolve_app_root().resolve()
     if (
@@ -572,26 +623,41 @@ def _resolve_bundle_restore_target(version) -> Path:
     return target
 
 
-def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspace_layout: bool = False) -> dict[str, list[str]]:
+def _restore_bundle_to_target(
+    *, bundle_bytes: bytes, target_dir: Path, workspace_layout: bool = False, exact_workspace: bool = False,
+) -> dict[str, list[str]]:
     restored: list[str] = []
     skipped: list[str] = []
-    target_dir.mkdir(parents=True, exist_ok=True)
+    if contains_symlink_component(target_dir, "."):
+        raise HTTPException(status_code=400, detail="Restore target contains a symlinked component")
     target_root = target_dir.resolve()
 
     with zipfile.ZipFile(io.BytesIO(bundle_bytes), "r") as archive:
         planned: list[tuple[zipfile.ZipInfo, str]] = []
+        total_bytes = 0
         for info in archive.infolist():
             if info.is_dir():
                 continue
             if _zipinfo_is_symlink(info):
+                if exact_workspace:
+                    raise HTTPException(status_code=400, detail="Pinned workspace contains a symlink")
                 skipped.append(info.filename)
                 continue
             safe_name, reason = _restore_entry_name(info.filename)
             if safe_name is None:
                 raise HTTPException(status_code=400, detail=f"Unsafe artifact archive entry: {info.filename} ({reason})")
             if reason is not None:
+                if exact_workspace and reason == "Secret-sensitive paths are not restored." and _registered_restore_source(safe_name):
+                    reason = None
+            if reason is not None:
+                if exact_workspace:
+                    raise HTTPException(status_code=400, detail=f"Pinned workspace contains a non-restorable file: {safe_name}")
                 skipped.append(safe_name)
                 continue
+            total_bytes += info.file_size
+            if (len(planned) >= APP_BUNDLE_MAX_FILES or info.file_size > APP_BUNDLE_MAX_FILE_BYTES
+                    or total_bytes > APP_BUNDLE_MAX_TOTAL_BYTES):
+                raise HTTPException(status_code=400, detail="Artifact exceeds workspace restore limits")
             if is_secret_contract_path(safe_name):
                 try:
                     validate_secret_contract_text(archive.read(info.filename))
@@ -608,6 +674,8 @@ def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspac
             raise HTTPException(status_code=400, detail="Artifact bundle did not contain any restorable files.")
 
         restore_names = _strip_app_bundle_root_prefix([safe_name for _, safe_name in planned])
+        payloads: dict[str, bytes] = {}
+        folded_names: set[str] = set()
         for info, safe_name in planned:
             safe_name = restore_names.get(safe_name, safe_name)
             if workspace_layout:
@@ -625,8 +693,44 @@ def _restore_bundle_to_target(*, bundle_bytes: bytes, target_dir: Path, workspac
                     status_code=400,
                     detail=f"Refusing to write through a symlinked target path: {safe_name}",
                 )
+            if safe_name.casefold() in folded_names:
+                raise HTTPException(status_code=400, detail="Artifact contains conflicting workspace paths")
+            folded_names.add(safe_name.casefold())
+            payloads[safe_name] = archive.read(info)
+
+        expected_dirs = {str(parent) for name in payloads for parent in PurePosixPath(name).parents if str(parent) != "."}
+        if folded_names.intersection(parent.casefold() for parent in expected_dirs):
+            raise HTTPException(status_code=400, detail="Artifact contains a file/directory path conflict")
+        if exact_workspace and target_root.exists():
+            if not target_root.is_dir():
+                raise HTTPException(status_code=409, detail="Promotion target is not a workspace directory")
+            actual: dict[str, bytes] = {}
+            directories = [target_root]
+            occupied = False
+            while directories:
+                for entry in directories.pop().iterdir():
+                    occupied = True
+                    name = entry.relative_to(target_root).as_posix()
+                    if contains_symlink_component(target_root, name):
+                        raise HTTPException(status_code=409, detail="Promotion target contains a link or reparse point")
+                    if entry.is_dir():
+                        if name not in expected_dirs:
+                            raise HTTPException(status_code=409, detail="Promotion target contains files outside this exact artifact pair")
+                        directories.append(entry)
+                    elif entry.is_file() and name in payloads and entry.stat().st_size == len(payloads[name]):
+                        actual[name] = entry.read_bytes()
+                    else:
+                        raise HTTPException(status_code=409, detail="Promotion target contains files outside this exact artifact pair")
+            if occupied and actual != payloads:
+                raise HTTPException(status_code=409, detail="Promotion target differs from this exact artifact pair")
+            if occupied:
+                return {"restored": sorted(payloads), "skipped": sorted(skipped)}
+
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for safe_name, content in payloads.items():
+            destination = target_root / safe_name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(archive.read(info.filename))
+            destination.write_bytes(content)
             restored.append(safe_name)
 
     return {"restored": sorted(restored), "skipped": sorted(skipped)}
@@ -992,6 +1096,20 @@ async def get_build_dashboard_link(
         except ValidationError as exc:
             raise HTTPException(status_code=404, detail="Build context not found") from exc
     path = portal.route.replace(":appId", dashboard_app_id)
+    document_session = await registry.repo.get_owned_document_session(
+        app_id=host_app_id, owner_user_id=user_id, chat_id=chat_id,
+    )
+    try:
+        origin = ProjectDocumentOrigin.model_validate(
+            (document_session.get("trigger_meta") or {}).get("document_origin") if isinstance(document_session, dict) else None,
+        )
+    except ValidationError:
+        origin = None
+    if origin is not None and origin.build_registry_id == binding.build_registry_id and origin.target_app_id == binding.target_app_id:
+        version = await get_artifact_store().get_build_record(app_id=binding.target_app_id, build_record_id=origin.artifact_version_id)
+        if (version is not None and version.id == origin.artifact_version_id and version.app_id == binding.target_app_id
+                and version.build_family == origin.build_family):
+            path = f"/apps/{dashboard_app_id}/building?document={origin.artifact_version_id}"
     if binding.phase == "refinement":
         saved_session = await registry.repo.get_owned_settings_session(
             app_id=host_app_id, owner_user_id=user_id, chat_id=chat_id,
@@ -2228,6 +2346,128 @@ async def _resolve_studio_artifact_scope(
     return record["app_id"], user_id
 
 
+async def _project_document_version(record: dict[str, Any], artifact_version_id: str) -> BuildRecord:
+    version = await get_artifact_store().get_build_record(app_id=record["app_id"], build_record_id=artifact_version_id)
+    if version is None or version.id != artifact_version_id or version.app_id != record["app_id"]:
+        raise HTTPException(status_code=404, detail="Saved document not found")
+    return version
+
+
+def _document_session_binding(saved: dict[str, Any] | None, record: dict[str, Any]) -> RunBuildBinding | None:
+    try:
+        binding = RunBuildBinding.model_validate(saved.get("run_build_binding") if isinstance(saved, dict) else None)
+    except ValidationError:
+        return None
+    if binding.build_registry_id != record["build_registry_id"] or binding.target_app_id != record["app_id"]:
+        return None
+    return binding
+
+
+async def _project_document_descriptor(
+    record: dict[str, Any], version: BuildRecord, *, dashboard_app_id: str,
+) -> ProjectDocumentDescriptor:
+    dependencies = []
+    for family, version_id in version.canonical_inputs_version.items():
+        dependency = await get_artifact_store().get_build_record(app_id=record["app_id"], build_record_id=version_id)
+        available = (dependency is not None and dependency.id == version_id and dependency.app_id == record["app_id"]
+                     and dependency.build_family == family)
+        dependencies.append(ProjectDocumentInput(
+            build_family=family, artifact_version_id=version_id, available=available,
+            version_number=dependency.version_number if available else None,
+            lifecycle_status=str(dependency.lifecycle_status) if available else None,
+        ))
+    try:
+        routes = project_document_routes(version.build_family)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="The saved document's workflow routes are unavailable") from exc
+    descriptor = ProjectDocumentDescriptor(
+        dashboard_app_id=dashboard_app_id, artifact_version=version, dependencies=dependencies, routes=routes,
+    )
+    repo = _get_app_registry_service().repo
+    source = await repo.get_owned_document_session(
+        app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=version.source_chat_id,
+    ) if version.source_chat_id else None
+    source_binding = _document_session_binding(source, record)
+    if (source_binding is None or not version.source_workflow or source.get("workflow_name") != version.source_workflow
+            or version.commit_metadata.author_user_id not in {None, record["owner_user_id"]}):
+        descriptor.unavailable_reason = "This version has no verified owned workflow session. Its saved content remains available."
+        return descriptor
+    run = record.get("current_build_run") or {}
+    active = await repo.get_owned_document_session(
+        app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=run["active_chat_id"],
+    ) if run.get("active_chat_id") and run.get("phase") == "refinement" else None
+    active_binding = _document_session_binding(active, record)
+    try:
+        origin = ProjectDocumentOrigin.model_validate((active.get("trigger_meta") or {}).get("document_origin") if active else None)
+    except ValidationError:
+        origin = None
+    if (record.get("lifecycle_state") != "archived" and version.lifecycle_status not in {ArtifactLifecycleStatus.ARCHIVED, ArtifactLifecycleStatus.DELETED}
+            and active_binding is not None and active_binding.build_id == run.get("build_id") and origin is not None
+            and origin.build_registry_id == record["build_registry_id"] and origin.target_app_id == record["app_id"]
+            and origin.artifact_version_id == version.id and origin.build_family == version.build_family
+            and active.get("status") == 0 and active.get("workflow_name")
+            and run.get("active_workflow_id") in {None, active["workflow_name"]}):
+        descriptor.resume = ProjectDocumentResume(chat_id=run["active_chat_id"], workflow_id=active["workflow_name"], app_id=record["chat_app_id"])
+    elif record.get("lifecycle_state") == "archived" or version.lifecycle_status in {
+        ArtifactLifecycleStatus.STALE, ArtifactLifecycleStatus.ARCHIVED, ArtifactLifecycleStatus.DELETED,
+    }:
+        descriptor.unavailable_reason = "This version is out of date or archived. Review its dependencies before starting a revision."
+    elif source.get("status") == 0:
+        descriptor.resume = ProjectDocumentResume(chat_id=version.source_chat_id, workflow_id=version.source_workflow, app_id=record["chat_app_id"])
+    elif source.get("status") != 1:
+        descriptor.unavailable_reason = "The source workflow did not finish. Recover its saved run before revising this document."
+    elif not routes:
+        descriptor.unavailable_reason = "This document has no declared revision route."
+    elif version.build_family != "design_docs":
+        descriptor.unavailable_reason = "Exact-version revision from Documents is available for Design. Use this artifact's existing settings or build-review workspace for other changes."
+    elif any(not item.available or item.lifecycle_status in {"stale", "archived", "deleted"} for item in dependencies):
+        descriptor.unavailable_reason = "The exact saved input versions are unavailable or out of date. Refresh context before revising."
+    elif not run.get("build_id") or not run.get("artifact_version_id"):
+        descriptor.unavailable_reason = "The app has no recorded build baseline for a new revision."
+    else:
+        descriptor.refinement = ProjectDocumentRefinement(
+            app_id=record["chat_app_id"], build_registry_id=record["build_registry_id"],
+            artifact_kind=version.build_family, artifact_key=version.build_key, artifact_version_id=version.id,
+        )
+    return descriptor
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}", response_model=ProjectDocumentDescriptor, response_model_by_alias=False)
+async def get_project_document(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ProjectDocumentDescriptor:
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    version = await _project_document_version(record, artifact_version_id)
+    return await _project_document_descriptor(record, version, dashboard_app_id=dashboard_app_id)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/resume", response_model=ProjectDocumentResume)
+async def resume_project_document(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ProjectDocumentResume:
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    version = await _project_document_version(record, artifact_version_id)
+    descriptor = await _project_document_descriptor(record, version, dashboard_app_id=dashboard_app_id)
+    resume = descriptor.resume
+    if resume is None:
+        raise HTTPException(status_code=409, detail="This document has no unfinished workflow to resume")
+    repo = _get_app_registry_service().repo
+    saved = await repo.get_owned_document_session(app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=resume.chat_id)
+    binding = _document_session_binding(saved, record)
+    if binding is None:
+        raise HTTPException(status_code=409, detail="The saved document workflow changed. Reload before resuming")
+    origin = ProjectDocumentOrigin(build_registry_id=record["build_registry_id"], target_app_id=record["app_id"], artifact_version_id=version.id, build_family=version.build_family)
+    attached = await repo.attach_owned_document_origin(
+        app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=resume.chat_id,
+        workflow_id=resume.workflow_id, binding=binding.model_dump(), origin=origin.model_dump(),
+    )
+    if not attached:
+        raise HTTPException(status_code=409, detail="The saved document workflow finished or changed. Reload before resuming")
+    return resume
+
+
 async def _current_dashboard_app_bundle(record: dict[str, Any]) -> BuildRecord | None:
     """Resolve only the selected registry's current generated app artifact."""
     run = record.get("current_build_run") or {}
@@ -3322,9 +3562,22 @@ async def promote_build_artifact_version(
         app_id=app_id, version=version, artifact_store=artifact_store,
     )
     bundle_bytes = verified_bundle_snapshots[version.id]
+    from mozaiksai.core.validation.compilation_inputs import resolve_pinned_workflow_bundle
+
+    try:
+        pinned = await resolve_pinned_workflow_bundle(
+            version, app_id=app_id, owner_user_id=user_id,
+            build_registry_id=promotion_build_registry_id or "", artifact_store=artifact_store,
+        )
+        if pinned is not None:
+            bundle_bytes = await to_thread(compose_pinned_workflow_workspace, version, bundle_bytes, *pinned)
+    except (OSError, ValueError, ContentNotFoundError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=422, detail="Pinned workflow workspace is unavailable or failed integrity validation") from exc
     target_dir = _resolve_bundle_restore_target(version)
     try:
-        restore_summary = _restore_bundle_to_target(bundle_bytes=bundle_bytes, target_dir=target_dir, workspace_layout=True)
+        restore_summary = _restore_bundle_to_target(
+            bundle_bytes=bundle_bytes, target_dir=target_dir, workspace_layout=True, exact_workspace=pinned is not None,
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -3335,7 +3588,7 @@ async def promote_build_artifact_version(
             app_registry_result = await app_registry_service.promote_build(
                 build_registry_id=promotion_build_registry_id,
                 promoted_by=user_id,
-                bundle_path=str(target_dir / "app"),
+                bundle_path=str(target_dir),
                 expected_build_id=metadata["build_id"],
                 expected_artifact_version_id=artifact_version_id,
             )
@@ -3582,6 +3835,13 @@ class WorkflowTriggerRequest(BaseModel):
     retry_failed: StrictBool = False
     settings_selection: SettingsRefinementSelection | None = None
 
+    @field_validator("trigger_source")
+    @classmethod
+    def _reject_internal_completion(cls, value: str) -> str:
+        if value == "run_complete":
+            raise ValueError("run_complete is reserved for server-owned journey advancement")
+        return value
+
 
 @dataclass(slots=True, kw_only=True)
 class _DownstreamRetry(TriggerRoutingContribution):
@@ -3742,7 +4002,11 @@ async def _verified_retry_predecessor(
         raise ValueError("The failed stage does not belong to the active refinement journey")
 
     pack = load_global_pack_graph()
-    journey = get_workflow_sequence(pack, journey_id) if pack is not None else None
+    if pack is None or snapshot.get("journey_registry_digest") != pack.registry_digest():
+        from mozaiksai.core.session.model import JourneyRegistryMismatchError
+
+        raise JourneyRegistryMismatchError()
+    journey = get_workflow_sequence(pack, journey_id)
     position = source.get("journey_position")
     if (journey is None or type(position) is not int or not 0 < position < len(journey.steps)
             or any(len(step.workflows) != 1 for step in journey.steps[:position + 1])
@@ -4363,6 +4627,7 @@ def _baseline_state(version) -> dict[str, Any]:
 
 async def _require_unchanged_confirmation_baseline(
     source_version, change: Any, *, app_id: str, artifact_store: Any,
+    allow_historical_document: bool = False,
 ) -> None:
     """Refuse a confirmation whose build changed after the proposal, or was overtaken by newer accepted work.
 
@@ -4413,6 +4678,11 @@ async def _require_unchanged_confirmation_baseline(
             status_code=409,
             detail="The build this decision was proposed for has changed since the proposal. Request the change again.",
         )
+    if allow_historical_document:
+        # A verified document revision deliberately branches from this exact
+        # version. Its separate registered-head precondition is checked both
+        # against the server-written proposal and atomically at allocation.
+        return
     unchecked = "The build this decision was proposed for could not be checked against the app's current build"
     try:
         newer = await newer_accepted_work(
@@ -4633,6 +4903,9 @@ async def trigger_workflow(
     authorize_http_workflow_source_paths(body.context_variables, principal=principal)
     settings_selection = body.settings_selection
     settings_baseline = None
+    document_origin = None
+    document_expected_baseline = None
+    document_revision_baseline = None
     if settings_selection is not None and (
         body.trigger_source != "refinement" or body.workflow_id or body.journey_id or body.retry_failed
         or body.context_variables or body.action_id or body.artifact_key
@@ -4770,6 +5043,39 @@ async def trigger_workflow(
         ) if refinement_request.build_record_id else None
         if source_version is None or source_version.build_family != refinement_request.build_family:
             raise HTTPException(status_code=404, detail="Selected refinement artifact not found")
+        if refinement_request.source_surface == "project_document":
+            if (body.context_variables or body.workflow_id or body.journey_id or settings_selection is not None
+                    or body.source_chat_id or body.artifact_key not in {None, source_version.build_key}
+                    or refinement_request.build_key not in {None, source_version.build_key}):
+                raise HTTPException(status_code=400, detail="Document revisions use the selected document's declared route and inputs")
+            record = (await _get_app_registry_service().get_app_record(
+                build_registry_id=build_registry_id, owner_user_id=user_id,
+            )).get("app")
+            if (not record or record.get("app_id") != artifact_app_id or record.get("chat_app_id") != app_id
+                    or record.get("build_registry_id") != build_registry_id
+                    or source_version.id != refinement_request.build_record_id or source_version.app_id != artifact_app_id):
+                raise HTTPException(status_code=404, detail="Saved document not found")
+            descriptor = await _project_document_descriptor(record, source_version, dashboard_app_id=record["app_id"])
+            if descriptor.refinement is None:
+                raise HTTPException(status_code=409, detail=descriptor.unavailable_reason or "Resume the unfinished document workflow before starting a revision")
+            document_origin = ProjectDocumentOrigin(
+                build_registry_id=build_registry_id, target_app_id=artifact_app_id,
+                artifact_version_id=source_version.id, build_family=source_version.build_family,
+            )
+            run = record["current_build_run"]
+            document_expected_baseline = ExpectedBuildBaseline(build_id=run["build_id"], artifact_version_id=run["artifact_version_id"])
+            if source_version.build_family == "design_docs":
+                from factory_app.workflows._shared.document_revision import (
+                    capture_document_revision_baseline,
+                )
+
+                try:
+                    document_revision_baseline = await capture_document_revision_baseline(
+                        source_version, owner_user_id=user_id, build_registry_id=build_registry_id,
+                        artifact_store=get_artifact_store(),
+                    )
+                except (ValueError, OSError, ContentNotFoundError) as exc:
+                    raise HTTPException(status_code=409, detail="The selected document's exact inputs could not be verified") from exc
         proposal_baseline_state = _baseline_state(source_version)
         metadata = _version_metadata(source_version)
         try:
@@ -4797,6 +5103,9 @@ async def trigger_workflow(
         }
         if settings_selection is not None:
             safe_extra["settings_selection"] = settings_selection.model_dump()
+        if document_origin is not None:
+            safe_extra["document_origin"] = document_origin.model_dump()
+            safe_extra["canonical_inputs_version"] = dict(source_version.canonical_inputs_version)
         safe_extra["files_manifest"] = [entry.model_dump(mode="python") for entry in source_version.files_manifest]
         if metadata.get("workspace_dir"):
             safe_extra.update(lifecycle_state="review", bundle_path=metadata["workspace_dir"])
@@ -4833,8 +5142,14 @@ async def trigger_workflow(
             if body.context_variables != (pending_decision.get("context_variables") or {}):
                 raise HTTPException(status_code=409, detail="The decision belongs to a different request context. Submit the change again.")
             _require_server_proposed_scope(pending_decision, change, refinement_request)
+            if document_origin is not None:
+                proposed = change.router_decision if isinstance(change.router_decision, dict) else {}
+                if (proposed.get("document_origin") != document_origin.model_dump()
+                        or proposed.get("document_baseline") != document_expected_baseline.model_dump()):
+                    raise HTTPException(status_code=409, detail="The app's build changed since this document revision was proposed. Prepare the revision again")
             await _require_unchanged_confirmation_baseline(
                 source_version, change, app_id=artifact_app_id, artifact_store=get_artifact_store(),
+                **({"allow_historical_document": True} if document_origin is not None else {}),
             )
         coding_payload = trigger_payload.get("coding_request")
         if workflow_continuation:
@@ -4921,6 +5236,14 @@ async def trigger_workflow(
         if settings_baseline is not None:
             refinement_decision.context_seed["subscription_revision_baseline"] = settings_baseline
             refinement_decision.context_seed["design_docs_artifact_version_id"] = settings_baseline["design_record"]["_id"]
+        if document_origin is not None:
+            from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+
+            pinned_inputs = {f"{family}_artifact_version_id": record_id for family, record_id in source_version.canonical_inputs_version.items()}
+            pinned_inputs[f"{source_version.build_family}_artifact_version_id"] = source_version.id
+            refinement_decision.context_seed.update(_project_launch_context(pinned_inputs, refinement_decision.workflow_id))
+            if document_revision_baseline is not None and refinement_decision.workflow_id == "DesignDocs":
+                refinement_decision.context_seed["document_revision_baseline"] = document_revision_baseline
         harness_decision = orchestration_control.build_harness_decision(refinement_decision)
         branding_intent = refinement_decision.change_intent.branding_intent
         branding_workflow = branding_intent in {"visual_redesign", "new_logo"}
@@ -5155,6 +5478,7 @@ async def trigger_workflow(
                     # The selected build as this request found it, before any run:
                     # a confirmation of a decision proposed here compares it.
                     "baseline_state": proposal_baseline_state,
+                    **({"document_origin": document_origin.model_dump(), "document_baseline": document_expected_baseline.model_dump()} if document_origin is not None else {}),
                 },
                 created_by_user_id=user_id,
             )
@@ -5233,6 +5557,8 @@ async def trigger_workflow(
             **(harness_decision.metadata or {}), "build_registry_id": build_registry_id,
             "source_chat_id": body.source_chat_id,
             **({"settings_selection": settings_selection.model_dump()} if settings_selection else {}),
+            **({"document_origin": document_origin.model_dump()} if document_origin is not None else {}),
+            **({"document_baseline": document_expected_baseline.model_dump()} if document_expected_baseline is not None else {}),
         }
         try:
             pending_workflow_id = harness_decision.recommended_workflow_id or refinement_decision.workflow_id
@@ -5434,6 +5760,11 @@ async def trigger_workflow(
         }
 
     try:
+        if document_origin is not None:
+            current_source = await _project_document_version(record, document_origin.artifact_version_id)
+            if (current_source.build_family != document_origin.build_family or current_source.canonical_inputs_version != source_version.canonical_inputs_version
+                    or current_source.lifecycle_status in {ArtifactLifecycleStatus.STALE, ArtifactLifecycleStatus.ARCHIVED, ArtifactLifecycleStatus.DELETED}):
+                raise HTTPException(status_code=409, detail="The selected document changed. Reload it before revising")
         launch = await prepare_routed_workflow_launch(
             workflow_id=body.workflow_id,
             app_id=app_id,
@@ -5445,6 +5776,7 @@ async def trigger_workflow(
             build_registry_id=build_registry_id,
             source_chat_id=body.source_chat_id,
             **({"expected_baseline": ExpectedBuildBaseline(build_id=settings_selection.build_id, artifact_version_id=settings_selection.app_bundle_id)} if settings_selection else {}),
+            **({"expected_baseline": document_expected_baseline} if document_expected_baseline is not None else {}),
             session_router=session_router,
             **({"refinement_model": refinement_request.refinement_model}
                if refinement_request is not None and refinement_request.refinement_model is not None else {}),
@@ -5452,7 +5784,7 @@ async def trigger_workflow(
                 TriggerRoutingContribution(
                     workflow_id=refinement_decision.workflow_id,
                     journey_id=refinement_decision.workflow_sequence,
-                    require_exact_route=settings_selection is not None,
+                    require_exact_route=settings_selection is not None or document_origin is not None,
                     context_seed=refinement_decision.context_seed,
                     explanation=refinement_decision.explanation,
                     is_full_restart=refinement_decision.is_full_restart,
@@ -5462,14 +5794,17 @@ async def trigger_workflow(
             extra_trigger_meta={
                 "action_id": body.action_id,
                 **({"settings_selection": settings_selection.model_dump()} if settings_selection else {}),
+                **({"document_origin": document_origin.model_dump()} if document_origin is not None else {}),
                 "change_class": resolved_change_class or (retry_contribution.context_seed.get("revision_scope") if retry_contribution else None),
                 "build_record_id": resolved_artifact_version_id or (retry_contribution.context_seed.get("artifact_version_id") if retry_contribution else None),
                 "build_family": resolved_artifact_kind or (retry_contribution.context_seed.get("artifact_kind") if retry_contribution else None),
                 "workflow_sequence": refinement_decision.workflow_sequence if refinement_decision is not None else (retry_contribution.journey_id if retry_contribution else None),
             },
         )
+    except HTTPException:
+        raise
     except ValueError as route_err:
-        raise HTTPException(status_code=409 if settings_selection else 400, detail=str(route_err)) from route_err
+        raise HTTPException(status_code=409 if settings_selection or document_origin is not None else 400, detail=str(route_err)) from route_err
     except Exception as route_err:
         logger.error("SessionRouter routing failed: %s", route_err, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to route workflow trigger") from route_err
@@ -5600,7 +5935,7 @@ app.router.routes[:] = sorted(
     app.router.routes,
     key=lambda route: (
         0
-        if getattr(route, "path", None) == "/api/shell-config"
+        if getattr(route, "path", None) in {"/api/shell-config", "/api/workflows/trigger"}
         and getattr(getattr(route, "endpoint", None), "__module__", "") == __name__
         else 1
     ),

@@ -37,6 +37,7 @@ from mozaiksai.core.workflow.execution.network_graph import (
     compile_transition_rules_to_graph,
     resolve_next_agent,
 )
+from mozaiksai.core.workflow.pack.config import load_global_pack_graph
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 from mozaiksai.hosts import studio
 from tests.test_session_launcher import (
@@ -156,6 +157,7 @@ async def downstream(retry, monkeypatch):
     state_store = SessionStateStore(retry.pm)
     state = SessionState(session_id=state_store.session_id_for_scope("host", "owner", "target"), app_id="host",
                          user_id="owner", target_app_id="target", journey_instance_id="journey", journey_key=journey,
+                         journey_registry_digest=load_global_pack_graph().registry_digest(),
                          journey_total_steps=5, current_chat_id="design", current_workflow_id="DesignDocs",
                          active_change_request_id="change", active_revision_id="revision")
     await state_store.upsert(state)
@@ -937,3 +939,26 @@ async def test_retry_rejects_invalid_sources_and_caller_overrides_before_launch(
         await launch(retry, **changes)
     assert error.value.status_code in {400, 403, 404}
     assert retry.pm._default._docs == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("digest", [None, "changed-registry"])
+@pytest.mark.parametrize("published", [False, True])
+async def test_downstream_retry_rejects_unpinned_or_changed_registry_before_publication(downstream, digest, published):
+    r = downstream
+    if published:
+        await launch(r, workflow_id="AgentGenerator")
+    state_collection = await SessionStateStore(r.pm)._coll()
+    state = state_collection._docs[r.state["_id"]]
+    state["journey_registry_digest"] = digest
+    before_chats = deepcopy(r.pm._default._docs)
+    before_state = deepcopy(state)
+    r.service.update_build_status.reset_mock()
+
+    with pytest.raises(HTTPException, match="Start a new journey") as error:
+        await launch(r, workflow_id="AgentGenerator")
+
+    assert error.value.status_code == 400
+    assert r.pm._default._docs == before_chats
+    assert state == before_state
+    r.service.update_build_status.assert_not_awaited()

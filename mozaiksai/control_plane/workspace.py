@@ -29,6 +29,7 @@ from mozaiksai.control_plane.contracts import (
 )
 from mozaiksai.core.runtime.app.paths import APP_BINARY_ASSET_SUFFIXES
 from mozaiksai.core.secrets.contract import is_secret_contract_path, validate_secret_contract_text
+from mozaiksai.core.utils.path_containment import is_link_or_reparse_point
 
 WorkspaceViolationKind = Literal[
     "unsafe_path",
@@ -105,13 +106,6 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _is_link_or_reparse_point(path: Path) -> bool:
-    metadata = path.lstat()
-    return stat.S_ISLNK(metadata.st_mode) or bool(
-        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
 
 
 def materialize_coding_workspace(
@@ -191,7 +185,7 @@ def harvest_coding_workspace(
     files missing from disk are violations unless ``allow_deletes``. Nothing
     consults the provider's own claims — the walk is the source of truth.
     """
-    if _is_link_or_reparse_point(workspace.workspace_root):
+    if is_link_or_reparse_point(workspace.workspace_root):
         return WorkspaceHarvest(violations=[WorkspaceScopeViolation(
             path=".", kind="symlink", detail="Workspace root is a link or reparse point; not traversed.",
         )])
@@ -204,7 +198,7 @@ def harvest_coding_workspace(
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         current = Path(dirpath)
         for name in list(dirnames):
-            if _is_link_or_reparse_point(current / name):
+            if is_link_or_reparse_point(current / name):
                 rel = (current / name).relative_to(root).as_posix()
                 violations.append(
                     WorkspaceScopeViolation(
@@ -217,7 +211,7 @@ def harvest_coding_workspace(
         for name in filenames:
             full = current / name
             rel = full.relative_to(root).as_posix()
-            if _is_link_or_reparse_point(full):
+            if is_link_or_reparse_point(full):
                 violations.append(
                     WorkspaceScopeViolation(
                         path=rel,

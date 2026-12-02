@@ -87,6 +87,7 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
     resolve_modal_action_targets,
     workflow_names_from_context,
+    workflow_sequences_from_context,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _normalize_page_section as _normalize_page_section,
@@ -1403,7 +1404,8 @@ def save_app_schema(
             )
         page_list = [page for page in typed_pages if page not in pack_pages]
         modules = module_action_index_from_context(context_variables)
-        workflows = workflow_names_from_context(context_variables)
+        workflows = workflow_names_from_context(context_variables, for_page_launch=True)
+        sequences = workflow_sequences_from_context(context_variables)
         data_contract = detach(_context_get(context_variables, "data_contract"))
         surface_map = detach(_context_get(context_variables, "design_surface_map"))
         # Close every page before rejecting so one corrected output fixes them all.
@@ -1412,7 +1414,7 @@ def save_app_schema(
             page_path = f"ui/pages/{_page_file_stem(page)}.yaml"
             try:
                 compile_page_data_sources(
-                    page, modules, reject_api_endpoints=True, workflow_names=workflows,
+                    page, modules, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
                     data_contract=data_contract, design_surface_map=surface_map, path=page_path,
                 )
             except ValueError as exc:
