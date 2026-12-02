@@ -136,6 +136,42 @@ def test_main_working_tree_is_never_planned_from_a_linked_worktree(monkeypatch, 
     assert plan.removable == [] and plan.kept == []
 
 
+def test_branch_of_the_excluded_main_checkout_is_not_planned_for_deletion(monkeypatch, tmp_path):
+    # Skipping the main working tree must not release its branch: git refuses
+    # to delete a checked-out branch, so --apply would report a failure.
+    main_tree = tmp_path / "repo"
+    main_tree.mkdir()
+    linked = tmp_path / "repo" / ".local" / "worktrees" / "runner"
+    linked.mkdir(parents=True)
+    monkeypatch.setattr(prune, "REPO_ROOT", linked)
+    monkeypatch.setattr(prune, "merged_pr_branches", lambda: {"cc/main-held", "cc/stale"})
+    monkeypatch.setattr(prune, "branches_in_main", set)
+    monkeypatch.setattr(prune, "mainline_commits", set)
+    monkeypatch.setattr(prune, "is_clean", lambda path: True)
+    monkeypatch.setattr(
+        prune, "list_worktrees",
+        lambda: [
+            prune.Worktree(path=str(main_tree), branch="cc/main-held", head="b1"),
+            prune.Worktree(path=str(linked), branch="cc/runner", head="b2"),
+        ],
+    )
+
+    def fake_git(*args, **kwargs):
+        if args[:2] == ("branch", "--show-current"):
+            stdout = "cc/runner\n"
+        elif args[:1] == ("branch",):
+            stdout = "cc/main-held\ncc/runner\ncc/stale\n"
+        else:
+            stdout = ""
+        return type("R", (), {"stdout": stdout, "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(prune, "git", fake_git)
+
+    plan = prune.build_plan(set())
+
+    assert plan.branches == ["cc/stale"]
+
+
 def test_list_worktrees_reads_each_head(monkeypatch):
     porcelain = (
         "worktree C:/repo\nHEAD aaa\nbranch refs/heads/main\n\n"

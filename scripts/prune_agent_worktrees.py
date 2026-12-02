@@ -137,9 +137,11 @@ def build_plan(keep_paths: set[str]) -> Plan:
         never.add(norm(trees[0].path))
 
     plan = Plan()
+    excluded: list[Worktree] = []
     for tree in trees:
         abspath = norm(tree.path)
         if abspath in never:
+            excluded.append(tree)
             continue
         if abspath in keep_paths:
             tree.verdict, tree.reason = "keep", "excluded by --keep"
@@ -157,7 +159,9 @@ def build_plan(keep_paths: set[str]) -> Plan:
             tree.verdict, tree.reason = "remove", "clean, already on main"
         (plan.removable if tree.verdict == "remove" else plan.kept).append(tree)
 
-    held = {t.branch for t in plan.kept if t.branch}
+    # A branch checked out in any worktree that stays, planned or not, is held:
+    # git refuses to delete it, and the plan must not offer to.
+    held = {t.branch for t in [*plan.kept, *excluded] if t.branch}
     for line in git("branch", "--format=%(refname:short)").stdout.splitlines():
         branch = line.strip()
         if not branch or branch in PROTECTED_BRANCHES or branch == current:
