@@ -217,6 +217,13 @@ existing identity. Generated native build outputs do not become app contracts.
 This command does not change AppBuildPlan, DownloadRequest, or deployment target
 taxonomies, and does not create a second runtime or persistence authority.
 
+The package catalog keeps its Capacitor pins and Node `>=22.12.0` contract.
+It scopes a `tar` `8.0.2` override to the Capacitor CLI to address
+[the archive-extraction advisories](https://github.com/advisories/GHSA-7c32-79xj-j3jp).
+Both CLI archive consumers use the retained awaited `extract({file, cwd})` API.
+Changes to this override require a fresh install and audit, both archive-consumer
+checks, and the Node 22 Android build checks.
+
 ## Authentication and supported inputs
 
 Browser source remains intact. The build creates a temporary app view with the
