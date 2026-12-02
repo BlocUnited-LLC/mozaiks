@@ -15,6 +15,11 @@ COMPILER_METADATA_REFERENCES = frozenset({
     "mozaiksai/core/semantics/materialization.py",
 })
 COMPILER_BYTE_WRITER = "mozaiksai/core/semantics/workflow_interface_materialization.py"
+VERIFIED_TRANSPORT_METADATA_REFERENCES = frozenset({
+    # Studio classifies the canonical ArtifactKind while restoring verified bytes;
+    # it owns no interface schema, generation contract or renderer.
+    "mozaiksai/hosts/studio.py",
+})
 ACTIVE_TREES = ("factory_app", "mozaiksai", "mozaiks_cli", "scripts", "examples")
 SOURCE_SUFFIXES = {".py", ".yaml", ".yml", ".json", ".md", ".txt", ".js", ".ts", ".jsx", ".tsx", ".ps1", ".sh", ".j2"}
 INTERFACE_REFERENCE = re.compile(r"module_interface|module[ ._-]+interface[ ._-]+v1", re.IGNORECASE)
@@ -30,7 +35,7 @@ def test_active_sources_have_only_the_canonical_compiler_interface_lane() -> Non
     # compiler renderer owns bytes. Factory prompts, templates, filenames and
     # writers remain forbidden, with no directory exemptions. Retired v1 forms
     # remain forbidden even inside the explicitly allowed compiler files.
-    allowed_references = COMPILER_METADATA_REFERENCES | {COMPILER_BYTE_WRITER}
+    allowed_references = COMPILER_METADATA_REFERENCES | {COMPILER_BYTE_WRITER} | VERIFIED_TRANSPORT_METADATA_REFERENCES
     referenced_paths = set()
     schema_owners = set()
     violations = []

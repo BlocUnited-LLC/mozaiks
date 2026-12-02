@@ -46,9 +46,11 @@ content: |
   choose an intent merely because the request contains a color or logo word.
   The harness owns the workflow mapping and selected-file boundaries.
 
-  ## Artifact family dependency order (upstream → downstream)
-  concept → design_docs → subscription_contract → workflow_bundle → app_bundle
-  concept → brand → app_bundle
+  ## Artifact dependency context
+  The workflow registry owns artifact-family dependencies and downstream routing.
+  Use the supplied artifact, revision, and staleness evidence when assessing
+  impact. The factory's brand/theme artifact family is theme_capture.
+  Classify the requested change within its supplied artifact boundary.
 
   Requests about plans, pricing tiers, entitlement gating, token allowances, or
   monetization scope target the subscription_contract family when the refined

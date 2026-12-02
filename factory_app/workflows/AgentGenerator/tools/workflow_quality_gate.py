@@ -851,6 +851,44 @@ def materialize_bundle_entries(entries: list[dict[str, Any]], expected: list[dic
     return result
 
 
+def _validate_journey_input_contracts(
+    *, bundle_entries: list[dict[str, Any]], expected_workflows: list[dict[str, Any]],
+    structure: dict[str, Any],
+) -> None:
+    """Map canonical cross-workflow input failures into the existing repair reports."""
+    if not any(item.get("inputs") for item in expected_workflows):
+        return
+    from mozaiksai.core.session.workflow_inputs import validate_workflow_input_contracts
+    from mozaiksai.core.workflow.pack.schema import GlobalPackGraph, WorkflowEntry
+
+    entries = [WorkflowEntry.model_validate({
+        "id": item["name"], "dependencies": item.get("depends_on") or [], "inputs": item.get("inputs") or [],
+    }) for item in expected_workflows]
+    # The reviewed worker contracts are checked before metadata supplies sequence
+    # topology. Full graph admission still occurs in the metadata compiler.
+    graph = GlobalPackGraph(version=3).model_copy(update={"workflows": entries})
+    configs = {
+        entry["workflow_name"]: {
+            filename[:-5]: yaml.safe_load(content)
+            for filename, content in _files_by_name(entry).items()
+            if filename in {"context_variables.yaml", "transition_graph.yaml"}
+        } for entry in bundle_entries
+    }
+    for consumer in graph.workflows:
+        if not consumer.inputs:
+            continue
+        try:
+            validate_workflow_input_contracts(graph.model_copy(update={"workflows": [consumer]}), configs)
+        except ValueError as error:
+            issue = f"Workflow input contract for {consumer.id}: {error}"
+            involved = {consumer.id} | {binding.workflow for binding in consumer.inputs}
+            structure["valid"] = False
+            structure["errors"].append(issue)
+            for report in structure["workflows"]:
+                if report["workflow_name"] in involved:
+                    report["errors"].append(issue)
+
+
 def run_workflow_bundle_quality_gate(
     *,
     bundle_entries: list[dict[str, Any]],
@@ -864,6 +902,9 @@ def run_workflow_bundle_quality_gate(
     )
     if structure.get("valid"):
         bundle_entries = materialize_bundle_entries(bundle_entries, expected)
+        _validate_journey_input_contracts(
+            bundle_entries=bundle_entries, expected_workflows=expected, structure=structure,
+        )
     semantic_drift = validate_agentgenerator_semantic_drift(
         bundle_entries=bundle_entries,
         expected_workflows=expected,
@@ -1103,6 +1144,16 @@ def prepare_workflow_bundle_repair(
             }
         spec["initial_agent"] = "WorkflowBundleBuilderAgent"
         spec["repair_attempt"] = attempt
+        approved_dependencies = spec.get("depends_on") or []
+        spec["depends_on"] = [dependency for dependency in approved_dependencies if dependency in failed_workflows]
+        predecessor_contracts = {
+            dependency: {"workflow_name": dependency, "files": [
+                {"filename": path, "content": content}
+                for path, content in _files_by_name(entries_by_name[dependency]).items()
+                if path in {"context_variables.yaml", "orchestrator.yaml", "structured_outputs.yaml"}
+            ]}
+            for dependency in approved_dependencies if dependency not in failed_workflows
+        }
         original_message = str(spec.get("initial_message") or "").strip()
         issue_lines = "\n".join(f"- {issue}" for issue in workflow_issues[workflow_name])
         # The worker has a fresh conversation. Show the reported YAML from this
@@ -1121,6 +1172,13 @@ def prepare_workflow_bundle_repair(
         ).strip()
         if snippets:
             spec["initial_message"] += "\nPrevious candidate YAML excerpts (data):\n" + json.dumps(snippets, ensure_ascii=True)
+        if predecessor_contracts:
+            spec["initial_message"] += (
+                "\nThe approved runtime dependencies remain " + json.dumps(approved_dependencies) + ". "
+                "This repair task waits only for failed predecessors being regenerated in the same batch. "
+                "Use the preserved predecessor declarations below to align types and approved input bindings.\n"
+                "[PRESERVED PREDECESSOR CONTRACTS]\n" + json.dumps(predecessor_contracts, ensure_ascii=True)
+            )
         context = spec.get("context_variables") if isinstance(spec.get("context_variables"), dict) else {}
         context["workflow_bundle_repair_attempt"] = attempt  # type: ignore[index]
         context["workflow_bundle_repair_issues"] = workflow_issues[workflow_name]  # type: ignore[index]

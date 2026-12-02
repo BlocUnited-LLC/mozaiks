@@ -221,6 +221,16 @@ Important:
 
 Programmatic workflow starts should use `mozaiksai.core.session.launcher` so they still pass through SessionRouter validation, dependency rerouting, context filtering, and chat-session binding.
 
+Persistent app page actions (`action_type: workflow`) use
+`POST /api/workflows/trigger` on the Platform host through `useWorkflowStart`.
+The ordinary app route validates the caller's app/user scope and requested
+workflow, prepares the launch through the shared session launcher and platform
+hooks, and admits the resolved target before creating its chat. Backend-only
+workflows remain reachable through their declared event triggers. This path
+requires neither Studio nor a Factory workspace. Studio overrides the same URL
+with its build/refinement handler; refinement, settings and failed-stage retry
+payloads are not accepted by the ordinary app route.
+
 Recommended transition types:
 
 | Transition type | Purpose | UI required |
@@ -595,3 +605,39 @@ platform workflow directory.
    shell entry routes and `transitions[]` for router decisions. Sequence metadata
    does not own entry UI.
 
+## Registry versions
+
+Each newly created journey records a canonical digest of its validated workflow
+registry in the existing session state. The digest covers sequence topology,
+workflow prerequisite and input contracts, and transition declarations. Output
+values and source code stay outside this registry identity.
+
+Advancement, input collection, transition continuation, and journey binding
+require the active registry to match that saved digest. A changed registry or an
+older persisted journey with no digest produces an actionable error directing
+the caller to start again at the initial entry. Existing transcripts remain
+readable. An explicit initial workflow launch or initial choice creates a new
+journey instance pinned to the active registry.
+
+The existing chat error event carries this fixed restart explanation. Other
+handoff errors retain the generic failure message. The saved digest provides
+drift detection. Durable dispatch remains an open ADR 0006 implementation
+requirement.
+
+An explicit page or action journey selector must name a registered sequence
+containing its requested workflow. The launcher checks this before prerequisite
+and build-allocation hooks, and router preflight applies the same check. A new
+direct launch at the selected sequence's initial workflow receives a distinct
+journey instance even while an earlier instance is active. Trusted routed retries
+and existing transition handoffs retain their verified instance. A seeded launch
+may still select a later workflow in a sequence when its normal prerequisites and
+context contracts permit that entry.
+
+
+A chat-session transition that targets a workflow supplies that workflow's phase
+when it has no adjacent explicit single-workflow phase. The default build's
+AppReview transition therefore binds, waits and completes at its authored final
+position. The existing transition-then-single-workflow gate pattern keeps its
+explicit workflow position. Repeated targets elsewhere and partial parallel
+targets fail sequence validation. Backend-only workflows remain unavailable as
+interactive sequence phases.

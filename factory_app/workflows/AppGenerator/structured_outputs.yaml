@@ -693,6 +693,12 @@ models:
       workflow_id:
         type: str
         description: Runtime workflow registry id to launch from the page surface. This is not a workflow capability id.
+      journey_id:
+        type: union
+        variants:
+        - str
+        - 'null'
+        description: Optional existing workflow_sequence id containing workflow_id. Null preserves the default workflow launch.
       placement:
         type: literal
         values:
@@ -3938,6 +3944,12 @@ models:
       workflow_id:
         type: str
         description: Runtime workflow registry id to launch. Never a workflow capability id. Required.
+      journey_id:
+        type: union
+        variants:
+        - str
+        - 'null'
+        description: Optional existing workflow_sequence id containing workflow_id. Null preserves the default workflow launch.
       context_variables:
         type: optional_list
         items: AppPrimitiveKeyValue

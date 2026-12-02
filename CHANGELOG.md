@@ -15,6 +15,37 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Declarative workflow actions can select a registered sequence. Factory checks
+  exact sequence membership through generation, assembly and final wiring.
+  Direct starts receive independent journey identities, and final review
+  transitions use the shared workflow phase resolver.
+- Factory checks worker input contracts before workflow metadata assembly and
+  sends invalid bundles through bounded repair. Single-workflow planning follows
+  pattern selection and generation-brief steps.
+- Shared page workflow actions show launch failures and preserve modal input for
+  retry. Startup guidance describes entry behavior through the runtime contract.
+- Workflow and artifact dependency cycles fail canonical validation. Active
+  journeys retain their registry identity and reject changed routing definitions.
+- Completed Factory builds and explicit Studio promotion carry the exact pinned
+  workflow archive into a standalone workspace beside `app/`, preserving binary
+  assets. Hosting consumers can validate the workflow source statically through
+  the public validation facade before materializing that workspace.
+- Workflow journeys pass declared producer outputs through verified input
+  snapshots and claim phase advancement once. Historical chat views preserve
+  the active cursor, and explicit initial entries can start a new instance.
+- Transition launches validate caller input separately from server-owned
+  routing state, including when a browser supplies a transition trigger label.
+- Generated workflow packs include their validated cross-workflow registry. The
+  same saved topology is available to app generation, previews, and relationship
+  context; ordinary page workflow actions also launch on the Platform host.
+- Project documents open a selected saved version, show its recorded inputs and
+  downstream routes, resume eligible conversations, and revise saved designs
+  against their exact baseline with a return to the same document workspace.
+- Workflow tools that describe a parameter in plain words, as
+  `Annotated[T, "what it is"]`, work again. AG2 1.3 read those words as Python
+  code and failed to create the agent before any model call. The runtime now
+  passes each description to AG2 as a pydantic `Field` description, so the
+  model still sees it.
 - Subscription token allowances no longer add up when a plan changes inside a
   month. A change tops the wallet up to the new plan's allowance, and moving
   down or back up again credits nothing, so switching plans cannot collect

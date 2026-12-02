@@ -228,6 +228,7 @@ async def test_workflow_bundle_download_asks_for_confirmation_from_typed_agent_o
     from tests.test_agentgenerator_generate_and_download_collection import (
         _make_bundle_results,
         _minimal_workflow_files,
+        _registry_context,
     )
 
     download = AsyncMock(return_value={"status": "cancelled"})
@@ -235,12 +236,14 @@ async def test_workflow_bundle_download_asks_for_confirmation_from_typed_agent_o
     monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path))
     assert not factory_manager.reload_workflow("AgentGenerator").get("error")
     pattern = _PatternContext()
+    bundle = _make_bundle_results([{
+        "workflow_name": "ReviewWorkflow", "files": _minimal_workflow_files("ReviewWorkflow"),
+    }])
     pattern.data.update(
         chat_id="workflow-export", user_id="user-1", workflow_name="AgentGenerator",
-        workflow_bundle_results=_make_bundle_results([{
-            "workflow_name": "ReviewWorkflow", "files": _minimal_workflow_files("ReviewWorkflow"),
-        }]),
+        workflow_bundle_results=bundle, pack_name="ReviewWorkflow", is_multi_workflow=False,
         workflow_bundle_export_attempts=0, workflow_bundle_export_outcome="blocked",
+        **_registry_context(bundle, "ReviewWorkflow"),
     )
     payload = {"agent_message": "Review your workflow bundle."}
     await _drive_runtime(payload, pattern, workflow="AgentGenerator", agent="DownloadAgent", chat_id="workflow-export")

@@ -1,4 +1,12 @@
 definitions:
+  document_revision_baseline:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact selected design and its verified input records, captured by Studio before invalidation. Prompt middleware projects this immutable snapshot; callers and agents cannot replace it.
+    source: {type: state, default: null}
   design_docs_artifact_version_id:
     type: string
     authority_class: closed_writer_routing_state
@@ -332,6 +340,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: document_revision_baseline, path: context.concept_overview}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -350,6 +359,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: document_revision_baseline, path: context.concept_blueprint}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -369,6 +379,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: ThemeCaptures
+      snapshot: {context_key: document_revision_baseline, path: context.captured_theme_config}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:

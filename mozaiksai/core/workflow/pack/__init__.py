@@ -1,4 +1,5 @@
 from .config import (
+    compose_global_pack_graph,
     compute_required_dependencies,
     get_global_pack_graph_path,
     get_transition,
@@ -25,6 +26,7 @@ from .schema import (
 
 __all__ = [
     "compute_required_dependencies",
+    "compose_global_pack_graph",
     "get_global_pack_graph_path",
     "get_workflow_sequence",
     "get_transition",

@@ -75,6 +75,55 @@ class AppRegistryRepo:
         }, {"run_build_binding": 1, "trigger_meta.settings_selection": 1})
         return source if isinstance(source, dict) else None
 
+    async def get_owned_document_session(
+        self, *, app_id: str, owner_user_id: str, chat_id: str,
+    ) -> dict[str, Any] | None:
+        """Project a chat's state and document origin within its exact owned run."""
+        from mozaiksai.core.session.build_binding import RunBuildBinding
+
+        coll = await self._pm._coll()
+        scope = {**build_app_scope_filter(app_id), "user_id": owner_user_id}
+        doc = await coll.find_one({"_id": chat_id, **scope}, {
+            "run_build_binding": 1, "workflow_name": 1, "status": 1,
+            "trigger_meta.document_origin": 1,
+        })
+        if not isinstance(doc, dict):
+            return None
+        if (doc.get("trigger_meta") or {}).get("document_origin"):
+            return doc
+        try:
+            binding = RunBuildBinding.model_validate(doc.get("run_build_binding"))
+        except ValueError:
+            return doc
+        if binding.phase != "refinement":
+            return doc
+        source = await coll.find_one({
+            **scope,
+            **{f"run_build_binding.{key}": value for key, value in binding.model_dump().items()},
+            "trigger_meta.document_origin": {"$exists": True},
+        }, {"trigger_meta.document_origin": 1})
+        if isinstance(source, dict):
+            doc["trigger_meta"] = source.get("trigger_meta") or {}
+        return doc
+
+    async def attach_owned_document_origin(
+        self, *, app_id: str, owner_user_id: str, chat_id: str, workflow_id: str,
+        binding: dict[str, Any], origin: dict[str, Any],
+    ) -> bool:
+        """Remember an explicitly resumed document only while that chat is unfinished."""
+        coll = await self._pm._coll()
+        query = {
+            "_id": chat_id, **build_app_scope_filter(app_id), "user_id": owner_user_id,
+            "status": 0, "workflow_name": workflow_id,
+            **{f"run_build_binding.{key}": value for key, value in binding.items()},
+        }
+        if "refinement_model" not in binding:
+            query["run_build_binding.refinement_model"] = {"$exists": False}
+        result = await coll.update_one(query, {"$set": {"trigger_meta.document_origin": origin}})
+        if result.matched_count == 1:
+            return True
+        return False
+
     async def ensure_indexes(self) -> None:
         coll = await self._collection()
         try:

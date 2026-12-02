@@ -2123,6 +2123,22 @@ test('app project route stays responsive across desktop and mobile widths', asyn
   }));
   const triggers = [];
   const historyReads = [];
+  const documentReads = [];
+  const themeVersion = projectDocumentRows.find((version) => version.build_family === 'theme_capture');
+  const documentPath = `/api/studio/apps/${APP_ID}/documents/${themeVersion.id}`;
+  // History lists cards; opening one now requires the owner's exact-version descriptor.
+  await page.route(`**${documentPath}`, (route) => {
+    documentReads.push({ method: route.request().method(), path: new URL(route.request().url()).pathname });
+    return route.fulfill({ json: {
+      dashboard_app_id: APP_ID,
+      artifact_version: themeVersion,
+      dependencies: [],
+      routes: [],
+      resume: null,
+      refinement: null,
+      unavailable_reason: 'This version has no verified owned workflow session. Its saved content remains available.',
+    } });
+  });
   page.on('request', (request) => {
     const url = new URL(request.url());
     if (url.pathname === '/api/studio/build/history') historyReads.push(url.search);
@@ -2171,6 +2187,10 @@ test('app project route stays responsive across desktop and mobile widths', asyn
   await documents.getByRole('button', { name: 'Open Look & feel' }).click();
   const dialog = page.getByRole('dialog', { name: 'Look & feel' });
   await expect(dialog.getByRole('heading', { name: 'Theme config' })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('document')).toBe(themeVersion.id);
+  expect(documentReads).toEqual([{ method: 'GET', path: documentPath }]);
+  await expect(dialog.getByText('This version has no verified owned workflow session. Its saved content remains available.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Revise this version', exact: true })).toHaveCount(0);
   await expect(dialog.getByText('#2F9C95')).toBeVisible();
   await expect(dialog.getByText('{')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Show raw' }).click();

@@ -1,9 +1,10 @@
 # AgentGenerator Output Assembly Contract
 
 **Status:** CANONICAL — describes what actually exists
-**Last verified:** 2026-09-29
+**Last verified:** 2026-11-30
 **Source files:**
 - `factory_app/workflows/AgentGenerator/tools/generate_and_download.py`
+- `factory_app/workflows/AgentGenerator/tools/pack_metadata.py`
 - `factory_app/workflows/AgentGenerator/tools/workflow_converter.py`
 - `factory_app/workflows/AgentGenerator/structured_outputs.yaml`
 - `factory_app/workflows/AgentGenerator/agents.yaml`
@@ -33,7 +34,24 @@ AgentGenerator first validates and reviews the workflow partition:
 3. `ProjectOverviewAgent` presents `WorkflowPlanReview`, except for a validated empty partition in explicit autonomous mode. Approval, request-changes, and cancellation are structured UI responses correlated by `review_id` and the exact selection hash. Chat keywords cannot approve a plan.
 4. For an approved non-empty partition, `PackBuildCoordinator` starts `workflow_generation_tasks`: one `WorkflowBundleBuilderAgent` per workflow.
 5. Each worker emits `WorkflowBundleBuilderOutput` containing `CodeFile` entries. The runtime collects results in `workflow_bundle_results`, keyed by task ID.
-6. `generate_and_download` validates the resulting workflow contracts before writing accepted bundles, creating the ZIP, or presenting the download UI.
+6. `PackMetadataAgent` emits typed `PackMetadataOutput`. Its declared `record_pack_metadata` auto tool first runs the existing workflow quality gate, including approved producer/consumer input contracts. Failed worker contracts schedule bounded bundle repair through `PackBuildCoordinator`; this handoff preserves the separate metadata correction budget. The tool then decodes JSON object fields and validates the registry with the runtime pack schema. Workflow names, required dependencies, and startup modes must match the reviewed plan and generated bundles; artifact-family references and dependency cycles must close. The tool commits `workflow_registry` through deterministic writer authority. Rejections return focused feedback for at most three metadata attempts; conversation text cannot supply export metadata.
+7. `generate_and_download` validates both the workflow contracts and committed registry before writing accepted bundles, creating the ZIP, or presenting the download UI. Missing metadata blocks export. It writes `extended_orchestration/extension_registry.json` beside the workflow folders and includes that path at the ZIP root.
+
+The workflow BuildRecord stores the exact registry as `workflow_registry` and
+the lowercase hexadecimal SHA256 of its archived UTF-8 bytes as
+`workflow_registry_sha256` in commit metadata. Its BuildRecord ID identifies
+the source version. App assembly mounts the archive under the workspace's
+`workflows/` root; the registry remains sibling to individual workflow folders.
+An approved empty workflow partition needs no registry or archive.
+
+Approved cross-workflow `inputs[]` are copied exactly from `workflows_spec` into
+the registry. Deterministic worker briefs include both consumer snapshot
+projections and every producer's downstream persisted-output obligations. The
+shared validator rejects undeclared or authoritative source values, missing
+required projections, known full-value type mismatches and an initial parallel
+phase without a serial seed workflow. Type aliases normalize; integer producers
+may feed number consumers. Nested property values are checked against their
+consumer type when the exact completed inputs are admitted by the router.
 
 Workflow features are excluded from generated pricing until workflow launch
 enforces plan grants (#770). AgentGenerator rejects a saved contract that still
@@ -320,6 +338,9 @@ During bundle assembly, `generate_and_download` derives
 - stable `capability_id` declared on every named event trigger of a generated workflow. Workflows without named event triggers use their kebab-case workflow name as their capability ID.
 - `workflow_startup_mode`
 - event triggers from the `triggers[]` block
+- caller-writable launch variable names and types, projected from the generated
+  `context_variables.yaml` through the runtime context authority policy. Secret
+  defaults, configuration handles, and router/runtime-only state are omitted.
 
 The normalized metadata is written back to context as:
 
@@ -338,6 +359,11 @@ workflow input keeps that choice. Only an unbound build can look up the app's
 current workflow bundle. A pinned run must supply metadata from that exact
 workflow bundle to pass app acceptance. Archiving or deleting that input
 blocks subsequent refinements that depend on it.
+For new registry-bearing records, AppGenerator reads the registry from that
+record's manifest-verified archive. It supplies a bounded topology projection
+to its page and module workers, together with the actual allowed launch inputs.
+Workers bind persistent page actions to existing workflow IDs. They do not copy
+sequence order, dependency policy, or artifact state into page code.
 The saved app records the workflow source verified at acceptance, including
 when another workflow bundle becomes current before the app is registered.
 AppPlanAgent receives every workflow and assigns each named trigger to a
@@ -370,14 +396,17 @@ artifact registration, zip creation, or promotion. The gate writes
 `workflow_bundle_semantic_drift` to context. Blocking failures return
 `status: blocked`; the generated bundle is not packaged.
 
-When blocking failures map to specific workflows, `generate_and_download`
-schedules a bounded repair pass instead of broad regeneration. It writes
+When blocking failures map to specific workflows, the metadata auto tool or
+`generate_and_download` schedules a bounded repair pass instead of broad regeneration. It writes
 `workflow_bundle_repair_status: needs_revision`, increments
 `workflow_bundle_repair_count`, preserves the full pre-repair
 `workflow_bundle_results`, narrows `workflows_spec` to the failed workflow
 specs, and routes back to `PackBuildCoordinator`. Each repaired worker receives
-the exact quality-gate failures in its scoped `initial_message`. After the
-repair task batch completes, `WorkflowBundleMergeAgent` invokes the deterministic
+the exact quality-gate failures in its scoped `initial_message`. Repair dispatch
+waits only for other failed workflows in that batch. Passing predecessor contracts
+are supplied as exact orchestrator, context and structured-output file text in the
+repair brief. The saved full plan retains the approved runtime dependencies and
+input bindings. After the repair task batch completes, `WorkflowBundleMergeAgent` invokes the deterministic
 `merge_workflow_bundle_repair_results` auto tool. It commits repaired workflow
 outputs together with the preserved successful outputs and restores the complete
 `workflows_spec` before `PackMetadataAgent` generates metadata and packaging runs
@@ -401,6 +430,8 @@ smoke.
 
 ```
 $MOZAIKS_GENERATED_ARTIFACTS_PATH/workflows/{app_id}/{build_id}/
+├── extended_orchestration/
+│   └── extension_registry.json ← validated pack routing and artifact topology
 ├── {WorkflowName}/
 │   ├── orchestrator.yaml
 │   ├── agents.yaml
@@ -457,8 +488,8 @@ AgentGenerator's runtime path is a compact task-batch workflow:
 - `DownloadAgent` packages the generated artifacts.
 
 Bundle assembly is context-first: generated workflow files come from
-`workflow_bundle_results`, and pack metadata comes from the current structured
-outputs. Runtime loading still requires explicit promotion into an active
+`workflow_bundle_results`, and pack metadata comes from the committed,
+validated `workflow_registry` auto-tool result. Runtime loading still requires explicit promotion into an active
 workspace workflow root.
 
 ---

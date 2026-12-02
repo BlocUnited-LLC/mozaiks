@@ -47,6 +47,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     PAGE_ACTION_FIELDS,
     generated_workflow_names,
+    generated_workflow_sequences,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
     reachable_page_action_keys,
@@ -526,6 +527,9 @@ async def validate_wiring(
         # Standalone workspaces keep workflows beside app/, outside the app bundle.
         for path in sorted((app_dir.parent / "workflows").glob("*/orchestrator.yaml")):
             contract_files[f"workflows/{path.parent.name}/orchestrator.yaml"] = path.read_text(encoding="utf-8")
+        registry_path = app_dir.parent / "workflows" / "extended_orchestration" / "extension_registry.json"
+        if registry_path.is_file():
+            contract_files["workflows/extended_orchestration/extension_registry.json"] = registry_path.read_text(encoding="utf-8")
     ask_pages = list(app_pages)
     if "ui/route_manifest.json" in contract_files:
         manifest = json.loads(contract_files["ui/route_manifest.json"])
@@ -536,7 +540,8 @@ async def validate_wiring(
     ask_context_failures = _ask_context_binding_errors(
         ask_pages, action_contracts,
     )
-    workflow_names = generated_workflow_names(contract_files, context_variables)
+    workflow_names = generated_workflow_names(contract_files, context_variables, for_page_launch=True)
+    workflow_sequences = generated_workflow_sequences(contract_files, context_variables)
     route_files = [{"filename": path, "content": content} for path, content in contract_files.items()]
     if not has_file_snapshot:
         route_files.extend(
@@ -558,8 +563,8 @@ async def validate_wiring(
              "Select KPI keys, table response keys and columns from the bound action's declared output_schema."),
             ("wiring_page_refresh", page_refresh_binding_errors(page),
              "Target a bound table by component_id; refresh does not accept query or filter fields."),
-            ("wiring_page_workflow", page_workflow_binding_errors(page, workflow_names),
-             "Use a workflow present in the generated bundle or a typed submit/delete module action."),
+            ("wiring_page_workflow", page_workflow_binding_errors(page, workflow_names, workflow_sequences=workflow_sequences),
+             "Select a workflow present in the generated bundle and an optional journey_id containing it in the supplied registry."),
         ):
             for binding_error in errors:
                 page_binding_failures.append({

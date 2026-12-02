@@ -43,6 +43,52 @@ snapshot.
 | Integration readiness graph | `AppBuildPlan`, app-scoped connector store, and connector vault backend | Yes, for build readiness and secret ownership | Redacted optional backend mirror |
 | App registry / build lifecycle graph | App registry records, artifact store, and build lifecycle records | Yes, for Studio management state | Optional backend mirror |
 
+## Workflow Topology Projection
+
+The shared Context Graph builder projects the snapshot's canonical
+`workflows/extended_orchestration/extension_registry.json` through the runtime
+registry parser. A Factory source snapshot may contain the same registry under
+`factory_app/workflows/`. The registry is a configuration source, never a
+workflow named `extended_orchestration`.
+
+Declared workflows use `workflow` nodes and prerequisite `depends_on` edges,
+preserving the registry's required/optional gating and app/user scope. Declared
+input names and source selectors enrich that same edge as `input_bindings`;
+the graph stores neither the output values nor a second handoff policy. Sequence
+and transition definitions use `config` nodes with explicit contract roles;
+sequence membership edges carry zero-based `step_indices`. Siblings with the
+same index share a phase. Membership does not create prerequisite edges or
+claim that results have been merged. Registry artifact dependencies use
+`artifact` nodes with `contract_role: artifact_family`, distinct from nodes
+representing observed build versions. Version lineage and actual consumed
+inputs come from pinned `BuildRecord` records and `canonical_inputs_version`,
+not from these family declarations.
+
+Every projected relationship retains its source path, registry checksum,
+snapshot source reference and build version. Unknown references or malformed
+registries produce no topology and mark the registry file's parse coverage
+failed. An overlay uses the existing merge rules only when the default registry
+bytes are also present in the snapshot; an unavailable base marks coverage
+partial. Indexing never substitutes the running host's registry for missing
+snapshot evidence. Verified workflow archives mount their declared workflow
+folders and registry under `workflows/` before this shared indexing step.
+
+After an app export, Factory composes the verified app archive with only the
+workflow version in that saved app's `canonical_inputs_version`. The existing
+indexer merges those projections and the greenfield registrar persists the
+current graph, source corpus and intelligence with both artifact/source refs.
+Workflow file nodes and dependency edges retain the workflow artifact's own
+version and provenance, including explicit historical carry-forward pins;
+indexing never queries a newer workflow as a substitute. Unknown, foreign or
+corrupt pins do not publish a partial current app graph. A workflow-only export
+may publish a named, non-current hybrid context through the same index owner;
+it does not claim that a complete app exists. Approved empty workflow
+partitions retain their exact artifact pin without creating workflow nodes.
+
+This projection supports inspection and context retrieval. Runtime loading,
+prerequisite enforcement, sequence advancement, permissions and artifact
+invalidation continue to read their canonical owners directly.
+
 ## Context Graph Boundary
 
 `AppContextGraph` is the canonical graph contract for factory and Studio

@@ -87,7 +87,22 @@ async def load_artifact_workspace(
     canonical_bundle = artifact.build_family == artifact.build_key == "app_bundle" and (
         metadata.get("bundle_name") or any(entry.content_type == "application/zip" for entry in artifact.files_manifest)
     )
-    if require_verified or content_digest or canonical_bundle:
+    canonical_workflow_bundle = artifact.build_family == "workflow_bundle" and (
+        "workflow_integration_metadata" in metadata or "workflow_registry" in metadata or require_verified
+    )
+    if canonical_workflow_bundle:
+        from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
+
+        try:
+            workflow_files = canonical_workflow_file_map(artifact)
+            entry = next(item for item in artifact.files_manifest if item.content_type == "application/zip")
+            file_map = {path: content for path, content in workflow_files.items()
+                        if isinstance(content, str) and not _skip_artifact_workspace_path(path)}
+            bundle_digest = f"sha256:{entry.sha256}"
+            source = "verified_artifact_bundle"
+        except (ValueError, OSError, zipfile.BadZipFile):
+            return {"present": False, "reason": "content_digest_unavailable_or_invalid", "build_record_id": artifact.id}
+    elif require_verified or content_digest or canonical_bundle:
         from factory_app.workflows._shared.artifact_bundle import read_artifact_bundle
 
         try:

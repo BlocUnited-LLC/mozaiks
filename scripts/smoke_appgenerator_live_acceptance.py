@@ -332,6 +332,14 @@ actions:
           type: string
     output_schema:
       type: object
+      required: [item]
+      properties:
+        item:
+          type: object
+          required: [ticket_id]
+          properties:
+            ticket_id:
+              type: string
     emits:
       - domain.support_ticket.created
   - id: request_batch_triage

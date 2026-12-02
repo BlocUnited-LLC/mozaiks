@@ -8,6 +8,10 @@ from uuid import uuid4
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
+from factory_app.workflows._shared.document_revision import (
+    document_revision_baseline,
+    document_revision_context,
+)
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows._shared.surface_ownership import (
     declare_collection_entities,
@@ -1201,6 +1205,12 @@ async def save_design_docs_bundle(
     revision_scope = _cv_get(context_variables, "revision_scope")
     build_mode = "revision" if binding.phase == "refinement" else "genesis"
 
+    try:
+        document_baseline = document_revision_baseline(context_variables)
+        selected_context = document_revision_context(context_variables)
+    except ValueError as err:
+        return _refused(context_variables, "invalid_document_baseline", str(err), outcome="blocked")
+
     if not app_id or not isinstance(app_id, str):
         # Nothing the agent writes can bind a target app, so this is terminal.
         return _refused(
@@ -1237,7 +1247,7 @@ async def save_design_docs_bundle(
         realized_surfaces = _realize_undeclared_workflow_surfaces(
             surface_map,
             bundle.get("data_contract"),
-            detach(_cv_get(context_variables, "concept_blueprint")),
+            selected_context["concept_blueprint"] if selected_context else detach(_cv_get(context_variables, "concept_blueprint")),
         )
         experience_spec = _canonical_experience_spec(
             bundle.get("experience_spec"),
@@ -1489,7 +1499,9 @@ async def save_design_docs_bundle(
         source_chat_id=str(chat_id) if chat_id else None,
         author_user_id=str(user_id) if user_id else None,
         revision_mode=str(build_mode or "").strip().lower() == "revision",
-        input_artifact_kinds=("concept",),
+        parent_version_id=document_baseline.document.id if document_baseline else None,
+        canonical_inputs_version=document_baseline.document.canonical_inputs_version if document_baseline else None,
+        input_artifact_kinds=() if document_baseline else ("concept",),
     )
     if isinstance(context_variables, dict):
         context_variables["design_docs_artifact_version_id"] = design_record.id

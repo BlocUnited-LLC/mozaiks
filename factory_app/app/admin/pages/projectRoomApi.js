@@ -70,3 +70,15 @@ export async function fetchRecentVersions(buildRegistryId, { signal } = {}) {
     requests: missing.includes('app_bundle') ? 2 : 1,
   }
 }
+
+/** Load one exact, owner-authorized document even when history pagination omitted it. */
+export async function fetchProjectDocument(appId, artifactVersionId, { signal } = {}) {
+  const path = `/api/studio/apps/${encodeURIComponent(appId)}/documents/${encodeURIComponent(artifactVersionId)}`
+  const response = await studioFetch(path, { signal })
+  if (!response.ok) throw new Error('This saved document is unavailable to this account.')
+  const body = await response.json()
+  if (body.dashboard_app_id !== appId || body.artifact_version?.id !== artifactVersionId) {
+    throw new Error('The saved document response does not match the selected version.')
+  }
+  return body
+}

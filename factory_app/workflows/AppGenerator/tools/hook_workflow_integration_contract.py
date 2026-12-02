@@ -12,6 +12,9 @@ from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_source_error,
     workflow_integration_source_pin,
 )
+from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.pack.config import compose_global_pack_graph
+from mozaiksai.core.workflow.pack.registry_context import project_registry_context
 
 SECTION_HEADER = "[WORKFLOW INTEGRATION CONTRACT]"
 
@@ -48,6 +51,9 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
             block = f"module.yaml workflow target: {name}\n" + _build_config_middleware_block(capability_id, events)
         else:
             block = _build_generic_block(name, capability_id, startup_mode)
+        if "launch_context_variables" in workflow:
+            block += "\nDeclared caller-writable launch inputs: " + json.dumps(workflow["launch_context_variables"], sort_keys=True)
+            block += "\nUse only these names in page workflow context_variables; bind record/version identity from the selected authorized resource."
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]
             block += (
@@ -65,19 +71,34 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                 " event, reaction, service, and any requested page changes in the build plan."
             )
         blocks.append(block)
+    registry = detach(context.get("workflow_registry"))
+    registry_source = context.get("workflow_registry_source_artifact_version_id")
+    if isinstance(registry, dict) and registry_source and registry_source == (metadata or {}).get("source_artifact_version_id"):
+        graph = compose_global_pack_graph(registry)
+        projection = project_registry_context(graph, sequence_ids=[sequence.id for sequence in graph.journeys])
+        blocks.append("\n".join([
+            "Declared workflow topology from the pinned bundle:",
+            json.dumps(projection, sort_keys=True),
+            "Persistent pages own navigation and resource views. Bind workflow launches using the declared page action contract.",
+            "For a named workflow sequence, set action_type: workflow with workflow_id and optional journey_id equal to a listed sequence id containing that workflow. Carry the same journey_id in the approved workflow touchpoint.",
+            "Keep journey_id beside workflow_id, outside context_variables. Omit journey_id to use existing default routing. Each control may select a different declared sequence without implementing sequence order.",
+            "Resume links use the saved authorized chat identity. Refinement routes and downstream execution remain server-owned.",
+            "Do not copy sequence order or dependency policy into page code, a UI pill, or a second registry.",
+        ]))
     update_agent_section(agent, SECTION_HEADER, "\n\n".join(blocks))
 
 
 def _build_app_plan_block(workflow_name: str, capability_id: str, startup_mode: str, trigger_events: list) -> str:
-    expectation = {
-        "AgentDriven": "agent speaks first after launch",
-        "UserDriven": "user speaks first after launch",
-        "BackendOnly": "background workflow with no direct page launch",
+    entry_behavior = {
+        "AgentDriven": "entered through an upstream workflow or sequence",
+        "UserDriven": "entered through a user-facing workflow launch",
+        "BackendOnly": "entered through a declared domain event",
     }.get(startup_mode, startup_mode)
     lines = [
         f"workflow_name  : {workflow_name}",
         f"capability_id  : {capability_id}",
-        f"startup_mode   : {startup_mode} ({expectation})",
+        f"startup_mode   : {startup_mode} ({entry_behavior})",
+        "The common workflow trigger resolves first-turn behavior from the runtime launch contract.",
         "HARD CONSTRAINTS",
         "Include this capability_id in workflow_capability_ids only for the following event types.",
     ]

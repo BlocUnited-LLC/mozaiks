@@ -12,6 +12,7 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
 
 
 def selection_fingerprint(selection: dict[str, Any]) -> str:
@@ -35,6 +36,11 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
             raise ValueError("Workflow dispatch must use the supported builder and pattern")
         if set(item.get("depends_on") or []) - (set(names) - {item["name"]}):
             raise ValueError("Workflow dependencies must reference other declared workflows")
+        bindings = [WorkflowInputBinding.model_validate(value) for value in item["inputs"]]
+        if len(bindings) > 16 or len({value.name for value in bindings}) != len(bindings):
+            raise ValueError("Workflow input names must be unique and bounded to 16")
+        if any(value.workflow not in (item.get("depends_on") or []) for value in bindings):
+            raise ValueError("Workflow input producers must be explicit required depends_on workflows")
     surface_map = detach(context_variables.get("design_surface_map"))
     if surface_map is not None:
         design_models, _ = load_workflow_structured_outputs("DesignDocs")
@@ -71,6 +77,32 @@ def pattern_selection(
         context_variables.set(key, selection[key])
     specs = []
     for item in selection["workflows"]:
+        producer_outputs = [
+            {"consumer_workflow": consumer["name"], "input_name": binding["name"], **binding["source"]}
+            for consumer in selection["workflows"] for binding in consumer["inputs"]
+            if binding["workflow"] == item["name"]
+        ]
+        if producer_outputs:
+            brief = ("[DECLARED DOWNSTREAM OUTPUT OBLIGATIONS]\n" + json.dumps(producer_outputs, sort_keys=True)
+                     + "\nEvery listed context_key is an exact declared producer output consumed by another workflow. "
+                       "Declare it with persisted: true and an explicit supported value type. For kind context, "
+                       "produce the approved informational value as state/computed, model_visible: true; do not "
+                       "substitute config, runtime, secret, authorization, routing or quality state. For kind artifact, "
+                       "declare a persisted string record-id output and use existing artifact APIs to save the approved "
+                       "JSON summary with the exact artifact_family/artifact_key, then persist its real BuildRecord id "
+                       "under context_key. Never invent an artifact id or select latest. The consuming full-value "
+                       "projection must match the producer's declared type; generation validates both contracts.")
+            item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
+        if item["inputs"]:
+            brief = ("[DECLARED JOURNEY INPUTS]\n" + json.dumps(item["inputs"], sort_keys=True)
+                     + "\nDeclare workflow_inputs as persisted object state, model_visible: false, "
+                       "authority_class: closed_writer_routing_state, writer_ids: [transition_router]. "
+                       "For each binding declare a required data_reference source.snapshot with "
+                       "context_key: workflow_inputs and path: inputs.<name>.value. Expose only the typed "
+                       "informational projections to consuming agents. Producer context sources must be "
+                       "explicitly persisted informational state/computed outputs. No runtime/config/secrets/"
+                       "authorization/routing/quality values. Artifact sources use exact saved summary record ids.")
+            item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
         plans = item.get("result_write_plans")
         if plans:
             instructions = []

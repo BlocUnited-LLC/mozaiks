@@ -59,7 +59,8 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _record_binding(record: BuildRecord) -> RunBuildBinding:
+def record_build_binding(record: BuildRecord) -> RunBuildBinding:
+    """Validate the complete canonical binding carried by a saved artifact."""
     metadata = record.commit_metadata.metadata
     return RunBuildBinding.model_validate({key: metadata.get(key) for key in RunBuildBinding.model_fields})
 
@@ -254,7 +255,7 @@ async def resolve_pinned_workflow_bundle(
     workflow_ref = app_record.canonical_inputs_version.get("workflow_bundle")
     if workflow_ref is None:
         return None
-    app_binding = _record_binding(app_record)
+    app_binding = record_build_binding(app_record)
     if (not owner_user_id or app_record.app_id != app_id or app_record.build_family != "app_bundle"
             or app_record.commit_metadata.author_user_id != owner_user_id or app_binding.target_app_id != app_id
             or app_binding.build_registry_id != build_registry_id):
@@ -263,7 +264,7 @@ async def resolve_pinned_workflow_bundle(
     if (workflow is None or workflow.id != workflow_ref or workflow.app_id != app_id
             or workflow.commit_metadata.author_user_id != owner_user_id):
         raise ValueError(f"Approved workflow bundle {workflow_ref!r} is missing or out of scope")
-    workflow_binding = _record_binding(workflow)
+    workflow_binding = record_build_binding(workflow)
     if workflow_binding.target_app_id != app_id or workflow_binding.build_registry_id != build_registry_id:
         raise ValueError(f"Approved workflow bundle {workflow_ref!r} is outside the owned build")
     metadata = await asyncio.to_thread(workflow_integration_metadata_from_artifact, workflow)
@@ -307,7 +308,7 @@ async def resolve_app_compilation_inputs(
             return None
         if isinstance(raw, dict) and raw.get("version") == 1:
             raise ValueError("Approved compilation version 1 lacks immutable task evidence; a new Factory build is required")
-        binding = _record_binding(record)
+        binding = record_build_binding(record)
         if (
             record.app_id != app_id or record.build_family != "app_bundle" or record.build_key != "app_bundle"
             or record.lineage_root_id != selected.lineage_root_id

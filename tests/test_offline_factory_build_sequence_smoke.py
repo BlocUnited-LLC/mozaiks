@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_metadata_from_artifact,
@@ -256,6 +259,22 @@ async def test_offline_factory_artifact_lineage_smoke_hydrates_workflow_metadata
     assert result["artifact_lineage"]["app_bundle_inputs"]["theme_capture"] == result["artifact_lineage"]["theme_capture_id"]
     assert result["artifact_lineage"]["app_bundle_inputs"]["workflow_bundle"] == result["artifact_lineage"]["workflow_bundle_id"]
     assert result["artifact_lineage"]["app_bundle_lifecycle_status"] == "draft"
+    lineage = result["artifact_lineage"]
+    workflow_archive = Path(lineage["workflow_archive_path"])
+    app_archive = Path(lineage["app_archive_path"])
+    assert workflow_archive != app_archive
+    assert workflow_archive.name == f"{workflow_archive.stem}.zip"
+    assert lineage["workflow_archive_unchanged"] is True
+    assert hashlib.sha256(workflow_archive.read_bytes()).hexdigest() == lineage["workflow_archive_sha256"]
+    assert lineage["mounted_workflow_roots"] == ["TicketBatchTriageWorkflow"]
+    with zipfile.ZipFile(workflow_archive) as source:
+        assert "TicketBatchTriageWorkflow/orchestrator.yaml" in source.namelist()
+        assert not any(path.startswith("bundle/") for path in source.namelist())
+    with zipfile.ZipFile(app_archive) as source:
+        assert "bundle/app.json" in source.namelist()
+        module = yaml.safe_load(source.read("bundle/modules/support_tickets/module.yaml"))
+        create = next(action for action in module["actions"] if action["id"] == "create_ticket")
+        assert create["output_schema"]["properties"]["item"]["properties"]["ticket_id"] == {"type": "string"}
     assert result["artifact_lineage"]["approved_compilation_bound"] is True
     assert result["appgenerator_acceptance"]["app_plan_outcome"] == "ready"
     assert "app_bundle" not in result["artifact_lineage"]["current_refs"]
@@ -315,10 +334,57 @@ async def test_offline_factory_artifact_lineage_smoke_uses_hydrated_primary_work
         == "support-escalation-workflow"
     )
     assert "support-escalation-workflow" in result["runtime_loader"]["reaction_capability_ids"]
+    assert result["artifact_lineage"]["mounted_workflow_roots"] == ["EscalationWorkflow"]
     assert result["app_validation_result"]["validation_status"] == "passed"
     smoke, build = completed_validation_boundaries
     smoke.assert_awaited_once()
     build.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_live_lineage_forwards_the_complete_actual_archive_without_synthetic_replacement(monkeypatch, tmp_path):
+    from scripts import smoke_factory_artifact_lineage as lineage
+
+    metadata = lineage._workflow_integration_metadata()
+    metadata["workflows"].append({"workflow_name": "RoutingWorkflow", "capability_id": "routing-workflow",
+        "startup_mode": "AgentDriven", "trigger_events": []})
+    archive = lineage._write_fixture_workflow_archive(metadata, tmp_path)
+    registry = {"version": 3, "workflows": [{"id": row["workflow_name"], "startup_mode": row["startup_mode"]}
+                                            for row in metadata["workflows"]]}
+    with zipfile.ZipFile(archive, "a") as source:
+        source.writestr("extended_orchestration/extension_registry.json", json.dumps(registry))
+    with zipfile.ZipFile(archive) as source:
+        for path in source.namelist():
+            target = tmp_path / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read(path))
+    original = archive.read_bytes()
+    live_result = {"success": True, "pack_name": archive.stem, "bundle_root": str(tmp_path)}
+    generator = AsyncMock(return_value=live_result)
+    consumer = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(lineage, "run_live_agentgenerator_pack_smoke", generator)
+    monkeypatch.setattr(lineage, "_run_real_store_factory_artifact_lineage_smoke", consumer)
+    monkeypatch.setattr(lineage, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(lineage, "_write_fixture_workflow_archive", lambda *_: pytest.fail("Live output cannot be synthesized."))
+
+    result = await lineage.run_live_real_store_factory_artifact_lineage_smoke()
+
+    assert result["success"] is True
+    forwarded = consumer.await_args.kwargs
+    assert forwarded["workflow_archive"] == archive
+    assert forwarded["workflow_registry"] == registry
+    assert {row["workflow_name"] for row in forwarded["workflow_integration_metadata"]["workflows"]} == {
+        "TicketBatchTriageWorkflow", "RoutingWorkflow"}
+    assert archive.read_bytes() == original
+    generator.assert_awaited_once()
+
+
+def test_live_lineage_rejects_missing_actual_archive_instead_of_generating_one(tmp_path):
+    from scripts import smoke_factory_artifact_lineage as lineage
+
+    with pytest.raises(FileNotFoundError):
+        lineage._live_workflow_archive({"pack_name": "MissingPack", "bundle_root": str(tmp_path)})
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio

@@ -468,7 +468,7 @@ class RefinementTriggerRouteResolver:
         if sequence is None:
             raise RuntimeError(f"Refinement route references unknown workflow_sequence '{sid}'.")
         workflows: list[str] = []
-        for group in normalize_step_groups(sequence.steps):
+        for group in normalize_step_groups(sequence.steps, pack=pack):
             for workflow_id in group:
                 if workflow_id not in workflows:
                     workflows.append(workflow_id)
