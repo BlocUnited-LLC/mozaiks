@@ -12,6 +12,7 @@ from tests.test_continuous_deterministic_materialization import _plan_payload
 
 _workflow_manager_mod = import_module_directly("mozaiksai.core.workflow.workflow_manager")
 _structured_mod = import_module_directly("mozaiksai.core.workflow.outputs.structured")
+_llm_config_mod = import_module_directly("mozaiksai.core.workflow.llm_config")
 
 
 def test_agentgenerator_pack_metadata_output_supports_provider_strict_response_format() -> None:
@@ -262,8 +263,8 @@ def test_get_llm_for_workflow_keeps_response_format_for_app_schema_agent() -> No
         seen["response_format"] = response_format
         return None, {"config_list": [], "tools": []}
 
-    original = _structured_mod.get_llm_config
-    _structured_mod.get_llm_config = _fake_get_llm_config
+    original = _llm_config_mod.get_llm_config
+    _llm_config_mod.get_llm_config = _fake_get_llm_config
     try:
         _, cfg = asyncio.run(
             _structured_mod.get_llm_for_workflow(
@@ -272,7 +273,7 @@ def test_get_llm_for_workflow_keeps_response_format_for_app_schema_agent() -> No
             )
         )
     finally:
-        _structured_mod.get_llm_config = original
+        _llm_config_mod.get_llm_config = original
 
     assert seen["response_format"] is expected_model
     assert cfg == {"config_list": [], "tools": []}
@@ -297,8 +298,8 @@ def test_get_llm_for_workflow_keeps_response_format_for_strict_safe_models() -> 
         # Agent(response_schema=...) in factory.py.
         return None, {"config_list": [], "tools": []}
 
-    original = _structured_mod.get_llm_config
-    _structured_mod.get_llm_config = _fake_get_llm_config
+    original = _llm_config_mod.get_llm_config
+    _llm_config_mod.get_llm_config = _fake_get_llm_config
     try:
         _, cfg = asyncio.run(
             _structured_mod.get_llm_for_workflow(
@@ -307,7 +308,7 @@ def test_get_llm_for_workflow_keeps_response_format_for_strict_safe_models() -> 
             )
         )
     finally:
-        _structured_mod.get_llm_config = original
+        _llm_config_mod.get_llm_config = original
 
     # get_llm_for_workflow must forward the correct strict model to get_llm_config.
     assert seen["response_format"] is expected_model

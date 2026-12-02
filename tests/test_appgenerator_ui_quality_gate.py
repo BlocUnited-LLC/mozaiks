@@ -517,10 +517,16 @@ def test_appgenerator_ui_quality_handoffs_and_tools_are_canonical() -> None:
     assert binding["bind_to_agent"] is False
     assert ("AppUIQualityAgent", "review_ui_acceptance") not in tool_entries
     assert not any(function == "save_auth_scaffold" for _, function in tool_entries)
-    assert not any(
-        entry["agent"] == "AppUIQualityAgent"
-        for entry in hooks["prompt_middleware"]
-    )
+    # Contract projection is read-only; only the auto tool above spends the
+    # quality gate's revision budget.
+    assert [
+        entry for entry in hooks["prompt_middleware"]
+        if entry["agent"] == "AppUIQualityAgent"
+    ] == [{
+        "agent": "AppUIQualityAgent",
+        "filename": "hook_workflow_integration_contract.py",
+        "function": "inject_workflow_integration_contract",
+    }]
 
     assert "- name: AppUIQualityAgent" in agents
     assert "app_ui_quality_revision_request" in agents

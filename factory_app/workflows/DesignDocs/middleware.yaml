@@ -1,5 +1,9 @@
 prompt_middleware:
 - agent: DesignPackSelectionAgent
+  function: factory_app.workflows._shared.document_revision.inject_document_revision_context
+- agent: DesignDocsAgent
+  function: factory_app.workflows._shared.document_revision.inject_document_revision_context
+- agent: DesignPackSelectionAgent
   filename: tools/hook_selected_pack_design_context.py
   function: inject_pack_selection_context
 - agent: DesignPackSelectionAgent

@@ -76,6 +76,44 @@ evidence. A workflow export cannot replace the app as the graph source.
 This selection rule does not repair previously persisted lineage. Existing
 records and their acceptance evidence remain unchanged.
 
+## Workflow Inputs at Workspace Promotion
+
+The terminal Factory build event also exports this exact app/workflow pair as
+an immutable workspace ZIP under the configured generated-artifact root. Its
+`artifacts.bundlePath` identifies the derived transport archive; the source
+BuildRecord, download URL, original archives and canonical input references
+remain unchanged. Ownership, complete build binding, validation, source
+manifests and the exact workflow pin are checked before staging. Missing or
+invalid pins fail completion rather than falling back to an app-only archive.
+
+Publication uses a bounded, content-addressed, create-only archive outside the
+active app. An exact retry reuses the same bytes; a mismatched existing file or
+linked path fails without replacement. The local completion update compares
+both the build ID and selected artifact version before reporting `review`.
+This is generated output for review, not promotion, hosting authorization or
+acceptance of a draft.
+
+Studio promotion composes an accepted app with the exact
+`canonical_inputs_version.workflow_bundle` it records. It reads the verified
+app snapshot and the pinned workflow archive before writing the target. The
+workflow must retain its owned AgentGenerator provenance and typed build
+binding; historical superseded or stale pins remain usable, while failed,
+archived, deleted, missing, or conflicting sources fail before installation.
+
+The promoted workspace contains `app/` and sibling `workflows/`, including the
+workflow registry. Binary assets retain their exact bytes. Canonical deployment
+templates stay at the workspace root. The registered `bundle_path` names the
+workspace root. The original app and workflow archives remain separate,
+unchanged source artifacts.
+
+A nonempty target must already match that exact composed workspace. Extra
+files, empty workflow directories, different content, symlinks, and Windows
+reparse points are rejected; promotion never mixes an older target into the
+selected pair. Verified app-owned workflows outside the generated pack remain
+part of the app snapshot, including when the generated partition is empty.
+Files under a pinned pack root must match that pack exactly. Promotion does not
+execute workflow tools, invoke a model, or grant hosting or provider authority.
+
 ## Implementation Baseline After Design Revision
 
 `design_revision` can start from an owned DesignDocs artifact before the app has

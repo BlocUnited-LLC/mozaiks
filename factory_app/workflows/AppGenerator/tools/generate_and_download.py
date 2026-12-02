@@ -516,6 +516,11 @@ async def _register_greenfield_app_context_for_bundle(
     raise_on_contract_error: bool = False,
 ) -> Any | None:
     try:
+        from factory_app.workflows._shared.context_graph.export_context import (
+            app_bundle_context_sources,
+        )
+
+        source_index, additional_refs = await app_bundle_context_sources(app_bundle_artifact, artifact_store)
         registered = await register_greenfield_app_context_version(
             app_bundle_artifact=app_bundle_artifact,
             artifact_store=artifact_store,
@@ -523,9 +528,10 @@ async def _register_greenfield_app_context_for_bundle(
             source_workflow=workflow_name,
             source_chat_id=chat_id,
             make_current=True,
+            **({"source_index": source_index, "additional_artifact_refs": additional_refs} if source_index is not None else {}),
         )
     except (TypeError, ValueError) as exc:
-        if raise_on_contract_error:
+        if raise_on_contract_error or getattr(app_bundle_artifact, "canonical_inputs_version", {}).get("workflow_bundle"):
             raise
         wf_logger = get_workflow_logger(
             workflow_name=workflow_name,

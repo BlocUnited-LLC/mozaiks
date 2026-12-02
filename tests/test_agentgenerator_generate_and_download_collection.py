@@ -58,6 +58,26 @@ def _make_bundle_results(workflows: list[dict]) -> dict:
     return results
 
 
+def _registry_context(results: dict, pack_name: str, *, workflows_spec: list[dict] | None = None) -> dict:
+    entries = [value for key, value in results.items() if not key.startswith("_")]
+    specs = workflows_spec or [{"name": entry["workflow_name"], "depends_on": []} for entry in entries]
+    by_name = {item["name"]: item for item in specs}
+    return {
+        "workflows_spec": specs,
+        "workflow_registry": {
+            "pack_name": pack_name, "version": 3, "artifact_dependency_graph": {},
+            "workflows": [{
+                "id": entry["workflow_name"],
+                "startup_mode": yaml.safe_load(next(
+                    item["content"] for item in entry["files"] if item["filename"] == "orchestrator.yaml"
+                ))["workflow_startup_mode"],
+                "dependencies": by_name[entry["workflow_name"]].get("depends_on") or [],
+            } for entry in entries],
+            "entrypoints": [], "workflow_sequences": [], "transitions": [],
+        },
+    }
+
+
 def _minimal_workflow_files(
     workflow_name: str,
     *,
@@ -225,6 +245,7 @@ def test_generate_and_download_writes_bundle_files_and_creates_zip(
             "artifact_version_id": "av_1",
             "is_multi_workflow": False,
             "workflow_bundle_results": bundle_results,
+            **_registry_context(bundle_results, "ReviewWorkflow"),
         }
     )
 
@@ -304,7 +325,11 @@ def test_module_pricing_contract_does_not_change_workflow_metadata(
     )
 
     contract = _module_pricing_contract()
+    results = _make_bundle_results([{
+        "workflow_name": "PricedWorkflow", "files": _minimal_workflow_files("PricedWorkflow"),
+    }])
     context = _Context({
+        **_registry_context(results, "PricedWorkflow", workflows_spec=[{"name": "PricedWorkflow", "design_surface_id": "premium_report"}]),
         **_priced_workflow_design(),
         "chat_id": "chat-priced", "app_id": "app-priced", "user_id": "user-priced",
         "pack_name": "PricedWorkflow", "subscription_contract": contract,
@@ -337,6 +362,7 @@ def test_module_pricing_contract_does_not_change_workflow_metadata(
         "capability_id": "priced-workflow",
         "startup_mode": "AgentDriven",
         "trigger_events": [],
+        "launch_context_variables": {},
     }]
     assert metadata == {
         **registration.await_args.kwargs["workflow_integration_metadata"],
@@ -552,6 +578,7 @@ def test_generate_and_download_multi_workflow_pack_zips_all_bundles(
             "pack_name": "UserPlatformPack",
             "is_multi_workflow": True,
             "workflow_bundle_results": bundle_results,
+            **_registry_context(bundle_results, "UserPlatformPack"),
         }
     )
 
@@ -628,6 +655,7 @@ def test_generate_and_download_skips_meta_key(monkeypatch, tmp_path: Path) -> No
             "user_id": "user-4",
             "pack_name": "SimpleWorkflow",
             "workflow_bundle_results": bundle_results,
+            **_registry_context(bundle_results, "SimpleWorkflow"),
         }
     )
 

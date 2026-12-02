@@ -22,6 +22,11 @@ from .generated_app import (
     validate_generated_app_bundle,
     validate_generated_app_candidate,
 )
+from .generated_workflow import (
+    GeneratedWorkflowValidationRequest,
+    GeneratedWorkflowValidationResult,
+    validate_generated_workflow_bundle,
+)
 from .workspace import validate_app_workspace
 
 __all__ = [
@@ -34,6 +39,8 @@ __all__ = [
     "GeneratedAppValidationDiagnostic",
     "GeneratedAppValidationRequest",
     "GeneratedAppValidationResult",
+    "GeneratedWorkflowValidationRequest",
+    "GeneratedWorkflowValidationResult",
     "RepairDecision",
     "ValidationGate",
     "ValidationGateResult",
@@ -43,4 +50,5 @@ __all__ = [
     "scan_functional_generated_app",
     "validate_generated_app_bundle",
     "validate_generated_app_candidate",
+    "validate_generated_workflow_bundle",
 ]

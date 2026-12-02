@@ -18,7 +18,7 @@ Covers:
     - capability_id in output
     - startup_mode in output
     - AgentDriven startup_mode → "agent speaks first" in launch_expectation
-    - UserDriven startup_mode → "user speaks first" in launch_expectation
+    - UserDriven startup_mode describes a user-facing entrypoint
     - trigger_events rendered when present
     - each event_type from dict events listed
     - string event items in trigger_events rendered
@@ -121,13 +121,14 @@ class TestBuildAppPlanBlock:
         result = _build_app_plan_block("wf", "cap", "UserDriven", [])
         assert "UserDriven" in result
 
-    def test_agent_driven_says_agent_speaks_first(self):
+    def test_agent_driven_describes_upstream_entry(self):
         result = _build_app_plan_block("wf", "cap", "AgentDriven", [])
-        assert "agent speaks first" in result
+        assert "entered through an upstream workflow or sequence" in result
 
-    def test_user_driven_says_user_speaks_first(self):
+    def test_user_driven_describes_entry_and_runtime_launch_contract(self):
         result = _build_app_plan_block("wf", "cap", "UserDriven", [])
-        assert "user speaks first" in result
+        assert "entered through a user-facing workflow launch" in result
+        assert "resolves first-turn behavior from the runtime launch contract" in result
 
     def test_trigger_events_rendered(self):
         events = [{"event_type": "domain.orders.created"}]

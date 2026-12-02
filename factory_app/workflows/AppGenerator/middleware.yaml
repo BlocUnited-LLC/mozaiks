@@ -41,6 +41,15 @@ prompt_middleware:
 - agent: ServiceAgent
   filename: hook_workflow_integration_contract.py
   function: inject_workflow_integration_contract
+- agent: AppSchemaAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: FrontendStubAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: AppUIQualityAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
 - agent: AppPlanAgent
   filename: hook_domain_catalog_context.py
   function: inject_domain_catalog_context

@@ -1,4 +1,20 @@
 definitions:
+  workflow_registry:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
+    persisted: true
+    model_visible: false
+    description: Validated cross-workflow registry read from the exact workflow bundle archive. Prompt middleware projects bounded topology; app workers reference it without redefining routing.
+    source: {type: computed, default: null}
+  workflow_registry_source_artifact_version_id:
+    type: string
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
+    persisted: true
+    model_visible: false
+    description: Exact workflow BuildRecord whose archive supplied workflow_registry.
+    source: {type: computed, default: null}
   subscription_revision_baseline:
     type: object
     authority_class: closed_writer_routing_state

@@ -105,12 +105,13 @@ def test_workflow_and_provider_cache_order_preserves_canonical_schema(monkeypatc
         resolve_structured_output_contract_ref,
         structured_output_schema_digest,
     )
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
     config = {"structured_outputs": {
         "schema_version": "mozaiks.structured_outputs.v1",
         "models": copy.deepcopy(MODELS), "registry": {"ProbeAgent": "Envelope"},
     }}
-    monkeypatch.setattr(structured.workflow_manager, "get_config", lambda _name: config)
+    monkeypatch.setattr(workflow_manager, "get_config", lambda _name: config)
     # Runtime acceptance is exact: the canonical authority baseline compiles
     # every declared model id with closed-object acceptance, matching what
     # load_workflow_structured_outputs registers for the live runtime.

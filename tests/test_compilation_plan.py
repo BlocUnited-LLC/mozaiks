@@ -39,7 +39,10 @@ from mozaiksai.core.semantics.resolver import (
     ReferenceResolutionError,
     SemanticReferenceResolver,
 )
-from tests.service_package_marker_migration_helpers import registry_without_families
+from tests.service_package_marker_migration_helpers import (
+    registry_before_runtime_admission,
+    registry_without_families,
+)
 from tests.test_semantic_payload_graph_v2 import _corpus_graph
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,7 +101,10 @@ _OTHER_SCOPE = ExecutionAccessScopeRef(tenant_id="tenant2")
 _SMOKE_FIXTURE_PLAN_DIGEST = "da71c10a82922bbf0fce2fd4d570ada3223f3aa398f9b9eda84a25190ee49305"
 # Registering the optional app journey catalog adds one app_config input gap
 # to this corpus. The row-isolation proofs pin both sides of each migration.
-_GOLDEN_PLAN_DIGEST = "c9f5f661c2e389068461c94d198fd8dfde1667b5801093456e0f1e807555e89a"
+_PRE_RUNTIME_ADMISSION_PLAN_DIGEST = "c9f5f661c2e389068461c94d198fd8dfde1667b5801093456e0f1e807555e89a"
+# Three runtime source rows add only inactive catalog units. The scoped
+# migration proof reconstructs the preceding registry, unit bodies and digest.
+_GOLDEN_PLAN_DIGEST = "8c7f452e1ed528e802ea701d7103e963c680f9ba0158bccff426b35b30ce52ae"
 
 
 def _registry():
@@ -181,7 +187,9 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
     )
 
     previous = corpus_plan_before_service_package_markers()
-    current = _plan()
+    graph, payloads = _corpus_graph()
+    historical_registry = registry_before_runtime_admission()
+    current = derive_compilation_plan(graph=graph, payloads=payloads, registry=historical_registry)
     assert previous.plan_digest == "9fe1d96e4c38fb8c6b061333deae1a9095626e4305b3ac8377b10ef0ae2b3737"
     assert len(previous.units) == len(current.units) == 61
     assert [unit.model_dump(mode="json") for unit in current.units] == [
@@ -208,7 +216,7 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
     assert canonical_digest(restored) == previous.plan_digest
 
     before_paths = {row.path_template for row in registry_before_service_package_markers().families}
-    added = [row for row in _registry().families if row.path_template not in before_paths]
+    added = [row for row in historical_registry.families if row.path_template not in before_paths]
     assert {row.path_template for row in added} == POST_BASELINE_FAMILY_PATHS
     marker_rows = [row for row in added if row.path_template in SERVICE_PACKAGE_MARKER_PATHS]
     assert len(marker_rows) == 5
@@ -220,8 +228,9 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
 
 def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
     path = "modules/{module_id}/contracts/fixtures.yaml"
-    previous = registry_without_families("config/journeys.json", path)
-    current = registry_without_families("config/journeys.json")
+    historical_registry = registry_before_runtime_admission()
+    previous = registry_without_families("config/journeys.json", path, registry=historical_registry)
+    current = registry_without_families("config/journeys.json", registry=historical_registry)
     assert len(previous.families) == 132
     assert len(current.families) == 133
     _assert_isolated_input_gap(
@@ -234,13 +243,13 @@ def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
 
 def test_journey_catalog_row_preserves_existing_units_and_gaps() -> None:
     path = "config/journeys.json"
-    previous = registry_without_families(path)
-    current = _registry()
+    current = registry_before_runtime_admission()
+    previous = registry_without_families(path, registry=current)
     assert len(previous.families) == 133
     assert len(current.families) == 134
     _assert_isolated_input_gap(
         previous, current,
-        previous_digest=_SMOKE_FIXTURE_PLAN_DIGEST, current_digest=_GOLDEN_PLAN_DIGEST,
+        previous_digest=_SMOKE_FIXTURE_PLAN_DIGEST, current_digest=_PRE_RUNTIME_ADMISSION_PLAN_DIGEST,
         path=path, family_kind="app_config", subject=None,
     )
 

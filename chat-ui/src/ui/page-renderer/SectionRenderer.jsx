@@ -302,9 +302,10 @@ export function SectionRenderer({
   inheritedModalId = null,
 }) {
   const Primitive = getPrimitive(section.primitive);
-  const { startWorkflow } = useWorkflowStart();
+  const { startWorkflow, error: workflowError } = useWorkflowStart();
   const [modalContext, setModalContext] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const visibleActionError = actionError || workflowError;
   useAppEvent('ui.modal.open', section.id, (payload) => {
     setModalContext({ selectedRows: payload.selected_rows ?? [] });
     setActionError(null);
@@ -398,11 +399,11 @@ export function SectionRenderer({
         const workflowContext = isRecord(action.context_variables)
           ? interpolateValue(action.context_variables, context)
           : {};
-        await startWorkflow(workflowId, workflowContext, {
+        return await startWorkflow(workflowId, workflowContext, {
           trigger_source: 'page',
           action_id: action.id ?? null,
+          journey_id: action.journey_id ?? null,
         });
-        return workflowId;
       }
 
       if ((actionType === 'submit' || actionType === 'delete') && action.href) {
@@ -688,7 +689,7 @@ export function SectionRenderer({
         actions: materializeActions(config.actions, executeAction, section.id),
         children: nestedChildren,
         open: config.open,
-        error: actionError,
+        error: visibleActionError,
       };
       break;
     case 'Alert':
@@ -793,8 +794,8 @@ export function SectionRenderer({
         </h2>
       )}
       <Primitive {...primitiveProps} />
-      {actionError && section.primitive !== 'Modal' && (
-        <p role="alert" className="mt-2 text-sm text-destructive">{actionError}</p>
+      {visibleActionError && section.primitive !== 'Modal' && (
+        <p role="alert" className="mt-2 text-sm text-destructive">{visibleActionError}</p>
       )}
     </div>
   );

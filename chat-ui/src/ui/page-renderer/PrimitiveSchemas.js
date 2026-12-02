@@ -30,11 +30,16 @@ const SHARED_DEFINITIONS = {
       event_type:         { type: 'string', description: 'event actions only: the ui.* reaction to emit.' },
       modal_id:           { type: 'string', description: 'event actions targeting ui.modal.open/close: the id of a Modal declared on this page.' },
       workflow_id:        { type: 'string', description: 'workflow actions only: the runtime workflow registry id.' },
+      journey_id:         { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$', description: 'workflow actions only: an existing workflow_sequence id containing workflow_id.' },
       context_variables:  { type: 'object', description: 'workflow actions only.' },
       payload:            { type: 'object' },
       requires_selection: { type: 'boolean', default: false },
       closes_modal:       { type: 'boolean', default: true },
     },
+    allOf: [{
+      if: { required: ['journey_id'] },
+      then: { properties: { action_type: { const: 'workflow' } } },
+    }],
   },
   columnObject: {
     type: 'object',

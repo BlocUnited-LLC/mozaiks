@@ -12,6 +12,7 @@ import yaml
 
 from mozaiksai.core.semantics.canonical import canonical_digest
 from mozaiksai.core.semantics.canonical_json import CanonicalJsonObject
+from mozaiksai.core.semantics.compilation_plan import derive_compilation_plan
 from mozaiksai.core.semantics.plan_authority import compilation_plan_authority_digest
 from mozaiksai.core.workflow.declarative.contracts import (
     parse_orchestrator_config,
@@ -19,7 +20,6 @@ from mozaiksai.core.workflow.declarative.contracts import (
 )
 from mozaiksai.core.workflow.structured_output_contracts import stable_digest
 from tests.slice_5b_composition_helpers import composition_fixture
-from tests.test_plan_taxonomy_sources import _corpus_plan
 from tests.test_semantic_payload_graph_v2 import _corpus_graph
 from tests.test_structured_output_canonical_identity import _model, _ref
 from tests.test_workflow_interface_rematerialization import _direct_bytes, _state, _unit
@@ -66,14 +66,17 @@ def test_current_documents_require_explicit_versions_and_parse_repeatably(before
         parser(document)
 
 
-def test_current_corpus_has_no_changed_units_plans_graph_or_payloads():
+def test_historical_document_migration_corpus_keeps_units_plans_graph_and_payloads():
     from tests.service_package_marker_migration_helpers import (
         corpus_plan_before_service_package_markers,
+        registry_before_runtime_admission,
     )
 
     before = BASELINE["corpus"]
-    plan = _corpus_plan()
     graph, payloads = _corpus_graph()
+    plan = derive_compilation_plan(
+        graph=graph, payloads=payloads, registry=registry_before_runtime_admission(),
+    )
     records = [
         {
             "unit_id": unit.unit_id,
@@ -86,8 +89,8 @@ def test_current_corpus_has_no_changed_units_plans_graph_or_payloads():
     ]
     assert len(records) == before["unit_count"] == 61
     assert canonical_digest(records) == before["unit_records_fingerprint"]
-    # The later package-marker registry addition changes aggregate identity,
-    # independently of document metadata. Keep this historical proof pinned.
+    # Later catalog additions change aggregate identity independently of
+    # document metadata. Keep this historical migration proof pinned.
     historical_plan = corpus_plan_before_service_package_markers()
     assert historical_plan.units == plan.units
     assert historical_plan.plan_digest == before["plan_digest"]

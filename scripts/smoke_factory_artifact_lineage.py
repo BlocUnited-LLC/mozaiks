@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import io
 import json
 import os
 import sys
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import yaml
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -19,8 +22,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from factory_app.workflows._shared.workflow_integration import (
+    canonical_workflow_file_map,
+    extract_workflow_integration_metadata_from_bundle_entries,
     hydrate_workflow_integration_context_from_latest_artifact,
     normalize_workflow_integration_metadata,
+    read_verified_workflow_archive,
 )
 from factory_app.workflows.AppGenerator.tools.app_plan_review import review_app_build_plan
 from factory_app.workflows.AppGenerator.tools.app_validation import validate_app_bundle_from_request
@@ -33,6 +39,11 @@ from mozaiksai.core.artifacts import (
     persist_summary_artifact,
 )
 from mozaiksai.core.runtime.app.loader import AppLoader
+from mozaiksai.core.semantics.archive import ArchiveEntry, build_deterministic_archive
+from mozaiksai.core.validation import (
+    GeneratedWorkflowValidationRequest,
+    validate_generated_workflow_bundle,
+)
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 from mozaiksai.core.workflow.context.frozen import detach
 from scripts.appgenerator_fixture_replay import execute_file_replay
@@ -173,22 +184,86 @@ def _workflow_integration_metadata() -> dict[str, Any]:
     return metadata
 
 
-def _workflow_integration_metadata_from_live_result(
-    live_result: dict[str, Any],
-) -> tuple[dict[str, Any] | None, dict[str, Any], list[str]]:
-    integration = workflow_integration_from_live_agentgenerator(live_result)
-    errors = [str(item) for item in integration.get("errors") or []]
-    metadata = normalize_workflow_integration_metadata(
-        {
-            "contract_version": "1.0",
-            "bundle_name": live_result.get("pack_name") or integration.get("workflow_name"),
-            "workflows": [integration],
-            "source": "live_agentgenerator_pack_smoke",
-        }
+def _live_workflow_archive(live_result: dict[str, Any]) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """Read the complete live pack using the canonical bounded source projection."""
+    from factory_app.workflows._shared.artifact_bundle import (
+        APP_BUNDLE_MAX_FILE_BYTES,
+        APP_BUNDLE_MAX_TOTAL_BYTES,
+        _unpack_bundle,
     )
+    from mozaiksai.core.artifacts.models import validate_canonical_bundle_name
+    from mozaiksai.core.workflow.pack.schema import parse_global_pack_graph
+
+    name = validate_canonical_bundle_name(live_result["pack_name"])
+    archive = Path(live_result["bundle_root"]) / f"{name}.zip"
+    with archive.open("rb") as source:
+        raw = source.read(APP_BUNDLE_MAX_TOTAL_BYTES + 1)
+    if not raw or len(raw) > APP_BUNDLE_MAX_TOTAL_BYTES:
+        raise ValueError("The live workflow archive exceeds the canonical archive bound.")
+    registry_path = "extended_orchestration/extension_registry.json"
+    with zipfile.ZipFile(io.BytesIO(raw)) as source:
+        members = [row for row in source.infolist() if row.filename == registry_path]
+        if len(members) != 1 or members[0].file_size > APP_BUNDLE_MAX_FILE_BYTES:
+            raise ValueError("The actual live workflow registry is unavailable or oversized.")
+        registry_text = source.read(members[0]).decode("utf-8")
+    registry = json.loads(registry_text)
+    graph = parse_global_pack_graph(registry)
+    names = [entry.id for entry in graph.workflows]
+    roots = {workflow: f"workflows/{workflow}/" for workflow in names}
+    roots["extended_orchestration"] = "workflows/extended_orchestration/"
+    files, diagnostics = _unpack_bundle(raw, roots=roots, include_binary=False)
+    if any(item["blocking"] for item in diagnostics):
+        raise ValueError("The live workflow archive contains unsupported source entries.")
+    validation = validate_generated_workflow_bundle(GeneratedWorkflowValidationRequest(files))
+    if not validation.passed:
+        raise ValueError(f"The live workflow archive failed canonical preflight: {validation.diagnostics}")
+    entries = [{"workflow_name": workflow, "files": [
+        {"filename": path.removeprefix(f"workflows/{workflow}/"), "content": content}
+        for path, content in files.items() if path.startswith(f"workflows/{workflow}/")
+    ]} for workflow in names]
+    metadata = extract_workflow_integration_metadata_from_bundle_entries(entries, bundle_name=name)
     if metadata is None:
-        errors.append("Unable to normalize live AgentGenerator workflow integration metadata.")
-    return metadata, integration, errors
+        raise ValueError("The actual live workflow archive has no complete integration catalog.")
+    metadata["source"] = "live_agentgenerator_pack_smoke"
+    return archive, metadata, registry
+
+
+def _write_fixture_workflow_archive(metadata: dict[str, Any], directory: Path) -> Path:
+    """A finite, parser-validated offline fixture; never used for live output."""
+    from mozaiksai.core.artifacts.models import validate_canonical_bundle_name
+
+    bundle_name = validate_canonical_bundle_name(metadata.get("bundle_name") or "workflow_bundle")
+    files: dict[str, str] = {}
+    for workflow in metadata["workflows"]:
+        name = validate_canonical_bundle_name(workflow["workflow_name"])
+        manifests = {
+            "orchestrator.yaml": {
+                "schema_version": "mozaiks.orchestrator.v1", "workflow_name": name,
+                "workflow_startup_mode": workflow["startup_mode"], "initial_agent": "LineageFixtureAgent",
+                "triggers": [{"type": "event", "event": trigger["event_type"],
+                              "capability_id": trigger["capability_id"]} for trigger in workflow["trigger_events"]],
+            },
+            "agents.yaml": {"agents": [{"name": "LineageFixtureAgent", "structured_outputs_required": False,
+                                         "system_message": "Return the offline lineage fixture result."}]},
+            "transition_graph.yaml": {"transition_rules": [{"source_agent": "LineageFixtureAgent",
+                "target_agent": "terminate", "transition_type": "after_turn"}]},
+            "context_variables.yaml": {"definitions": {}},
+            "structured_outputs.yaml": {"schema_version": "mozaiks.structured_outputs.v1", "models": {}, "registry": {}},
+            "tools.yaml": {"tools": []},
+            "ui_config.yaml": {"visual_agents": []},
+        }
+        files.update({f"workflows/{name}/{path}": yaml.safe_dump(config, sort_keys=False)
+                      for path, config in manifests.items()})
+    validation = validate_generated_workflow_bundle(GeneratedWorkflowValidationRequest(files))
+    if not validation.passed:
+        raise ValueError(f"Offline workflow fixture failed canonical preflight: {validation.diagnostics}")
+    archive = directory / f"{bundle_name}.zip"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(build_deterministic_archive(
+        ArchiveEntry(path=path.removeprefix("workflows/"), content=content.encode("utf-8"))
+        for path, content in files.items()
+    ))
+    return archive
 
 
 def _primary_workflow_integration(metadata: Any) -> dict[str, Any] | None:
@@ -339,6 +414,8 @@ async def _run_lineage_smoke_with_store(
     subscription_contract: BuildRecord,
     theme_capture: BuildRecord,
     workflow_integration_metadata: dict[str, Any] | None = None,
+    workflow_archive: Path | None = None,
+    workflow_registry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     graph = _configure_repo_factory_workflows()
     if graph is None:
@@ -361,25 +438,23 @@ async def _run_lineage_smoke_with_store(
         "build_registry_id": f"registry_{app_id}", "target_app_id": app_id,
         "build_id": "build_lineage_smoke", "phase": "genesis",
     }
-    fixture_files = build_appgenerator_acceptance_files(_primary_workflow_integration(metadata), app_id=app_id)
-    app_dir = REPO_ROOT / ".local" / "smoke-artifacts" / app_id / "app"
+    app_dir = REPO_ROOT / ".local" / "smoke-artifacts" / app_id / uuid4().hex / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     archive = app_dir.parent / "bundle.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
-        for path, content in fixture_files.items():
-            output.writestr(f"bundle/{path}", content)
-            file_path = app_dir / path
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(content, encoding="utf-8", newline="")
+    if workflow_archive is None:
+        if mode == "live_real_store":
+            raise ValueError("Live lineage requires the exact generated workflow archive.")
+        workflow_archive = _write_fixture_workflow_archive(metadata, app_dir.parent / "workflow_exports")
     await _register_workflow_bundle_artifact_version(
         app_id=app_id,
         chat_id="chat_agentgenerator",
         user_id="user_1",
         workflow_name="AgentGenerator",
-        bundle_name="workflow_bundle", zip_path=archive,
+        bundle_name=workflow_archive.stem, zip_path=workflow_archive,
         context_variables={"run_build_binding": binding},
         artifact_store=store,
         workflow_integration_metadata=metadata,
+        workflow_registry=workflow_registry,
     )
     current_refs = await store.get_current_build_record_refs(app_id=app_id)
     workflow_bundle = await store.get_build_record(
@@ -388,6 +463,11 @@ async def _run_lineage_smoke_with_store(
     )
     if workflow_bundle is None:
         return {"success": False, "validation_errors": ["Expected current workflow_bundle artifact."]}
+    workflow_bytes = read_verified_workflow_archive(workflow_bundle)
+    mounted = canonical_workflow_file_map(workflow_bundle)
+    mounted_roots = sorted({path.split("/")[1] for path in mounted if path.endswith("/orchestrator.yaml")})
+    if mounted_roots != sorted(item["workflow_name"] for item in metadata["workflows"]):
+        raise ValueError("Recorded workflow archive differs from its declared workflow catalog.")
     create_calls = list(getattr(store, "create_calls", []))
     workflow_call = next(
         (
@@ -486,6 +566,8 @@ async def _run_lineage_smoke_with_store(
         context_variables=context,
         artifact_store=store,
     )
+    if read_verified_workflow_archive(workflow_bundle) != workflow_bytes:
+        raise ValueError("App export changed the immutable workflow archive.")
     current_refs = await store.get_current_build_record_refs(app_id=app_id)
     app_bundle = await store.get_build_record(app_id=app_id, build_record_id=registered.id)
     if app_bundle is None:
@@ -584,6 +666,11 @@ async def _run_lineage_smoke_with_store(
                 "subscription_contract_id": subscription_contract.id,
                 "theme_capture_id": theme_capture.id,
                 "workflow_bundle_id": workflow_bundle.id,
+                "workflow_archive_path": str(workflow_archive),
+                "workflow_archive_sha256": hashlib.sha256(workflow_bytes).hexdigest(),
+                "workflow_archive_unchanged": True,
+                "mounted_workflow_roots": mounted_roots,
+                "app_archive_path": str(archive),
                 "app_bundle_id": app_bundle.id,
                 "app_bundle_lifecycle_status": ArtifactLifecycleStatus(app_bundle.lifecycle_status).value,
                 "approved_compilation_bound": bool(app_bundle.commit_metadata.metadata.get("compilation_inputs")),
@@ -637,6 +724,8 @@ async def _run_real_store_factory_artifact_lineage_smoke(
     mode: str,
     keep_artifacts: bool = False,
     workflow_integration_metadata: dict[str, Any] | None = None,
+    workflow_archive: Path | None = None,
+    workflow_registry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     load_dotenv(REPO_ROOT / ".env")
     resolved_app_id = app_id or f"{default_app_id_prefix}{uuid4().hex[:12]}"
@@ -670,6 +759,8 @@ async def _run_real_store_factory_artifact_lineage_smoke(
             subscription_contract=subscription_contract,
             theme_capture=theme_capture,
             workflow_integration_metadata=workflow_integration_metadata,
+            workflow_archive=workflow_archive,
+            workflow_registry=workflow_registry,
         )
         result["app_id"] = resolved_app_id
         result["kept_artifacts"] = bool(keep_artifacts)
@@ -731,8 +822,13 @@ async def run_live_real_store_factory_artifact_lineage_smoke(
             }
         )
 
-    metadata, integration, metadata_errors = _workflow_integration_metadata_from_live_result(live_result)
-    if metadata_errors or metadata is None:
+    integration = workflow_integration_from_live_agentgenerator(live_result)
+    metadata_errors = [str(item) for item in integration.get("errors") or []]
+    try:
+        archive, actual_metadata, registry = _live_workflow_archive(live_result)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        metadata_errors.append(str(exc))
+    if metadata_errors:
         return _json_safe(
             {
                 "success": False,
@@ -748,7 +844,9 @@ async def run_live_real_store_factory_artifact_lineage_smoke(
         default_app_id_prefix=LIVE_REAL_STORE_SMOKE_APP_ID_PREFIX,
         mode="live_real_store",
         keep_artifacts=keep_artifacts,
-        workflow_integration_metadata=metadata,
+        workflow_integration_metadata=actual_metadata,
+        workflow_archive=archive,
+        workflow_registry=registry,
     )
     result["live_agentgenerator"] = live_summary
     result["workflow_integration_from_live_agentgenerator"] = integration

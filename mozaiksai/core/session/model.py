@@ -6,6 +6,16 @@ from enum import StrEnum
 from typing import Any
 
 
+class JourneyRegistryMismatchError(ValueError):
+    """The saved journey has no matching execution-registry version."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This journey's workflow registry changed or its version was never pinned. "
+            "Start a new journey from its initial entry."
+        )
+
+
 class SessionLifecycle(StrEnum):
     INITIAL = "initial"
     ACTIVE = "active"
@@ -92,6 +102,7 @@ class SessionState:
     current_chat_id: str | None = None
     journey_instance_id: str | None = None
     journey_key: str | None = None
+    journey_registry_digest: str | None = None
     journey_position: int = 0
     journey_total_steps: int = 0
     pending_transition_id: str | None = None
@@ -153,4 +164,5 @@ class JourneyAdvanceDecision:
     next_workflows: list[str] = field(default_factory=list)
     next_transition_id: str | None = None
     context_seed: dict[str, Any] = field(default_factory=dict)
+    input_context_by_workflow: dict[str, dict[str, Any]] = field(default_factory=dict)
     completed: bool = False

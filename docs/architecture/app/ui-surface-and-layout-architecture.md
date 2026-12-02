@@ -107,7 +107,30 @@ Canonical persistent-page launch seam:
 
 - declarative page action with `action_type: workflow`
 - runtime workflow registry id in `workflow_id`
-- deterministic `context_variables` only
+- optional `journey_id` selecting a declared `workflow_sequences[].id` that contains that workflow
+- deterministic `context_variables` drawn from the workflow's declared caller inputs
+
+A control can select an existing sequence while another control uses default
+routing for the same workflow or selects another declared sequence. The page declares the chosen
+ID and the shared trigger passes it to the session router. Sequence order,
+prerequisites, parallel groups and input collection remain in the registry and
+runtime. Keep `journey_id` beside `workflow_id` instead of putting it in
+`context_variables`. Omit it to use existing default routing, which can infer a
+sequence from the registry.
+
+```yaml
+label: Plan campaign
+action_type: workflow
+workflow_id: CampaignBrief
+journey_id: campaign_launch
+```
+
+Generation and assembly validate explicit sequence choices against the actual
+`workflows/extended_orchestration/extension_registry.json` or the exact workflow
+bundle artifact projected into the build. The selected workflow must belong to
+that sequence. A proposed plan or an unpinned registry cannot supply a sequence
+reference. Custom React routes use the same `useWorkflowStart` hook and
+`journey_id` option.
 
 ### Domain event creates background automation
 

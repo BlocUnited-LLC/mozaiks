@@ -183,6 +183,23 @@ class TestPathTemplateValidation:
 
 
 class TestMatchingSemantics:
+    @pytest.mark.parametrize("path, kind", [
+        ("a2a.yaml", ArtifactKind.WORKFLOW_CONFIG),
+        ("__init__.py", ArtifactKind.WORKFLOW_CONFIG),
+        ("ui/index.js", ArtifactKind.WORKFLOW_UI),
+    ])
+    def test_existing_workflow_runtime_support_has_finite_rows(self, path, kind) -> None:
+        family = validate_registered_path(path, None, PathScope.WORKFLOW_RELATIVE).family
+        assert family.kind is kind
+        assert family.runtime_consumer is RuntimeConsumerIdentifier.WORKFLOW_MANAGER
+        assert family.requirement is Requirement.OPTIONAL
+        assert family.disposition is ArtifactDisposition.INAPPLICABLE
+        assert family.assignment_kinds == ()
+        if path.endswith((".py", ".js")):
+            assert family.security_class is SecurityClass.EXECUTABLE_STUB
+        with pytest.raises(ValueError, match="not registered"):
+            validate_registered_path("unknown-runtime-file.py", None, PathScope.WORKFLOW_RELATIVE)
+
     def test_native_pack_javascript_is_classified_as_executable(self) -> None:
         path = "ui/auth/capacitor/authAdapter.mjs"
         registry = build_app_layout_registry((LayoutExtension(

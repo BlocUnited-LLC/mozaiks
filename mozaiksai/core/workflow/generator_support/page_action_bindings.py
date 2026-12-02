@@ -19,9 +19,12 @@ PAGE_ACTION_FIELDS = ("action", "submit_action", "cancel_action", "plan_action",
 _MAX_ARRAY_LENGTH = 2**32 - 1
 
 
-def generated_workflow_names(files: dict[str, str], context: Any = None) -> set[str]:
-    """Read workflow files or the artifact-backed bundle projection, never a plan."""
+def generated_workflow_names(
+    files: dict[str, str], context: Any = None, *, for_page_launch: bool = False,
+) -> set[str]:
+    """Read implemented workflows, optionally excluding event-only page-launch targets."""
     names: set[str] = set()
+    backend_only: set[str] = set()
     for path, content in files.items():
         parts = path.replace("\\", "/").split("/")
         if len(parts) != 3 or parts[0] != "workflows" or parts[2] != "orchestrator.yaml":
@@ -32,6 +35,8 @@ def generated_workflow_names(files: dict[str, str], context: Any = None) -> set[
             continue
         if isinstance(document, dict) and document.get("workflow_name") == parts[1]:
             names.add(parts[1])
+            if document.get("workflow_startup_mode") == "BackendOnly":
+                backend_only.add(parts[1])
     metadata = detach(context.get("workflow_integration_metadata")) if context is not None else None
     if isinstance(metadata, dict) and (
         metadata.get("source_artifact_version_id")
@@ -41,7 +46,29 @@ def generated_workflow_names(files: dict[str, str], context: Any = None) -> set[
             name = workflow.get("workflow_name") if isinstance(workflow, dict) else None
             if isinstance(name, str) and name:
                 names.add(name)
-    return names
+                if workflow.get("startup_mode") == "BackendOnly":
+                    backend_only.add(name)
+    return names - backend_only if for_page_launch else names
+
+
+def generated_workflow_sequences(files: dict[str, str], context: Any = None) -> dict[str, set[str]]:
+    """Read sequence membership from an actual registry or its exact pinned artifact projection."""
+    from mozaiksai.core.workflow.pack.config import compose_global_pack_graph, normalize_step_groups
+
+    content = files.get("workflows/extended_orchestration/extension_registry.json")
+    if content is not None:
+        registry = json.loads(content)
+    else:
+        metadata = detach(context.get("workflow_integration_metadata")) if context is not None else None
+        source_id = metadata.get("source_artifact_version_id") if isinstance(metadata, dict) else None
+        if not source_id or context.get("workflow_registry_source_artifact_version_id") != source_id:
+            return {}
+        registry = detach(context.get("workflow_registry"))
+        if not isinstance(registry, dict):
+            return {}
+    graph = compose_global_pack_graph(registry)
+    return {sequence.id: {workflow for group in normalize_step_groups(sequence.steps, pack=graph) for workflow in group}
+            for sequence in graph.journeys}
 
 
 def _actions(config: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -122,7 +149,9 @@ def _sections(
         yield from _sections(config.get("children"), ancestors, has_data)
 
 
-def page_workflow_binding_errors(document: Any, workflow_names: set[str]) -> list[str]:
+def page_workflow_binding_errors(
+    document: Any, workflow_names: set[str], *, workflow_sequences: dict[str, set[str]] | None = None,
+) -> list[str]:
     failures: list[str] = []
     if not isinstance(document, dict):
         return failures
@@ -135,8 +164,25 @@ def page_workflow_binding_errors(document: Any, workflow_names: set[str]) -> lis
                 valid = ", ".join(sorted(workflow_names)) or "(none in the bundle)"
                 failures.append(
                     f"{document.get('name') or 'page'}/{section.get('id') or '<no-id>'}: "
-                    f"workflow_id '{workflow}' is not present in the generated workflow bundle. "
+                    f"workflow_id '{workflow}' is not present in the page-launchable generated workflow inventory. "
+                    "BackendOnly workflows require domain-event entry. "
                     f"Valid workflows: {valid}. Use an existing workflow or a typed module action."
+                )
+            journey = action.get("journey_id")
+            if journey is None:
+                continue
+            sequences = workflow_sequences or {}
+            if journey not in sequences:
+                valid = ", ".join(sorted(sequences)) or "(none in the supplied registry)"
+                failures.append(
+                    f"{document.get('name') or 'page'}/{section.get('id') or '<no-id>'}: "
+                    f"journey_id '{journey}' is not a declared workflow sequence. Valid sequences: {valid}."
+                )
+            elif workflow not in sequences[journey]:
+                failures.append(
+                    f"{document.get('name') or 'page'}/{section.get('id') or '<no-id>'}: "
+                    f"workflow_id '{workflow}' does not belong to workflow sequence '{journey}'. "
+                    f"Valid workflows: {', '.join(sorted(sequences[journey])) or '(none)'}."
                 )
     return failures
 

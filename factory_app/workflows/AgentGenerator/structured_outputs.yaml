@@ -234,6 +234,15 @@ models:
       direction:
         type: literal
         values: [asc, desc]
+  ContextSnapshotReference:
+    type: model
+    fields:
+      context_key:
+        type: str
+        description: Router-owned admitted snapshot root, workflow_inputs for declared journey inputs.
+      path:
+        type: str
+        description: Required dotted value projection, inputs.<binding_name>.value or a child of that value.
   ContextVariableSource:
     type: model
     fields:
@@ -273,7 +282,14 @@ models:
         variants:
         - bool
         - 'null'
-        description: Whether this config variable is required (config sources only).
+        description: Fail if a required config or data_reference snapshot value is unavailable.
+      snapshot:
+        type: union
+        variants:
+        - ContextSnapshotReference
+        - 'null'
+        default: null
+        description: Exact admitted snapshot reference for data_reference reads; required references never fall back to a database when the root is missing.
       database_name:
         type: union
         variants:
@@ -1164,9 +1180,44 @@ models:
         type: str
         description: <=200 char narrative explaining what the user sees or confirms
           at this component.
+  WorkflowInputSource:
+    type: model
+    fields:
+      kind:
+        type: literal
+        values: [artifact, context]
+        description: Exact artifact record pointer or explicitly persisted informational producer output.
+      context_key:
+        type: str
+        description: Exact declared producer context variable; never runtime, config, secret, authorization, routing or quality authority.
+      artifact_family:
+        type: optional_str
+        default: null
+        description: Required exact build family for artifact sources; null for context sources.
+      artifact_key:
+        type: optional_str
+        default: null
+        description: Required exact build key for artifact sources; null for context sources.
+  WorkflowInputBinding:
+    type: model
+    fields:
+      name:
+        type: str
+        description: Unique snake_case consumer input name, at most 128 characters.
+      workflow:
+        type: str
+        description: Exact required depends_on producer in an earlier journey phase.
+      source:
+        type: WorkflowInputSource
+        description: Finite explicit source, never latest or an arbitrary query.
   WorkflowInPack:
     type: model
     fields:
+      inputs:
+        type: list
+        items: WorkflowInputBinding
+        default: []
+        description: At most 16 declared exact earlier producer inputs; these bindings are copied unchanged to the runtime registry.
       result_write_plans:
         type: list
         items: WorkflowResultWritePlan
@@ -1466,6 +1517,11 @@ models:
   PackGraphWorkflow:
     type: model
     fields:
+      inputs:
+        type: list
+        items: WorkflowInputBinding
+        default: []
+        description: Exact approved workflows_spec inputs; consumers project these from the router-owned workflow_inputs root.
       id:
         type: str
         description: Workflow id (must match workflow folder name)
@@ -1558,7 +1614,7 @@ models:
       workflows:
         type: optional_list
         items: str
-        description: One or more workflow ids that execute in this journey phase. Omit when this phase is a transition checkpoint.
+        description: One to eight workflow ids in this phase. Initial entry must be a single workflow; later phases can fan out through journey advancement. Omit for transition checkpoints.
       transition:
         type: union
         variants:
@@ -1577,6 +1633,11 @@ models:
         - str
         - 'null'
         description: Optional journey description
+      affected_declarative_families:
+        type: list
+        items: str
+        default: []
+        description: Explicit artifact families this sequence writes. Each must be declared in workflow_graph.artifact_dependency_graph; empty when it does not revise persisted artifacts.
       steps:
         type: list
         items: PackGraphJourneyStep
@@ -1686,6 +1747,20 @@ models:
           when the component needs no configuration. For lightweight built-in fallback tuning only;
           prefer file-backed transition components for complex surfaces.
           Example: "{\"title\": \"Choose App Mode\", \"subtitle\": \"Select how you want to work\"}"
+  PackGraphConditionRoute:
+    type: model
+    fields:
+      match:
+        type: union
+        variants: [str, int, float, bool, 'null']
+        description: Exact scalar context value selecting this branch.
+      route_to:
+        type: str
+        description: Declared workflow or transition id selected by this branch.
+      sequence:
+        type: optional_str
+        default: null
+        description: Optional declared workflow sequence for this branch.
   PackGraphTransition:
     type: model
     fields:
@@ -1703,6 +1778,8 @@ models:
         - silent
         - progress_view
         - prerequisite_redirect
+        - chat_session
+        - workflow_complete
         description: Router transition type. Prefer user_choice_context for same-target context seeding and user_choice_route for branch routing.
       ui:
         type: union
@@ -1726,6 +1803,31 @@ models:
         type: list
         items: PackGraphTransitionOption
         description: Options for user choice transitions. Each option declares its own route_to and may seed context_variables.
+      context_key:
+        type: optional_str
+        default: null
+        description: Declared context variable inspected by a condition transition.
+      routes:
+        type: list
+        items: PackGraphConditionRoute
+        default: []
+        description: Finite exact-value branches for a condition transition.
+      default_route:
+        type: optional_str
+        default: null
+        description: Declared fallback target for a condition transition.
+      confirm_route:
+        type: optional_str
+        default: null
+        description: Declared target selected by confirmation.
+      cancel_route:
+        type: optional_str
+        default: null
+        description: Optional declared target selected by cancellation.
+      optional:
+        type: bool
+        default: false
+        description: Whether the shell may skip this transition.
   WorkflowGraph:
     type: model
     fields:
@@ -1743,6 +1845,10 @@ models:
         - str
         - 'null'
         description: Optional pack description
+      artifact_dependency_graph:
+        type: optional_str
+        default: null
+        description: JSON-encoded object mapping each explicitly planned artifact family to its upstream family ids, or null when no artifact lineage is planned. Every referenced family must be a key. This is artifact staleness topology, not workflow execution order.
       workflows:
         type: list
         items: PackGraphWorkflow
