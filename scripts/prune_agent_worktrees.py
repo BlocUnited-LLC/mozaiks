@@ -146,6 +146,18 @@ def _is_link(entry: os.DirEntry) -> bool:
     return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
+def is_link_path(path: str) -> bool:
+    """True when ``path`` itself is a symlink or junction, checked without following it."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
 def remove_links(root: str) -> int:
     """Delete every symlink and junction under ``root`` without following it.
 
@@ -154,6 +166,8 @@ def remove_links(root: str) -> int:
     the main checkout's node_modules with it. Removing only the link entries
     first leaves every link target intact.
     """
+    if is_link_path(root):
+        raise OSError(f"{root} is itself a link; refusing to walk its target")
     removed = 0
     pending = [root]
     while pending:
@@ -174,6 +188,11 @@ def apply_plan(plan: Plan) -> tuple[int, int, list[str]]:
     removed = 0
     failures: list[str] = []
     for tree in plan.removable:
+        # A worktree path that is itself a link would lead every check below,
+        # and the removal, into whatever directory it points at.
+        if is_link_path(tree.path):
+            failures.append(f"{tree.path}: is a link, skipped")
+            continue
         # Re-check immediately before deleting; state can change after planning.
         if os.path.isdir(tree.path) and not is_clean(tree.path):
             failures.append(f"{tree.path}: became dirty, skipped")

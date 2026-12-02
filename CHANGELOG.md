@@ -139,7 +139,7 @@ This project follows a practical pre-1.0 changelog format:
   protected discovered sources.
 - Generated module settings now load. AppGenerator emitted settings fields the module loader rejects (`required`, `scope`, `allowed_values`, `validator`, `on_change`, and the types `select`, `secret_ref` and `object`), so a generated module with settings failed to load. It now emits exactly the loader's fields: `id`, `label`, `type` (string, integer, boolean or enum), `default`, `description` and `enum_values`. A contract test keeps the two in step.
 - The real-MongoDB HTTP BSON-safety test no longer fails with "Event loop is closed" after the entitlement dispatch test, because each test now closes the cached Motor client.
-- `scripts/prune_agent_worktrees.py --apply` now deletes the symlinks and junctions inside a worktree before removing it. A recursive delete can follow a Windows junction and empty the directory it points at.
+- `scripts/prune_agent_worktrees.py --apply` now skips a worktree path that is itself a link, and deletes the symlinks and junctions inside a worktree before removing it. A recursive delete can follow a Windows junction and empty the directory it points at.
 
 
 ### Added
@@ -1261,7 +1261,7 @@ This project follows a practical pre-1.0 changelog format:
 - The `contracts/policy_hooks.yaml` module contract: `ModulePolicyHooksManifest`, `policy_hooks_yaml`, its generator prompts, carry-forward allowlists and inventory flag. Its runtime reader was removed earlier. Modules keep evaluator actions such as `evaluate_policy_hook`.
 - `scope` from module settings and feature flags, and the `settings_hook` Python stub kind. Nothing read them.
 - The dormant workflow queue: `mozaiksai/core/workflow/queue.py` (`WorkflowQueue`, `MongoWorkflowQueue`, `NoOpWorkflowQueue`, `get_workflow_queue`) and its `WORKFLOW_QUEUE_*` settings. Nothing called it. ADR 0006 and ADR 0013 are amended.
-- The legacy test opt-in `MOZAIKS_RUN_MONGO_INTEGRATION`; use `MOZAIKS_RUN_REAL_MONGO_TESTS=1`.
+- The second test opt-in name `MOZAIKS_RUN_MONGO_INTEGRATION`; use `MOZAIKS_RUN_REAL_MONGO_TESTS=1`.
 - `docs/yc-alignment.md` and `docs/mozaiks-framework-analysis.md`, which were internal founder and investor documents. They moved to the private product repository.
 
 ### Security
