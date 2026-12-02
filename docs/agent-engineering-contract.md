@@ -39,6 +39,9 @@ cross-repository dependency updates.
 The cleanup script is deliberately conservative: it removes only clean
 worktrees whose branch is provably merged into `origin/main` or identified as
 the head of a merged PR. It keeps anything whose state cannot be established.
+A worktree whose branch has no commits of its own is kept unless it was a
+merged PR's head, because it cannot be told apart from a task just started in
+another session. The main working tree is never a candidate.
 
 ## Pull Request Description Hygiene
 

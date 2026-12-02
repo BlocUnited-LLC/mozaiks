@@ -1,7 +1,10 @@
 """Remove agent worktrees and local branches whose work has already landed.
 
 Reports by default; pass --apply to delete. Anything with uncommitted changes,
-or whose work is not provably on main, is always kept.
+or whose work is not provably on main, is always kept. So is a worktree whose
+branch has no commits of its own, unless it was a merged pull request's head:
+it cannot be told apart from a task started minutes ago. The repository's main
+working tree is never a candidate, whichever checkout runs this script.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ def git(*args: str, cwd: Path | str | None = None) -> subprocess.CompletedProces
 class Worktree:
     path: str
     branch: str | None = None
+    head: str | None = None
     verdict: str = ""
     reason: str = ""
 
@@ -49,6 +53,8 @@ def list_worktrees() -> list[Worktree]:
             if current:
                 trees.append(current)
             current = Worktree(path=line[len("worktree ") :])
+        elif line.startswith("HEAD ") and current:
+            current.head = line[len("HEAD ") :].strip()
         elif line.startswith("branch ") and current:
             current.branch = line[len("branch ") :].replace("refs/heads/", "")
     if current:
@@ -95,6 +101,21 @@ def branches_in_main() -> set[str]:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
+def mainline_commits() -> set[str]:
+    """Commits on origin/main's first-parent line.
+
+    A branch whose tip is one of these has no commits of its own: it was cut
+    from main and nothing was added yet, exactly like a task started minutes
+    ago in another session.
+    """
+    return set(git("rev-list", "--first-parent", "origin/main").stdout.split())
+
+
+def norm(path: str) -> str:
+    """Comparable form of a path: absolute, and case-folded on Windows."""
+    return os.path.normcase(os.path.abspath(path))
+
+
 def build_plan(keep_paths: set[str]) -> Plan:
     merged = merged_pr_branches()
     if merged is None:
@@ -104,13 +125,23 @@ def build_plan(keep_paths: set[str]) -> Plan:
             file=sys.stderr,
         )
     in_main = branches_in_main()
-    primary = os.path.abspath(str(REPO_ROOT))
+    mainline = mainline_commits()
     current = git("branch", "--show-current").stdout.strip()
 
+    trees = list_worktrees()
+    # Neither the checkout running this script nor the repository's main
+    # working tree (git lists it first) is ever a candidate. Run from a linked
+    # worktree, the main checkout would otherwise be planned like any other.
+    never = {norm(str(REPO_ROOT))}
+    if trees:
+        never.add(norm(trees[0].path))
+
     plan = Plan()
-    for tree in list_worktrees():
-        abspath = os.path.abspath(tree.path)
-        if abspath == primary:
+    excluded: list[Worktree] = []
+    for tree in trees:
+        abspath = norm(tree.path)
+        if abspath in never:
+            excluded.append(tree)
             continue
         if abspath in keep_paths:
             tree.verdict, tree.reason = "keep", "excluded by --keep"
@@ -122,11 +153,15 @@ def build_plan(keep_paths: set[str]) -> Plan:
             tree.verdict, tree.reason = "keep", "uncommitted changes"
         elif not landed(tree.branch, merged, in_main):
             tree.verdict, tree.reason = "keep", "work not on main"
+        elif tree.head in mainline and tree.branch not in (merged or set()):
+            tree.verdict, tree.reason = "keep", "no commits of its own; may be a task just started"
         else:
             tree.verdict, tree.reason = "remove", "clean, already on main"
         (plan.removable if tree.verdict == "remove" else plan.kept).append(tree)
 
-    held = {t.branch for t in plan.kept if t.branch}
+    # A branch checked out in any worktree that stays, planned or not, is held:
+    # git refuses to delete it, and the plan must not offer to.
+    held = {t.branch for t in [*plan.kept, *excluded] if t.branch}
     for line in git("branch", "--format=%(refname:short)").stdout.splitlines():
         branch = line.strip()
         if not branch or branch in PROTECTED_BRANCHES or branch == current:
@@ -232,7 +267,7 @@ def main() -> int:
         return 2
     git("fetch", "--prune", "origin")
 
-    keep_paths = {os.path.abspath(p) for p in args.keep}
+    keep_paths = {norm(p) for p in args.keep}
     plan = build_plan(keep_paths)
 
     if args.json:

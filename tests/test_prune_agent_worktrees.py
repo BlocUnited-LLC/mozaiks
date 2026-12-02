@@ -15,6 +15,10 @@ prune = importlib.util.module_from_spec(_spec)
 sys.modules["prune_agent_worktrees"] = prune
 _spec.loader.exec_module(prune)
 
+# `git worktree list` always names the main working tree first, and the plan
+# never touches it. Listings in these tests start with this stand-in.
+_MAIN = prune.Worktree(path=str(ROOT / "_main_checkout_stand_in"), branch="main", head="m0")
+
 
 def test_squash_merged_branch_counts_as_landed():
     # A squash merge leaves the branch a non-ancestor of main, so git-only
@@ -56,7 +60,7 @@ def test_branch_held_by_a_kept_worktree_is_not_deleted(monkeypatch, tmp_path):
     monkeypatch.setattr(prune, "branches_in_main", set)
     monkeypatch.setattr(
         prune, "list_worktrees",
-        lambda: [prune.Worktree(path=str(held), branch="cc/held")],
+        lambda: [_MAIN, prune.Worktree(path=str(held), branch="cc/held")],
     )
     monkeypatch.setattr(prune, "is_clean", lambda path: False)
     monkeypatch.setattr(
@@ -66,6 +70,128 @@ def test_branch_held_by_a_kept_worktree_is_not_deleted(monkeypatch, tmp_path):
     plan = prune.build_plan(set())
     assert [t.reason for t in plan.kept] == ["uncommitted changes"]
     assert plan.branches == []
+
+
+def _plan_for(monkeypatch, trees, *, merged, in_main, mainline, listing_has_main=False):
+    listing = trees if listing_has_main else [_MAIN, *trees]
+    monkeypatch.setattr(prune, "merged_pr_branches", lambda: merged)
+    monkeypatch.setattr(prune, "branches_in_main", lambda: in_main)
+    monkeypatch.setattr(prune, "mainline_commits", lambda: mainline)
+    monkeypatch.setattr(prune, "list_worktrees", lambda: listing)
+    monkeypatch.setattr(prune, "is_clean", lambda path: True)
+    monkeypatch.setattr(
+        prune, "git",
+        lambda *a, **k: type("R", (), {"stdout": "", "stderr": "", "returncode": 0})(),
+    )
+    return prune.build_plan(set())
+
+
+def test_fresh_worktree_with_no_commits_of_its_own_is_kept(monkeypatch, tmp_path):
+    # Cut from main minutes ago in another session: clean, and an ancestor of
+    # main, but nothing on it is finished work.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    tree = prune.Worktree(path=str(fresh), branch="cc/just-started", head="m2")
+    plan = _plan_for(
+        monkeypatch, [tree], merged=set(), in_main={"cc/just-started"}, mainline={"m1", "m2"},
+    )
+    assert plan.removable == []
+    assert [t.reason for t in plan.kept] == ["no commits of its own; may be a task just started"]
+
+
+def test_merged_pr_head_is_removed_even_when_its_tip_is_on_main(monkeypatch, tmp_path):
+    done = tmp_path / "done"
+    done.mkdir()
+    tree = prune.Worktree(path=str(done), branch="cc/done", head="m2")
+    plan = _plan_for(
+        monkeypatch, [tree], merged={"cc/done"}, in_main={"cc/done"}, mainline={"m2"},
+    )
+    assert [t.path for t in plan.removable] == [str(done)]
+
+
+def test_squash_merged_branch_with_its_own_commits_is_removed(monkeypatch, tmp_path):
+    done = tmp_path / "done"
+    done.mkdir()
+    tree = prune.Worktree(path=str(done), branch="cc/done", head="b7")
+    plan = _plan_for(monkeypatch, [tree], merged={"cc/done"}, in_main=set(), mainline={"m1"})
+    assert [t.reason for t in plan.removable] == ["clean, already on main"]
+
+
+def test_main_working_tree_is_never_planned_from_a_linked_worktree(monkeypatch, tmp_path):
+    # git lists the main working tree first. Run from a linked worktree, the
+    # script must still leave it alone even when it is clean and on a merged branch.
+    main_tree = tmp_path / "repo"
+    main_tree.mkdir()
+    linked = tmp_path / "repo" / ".local" / "worktrees" / "runner"
+    linked.mkdir(parents=True)
+    monkeypatch.setattr(prune, "REPO_ROOT", linked)
+    trees = [
+        prune.Worktree(path=str(main_tree), branch="cc/merged", head="b1"),
+        prune.Worktree(path=str(linked), branch="cc/runner", head="b2"),
+    ]
+    plan = _plan_for(
+        monkeypatch, trees, merged={"cc/merged", "cc/runner"}, in_main=set(), mainline=set(),
+        listing_has_main=True,
+    )
+    assert plan.removable == [] and plan.kept == []
+
+
+def test_branch_of_the_excluded_main_checkout_is_not_planned_for_deletion(monkeypatch, tmp_path):
+    # Skipping the main working tree must not release its branch: git refuses
+    # to delete a checked-out branch, so --apply would report a failure.
+    main_tree = tmp_path / "repo"
+    main_tree.mkdir()
+    linked = tmp_path / "repo" / ".local" / "worktrees" / "runner"
+    linked.mkdir(parents=True)
+    monkeypatch.setattr(prune, "REPO_ROOT", linked)
+    monkeypatch.setattr(prune, "merged_pr_branches", lambda: {"cc/main-held", "cc/stale"})
+    monkeypatch.setattr(prune, "branches_in_main", set)
+    monkeypatch.setattr(prune, "mainline_commits", set)
+    monkeypatch.setattr(prune, "is_clean", lambda path: True)
+    monkeypatch.setattr(
+        prune, "list_worktrees",
+        lambda: [
+            prune.Worktree(path=str(main_tree), branch="cc/main-held", head="b1"),
+            prune.Worktree(path=str(linked), branch="cc/runner", head="b2"),
+        ],
+    )
+
+    def fake_git(*args, **kwargs):
+        if args[:2] == ("branch", "--show-current"):
+            stdout = "cc/runner\n"
+        elif args[:1] == ("branch",):
+            stdout = "cc/main-held\ncc/runner\ncc/stale\n"
+        else:
+            stdout = ""
+        return type("R", (), {"stdout": stdout, "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(prune, "git", fake_git)
+
+    plan = prune.build_plan(set())
+
+    assert plan.branches == ["cc/stale"]
+
+
+def test_list_worktrees_reads_each_head(monkeypatch):
+    porcelain = (
+        "worktree C:/repo\nHEAD aaa\nbranch refs/heads/main\n\n"
+        "worktree C:/repo/.local/worktrees/x\nHEAD bbb\nbranch refs/heads/cc/x\n\n"
+    )
+    monkeypatch.setattr(
+        prune, "git",
+        lambda *a, **k: type("R", (), {"stdout": porcelain, "stderr": "", "returncode": 0})(),
+    )
+    trees = prune.list_worktrees()
+    assert [(t.path, t.branch, t.head) for t in trees] == [
+        ("C:/repo", "main", "aaa"),
+        ("C:/repo/.local/worktrees/x", "cc/x", "bbb"),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths are case-insensitive")
+def test_keep_paths_match_regardless_of_case_and_separator(tmp_path):
+    path = str(tmp_path / "Some" / "Tree")
+    assert prune.norm(path.upper()) == prune.norm(path.replace("\\", "/"))
 
 
 def _link(link, target):
