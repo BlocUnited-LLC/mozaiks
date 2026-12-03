@@ -47,6 +47,30 @@ The platform-only host loads only its active app modules. Config, services,
 data contracts, and app identity continue to come from the active workspace;
 module defaults do not replace those app families or grant permissions.
 
+When Studio serves the canonical configured Factory app root, its app-owned
+scope hook grants token-validated callers the exact onboarding read or manage
+permission for their own record. It creates no roles or memberships, changes no
+execution scope, and runs before later host permission narrowing. Other active
+app roots, including copied workspace overrides and mounted defaults, retain
+their own host policy; loading a module alone still grants nothing.
+
+Factory's independent tour root observes the existing authentication adapter.
+It loads status for a resolved actor without delaying the sign-in callback
+route. Same-actor notifications preserve progress; logout, actor changes and
+adapter replacement reset the tour and invalidate obsolete reads or action
+continuations before they can act for another user.
+
+Studio pages keep unavailable runtime metering distinct from measured zero.
+A successful owned-app summary does not authorize instance-admin token usage:
+when that usage is absent, selected-app Usage shows an unavailable state rather
+than zero spend or activity. Missing chat totals also remain unavailable when
+token totals exist. Unpriced model activity keeps its token counts but marks
+cost unavailable in totals and breakdowns. The instance-admin API permission
+boundary is unchanged. Usage requests only its fresh owned registry/summary,
+stats, runs and usage. It does not load unrelated sessions, build state/history,
+integrations, app context or runtime metrics; response caching and other page
+read sets are unchanged.
+
 The Studio `user_onboarding.get_onboarding_status` response includes
 `completed_at: null` while the tour is incomplete, including after dismissal.
 Completing every step sets an ISO timestamp string; repeated status reads and
@@ -126,6 +150,12 @@ generated/
 
 An explicit promotion step copies validated artifacts into the active root.
 
+Theme, logo, and media revisions read the verified saved app archive; the
+original build's local workspace is optional. Each validated child is staged
+in a fresh `apps/{app_id}/{build_id}/media_{nonce}/app/` directory under that
+same configured output root. The app and build come from the authorized run
+binding. Review assignment and promotion remain separate from staging.
+
 ## Framework-Owned vs Generator-Owned
 
 ### Framework owns:
@@ -180,6 +210,26 @@ without a navigation provider may supply their own `uiConfig`; a missing
 identity in the app shell is a configuration error, not permission to launch
 under a placeholder. Server-side authentication and scope checks remain
 authoritative.
+
+Optional browser console diagnostics use the runtime operator setting
+`CLIENT_CONSOLE_BRIDGE_ENABLED`. Unset or blank preserves the development-on,
+production-off default; explicit `1`, `true`, `yes`, or `on` enables ingestion.
+The host projects the resulting strict `client_console_bridge_enabled` boolean
+in `/api/shell-config`; app and shell manifests cannot override it. The app
+shell waits for this capability, the loaded app identity, and settled actor
+bootstrap before forwarding logs. Missing, malformed, disabled, or loading
+capability keeps the ordinary browser console local. A supplied shell config
+is bound to its backend endpoint; changing that endpoint requires newly
+verified config before diagnostics can resume.
+
+Standalone `MozaiksEmbed` instances default to local console logging. An
+embedder may explicitly pass `clientConsoleBridgeEnabled={true}` only for a
+runtime with diagnostics enabled. Both inline and floating embeds use the
+same strict opt-in. Queued logs are discarded on disable, unmount, or app,
+actor, auth-adapter, or endpoint changes; ambiguous simultaneous owners fail
+closed. Internal authority keys and auth objects are never log metadata.
+The backend remains authoritative, and request limits and permissions apply
+unchanged.
 
 It is not the place for shell colors, login theme files, footer links, or header chrome.
 

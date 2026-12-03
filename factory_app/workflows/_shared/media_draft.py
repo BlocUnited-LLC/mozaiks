@@ -75,10 +75,26 @@ async def register_media_draft(
     source = parent.commit_metadata.metadata
     bundle_name = source["bundle_name"]
     archive_path = canonical_bundle_archive_path(bundle_name)
-    parent_workspace = source.get("workspace_dir")
-    if not isinstance(parent_workspace, str) or not parent_workspace:
-        raise ValueError("app_media_source_workspace_missing")
-    stage_root = Path(parent_workspace).parent / f"media_{secrets.token_hex(6)}"
+    if binding.target_app_id != parent.app_id:
+        raise ValueError("app_media_source_artifact_binding_mismatch")
+    # The verified archive is the source; its original workspace is optional.
+    from factory_app.workflows.AppGenerator.tools.generate_and_download import (
+        _resolve_app_output_dir,
+        _resolve_generated_artifacts_root,
+    )
+
+    output_root = _resolve_generated_artifacts_root()
+    stage_parent = _resolve_app_output_dir(
+        app_id=binding.target_app_id, build_id=binding.build_id,
+    ).parent
+    if (contains_symlink_component(output_root, stage_parent.relative_to(output_root).as_posix())
+            or resolve_inside(output_root, stage_parent) != stage_parent):
+        raise ValueError("app_media_source_unsafe_workspace_path")
+    stage_candidate = stage_parent / f"media_{secrets.token_hex(6)}"
+    stage_root = resolve_inside(output_root, stage_candidate)
+    if stage_root != stage_candidate:
+        raise ValueError("app_media_source_unsafe_workspace_path")
+    stage_root.mkdir(parents=True, exist_ok=False)
     app_dir = stage_root / "app"
     _stage(app_dir, files)
     raw = _archive(bundle_name, files)

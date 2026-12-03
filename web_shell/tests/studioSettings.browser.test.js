@@ -23,8 +23,8 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {BrowserRouter,Routes,Route} from 'react-router-dom';
       import Billing from ${JSON.stringify(path.join(pages, 'AppBillingPage.jsx'))};
       import Branding from ${JSON.stringify(path.join(pages, 'AppBrandingPage.jsx'))};
-      window.mozaiksAuth={getAccessToken:()=> 'fixture-token'};
-      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps/:appId/billing" element={<Billing/>}/><Route path="/apps/:appId/branding" element={<Branding/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
+      import { FixtureSession } from '@mozaiks/chat-ui/context/ChatUIContext';
+      createRoot(document.getElementById('root')).render(<FixtureSession><BrowserRouter><Routes><Route path="/apps/:appId/billing" element={<Billing/>}/><Route path="/apps/:appId/branding" element={<Branding/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter></FixtureSession>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')], alias: {
@@ -34,9 +34,42 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
     },
     plugins: [{ name: 'host-context', setup(builder) {
-      builder.onResolve({ filter: /^@mozaiks\/chat-ui\/workspace$|ChatUIContext$/ }, args => ({ path: args.path, namespace: 'fixture' }));
-      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: args.path.includes('ChatUIContext')
-        ? "export const useChatUI=()=>({user:{id:'owner',app_id:'studio-host'},config:{appId:'studio-host'},auth:{getAccessToken:()=> 'fixture-token'}});"
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui\/workspace$|ChatUIContext$|NavigationProvider$/ }, args => ({ path: args.path.endsWith('workspace') ? 'workspace' : 'context', namespace: 'fixture' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: args.path === 'context'
+        ? `import React,{createContext,useContext,useState} from 'react';import {flushSync} from 'react-dom';
+          const Context=createContext(null);export const NavigationContext=createContext(null);
+          const config={appId:'studio-host',auth:{required:true,runtime:{enabled:true,provider:'oidc',local_development:false},
+            frontend:{authority:'https://config.example.test',discovery_url:'https://config.example.test/discovery',client_id:'fixture-client'}}};
+          export function FixtureSession({children}) {
+            const [session,setSession]=useState(()=>({user:window.fixtureInitialSession?.user||{id:'owner',app_id:'studio-host'},revision:0}));
+            const [navigationAuth,setNavigationAuth]=useState(()=>({...config.auth,frontend:{...config.auth.frontend,authority:'https://navigation.example.test'}}));
+            if(!window.fixtureOriginalFetch) {
+              window.fixtureToken=window.fixtureInitialSession?.token||'fixture-token';window.fixturePending=0;window.fixtureJsonGates={};window.fixtureOriginalFetch=window.fetch.bind(window);
+              window.fetch=async(input,options={})=>{
+                const tracked=String(input).startsWith('/api/');const capturedToken=window.fixtureToken;if(tracked)window.fixturePending++;
+                const request=tracked&&window.fixtureIgnoreAbort?{...options,signal:undefined}:options;
+                try {const response=await window.fixtureOriginalFetch(input,request);
+                  if(tracked){const json=response.json.bind(response);response.json=async(...args)=>{
+                    try{const value=await json(...args);const gate=window.fixtureJsonGates[capturedToken];
+                      if(gate){gate.parsed=true;await new Promise(resolve=>{gate.release=resolve})}return value;
+                    }finally{window.fixturePending--}}}
+                  return response;
+                }catch(error){if(tracked)window.fixturePending--;throw error}
+              };
+            }
+            window.fixtureHoldJson=token=>{window.fixtureJsonGates[token]={parsed:false,release:null}};
+            window.fixtureReleaseJson=token=>{window.fixtureJsonGates[token].release();delete window.fixtureJsonGates[token]};
+            window.fixtureUser=session.user;
+            window.fixtureReplaceSession=(user,token)=>{window.fixtureToken=token;flushSync(()=>setSession(current=>({user,revision:current.revision+1})))};
+            window.fixtureMutateSession=(patch,token)=>{window.fixtureToken=token;Object.assign(session.user,patch);flushSync(()=>setSession(current=>({...current,revision:current.revision+1})))};
+            window.fixtureNavigationAuth=navigationAuth;window.fixtureConfigAuth=config.auth;
+            window.fixtureSetNavigationAuth=(auth,token)=>{window.fixtureToken=token;flushSync(()=>setNavigationAuth(auth))};
+            window.fixtureSetConfigAuth=auth=>{config.auth=auth;flushSync(()=>setSession(current=>({...current,revision:current.revision+1})))};
+            window.mozaiksAuth={getAccessToken:()=>window.fixtureToken};
+            return React.createElement(NavigationContext.Provider,{value:{navigation:{auth:navigationAuth}}},
+              React.createElement(Context.Provider,{value:{user:session.user,config,loading:false,auth:window.mozaiksAuth}},children));
+          }
+          export const useChatUI=()=>useContext(Context);`
         : 'export const WorkspaceLayout=({children})=>children;' }));
     } }],
   });
@@ -46,16 +79,46 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
   let payload = billing;
   let pending = null;
   let outcome = 'proposal';
+  let returnMode = 'valid';
+  let returnedPayload = billing;
+  const settingsReads = [];
   const posts = [];
   const auth = [];
+  let identityMode = false;
+  const identityFixtures = new Map();
+  const identityRequests = [];
+  const unexpectedIdentityRequests = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
       auth.push(req.headers.authorization);
       res.setHeader('Content-Type', 'application/json');
+      if (identityMode) {
+        const fixture = identityFixtures.get(req.headers.authorization);
+        identityRequests.push({ method: req.method, path: url.pathname, authorization: req.headers.authorization });
+        if (!fixture) { res.statusCode = 401;res.end(JSON.stringify({ detail: 'Unknown fixture identity' }));return; }
+        if (req.method === 'GET' && url.pathname === '/api/studio/apps/first-dashboard/' + fixture.kind) {
+          const send = () => { fixture.settingsResponses++;res.end(JSON.stringify(fixture.payload)); };
+          if (fixture.holdGet) fixture.getWaiters.push(send);else send();return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/session/state') { res.end(JSON.stringify({ session_state: {} }));return; }
+        if (req.method === 'POST' && url.pathname === '/api/studio/apps/first-dashboard/refinement/return-to-saved') {
+          let text = '';for await (const chunk of req) text += chunk;
+          const body = JSON.parse(text);
+          fixture.returnWaiters.push(() => res.end(JSON.stringify({ status: 'returned', chat_id: body.chat_id, dashboard_app_id: 'first-dashboard' })));return;
+        }
+        unexpectedIdentityRequests.push({ method: req.method, path: url.pathname });
+        res.statusCode = 400;res.end(JSON.stringify({ detail: 'Unexpected fixture operation' }));return;
+      }
       if (req.method === 'POST') {
         let text = '';for await (const chunk of req) text += chunk;
         const body = JSON.parse(text);posts.push({ path: url.pathname, body });
+        if (url.pathname.endsWith('/refinement/return-to-saved')) {
+          if (returnMode === 'stale') { res.statusCode = 409;res.end(JSON.stringify({ detail: 'The selected build changed. Reload these settings before continuing.' }));return; }
+          if (returnMode === 'cross-app') { res.end(JSON.stringify({ status: 'returned', chat_id: body.chat_id, dashboard_app_id: 'other-dashboard' }));return; }
+          payload = returnedPayload;
+          res.end(JSON.stringify({ status: 'returned', chat_id: body.chat_id, dashboard_app_id: 'first-dashboard' }));return;
+        }
         if (url.pathname.endsWith('/refinement/pause')) { res.end(JSON.stringify({ status: 'paused', chat_id: body.chat_id }));return; }
         if (url.pathname.endsWith('/decisions/resolve')) { pending = null;res.end(JSON.stringify({ session_state: {} }));return; }
         if (outcome === 'stale') { res.statusCode = 409;res.end(JSON.stringify({ detail: 'The selected build changed. Refresh settings before editing.' }));return; }
@@ -68,7 +131,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
         res.end(JSON.stringify({ execution_mode: 'harness_decision', harness_decision: pending }));return;
       }
       if (url.pathname === '/api/session/state') { res.end(JSON.stringify({ session_state: { pending_harness_decision: pending } }));return; }
-      res.end(JSON.stringify(payload));return;
+      settingsReads.push(url.pathname);res.end(JSON.stringify(payload));return;
     }
     res.setHeader('Content-Type', url.pathname === '/fixture.js' ? 'text/javascript' : 'text/html');
     res.end(url.pathname === '/fixture.js' ? bundle.outputFiles[0].text : '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>' + styles.css + '</style><div id="root"></div><script type="module" src="/fixture.js"></script>');
@@ -78,7 +141,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
   const browser = await chromium.launch();t.after(() => browser.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
   for (const width of [390, 1280]) await t.test(width + 'px', async () => {
-    payload = billing;pending = null;outcome = 'proposal';posts.length = 0;
+    payload = billing;pending = null;outcome = 'proposal';returnMode = 'valid';returnedPayload = billing;posts.length = 0;settingsReads.length = 0;
     const page = await browser.newPage({ viewport: { width, height: 844 } });page.setDefaultTimeout(5000);
     const errors = [];page.on('pageerror', error => errors.push(error.message));
     try {
@@ -117,8 +180,30 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByRole('heading', { name: 'Saved workflow session' })).toBeVisible();
       const query = new URL(page.url()).searchParams;
       assert.equal(query.get('workflow'), 'SubscriptionContractDesigner');assert.equal(query.get('chat_id'), 'saved-edit');assert.equal(query.get('app_id'), 'studio-host');
+      const beforeSavedSession = posts.length;
+      for (const [surface, kind, workflow] of [
+        ['billing', 'subscription', 'SubscriptionContractDesigner'], ['branding', 'branding', 'ThemeCapture'],
+      ]) {
+        for (const capability of [false, undefined, 1, 'true']) {
+          const resume = { chat_id: 'registered-' + kind, workflow_id: workflow, app_id: 'studio-host',
+            kind, status: 'in_progress', can_return: false };
+          if (capability !== undefined) resume.can_pause = capability;
+          payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume };
+          await page.goto(origin + '/apps/first-dashboard/' + surface);
+          await expect(page.getByText('An edit is saved for this app. Resume its session to continue.', { exact: true })).toBeVisible();
+          await expect(page.getByRole('button', { name: 'Pause edit', exact: true })).toHaveCount(0);
+          await expect(page.getByRole('link', { name: 'Resume edit', exact: true })).toBeVisible();
+          await page.getByRole('link', { name: 'Resume edit', exact: true }).click();
+          await expect(page.getByRole('heading', { name: 'Saved workflow session' })).toBeVisible();
+          const savedQuery = new URL(page.url()).searchParams;
+          assert.equal(savedQuery.get('workflow'), workflow);
+          assert.equal(savedQuery.get('chat_id'), 'registered-' + kind);
+          assert.equal(savedQuery.get('app_id'), 'studio-host');
+          assert.equal(posts.length, beforeSavedSession);
+        }
+      }
       const beforeResume = posts.length;
-      payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { chat_id: 'saved-edit', workflow_id: 'SubscriptionContractDesigner', app_id: 'studio-host', kind: 'subscription' } };
+      payload = { status: 'edit_in_progress', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { chat_id: 'saved-edit', workflow_id: 'SubscriptionContractDesigner', app_id: 'studio-host', kind: 'subscription', status: 'in_progress', can_return: false, can_pause: true } };
       await page.goto(origin + '/apps/first-dashboard/billing');
       await page.getByRole('button', { name: 'Pause edit', exact: true }).click();
       await expect(page.getByText('Edit paused. Resume its saved session when ready.', { exact: true })).toBeVisible();
@@ -126,6 +211,39 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page).toHaveURL(/first-dashboard\/billing$/);
       await page.getByRole('link', { name: 'Resume edit', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Saved workflow session' })).toBeVisible();assert.equal(posts.length, beforeResume + 1);
+      const failedSession = { chat_id: 'failed-settings-edit', workflow_id: 'SubscriptionContractDesigner', app_id: 'studio-host', kind: 'subscription', status: 'failed', can_return: true };
+      payload = { status: 'edit_completed', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { ...failedSession, status: 'completed', can_return: false } };
+      await page.goto(origin + '/apps/first-dashboard/billing');
+      await expect(page.getByText('This edit finished. Review its saved build before accepting the result.', { exact: true })).toBeVisible();
+      for (const name of ['Resume edit', 'Pause edit', 'Return to saved settings']) await expect(page.getByRole(name === 'Resume edit' ? 'link' : 'button', { name, exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Review saved builds', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/activity');
+      payload = { ...payload, status: 'edit_failed', resume: { ...failedSession, can_return: false } };
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Return to saved settings', exact: true })).toHaveCount(0);
+      payload = { ...payload, resume: failedSession };
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Return to saved settings', exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Resume edit', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Pause edit', exact: true })).toHaveCount(0);
+      const returnPostStart = posts.length;
+      const beforeReturnReads = settingsReads.length;
+      returnMode = 'stale';
+      await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
+      await expect(page.getByRole('alert')).toHaveText('The selected build changed. Reload these settings before continuing.');
+      assert.equal(settingsReads.length, beforeReturnReads);
+      returnMode = 'cross-app';
+      await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
+      await expect(page.getByRole('alert')).toHaveText('The edit state could not be confirmed. Reload these settings.');
+      assert.equal(settingsReads.length, beforeReturnReads);
+      assert.ok(!(await page.locator('body').innerText()).includes('other-dashboard'));
+      returnMode = 'valid';returnedPayload = billing;
+      await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Edit subscription', exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/first-dashboard\/billing$/);
+      await expect(page.getByText('Plans in selected build', { exact: true })).toBeVisible();
+      assert.equal(settingsReads.length, beforeReturnReads + 1);
+      assert.equal(posts.length, returnPostStart + 3);
+      for (const post of posts.slice(returnPostStart)) assert.deepEqual(post, { path: '/api/studio/apps/first-dashboard/refinement/return-to-saved', body: { chat_id: 'failed-settings-edit', kind: 'subscription' } });
       payload = billing;outcome = 'stale';
       await page.goto(origin + '/apps/first-dashboard/billing');
       await page.getByRole('button', { name: 'Edit subscription', exact: true }).click();
@@ -149,6 +267,22 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByRole('link', { name: 'Review saved builds', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/activity');
       assert.equal(posts.at(-1).body.settings_selection.artifact_version_id, 'selected-bundle');
       assert.ok(posts.every(post => !/accept|promote|publish|activate/.test(post.path)));
+      const savedBranding = payload;
+      payload = { status: 'edit_failed', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { ...failedSession, workflow_id: 'ThemeCapture', kind: 'branding' } };
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Return to saved settings', exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Resume edit', exact: true })).toHaveCount(0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.STUDIO_SETTINGS_EVIDENCE_DIR) await page.screenshot({ path: path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, 'failed-settings-' + width + '.png'), fullPage: true });
+      const beforeBrandReturn = posts.length;
+      returnedPayload = savedBranding;
+      await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toBeVisible();
+      await expect(page.getByText('#123456', { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/first-dashboard\/branding$/);
+      assert.equal(posts.length, beforeBrandReturn + 1);
+      assert.deepEqual(posts.at(-1), { path: '/api/studio/apps/first-dashboard/refinement/return-to-saved', body: { chat_id: 'failed-settings-edit', kind: 'branding' } });
+      if (process.env.STUDIO_SETTINGS_EVIDENCE_DIR) await page.screenshot({ path: path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, 'returned-branding-' + width + '.png'), fullPage: true });
       payload = { ...payload, settings_refinement: undefined, settings_refinement_unavailable: 'The selected build is unavailable. Return to Project to review it.' };
       await page.reload();
       await expect(page.getByText(payload.settings_refinement_unavailable, { exact: true })).toBeVisible();
@@ -157,4 +291,174 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
   });
   assert.ok(auth.length > 0 && auth.every(value => value === 'Bearer fixture-token'));
+  // These are controlled trusted-context and API fixtures, not a real authentication service.
+  for (const width of [390, 1280]) for (const kind of ['billing', 'branding']) await t.test(kind + ' authenticated replacement ' + width + 'px', async () => {
+    identityMode = true;identityFixtures.clear();identityRequests.length = 0;unexpectedIdentityRequests.length = 0;
+    const page = await browser.newPage({ viewport: { width, height: 844 } });page.setDefaultTimeout(5000);
+    const errors = [];page.on('pageerror', error => errors.push(error.message));
+    const browserRequests = [];
+    for (const event of ['request', 'requestfinished', 'requestfailed']) page.on(event, request => {
+      if (request.url().startsWith(origin + '/api/')) browserRequests.push({ event, url: request.url(), method: request.method(), authorization: request.headers().authorization, failure: request.failure()?.errorText });
+    });
+    const userA = { id: 'viewer-a', app_id: 'studio-host', tenant_id: 'tenant-a', workspace_id: 'workspace-a', roles: ['owner'], scopes: ['read', 'edit'] };
+    const userB = { ...userA, id: 'viewer-b', tenant_id: 'tenant-b', workspace_id: 'workspace-b' };
+    const marker = label => label + (kind === 'billing' ? ' plan' : ' font');
+    function addFixture(name, { holdGet = false, failed = false } = {}) {
+      const token = 'fixture-' + kind + '-' + width + '-' + name;
+      const label = 'Private ' + name;
+      const payload = kind === 'billing'
+        ? { ...billing, app_name: label, settings_refinement: undefined, products: [{ ...billing.products[0], plans: [{ ...billing.products[0].plans[0], label: marker(label) }] }] }
+        : { status: 'configured', dashboard_app_id: 'first-dashboard', app_name: label, theme: { theme: { primary: '#123456', font: marker(label) } } };
+      if (failed) Object.assign(payload, { status: 'edit_failed', resume: { status: 'failed', chat_id: 'failed-' + name,
+        workflow_id: kind === 'billing' ? 'SubscriptionContractDesigner' : 'ThemeCapture', app_id: 'studio-host',
+        kind: kind === 'billing' ? 'subscription' : 'branding', can_return: true } });
+      const fixture = { token, label, kind, payload, holdGet, getWaiters: [], returnWaiters: [], settingsResponses: 0 };
+      identityFixtures.set('Bearer ' + token, fixture);return fixture;
+    }
+    const countReads = fixture => identityRequests.filter(row => row.method === 'GET' && row.path.endsWith('/' + kind) && row.authorization === 'Bearer ' + fixture.token).length;
+    const release = waiters => { while (waiters.length) waiters.shift()(); };
+    const replaceViewer = (user, fixture) => page.evaluate(({ user, token }) => {
+      window.fixtureReplaceSession(user, token);return document.body.innerText;
+    }, { user, token: fixture.token });
+    try {
+      const a = addFixture('viewer-a');
+      await page.addInitScript(({ user, token }) => {
+        window.fixtureInitialSession = { user, token };
+      }, { user: userA, token: a.token });
+      await page.goto(origin + '/apps/first-dashboard/' + kind);
+      await expect(page.getByText(marker(a.label), { exact: true })).toBeVisible();
+      await page.evaluate(() => { window.fixtureIgnoreAbort = true; });
+      const b = addFixture('viewer-b', { holdGet: true });
+      const immediatelyAfterB = await replaceViewer(userB, b);
+      assert.ok(!immediatelyAfterB.includes(a.label));
+      await expect.poll(() => b.getWaiters.length).toBe(1);
+      assert.equal(countReads(b), 1);
+      release(b.getWaiters);
+      await expect(page.getByText(marker(b.label), { exact: true })).toBeVisible();
+
+      const delayedA = addFixture('delayed-a', { holdGet: true });
+      await replaceViewer(userA, delayedA);
+      await expect.poll(() => delayedA.getWaiters.length).toBe(1);
+      const previousBStarts = browserRequests.filter(row => row.event === 'request' && row.authorization === 'Bearer ' + b.token).length;
+      b.holdGet = true;
+      await replaceViewer(userB, b);
+      await expect.poll(() => browserRequests.filter(row => row.event === 'request' && row.authorization === 'Bearer ' + b.token).length).toBe(previousBStarts + 1);
+      release(delayedA.getWaiters);
+      await expect.poll(() => b.getWaiters.length).toBe(1);
+      await page.waitForFunction(() => window.fixturePending === 1);
+      await expect(page.getByText(marker(delayedA.label), { exact: true })).toHaveCount(0);
+      release(b.getWaiters);
+      await expect(page.getByText(marker(b.label), { exact: true })).toBeVisible();
+      await page.waitForFunction(() => window.fixturePending === 0);
+      await expect(page.getByText(marker(delayedA.label), { exact: true })).toHaveCount(0);
+
+      // Drain the actual A HTTP response, then hold only its parsed JSON value until B is visible.
+      const lateJsonA = addFixture('late-json-a');
+      await page.evaluate(token => window.fixtureHoldJson(token), lateJsonA.token);
+      await replaceViewer(userA, lateJsonA);
+      await page.waitForFunction(token => window.fixtureJsonGates[token]?.parsed === true, lateJsonA.token);
+      await expect.poll(() => browserRequests.filter(row => row.event === 'requestfinished' && row.authorization === 'Bearer ' + lateJsonA.token).length).toBe(1);
+      b.holdGet = false;
+      await replaceViewer(userB, b);
+      await expect(page.getByText(marker(b.label), { exact: true })).toBeVisible();
+      const readsBeforeLateJson = countReads(b);
+      await page.evaluate(token => window.fixtureReleaseJson(token), lateJsonA.token);
+      await page.waitForFunction(() => window.fixturePending === 0);
+      await expect(page.getByText(marker(b.label), { exact: true })).toBeVisible();
+      await expect(page.getByText(marker(lateJsonA.label), { exact: true })).toHaveCount(0);
+      assert.equal(countReads(b), readsBeforeLateJson, 'late A JSON must not repaint or refetch B');
+      const lateJsonWitness = { aHttpFinished: true, bVisibleBeforeAJsonRelease: true, aAbsentAfterRelease: true, bReadsUnchanged: true };
+
+      const returning = addFixture('old-return-lifetime', { failed: true });
+      await replaceViewer(userB, returning);
+      await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
+      await expect.poll(() => returning.returnWaiters.length).toBe(1);
+      const replacement = addFixture('new-same-claims-lifetime');
+      const sameClaims = await page.evaluate(({ token }) => {
+        const before = window.fixtureUser;const claims = JSON.stringify(before);
+        window.fixtureReplaceSession({ ...before }, token);
+        return { newObject: before !== window.fixtureUser, sameClaims: claims === JSON.stringify(window.fixtureUser), text: document.body.innerText };
+      }, { token: replacement.token });
+      assert.ok(sameClaims.newObject && sameClaims.sameClaims);
+      assert.ok(!sameClaims.text.includes('Returning to saved settings'));
+      await expect(page.getByText(marker(replacement.label), { exact: true })).toBeVisible();
+      const replacementReads = countReads(replacement);
+      assert.equal(replacementReads, 1);
+      release(returning.returnWaiters);
+      await page.waitForFunction(() => window.fixturePending === 0);
+      assert.equal(countReads(replacement), replacementReads, 'old Return must not refetch under the replacement identity');
+      await expect(page.getByText('Returned to the saved settings. The failed edit remains in saved builds.', { exact: true })).toHaveCount(0);
+      await expect(page.getByText(marker(replacement.label), { exact: true })).toBeVisible();
+
+      const scoped = addFixture('mutated-scope', { holdGet: true });
+      const mutated = await page.evaluate(({ token }) => {
+        const before = window.fixtureUser;
+        window.fixtureMutateSession({ workspace_id: 'workspace-next', roles: ['member'], scopes: ['read'] }, token);
+        return { sameObject: before === window.fixtureUser, text: document.body.innerText };
+      }, { token: scoped.token });
+      assert.ok(mutated.sameObject);
+      assert.ok(!mutated.text.includes(replacement.label));
+      await expect.poll(() => scoped.getWaiters.length).toBe(1);
+      release(scoped.getWaiters);
+      await expect(page.getByText(marker(scoped.label), { exact: true })).toBeVisible();
+      await page.waitForFunction(() => window.fixturePending === 0);
+      const configOnly = await page.evaluate(() => {
+        const before = window.fixtureUser;
+        window.fixtureSetConfigAuth({ ...window.fixtureConfigAuth, frontend: { ...window.fixtureConfigAuth.frontend, authority: 'https://ignored-config.example.test' } });
+        return { sameUser: before === window.fixtureUser, text: document.body.innerText };
+      });
+      assert.ok(configOnly.sameUser && configOnly.text.includes(marker(scoped.label)), 'navigation.auth must take precedence over config.auth');
+      const authMutations = [];
+      let previousLabel = scoped.label;
+      for (const field of ['authority', 'discovery_url', 'required', 'local_development']) {
+        const authFixture = addFixture('navigation-' + field, { holdGet: true });
+        const changed = await page.evaluate(({ field, token }) => {
+          const before = window.fixtureUser;const claims = JSON.stringify(before);
+          const auth = window.fixtureNavigationAuth;
+          const next = { ...auth, runtime: { ...auth.runtime }, frontend: { ...auth.frontend } };
+          if (field === 'authority') next.frontend.authority = 'https://next-authority.example.test';
+          if (field === 'discovery_url') next.frontend.discovery_url = 'https://next-discovery.example.test/configuration';
+          if (field === 'required') next.required = false;
+          if (field === 'local_development') next.runtime.local_development = true;
+          window.fixtureSetNavigationAuth(next, token);
+          return { sameUser: before === window.fixtureUser, sameClaims: claims === JSON.stringify(window.fixtureUser), text: document.body.innerText };
+        }, { field, token: authFixture.token });
+        assert.ok(changed.sameUser && changed.sameClaims);
+        assert.ok(!changed.text.includes(previousLabel), field + ' must clear the previous settings synchronously');
+        await expect.poll(() => authFixture.getWaiters.length).toBe(1);
+        assert.equal(countReads(authFixture), 1);
+        release(authFixture.getWaiters);
+        await expect(page.getByText(marker(authFixture.label), { exact: true })).toBeVisible();
+        await page.waitForFunction(() => window.fixturePending === 0);
+        authMutations.push({ field, sameUser: changed.sameUser, sameClaims: changed.sameClaims, freshBearer: 'Bearer ' + authFixture.token });
+        previousLabel = authFixture.label;
+      }
+      await expect(page).toHaveURL(origin + '/apps/first-dashboard/' + kind);
+      assert.deepEqual(unexpectedIdentityRequests, []);
+      assert.deepEqual(errors, []);
+      assert.ok(identityRequests.every(row => identityFixtures.has(row.authorization)));
+      assert.ok(identityRequests.filter(row => row.method === 'POST').every(row => row.path.endsWith('/refinement/return-to-saved')));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.STUDIO_SETTINGS_EVIDENCE_DIR) {
+        const name = 'session-replacement-' + kind + '-' + width;
+        await page.screenshot({ path: path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, name + '.png'), fullPage: true });
+        await fs.writeFile(path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, name + '.json'), JSON.stringify({ qualification: 'controlled fixture UI source QA; not real authentication', requests: identityRequests, sameClaims, mutated, configOnly, authMutations, lateJsonWitness }, null, 2));
+      }
+    } catch (error) {
+      if (process.env.STUDIO_SETTINGS_EVIDENCE_DIR) {
+        const name = 'session-failure-' + kind + '-' + width;
+        const state = await page.evaluate(() => ({ text: document.body.innerText, url: location.href, pending: window.fixturePending,
+          user: window.fixtureUser, token: window.fixtureToken, ignoreAbort: window.fixtureIgnoreAbort }));
+        const fixtures = [...identityFixtures.values()].map(fixture => ({ label: fixture.label, token: fixture.token,
+          holdGet: fixture.holdGet, pendingGets: fixture.getWaiters.length, pendingReturns: fixture.returnWaiters.length, settingsResponses: fixture.settingsResponses }));
+        await fs.writeFile(path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, name + '.json'), JSON.stringify({ qualification: 'controlled fixture UI diagnostic, not real authentication', error: error.message, state, requests: identityRequests, browserRequests, fixtures, pageErrors: errors, unexpected: unexpectedIdentityRequests }, null, 2));
+        await page.screenshot({ path: path.join(process.env.STUDIO_SETTINGS_EVIDENCE_DIR, name + '.png'), fullPage: true });
+      }
+      throw error;
+    } finally {
+      for (const fixture of identityFixtures.values()) { release(fixture.getWaiters);release(fixture.returnWaiters); }
+      await page.evaluate(() => { for (const gate of Object.values(window.fixtureJsonGates)) gate.release?.(); });
+      await page.close();identityMode = false;
+    }
+  });
 });

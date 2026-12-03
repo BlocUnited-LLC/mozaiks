@@ -180,7 +180,7 @@ function WorkspaceSidebar({
 
   return (
     <aside className={surfaceClass}>
-      {appId ? (
+      {appId && surface !== 'sheet' ? (
         <div className="mb-4 px-2 pt-1">
           <Link
             to="/apps"
@@ -192,7 +192,7 @@ function WorkspaceSidebar({
             All Apps
           </Link>
         </div>
-      ) : (
+      ) : !appId ? (
         <div className="mb-5 flex items-center gap-3 px-2 pt-1">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/26 bg-primary/8 text-sm font-bold text-primary">
             {resolveShellMonogram(shellLabel)}
@@ -202,7 +202,7 @@ function WorkspaceSidebar({
             <div className="truncate text-xs text-muted-foreground/84">{shellSubtext}</div>
           </div>
         </div>
-      )}
+      ) : null}
 
       <nav aria-label={navigationLabel} className="space-y-5">
         {navGroups.map((group) => (

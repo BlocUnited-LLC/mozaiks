@@ -244,11 +244,15 @@ class AppRegistryService:
             build_registry_id=record["build_registry_id"], target_app_id=record["app_id"],
             build_id=f"build_{uuid4().hex}", phase="refinement",
         )
+        baseline_guard: dict[str, Any] = (
+            {"expected_artifact_version_id": expected_baseline.artifact_version_id}
+            if expected_baseline else {}
+        )
         result = await self.update_build_status(
             owner_user_id=owner_user_id, build_registry_id=binding.build_registry_id,
             status="building", active_chat_id=chat_id, active_workflow_id=workflow_name,
             expected_build_id=expected_baseline.build_id if expected_baseline else current.get("build_id"),
-            **({"expected_artifact_version_id": expected_baseline.artifact_version_id} if expected_baseline else {}),
+            **baseline_guard,
             current_build_run={"build_id": binding.build_id, "phase": binding.phase},
         )
         if not result["success"]:
@@ -333,6 +337,7 @@ class AppRegistryService:
         expected_artifact_version_id: str | None = None,
         expected_lifecycle_state: str | None = None,
         expected_active_chat_id: str | None | EllipsisType = ...,
+        expected_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload = ensure_status_payload(
             build_registry_id=build_registry_id,
@@ -358,6 +363,7 @@ class AppRegistryService:
             expected_artifact_version_id=expected_artifact_version_id,
             expected_lifecycle_state=expected_lifecycle_state,
             expected_active_chat_id=expected_active_chat_id,
+            **({"expected_state": expected_state} if expected_state is not None else {}),
         )
         return {"success": app is not None, "app": app}
 

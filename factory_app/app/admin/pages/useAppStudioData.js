@@ -109,7 +109,7 @@ function buildDemoPayload(appId) {
   }
 }
 
-export function useAppStudioData(appId, expectedBuildRegistryId = null, { overviewOnly = false } = {}) {
+export function useAppStudioData(appId, expectedBuildRegistryId = null, { view = 'detail' } = {}) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -144,8 +144,9 @@ export function useAppStudioData(appId, expectedBuildRegistryId = null, { overvi
           ? `build_registry_id=${encodeURIComponent(buildRegistryId)}`
           : `app_id=${encodeURIComponent(appId)}`
 
-        // Overview reads only what it renders; detailed pages retain their existing batch.
-        const detailFetch = path => overviewOnly ? Promise.resolve(null) : studioFetch(path, requestOptions)
+        // Keep page reads bounded without caching authenticated app/build responses.
+        const detailFetch = path => view === 'detail' ? studioFetch(path, requestOptions) : Promise.resolve(null)
+        const overviewFetch = path => view !== 'review' ? studioFetch(path, requestOptions) : Promise.resolve(null)
         const [
           overviewRes,
           statsRes,
@@ -159,13 +160,15 @@ export function useAppStudioData(appId, expectedBuildRegistryId = null, { overvi
           runtimeMetricsRes,
         ] = await Promise.allSettled([
           studioFetch(`/api/studio/overview?${buildScope}`, requestOptions),
-          detailFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`),
-          studioFetch(`/api/admin/runs?app_id=${encodeURIComponent(appId)}&limit=12`, requestOptions),
+          view === 'usage'
+            ? studioFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`, requestOptions)
+            : detailFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`),
+          overviewFetch(`/api/admin/runs?app_id=${encodeURIComponent(appId)}&limit=12`),
           detailFetch(`/api/admin/sessions?app_id=${encodeURIComponent(appId)}&limit=12`),
-          studioFetch(`/api/admin/usage?app_id=${encodeURIComponent(appId)}&limit=500`, requestOptions),
+          overviewFetch(`/api/admin/usage?app_id=${encodeURIComponent(appId)}&limit=500`),
           detailFetch(`/api/studio/build?${buildScope}`),
-          buildRegistryId
-            ? detailFetch(`/api/studio/build/history?build_registry_id=${encodeURIComponent(buildRegistryId)}&build_family=app_bundle&limit=8`)
+          buildRegistryId && view !== 'overview' && view !== 'usage'
+            ? studioFetch(`/api/studio/build/history?build_registry_id=${encodeURIComponent(buildRegistryId)}&build_family=app_bundle&limit=8`, requestOptions)
             : Promise.resolve(null),
           detailFetch(`/api/studio/integrations?app_id=${encodeURIComponent(appId)}`),
           detailFetch(`/api/studio/apps/${encodeURIComponent(appId)}/context`),
@@ -228,7 +231,7 @@ export function useAppStudioData(appId, expectedBuildRegistryId = null, { overvi
       cancelled = true
       controller.abort()
     }
-  }, [appId, expectedBuildRegistryId, overviewOnly, refreshKey])
+  }, [appId, expectedBuildRegistryId, view, refreshKey])
 
   return {
     data,

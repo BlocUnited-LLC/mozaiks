@@ -83,6 +83,9 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
             await expect(selected.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
             await expect(selected.getByRole('link', { name: 'Revenue', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/revenue');
             await expect(selected.getByRole('link', { name: 'Project', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/building');
+            const allApps = page.getByRole('link', { name: 'All Apps', exact: true });
+            await expect(allApps).toHaveCount(1);
+            await expect(allApps).toHaveAttribute('href', '/apps');
             if (width < 1024) await page.getByRole('button', { name: 'Close Studio navigation' }).last().click();
             await page.getByRole('link', { name: app + ' Revenue Detail', exact: true }).click();
             if (width < 1024) {
@@ -93,6 +96,15 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
             await expect(selected.getByRole('link', { name: 'Revenue', exact: true })).toHaveAttribute('aria-current', 'page');
             await expect(selected.getByRole('link', { name: 'Overview', exact: true })).not.toHaveAttribute('aria-current', 'page');
             assert.equal(new URL(page.url()).pathname, '/apps/' + app.toLowerCase() + '/revenue/entries/one');
+            await expect(allApps).toHaveCount(1);
+            await allApps.click();
+            await page.waitForURL(url => url.pathname === '/apps' && url.search === '');
+            await expect(page.getByRole('button', {name:'Close Studio navigation',exact:true})).toHaveCount(0);
+            if (width < 1024) await page.getByRole('button', {name:'Open Studio navigation',exact:true}).click();
+            await expect(selected).toHaveCount(0);
+            await expect(workspace).toHaveCount(1);
+            await expect(page.getByRole('link', {name:'All Apps',exact:true})).toHaveCount(0);
+            await expect(workspace.getByRole('link', {name:'My Apps',exact:true})).toHaveAttribute('aria-current','page');
             if (width < 1024) await page.getByRole('button', { name: 'Close Studio navigation' }).last().click();
           }
         } finally { await page.close(); }

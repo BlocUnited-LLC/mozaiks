@@ -26,11 +26,12 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       import Revenue from ${JSON.stringify(path.join(pages,'WorkspaceRevenuePage.jsx'))};
       import Integrations from ${JSON.stringify(path.join(pages,'PortfolioIntegrations.jsx'))};
       import Usage from ${JSON.stringify(path.join(pages,'WorkspaceUsagePage.jsx'))};
+      import AppUsage from ${JSON.stringify(path.join(pages,'AppUsagePage.jsx'))};
       window.mozaiksAuth={getAccessToken:()=> 'fixture-token'};
       function Fixture(){const [revision,setRevision]=useState(0);window.replaceFixture=value=>{window.fixture=value;setRevision(x=>x+1)};
         return <BrowserRouter><Routes key={revision}><Route path="/apps/:appId/overview" element={<Overview targetAppId={window.fixture.targetAppId} buildRegistryId={window.fixture.buildRegistryId}/>}/>
         <Route path="/revenue" element={<Revenue/>}/><Route path="/integrations" element={<Integrations/>}/>
-        <Route path="/usage" element={<Usage/>}/></Routes></BrowserRouter>}
+        <Route path="/apps/:appId/usage" element={<AppUsage/>}/><Route path="/usage" element={<Usage/>}/></Routes></BrowserRouter>}
       createRoot(document.getElementById('root')).render(<Fixture/>);`,resolveDir:shell,loader:'jsx'},
     bundle:true,write:false,format:'esm',jsx:'automatic',loader:{'.js':'jsx','.png':'dataurl'},
     nodePaths:[path.join(shell,'node_modules')],
@@ -40,7 +41,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
     plugins:[{name:'fixture-boundaries',setup(builder){
       builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
-        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId)=>{window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
+        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
         args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
         args.path.includes('useWorkspaceApps')?'export const useWorkspaceApps=()=>({apps:window.fixture.apps,loading:false,error:null});':
         args.path.includes('useWorkspaceStudioData')?'export const useWorkspaceStudioData=()=>({apps:window.fixture.apps,workspaceRuns:[],workspaceUsage:window.fixture.usage,loading:false,error:null,dataMode:"live"});':
@@ -110,6 +111,30 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       const usageRows=page.locator(width<768?'article':'tbody tr');
       await expect(usageRows.filter({hasText:'First app'})).toContainText('$2.00');
       await expect(usageRows.filter({hasText:'Second app'})).toContainText('Unavailable');
+      await page.goto(origin+'/apps/first/usage');
+      await expect.poll(()=>page.evaluate(()=>window.studioReadView)).toBe('usage');
+      await expect(page.getByText('App Token Usage Unavailable',{exact:true})).toBeVisible();
+      await expect(page.getByText('$0.00',{exact:true})).toHaveCount(0);
+      await expect(page.getByText('No workflow activity yet',{exact:true})).toHaveCount(0);
+      const zeroUsage={totals:{prompt_tokens:0,completion_tokens:0,total_tokens:0,estimated_cost_usd:0,llm_calls:0},by_run:[],by_workflow:[]};
+      await page.evaluate(value=>window.replaceFixture(value),{...fixture,data:{...baseline,usage:zeroUsage,stats:{tracked_chats:0}}});
+      await expect(page.getByText('App Token Usage Unavailable',{exact:true})).toHaveCount(0);
+      await expect(page.getByText('$0.00',{exact:true}).first()).toBeVisible();
+      await page.getByRole('button',{name:'Chats',exact:true}).click();
+      await expect(page.getByText('Tracked chats',{exact:true}).locator('..')).toContainText('0');
+      await page.evaluate(value=>window.replaceFixture(value),{...fixture,data:{...baseline,usage:zeroUsage,stats:null}});
+      await page.getByRole('button',{name:'Chats',exact:true}).click();
+      await expect(page.getByText('Tracked chats',{exact:true}).locator('..')).toContainText('Unavailable');
+      const unpriced={totals:{...zeroUsage.totals,total_tokens:10,llm_calls:1},cost_source:'not_configured',
+        pricing_health:{status:'unpriced_models'},by_run:[{chat_id:'one',workflow_name:'Workflow One',total_tokens:10,estimated_cost_usd:0,llm_calls:1}]};
+      await page.evaluate(value=>window.replaceFixture(value),{...fixture,data:{...baseline,usage:unpriced,stats:{tracked_chats:1}}});
+      await expect(page.getByText('$0.00',{exact:true})).toHaveCount(0);
+      await expect(page.getByText('$0.0000',{exact:true})).toHaveCount(0);
+      await expect(page.getByText('Unavailable',{exact:true}).first()).toBeVisible();
+      await expect(page.getByText('Cost is unavailable because one or more recorded models are not priced. Refresh the provider catalog or set a pricing override.',{exact:true})).toBeVisible();
+      await expect(page.getByText(/Cost estimates show/)).toHaveCount(0);
+      await page.getByRole('button',{name:'Tokens',exact:true}).click();
+      await expect(page.getByText('Total tokens',{exact:true}).locator('..')).toContainText('10');
       await page.goto(origin+'/revenue');
       await page.evaluate(value=>window.replaceFixture(value),{...fixture,dataMode:'demo'});
       await expect(page.getByText('Demo data',{exact:true})).toBeVisible();

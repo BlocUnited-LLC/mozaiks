@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
+from mozaiksai.core.data.models import WorkflowStatus
+
 """Studio management host layered on top of mozaiksai.hosts.platform.
 
 Studio is the local/private management and create control plane used by the
@@ -947,6 +951,7 @@ configure_session_router(
     trigger_route_resolver=get_orchestration_control_harness(),
 )
 
+from factory_app.app.modules.user_onboarding.backend.policy import factory_onboarding_scope
 from factory_app.workflows._shared.platform.ask_context import studio_ask_context
 from factory_app.workflows._shared.platform.build_target import bind_factory_session
 from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
@@ -962,7 +967,11 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
     reset.
     """
     (registry or get_platform_hooks()).register_bundle(
-        {"chat_session_fields": bind_factory_session, "ask_context": studio_ask_context},
+        {
+            "chat_session_fields": bind_factory_session,
+            "ask_context": studio_ask_context,
+            "module_scope_resolver": factory_onboarding_scope,
+        },
         source="mozaiks.studio",
         prepend=True,
     )
@@ -1508,10 +1517,10 @@ async def get_dashboard_app_billing(
     dashboard_app_id: str, principal: UserPrincipal = Depends(require_studio_user),
 ) -> dict[str, Any]:
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
-    version, resume = await _settings_build_context(record, kind="subscription")
-    result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"]}
+    version, resume = await _settings_build_context(record, kind="subscription", dashboard_app_id=dashboard_app_id)
+    result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
-        return {**result, "status": "edit_in_progress" if resume else "no_build", **({"resume": resume} if resume else {})}
+        return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
 
@@ -1536,7 +1545,6 @@ async def get_dashboard_app_billing(
     groups = catalog.products or [catalog]
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        **({"resume": resume} if resume else {}),
         **await _settings_refinement_projection(record, version, kind="subscription", dashboard_app_id=dashboard_app_id),
         "products": [{
             "product_id": getattr(group, "product_id", None),
@@ -2533,17 +2541,30 @@ async def _settings_refinement_projection(
     return {"settings_refinement": descriptor} if descriptor is not None else {}
 
 
-async def _settings_resume(record: dict[str, Any], *, kind: str) -> dict[str, str] | None:
+async def _settings_session(record: dict[str, Any], *, kind: str) -> tuple[dict[str, Any], SettingsRefinementSelection] | None:
     run = record.get("current_build_run") or {}
     chat_id = run.get("active_chat_id")
     if (run.get("phase") != "refinement" or run.get("status") in {"active", "hosted", "deployed"}
-            or not chat_id or not run.get("active_workflow_id")):
+            or not chat_id or record.get("active_chat_id") != chat_id):
         return None
     saved = await _get_app_registry_service().repo.get_owned_settings_session(
         app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=chat_id,
     )
-    if not isinstance(saved, dict):
+    if (not isinstance(saved, dict) or saved.get("_id") != chat_id
+            or not isinstance(saved.get("status"), int) or isinstance(saved.get("status"), bool)
+            or saved.get("status") not in {WorkflowStatus.IN_PROGRESS, WorkflowStatus.COMPLETED, WorkflowStatus.FAILED}):
         return None
+    workflow = saved.get("workflow_name")
+    cursors = (run.get("active_workflow_id"), record.get("active_workflow_id"))
+    if (not isinstance(workflow, str) or not workflow or workflow.strip() != workflow
+            or any(cursor is not None and cursor != workflow for cursor in cursors)):
+        return None
+    if any(cursor is None for cursor in cursors):
+        # Registration precedes the asynchronous native build-start projection.
+        if (any(cursor is not None for cursor in cursors) or saved["status"] != WorkflowStatus.IN_PROGRESS
+                or run.get("status") != "building" or record.get("lifecycle_state") != "building"
+                or run.get("artifact_version_id") is not None):
+            return None
     try:
         binding = RunBuildBinding.model_validate(saved.get("run_build_binding"))
         selection = SettingsRefinementSelection.model_validate((saved.get("trigger_meta") or {}).get("settings_selection"))
@@ -2551,19 +2572,95 @@ async def _settings_resume(record: dict[str, Any], *, kind: str) -> dict[str, st
         return None
     if (selection.kind != kind or selection.build_registry_id != record["build_registry_id"]
             or binding.build_registry_id != record["build_registry_id"] or binding.target_app_id != record["app_id"]
-            or binding.build_id != run.get("build_id")):
+            or binding.phase != "refinement" or binding.build_id != run.get("build_id")):
         return None
-    return {"chat_id": chat_id, "workflow_id": run["active_workflow_id"], "app_id": record["chat_app_id"], "kind": kind}
+    return saved, selection
+
+
+async def _settings_resume(record: dict[str, Any], *, kind: str) -> dict[str, Any] | None:
+    session = await _settings_session(record, kind=kind)
+    if session is None:
+        return None
+    saved, _ = session
+    run = record["current_build_run"]
+    status = {WorkflowStatus.IN_PROGRESS: "in_progress", WorkflowStatus.COMPLETED: "completed", WorkflowStatus.FAILED: "failed"}[saved["status"]]
+    workflow = saved["workflow_name"]
+    can_pause = (saved["status"] == WorkflowStatus.IN_PROGRESS
+                 and run.get("active_workflow_id") == workflow and record.get("active_workflow_id") == workflow)
+    return {"chat_id": run["active_chat_id"], "workflow_id": workflow,
+            "app_id": record["chat_app_id"], "kind": kind, "status": status, "can_return": False, "can_pause": can_pause}
+
+
+async def _settings_return_run(record: dict[str, Any], *, kind: Literal["branding", "subscription"], dashboard_app_id: str) -> dict[str, Any]:
+    from factory_app.app.modules.app_registry.backend.policy import validate_lifecycle_state
+
+    unavailable = HTTPException(status_code=409, detail="The failed edit no longer has an exact saved settings baseline. Review its saved builds.")
+    run = record.get("current_build_run") or {}
+    session = await _settings_session(record, kind=kind)
+    if (session is None or session[0]["status"] != WorkflowStatus.FAILED
+            or record.get("lifecycle_state") != "needs_revision" or run.get("status") != "needs_revision"
+            or run.get("artifact_version_id") is not None
+            or record.get("active_chat_id") != run.get("active_chat_id")
+            or record.get("active_workflow_id") != run.get("active_workflow_id")):
+        raise unavailable
+    saved, selection = session
+    if selection.dashboard_app_id != dashboard_app_id or selection.build_id == run.get("build_id"):
+        raise unavailable
+    history_rows = record.get("build_runs")
+    observed_at = record.get("updated_at")
+    if isinstance(observed_at, str):
+        try:
+            observed_at = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise unavailable from exc
+    if not isinstance(history_rows, list) or not isinstance(observed_at, datetime):
+        raise unavailable
+    history = [entry for entry in history_rows if isinstance(entry, dict)
+               and entry.get("build_id") == selection.build_id and entry.get("artifact_version_id") == selection.app_bundle_id]
+    if len(history) != 1:
+        raise unavailable
+    previous = deepcopy(history[0])
+    try:
+        validate_lifecycle_state(previous.get("status"))
+        previous_record = {**record, "current_build_run": previous}
+        version = await _current_dashboard_app_bundle(previous_record)
+        if (version is None or version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed"
+                or _artifact_build_binding(version, build_registry_id=record["build_registry_id"], target_app_id=record["app_id"]).phase != previous.get("phase")):
+            raise unavailable
+        descriptor, _ = await _settings_refinement_inputs(previous_record, version, kind=kind, dashboard_app_id=dashboard_app_id)
+        if descriptor is None or descriptor["selection"] != selection.model_dump():
+            raise unavailable
+        change_id = saved.get("change_request_id")
+        change = await get_artifact_store().get_change_request(app_id=record["app_id"], change_request_id=change_id) if change_id else None
+        request = change.refinement_request if change else None
+        if (change is None or request is None or change.id != change_id or change.app_id != record["app_id"]
+                or change.created_by_user_id != record["owner_user_id"] or change.build_family != descriptor["artifact_kind"]
+                or change.build_key != descriptor["artifact_key"] or change.build_record_id != selection.artifact_version_id
+                or request.user_id != record["owner_user_id"] or request.app_id != record["chat_app_id"]
+                or request.target_app_id != record["app_id"] or request.build_family != change.build_family
+                or request.build_key != change.build_key or request.build_record_id != selection.artifact_version_id
+                or request.source_surface != kind + "_settings"):
+            raise unavailable
+        await _verified_app_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES)
+    except (ValueError, OSError, ContentNotFoundError, zipfile.BadZipFile) as exc:
+        raise unavailable from exc
+    return previous
 
 
 async def _settings_build_context(
-    record: dict[str, Any], *, kind: str,
-) -> tuple[BuildRecord | None, dict[str, str] | None]:
+    record: dict[str, Any], *, kind: Literal["branding", "subscription"], dashboard_app_id: str,
+) -> tuple[BuildRecord | None, dict[str, Any] | None]:
     resume = await _settings_resume(record, kind=kind)
+    if resume is not None and resume["status"] == "failed":
+        try:
+            await _settings_return_run(record, kind=kind, dashboard_app_id=dashboard_app_id)
+            resume["can_return"] = True
+        except (HTTPException, ValueError, OSError, ContentNotFoundError, zipfile.BadZipFile):
+            pass
     try:
         version = await _current_dashboard_app_bundle(record)
     except HTTPException as exc:
-        # A live native stage can point at its theme/contract before emitting the app bundle.
+        # A native stage can point at its theme/contract before emitting the app bundle.
         if resume is None or exc.status_code != 409:
             raise
         version = None
@@ -2614,20 +2711,126 @@ async def pause_dashboard_settings_refinement(
     from mozaiksai.core.transport.simple_transport import SimpleTransport
 
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
-    resume = await _settings_resume(record, kind=body.kind)
-    if resume is None or resume["chat_id"] != body.chat_id:
+    expected = deepcopy(record)
+    session = await _settings_session(record, kind=body.kind)
+    run = expected.get("current_build_run") or {}
+    if session is None or session[0]["status"] != WorkflowStatus.IN_PROGRESS or run.get("active_chat_id") != body.chat_id:
         raise HTTPException(status_code=409, detail="This edit is no longer the app's active settings session.")
+    if run.get("active_workflow_id") != session[0]["workflow_name"]:
+        raise HTTPException(status_code=409, detail="The edit is not ready to pause. Resume its saved session first.")
+    selection = session[1].model_dump()
     try:
         transport = await SimpleTransport.get_instance()
-        paused = transport is not None and await transport.pause_background_workflow(
+        if transport is None:
+            raise RuntimeError("Workflow transport is unavailable")
+        paused = await transport.pause_background_workflow(
             chat_id=body.chat_id, reason="owner_settings_pause", wait_for_completion=True,
         )
     except Exception as exc:
         logger.exception("Settings refinement pause failed")
         raise HTTPException(status_code=503, detail="The edit could not be confirmed paused. Reload its saved session to check progress.") from exc
     if not paused:
-        raise HTTPException(status_code=409, detail="No active edit was confirmed paused. Reload its saved session or review the completed build.")
+        # A settled native human turn has no background task left to cancel.
+        from mozaiksai.core.adapters.ag2_knowledge_store import MongoAG2KnowledgeStore
+        from mozaiksai.core.adapters.ag2_network_runner import model_change_checkpoint
+        from mozaiksai.core.runtime.persistence.distributed_lock import (
+            ChatLeaseLostError,
+            ChatLockAuthorityUnavailableError,
+            LockAcquisitionError,
+            assert_chat_mutable,
+            chat_execution_lease,
+        )
+        from mozaiksai.hosts import runtime as runtime_host
+
+        unavailable = HTTPException(409, "No active edit was confirmed paused. Reload its saved session or review the completed build.")
+        if expected.get("active_chat_id") != run.get("active_chat_id") or expected.get("active_workflow_id") != run.get("active_workflow_id"):
+            raise unavailable
+
+        async def matching_owned_session() -> None:
+            current = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+            current_session = await _settings_session(current, kind=body.kind)
+            scope = ("build_registry_id", "owner_user_id", "app_id", "chat_app_id", "lifecycle_state", "active_chat_id", "active_workflow_id", "current_build_run")
+            if (any(current.get(key) != expected.get(key) for key in scope)
+                    or current_session is None or current_session[0]["status"] != WorkflowStatus.IN_PROGRESS
+                    or current_session[1].model_dump() != selection):
+                raise unavailable
+
+        try:
+            async with chat_execution_lease(app_id=expected["chat_app_id"], chat_id=body.chat_id):
+                await matching_owned_session()
+                pm = runtime_host.persistence_manager
+                if pm is None:
+                    raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.")
+                started = await pm.chat_has_resumable_run(body.chat_id, expected["chat_app_id"], run["active_workflow_id"])
+                if not started:
+                    raise unavailable
+                checkpoint = await model_change_checkpoint(
+                    MongoAG2KnowledgeStore(app_id=expected["chat_app_id"], chat_id=body.chat_id, read_only=True), run["active_workflow_id"],
+                )
+                live = transport.get_live_ag2_workflow_run(body.chat_id)
+                if checkpoint != "idle" or live is not None and not await live.can_rebind_model():
+                    raise unavailable
+                await matching_owned_session()
+                assert_chat_mutable(app_id=expected["chat_app_id"], chat_id=body.chat_id)
+        except HTTPException:
+            raise
+        except LockAcquisitionError as exc:
+            raise HTTPException(409, "The edit is still finishing. Reload its saved session before pausing.") from exc
+        except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+            raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.") from exc
+        except Exception as exc:
+            logger.exception("Settings refinement idle checkpoint failed")
+            raise HTTPException(503, "The edit state could not be confirmed. Reload its saved session.") from exc
     return {"status": "paused", "chat_id": body.chat_id}
+
+
+class SettingsReturnRequest(SettingsPauseRequest):
+    pass
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/refinement/return-to-saved")
+async def return_dashboard_settings_to_saved(
+    dashboard_app_id: str, body: SettingsReturnRequest,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str]:
+    from mozaiksai.core.runtime.persistence.distributed_lock import (
+        ChatLeaseLostError,
+        ChatLockAuthorityUnavailableError,
+        LockAcquisitionError,
+        assert_chat_mutable,
+        chat_execution_lease,
+    )
+
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    run = record.get("current_build_run") or {}
+    if run.get("active_chat_id") != body.chat_id:
+        raise HTTPException(status_code=409, detail="This edit is no longer the app's active settings session.")
+    session = await _settings_session(record, kind=body.kind)
+    if session is None or session[0]["status"] != WorkflowStatus.FAILED:
+        raise HTTPException(status_code=409, detail="Only an already failed settings edit can return to its saved settings.")
+    try:
+        async with chat_execution_lease(app_id=record["chat_app_id"], chat_id=body.chat_id):
+            # Failure cleanup must have released the actual execution lease. Re-read before the registry CAS.
+            record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+            run = record.get("current_build_run") or {}
+            if run.get("active_chat_id") != body.chat_id:
+                raise HTTPException(status_code=409, detail="This edit is no longer the app's active settings session.")
+            previous = await _settings_return_run(record, kind=body.kind, dashboard_app_id=dashboard_app_id)
+            assert_chat_mutable(app_id=record["chat_app_id"], chat_id=body.chat_id)
+            # No worker, chat or artifact is reopened or promoted; only the verified prior registry run is restored.
+            result = await _get_app_registry_service().update_build_status(
+                build_registry_id=record["build_registry_id"], owner_user_id=record["owner_user_id"], status=previous["status"],
+                bundle_path=previous.get("bundle_path"), artifact_version_id=previous["artifact_version_id"],
+                workflow_sequence=previous.get("workflow_sequence"), active_chat_id=previous.get("active_chat_id"),
+                active_workflow_id=previous.get("active_workflow_id"), current_build_run=previous, expected_state=deepcopy(record),
+            )
+            if not result.get("success"):
+                raise HTTPException(status_code=409, detail="The selected build changed. Reload these settings before continuing.")
+    except LockAcquisitionError as exc:
+        raise HTTPException(409, "The edit is still finishing. Reload these settings before returning.") from exc
+    except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+        raise HTTPException(503, "The edit state could not be confirmed. Reload these settings before returning.") from exc
+    return {"status": "returned", "chat_id": body.chat_id, "dashboard_app_id": dashboard_app_id}
 
 
 @app.get("/api/studio/apps/{dashboard_app_id}/branding")
@@ -2635,15 +2838,14 @@ async def get_dashboard_app_branding(
     dashboard_app_id: str, principal: UserPrincipal = Depends(require_studio_user),
 ) -> dict[str, Any]:
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
-    version, resume = await _settings_build_context(record, kind="branding")
-    result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"]}
+    version, resume = await _settings_build_context(record, kind="branding", dashboard_app_id=dashboard_app_id)
+    result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
-        return {**result, "status": "edit_in_progress" if resume else "no_build", **({"resume": resume} if resume else {})}
+        return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        **({"resume": resume} if resume else {}),
         "theme": await _saved_parent_theme(version),
         **await _settings_refinement_projection(record, version, kind="branding", dashboard_app_id=dashboard_app_id),
     }

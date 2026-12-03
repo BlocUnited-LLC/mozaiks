@@ -109,6 +109,18 @@ async function waitForAppShell(page) {
   await page.waitForTimeout(300);
 }
 
+// The bootstrap Loading view also has #main-content. Dark screenshots need
+// routed Ask content and the intended theme, not only that shared landmark.
+async function waitForDarkLanding(page, options = {}) {
+  const askShell = page.locator('.chat-shell-ask:visible');
+  await expect(askShell).toHaveCount(1, options);
+  await expect(askShell.getByText('Ask Session', { exact: true })).toBeVisible(options);
+  const composer = askShell.locator('textarea:visible');
+  await expect(composer).toHaveCount(1, options);
+  await expect(composer).toBeEnabled(options);
+  await expect(page.locator('html')).toHaveClass(/(?:^|\s)dark(?:\s|$)/, options);
+}
+
 async function mockStudioApis(page) {
   await page.route('**/api/shell-config', async (route) => {
     await route.fulfill({
@@ -242,17 +254,106 @@ test.describe('App shell visual regression', () => {
   });
 
   test('skip link is visible on keyboard focus', async ({ page }) => {
-    await page.goto('/');
-    await waitForAppShell(page);
+    // This fixture has no runnable workflows or live backend. A routed socket
+    // is defensive only; any attempt still fails the zero-transport assertion.
+    let socketAttemptCount = 0;
+    await page.routeWebSocket('**/ws/**', socket => {
+      socketAttemptCount += 1;
+      return socket.close({ code: 1000, reason: 'Offline visual fixture' });
+    });
+    const [catalogResponse] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/workflows'
+        && response.request().method() === 'GET'),
+      page.goto('/'),
+    ]);
+    expect(catalogResponse.status()).toBe(200);
+    expect(await catalogResponse.json()).toEqual([]);
 
-    // Tab once to focus the SkipLink
-    await page.keyboard.press('Tab');
-    await page.waitForTimeout(150);
+    // The bootstrap screen also owns #main-content. Require the routed Ask
+    // shell and its stock no-workflow/offline state before keyboard input.
+    const askShell = page.locator('.chat-shell-ask:visible');
+    await expect(askShell).toHaveCount(1);
+    await expect(askShell.getByText('Ask Session', { exact: true })).toBeVisible();
+    const composer = askShell.locator('textarea:visible');
+    await expect(composer).toHaveCount(1);
+    await expect(composer).toBeVisible();
+    await expect(composer).toBeEnabled();
+    const chatStatus = askShell.getByRole('group', { name: 'Chat status', exact: true });
+    await expect(chatStatus).toHaveCount(1);
+    await expect(chatStatus.getByRole('status')).toHaveText('Disconnected');
+    await expect(chatStatus.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
+    expect(socketAttemptCount).toBe(0);
 
     const skipLink = page.locator('a[href="#main-content"]');
+    await expect(skipLink).toHaveCount(1);
+    await expect(skipLink).toBeAttached();
+    const neutralInitialFocus = await page.evaluate(() => document.activeElement === document.body);
+    expect(neutralInitialFocus).toBe(true);
+    await page.keyboard.press('Tab');
     await expect(skipLink).toBeVisible();
+    await expect(skipLink).toBeFocused();
+    await expect(skipLink).toBeInViewport({ ratio: 1 });
+    await expect(chatStatus.getByRole('status')).toHaveText('Disconnected');
+    expect(socketAttemptCount).toBe(0);
     const masks = await dynamicMasks(page);
-    await expect(page).toHaveScreenshot('skip-link-focused.png', { mask: masks });
+    // Retain a focused observational frame even when the full-page comparator's
+    // tolerance accepts an unfocused baseline. This is not its comparison actual.
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const observeFocusedState = async () => ({
+      ...await skipLink.evaluate(link => ({
+        focused: document.activeElement === link,
+        fonts: document.fonts.status,
+        rectangle: link.getBoundingClientRect().toJSON(),
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      })),
+      offlineStatus: await chatStatus.getByRole('status').innerText(),
+      socketAttemptCount,
+    });
+    const observedBefore = await observeFocusedState();
+    const observedFrame = await page.screenshot({
+      type: 'png', mask: masks, animations: 'disabled', caret: 'hide', scale: 'css', fullPage: false,
+    });
+    const observedAfter = await observeFocusedState();
+    await test.info().attach('focused-skip-link-observed.png', {
+      body: observedFrame, contentType: 'image/png',
+    });
+    await test.info().attach('focused-skip-link-observed-state.json', {
+      body: Buffer.from(JSON.stringify({
+        qualification: 'Observational focused frame; not comparison actual or approved baseline',
+        before: observedBefore, after: observedAfter,
+      }, null, 2)),
+      contentType: 'application/json',
+    });
+    for (const state of [observedBefore, observedAfter]) {
+      expect(state.focused).toBe(true);
+      expect(state.fonts).toBe('loaded');
+      expect(state.offlineStatus).toBe('Disconnected');
+      expect(state.socketAttemptCount).toBe(0);
+    }
+    expect(observedAfter.rectangle).toEqual(observedBefore.rectangle);
+    expect(observedAfter.viewport).toEqual(observedBefore.viewport);
+    await expect(skipLink).toBeFocused();
+    await expect(skipLink).toBeInViewport({ ratio: 1 });
+    try {
+      await expect(page).toHaveScreenshot('skip-link-focused.png', { mask: masks });
+    } finally {
+      const focusGeometry = await skipLink.evaluate(link => ({
+        focused: document.activeElement === link,
+        rectangle: link.getBoundingClientRect().toJSON(),
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      }));
+      await test.info().attach('offline-focused-skip-link-state.json', {
+        body: Buffer.from(JSON.stringify({
+          project: test.info().project.name,
+          emptyWorkflowCatalogObserved: true,
+          neutralInitialFocus,
+          socketAttemptCount,
+          ...focusGeometry,
+        }, null, 2)),
+        contentType: 'application/json',
+      });
+      expect(socketAttemptCount).toBe(0);
+    }
   });
 
   test('apps list page matches baseline', async ({ page }) => {
@@ -278,10 +379,31 @@ test.describe('Dark / light theme visual regression', () => {
     await expect(page).toHaveScreenshot('landing-light.png', { mask: masks });
   });
 
+  test('dark landing readiness rejects delayed bootstrap', async ({ page }) => {
+    let release;
+    const pendingShell = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/shell-config', async route => {
+      await pendingShell;
+      await route.fulfill({ status: 200, json: composedShellConfig });
+    });
+    try {
+      await page.goto('/');
+      await page.evaluate(() => document.documentElement.classList.add('dark'));
+      await waitForAppShell(page);
+      await expect(page.getByRole('status')).toHaveText('Loading app\u2026');
+      await expect(waitForDarkLanding(page, { timeout: 250 })).rejects.toThrow();
+      release();
+      await waitForDarkLanding(page);
+    } finally {
+      release();
+    }
+  });
+
   test('landing in dark theme matches baseline', async ({ page }) => {
     await page.goto('/');
     await page.evaluate(() => document.documentElement.classList.add('dark'));
     await waitForAppShell(page);
+    await waitForDarkLanding(page);
 
     const masks = await dynamicMasks(page);
     await expect(page).toHaveScreenshot('landing-dark.png', { mask: masks });

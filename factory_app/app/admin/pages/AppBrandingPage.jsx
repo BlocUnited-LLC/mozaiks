@@ -5,12 +5,15 @@ import { WorkspaceLayout } from '@mozaiks/chat-ui/workspace'
 import { Panel, StudioErrorState, StudioInlineEmptyState, StudioLoadingState } from '../../ui/components/StudioShared.jsx'
 import SettingsRefinement, { SettingsResume } from './SettingsRefinement.jsx'
 import { studioFetch } from './studioApi.js'
+import { useStudioSessionKey } from './useStudioSessionKey.js'
 
 function SelectedAppBranding({ appId }) {
   const [branding, setBranding] = useState(null)
   const [error, setError] = useState(null)
+  const [revision, setRevision] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
+    setBranding(null); setError(null)
     async function load() {
       const response = await studioFetch('/api/studio/apps/' + encodeURIComponent(appId) + '/branding', { signal: controller.signal })
       if (!response.ok) throw new Error('Branding for this app is unavailable to this account.')
@@ -20,7 +23,7 @@ function SelectedAppBranding({ appId }) {
     }
     load().catch(err => { if (!controller.signal.aborted) setError(err.message) })
     return () => controller.abort()
-  }, [appId])
+  }, [appId, revision])
   if (error) return <StudioErrorState title="Branding unavailable" message={error} />
   if (!branding) return <StudioLoadingState label="Loading app branding." />
   const theme = branding.theme?.theme || {}
@@ -28,7 +31,7 @@ function SelectedAppBranding({ appId }) {
     .filter(([, value]) => typeof value === 'string' && value)
   return <div className="space-y-6">
     <PageHeader title="Branding" subtitle={'Branding for ' + branding.app_name + '.'} />
-    <SettingsResume resume={branding.resume} appId={appId} />
+    <SettingsResume resume={branding.resume} appId={appId} onReturned={() => setRevision(value => value + 1)} />
     {branding.status === 'configured' ? <>
       {fields.length ? <Panel title="Branding in selected build">
         <dl className="grid gap-4 sm:grid-cols-2">
@@ -43,5 +46,6 @@ function SelectedAppBranding({ appId }) {
 
 export default function AppBrandingPage() {
   const { appId } = useParams()
-  return <WorkspaceLayout><SelectedAppBranding key={appId} appId={appId} /></WorkspaceLayout>
+  const sessionKey = useStudioSessionKey()
+  return <WorkspaceLayout><SelectedAppBranding key={JSON.stringify([appId, sessionKey])} appId={appId} /></WorkspaceLayout>
 }

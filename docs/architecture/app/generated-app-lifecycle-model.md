@@ -166,6 +166,13 @@ action. Runtime metrics and source/graph diagnostics remain available through
 expandable details. Missing financial values remain unavailable; a margin is
 shown only when both revenue and cost are known.
 
+Build Review resolves the owned app and build registry afresh, then reads only
+the app summary and saved app-bundle history. It does not request runtime metrics,
+usage, integrations or build-plan data that the review page does not render.
+Explicit refresh and app changes repeat the owned lookup; cancellation prevents
+abandoned lookups from starting another batch. The registered Workbench retains
+ownership of bundle review and preview recovery.
+
 ### Empty And Partial States
 
 Do not hide sections just because the app is incomplete.

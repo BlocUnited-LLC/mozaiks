@@ -40,6 +40,12 @@ export const ChatUIProvider = ({
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [initialized, setInitialized] = useState(false);
+  const [settledServices, setSettledServices] = useState(null);
+  const servicesSettled = settledServices !== null
+    && settledServices.authAdapter === authAdapter
+    && settledServices.apiAdapter === apiAdapter
+    && settledServices.workflowInitializer === workflowInitializer;
+  const effectiveLoading = loading || !servicesSettled;
   const [authAdapterInstance, setAuthAdapterInstance] = useState(authAdapter);
   const [apiAdapterInstance, setApiAdapterInstance] = useState(apiAdapter);
   const [agentSystemInitialized, setAgentSystemInitialized] = useState(false);
@@ -208,6 +214,8 @@ export const ChatUIProvider = ({
   useEffect(() => {
     let cancelled = false;
     let unsubscribeAuth;
+    setLoading(true);
+    setInitialized(false);
     const initializeServices = async () => {
       try {
         // Optional: allow host to initialize workflow/tool registry without bundling
@@ -246,17 +254,21 @@ export const ChatUIProvider = ({
         // Listen for auth state changes (optional)
         if (authAdapter?.onAuthStateChange) {
           unsubscribeAuth = authAdapter.onAuthStateChange((newUser) => {
-            setUser(newUser || null);
+            if (!cancelled) setUser(newUser || null);
           });
         }
 
         // Agent system functionality piggybacks on workflow readiness where applicable.
         setAgentSystemInitialized(true);
+        setSettledServices({ authAdapter, apiAdapter, workflowInitializer });
         setInitialized(true);
         setLoading(false);
         onReadyRef.current();
 
       } catch (error) {
+        if (cancelled) return;
+        setSettledServices({ authAdapter, apiAdapter, workflowInitializer });
+        setInitialized(false);
         console.error('❌ Failed to initialize ChatUI:', error);
         setLoading(false);
       }
@@ -291,8 +303,8 @@ export const ChatUIProvider = ({
     // User state
     user,
     setUser,
-    loading,
-    initialized,
+    loading: effectiveLoading,
+    initialized: servicesSettled && initialized,
 
     // System state
     agentSystemInitialized,
@@ -371,7 +383,7 @@ export const ChatUIProvider = ({
     },
   };
 
-  if (loading || navigation?.loading) {
+  if (effectiveLoading || navigation?.loading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[var(--color-background)] text-[var(--color-text-primary)]">
         <div className="text-center">

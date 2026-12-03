@@ -86,7 +86,7 @@ def test_app_studio_data_uses_authenticated_fetch_for_studio_and_admin_routes() 
     assert "import { studioFetch } from './studioApi.js'" in source
     assert "studioFetch(`/api/studio/overview?${buildScope}`, requestOptions)" in source
     assert "detailFetch(`/api/studio/build?${buildScope}`)" in source
-    assert "overviewOnly ? Promise.resolve(null) : studioFetch(path, requestOptions)" in source
+    assert "view === 'detail' ? studioFetch(path, requestOptions) : Promise.resolve(null)" in source
     assert "`build_registry_id=${encodeURIComponent(buildRegistryId)}`" in source
     assert "detailFetch(`/api/admin/stats?app_id=${encodeURIComponent(appId)}`)" in source
     assert "detailFetch(`/api/studio/apps/${encodeURIComponent(appId)}/context`)" in source

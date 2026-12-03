@@ -43,6 +43,7 @@ from mozaiksai.core.auth.dependencies import (
 from mozaiksai.core.auth.dependencies import (
     validate_user_id_against_principal as _validate_user_id_against_principal,
 )
+from mozaiksai.core.client_console import client_console_bridge_enabled
 from mozaiksai.core.core_config import close_mongo_client, get_mongo_client
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
 from mozaiksai.core.events.unified_event_dispatcher import get_event_dispatcher
@@ -204,13 +205,6 @@ def _validate_internal_api_key(request: Request) -> None:
     provided = request.headers.get("x-internal-api-key", "").strip()
     if not hmac.compare_digest(provided, expected):
         raise HTTPException(status_code=401, detail="Invalid internal API key")
-
-
-def _client_console_bridge_enabled() -> bool:
-    raw = os.getenv("CLIENT_CONSOLE_BRIDGE_ENABLED")
-    if raw is None or not raw.strip():
-        return env != "production"
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ClientConsoleLogEntry(BaseModel):
@@ -506,7 +500,7 @@ async def health_check():
 @app.post("/api/debug/client-console")
 async def ingest_client_console_logs(request: Request):
     """Ingest browser console logs so frontend issues appear in backend logs."""
-    if not _client_console_bridge_enabled():
+    if not client_console_bridge_enabled():
         raise HTTPException(status_code=404, detail="Client console bridge disabled")
 
     try:
