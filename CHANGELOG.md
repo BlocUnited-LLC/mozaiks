@@ -1301,6 +1301,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- Updated the AG2 runtime, provider extras and ACP images from 1.3.0 to 1.3.4
+  for CVE-2026-141554 (GHSA-xhqj-2fcc-8vf7, low). In AG2 1.3.0 to 1.3.3, a
+  `SandboxShellTool` created with `readonly=True` and `ignore` patterns let a
+  recursive `grep` or `diff` read the files those patterns hide. Mozaiks
+  attaches `SandboxShellTool()` with neither option, so it has no such filter
+  to bypass, but installations cannot override the exact pin. AG2 1.3.4 needs
+  `agent-client-protocol` 1.x, and 1.1.0 removed a type AG2 still uses, so ACP
+  moves from 0.12.1 to exactly 1.0.0. Fresh installs now take `google-genai`
+  3.x, whose Gemini API default is `v1`. Anthropic prompt token counts now
+  include cache reads and writes, so cache reads are billed at the cached rate.
 - AI usage larger than the remaining token balance now takes the rest of the
   balance and stops further calls. It was refused and left the balance unchanged,
   so a small balance admitted calls without limit. Usage is also charged when an

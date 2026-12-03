@@ -14,11 +14,12 @@ replacement plan lives in
 
 ## Current Baseline
 
-Source-reviewed on November 6, 2026 against:
+Source-reviewed on December 2, 2026 against:
 
-- installed package: `ag2==1.3.0` from the `ag2` import package
-- declared dependencies: `ag2[a2a,openai,tracing]==1.3.0`,
-  `ag2[gemini]==1.3.0`, `ag2[anthropic]==1.3.0`, and `ag2[acp]==1.3.0`
+- installed package: `ag2==1.3.4` from the `ag2` import package
+- declared dependencies: `ag2[a2a,gemini,openai,tracing]==1.3.4`,
+  `ag2[gemini]==1.3.4`, `ag2[anthropic]==1.3.4`, and `ag2[acp]==1.3.4` with
+  `agent-client-protocol==1.0.0`
 - AG2 docs:
   - <https://docs.ag2.ai/docs/user-guide/network/overview/>
   - <https://docs.ag2.ai/docs/user-guide/network/hub_and_identity/>
@@ -33,7 +34,7 @@ Source-reviewed on November 6, 2026 against:
   - <https://docs.ag2.ai/docs/blog/2026/06/17/AG2-Agent-Harness/>
 
 Every current watchpoint and approved private/internal access was last verified
-against AG2 1.3.0. A verification stamp means the upstream trigger was rechecked
+against AG2 1.3.4. A verification stamp means the upstream trigger was rechecked
 against that version's source. It does not mean a test reached the Mozaiks
 surface: the "Required verification" column names only tests that do, and says
 so plainly where none does. The exact dependency pin remains authoritative in
@@ -97,23 +98,23 @@ intent below remain authoritative for maintainers.
 
 | ID | AG2 surface | Mozaiks surface and current reason | Trigger and deletion/migration condition | Status | Last verified | Required verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| `AG2-WP-001` | `Hub`/`AgentClient` workflow execution | `AG2NetworkRunner` adapts workflow YAML, app/session identity, artifact validation, and `RunResult` semantics. | When AG2 ships a stable high-level workflow runner, shrink this to request/result conversion. | `ACTIVE` | 1.3.0 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-002` | Workflow turn-failure policy | The runner maps `HubListener.on_turn_failed` to a failed `RunResult` because the channel otherwise remains alive. | Delete the listener mapping when AG2 exposes a failed channel result or native close policy. | `ACTIVE` | 1.3.0 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-003` | Round-end packet context updates | `_install_context_update_handler` wraps AG2's default handler so tool updates reach `EV_PACKET` before `WorkflowAdapter.fold(...)`. | Delete the wrapper when AG2 exposes a public packet transform or context-update hook. | `ACTIVE` | 1.3.0 | `test_ag2_network_execution_alignment.py`, `test_ag2_network_tool_routing.py` |
-| `AG2-WP-004` | Source-scoped transition composition | Local conditions preserve YAML `source_agent` semantics; `SourceScopedToolCalled` remains a native `ToolCalled` subtype for packet recognition. | Replace them when `FromSpeaker` composes natively with context, tool, or expression conditions and native packet construction recognizes that composition. | `ACTIVE` | 1.3.0 | `test_workflow_network_graph.py`, `test_ag2_network_tool_routing.py` |
-| `AG2-WP-005` | Long-lived code environments | `SandboxPort` owns generated-app boot, preview URLs, session lifecycle, and budgets; AG2 tools currently execute snippets/processes. | Re-evaluate as a thin AG2 binding if `CodeEnvironment` gains long-lived servers and exposed ports. | `WATCH` | 1.3.0 | `test_sandbox_boundary_and_persistence.py`, `test_sandbox_shell_contract.py` |
-| `AG2-WP-006` | Workflow startup target | `BootstrapInitialDispatch` performs one initial human-to-agent dispatch without creating a reusable author transition. | Delete it when AG2 channels accept a native initial target. | `ACTIVE` | 1.3.0 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-007` | Channel-turn schema correction | The factory gives each agent its provider `response_schema`, and AG2's channel turn uses it (the notify handler asks without one, so `Agent` falls back to its own). AG2 then packs the raw `reply.body`, so `AgentReply.content()` validation and correction never run on channel turns; `_validate_wal_structured_outputs` validates each packet and fails the run closed. | When channel turns validate and correct against the agent's schema before packing, rely on AG2 for correction; keep Mozaiks packet validation. | `WATCH` | 1.3.0 | `test_structured_output_fail_closed.py`, `test_ag2_network_tool_routing.py` (the two channel-turn response-schema tests) |
-| `AG2-WP-008` | Deterministic task graph | `AG2TaskBatchRunner` wraps pre-authorized turns in AG2 `Task`; Mozaiks still dependency-sorts, scopes paths, and merges artifacts. | Move lifecycle execution to AG2 when it supplies deterministic scheduling and lineage; keep product ownership checks. | `DEFERRED` | 1.3.0 | `test_task_batch_contracts.py`, `test_runtime_task_batch_smoke.py` |
-| `AG2-WP-009` | Parent/child workflow lineage | Parent planning and continuation share one AG2 channel; task workers still use standalone AG2 Task lifecycle streams. | Replace standalone task observation when AG2 supplies parent/child context, WAL lineage, cancellation, and observation. | `DEFERRED` | 1.3.0 | `test_runtime_task_batch_smoke.py`, `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-010` | Typed one-shot Consulting | The approved-generation smoke uses a direct AG2 task call because the single-agent Network coordinator did not close deterministically. | Move to Consulting when typed response, packet emission, and hard-close behavior are stable. | `DEFERRED` | 1.3.0 | None offline. Only the paid live `test_live_agentgenerator_pack_smoke` reaches the direct calls; CI skips it, and it was not run for 1.3.0. The stamp is a source review of Consulting only. |
-| `AG2-WP-011` | Typed one-shot Consulting | `AG2StructuredAgentRunner` performs refinement LLM checkpoints while Mozaiks retains artifact policy. | Adopt Consulting when it supports a typed one-question/one-response contract. | `WATCH` | 1.3.0 | `test_ag2_agent_runner.py` |
-| `AG2-WP-012` | App-scoped channel events | Mozaiks projects AG2 WAL events into app-scoped websocket and chat persistence contracts. | Shrink WAL polling when native subscriptions preserve those product boundaries. | `WATCH` | 1.3.0 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-013` | Durable human attachment | `_attach_human_client` reconnects hydrated human identity because AG2 lacks public `HubClient.attach_human(...)`. | Delete the private fallback when AG2 exposes public human reattachment. | `ACTIVE` | 1.3.0 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.3.0 | `test_ag2_on_accepted_recall.py` |
+| `AG2-WP-001` | `Hub`/`AgentClient` workflow execution | `AG2NetworkRunner` adapts workflow YAML, app/session identity, artifact validation, and `RunResult` semantics. | When AG2 ships a stable high-level workflow runner, shrink this to request/result conversion. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-002` | Workflow turn-failure policy | The runner maps `HubListener.on_turn_failed` to a failed `RunResult` because the channel otherwise remains alive. | Delete the listener mapping when AG2 exposes a failed channel result or native close policy. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-003` | Round-end packet context updates | `_install_context_update_handler` wraps AG2's default handler so tool updates reach `EV_PACKET` before `WorkflowAdapter.fold(...)`. | Delete the wrapper when AG2 exposes a public packet transform or context-update hook. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py`, `test_ag2_network_tool_routing.py` |
+| `AG2-WP-004` | Source-scoped transition composition | Local conditions preserve YAML `source_agent` semantics; `SourceScopedToolCalled` remains a native `ToolCalled` subtype for packet recognition. | Replace them when `FromSpeaker` composes natively with context, tool, or expression conditions and native packet construction recognizes that composition. | `ACTIVE` | 1.3.4 | `test_workflow_network_graph.py`, `test_ag2_network_tool_routing.py` |
+| `AG2-WP-005` | Long-lived code environments | `SandboxPort` owns generated-app boot, preview URLs, session lifecycle, and budgets; AG2 tools currently execute snippets/processes. | Re-evaluate as a thin AG2 binding if `CodeEnvironment` gains long-lived servers and exposed ports. | `WATCH` | 1.3.4 | `test_sandbox_boundary_and_persistence.py`, `test_sandbox_shell_contract.py` |
+| `AG2-WP-006` | Workflow startup target | `BootstrapInitialDispatch` performs one initial human-to-agent dispatch without creating a reusable author transition. | Delete it when AG2 channels accept a native initial target. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-007` | Channel-turn schema correction | The factory gives each agent its provider `response_schema`, and AG2's channel turn uses it (the notify handler asks without one, so `Agent` falls back to its own). AG2 then packs the raw `reply.body`, so `AgentReply.content()` validation and correction never run on channel turns; `_validate_wal_structured_outputs` validates each packet and fails the run closed. | When channel turns validate and correct against the agent's schema before packing, rely on AG2 for correction; keep Mozaiks packet validation. | `WATCH` | 1.3.4 | `test_structured_output_fail_closed.py`, `test_ag2_network_tool_routing.py` (the two channel-turn response-schema tests) |
+| `AG2-WP-008` | Deterministic task graph | `AG2TaskBatchRunner` wraps pre-authorized turns in AG2 `Task`; Mozaiks still dependency-sorts, scopes paths, and merges artifacts. | Move lifecycle execution to AG2 when it supplies deterministic scheduling and lineage; keep product ownership checks. | `DEFERRED` | 1.3.4 | `test_task_batch_contracts.py`, `test_runtime_task_batch_smoke.py` |
+| `AG2-WP-009` | Parent/child workflow lineage | Parent planning and continuation share one AG2 channel; task workers still use standalone AG2 Task lifecycle streams. | Replace standalone task observation when AG2 supplies parent/child context, WAL lineage, cancellation, and observation. | `DEFERRED` | 1.3.4 | `test_runtime_task_batch_smoke.py`, `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-010` | Typed one-shot Consulting | The approved-generation smoke uses a direct AG2 task call because the single-agent Network coordinator did not close deterministically. | Move to Consulting when typed response, packet emission, and hard-close behavior are stable. | `DEFERRED` | 1.3.4 | None offline. Only the paid live `test_live_agentgenerator_pack_smoke` reaches the direct calls; CI skips it, and it was not run for 1.3.4. The stamp is a source review of Consulting only. |
+| `AG2-WP-011` | Typed one-shot Consulting | `AG2StructuredAgentRunner` performs refinement LLM checkpoints while Mozaiks retains artifact policy. | Adopt Consulting when it supports a typed one-question/one-response contract. | `WATCH` | 1.3.4 | `test_ag2_agent_runner.py` |
+| `AG2-WP-012` | App-scoped channel events | Mozaiks projects AG2 WAL events into app-scoped websocket and chat persistence contracts. | Shrink WAL polling when native subscriptions preserve those product boundaries. | `WATCH` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-013` | Durable human attachment | `_attach_human_client` reconnects hydrated human identity because AG2 lacks public `HubClient.attach_human(...)`. | Delete the private fallback when AG2 exposes public human reattachment. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.3.4 | `test_ag2_on_accepted_recall.py` |
 
 For `AG2-WP-003`, also recheck explicit broadcast audiences for declared
-self-edges. AG2 1.3.0 `Hub._dispatch` excludes the sender when `audience=None`,
+self-edges. AG2 1.3.4 `Hub._dispatch` excludes the sender when `audience=None`,
 while the default handler can process explicit self-delivery through `can_send`.
 The existing packet adapter includes all participants only for agents with a
 declared self-edge. `test_declared_self_transition_runs_again_and_then_terminates`
@@ -125,7 +126,7 @@ attribution described in [Declarative Config to AG2 Mapping](declarative-ag2-map
 when replacing the packet hook. Ordinary packet updates must not acquire
 deterministic-tool authority merely because a variable permits that writer.
 
-For `AG2-WP-004`, AG2 1.3.0 recognizes static routing tools through a top-level
+For `AG2-WP-004`, AG2 1.3.4 recognizes static routing tools through a top-level
 `isinstance(condition, ToolCalled)` check in its packet builder. A standalone
 condition that delegates only `evaluate()` is insufficient. The registered
 subclass preserves source checking at native graph selection and survives
@@ -136,7 +137,7 @@ Mozaiks does not replace AG2's tool-event interpretation or packet builder.
 
 For `AG2-WP-016`, the second `on_accepted` call decides every pause, not only
 a rare close. Calling it again is safe only because `on_accepted` has no side
-effects. That is how AG2 1.3.0 implements it, not something its
+effects. That is how AG2 1.3.4 implements it, not something its
 `ChannelAdapter` protocol promises. The hub accepts a packet, dispatches it, runs its
 `on_envelope_posted` listeners, and only then applies the close. Ordinary runs
 therefore settle through the `is_terminal()` early return, and no test reached
@@ -163,9 +164,9 @@ register entry, a protecting test, and an upstream replacement trigger.
 
 | ID | AG2 symbol/surface | Mozaiks caller | Why the public API is insufficient | Risk | Protecting test | Upstream replacement trigger | Last verified |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `AG2-PRI-001` | `HubClient._ensure_connected_async`, `HubClient._cache_passport`, `HubClient._clients` | `_attach_human_client` in `ag2_network_runner.py` | `HubClient.attach(...)` supports agents, but 1.3.0 has no public human-identity reattachment API. | `HIGH` | `test_ag2_network_runner_hydrates_and_continues_same_channel_after_restart` | Public `attach_human(...)` or equivalent durable identity reconnection. | 1.3.0 |
-| `AG2-PRI-002` | `ag2.network.client.handlers.default_handler` | `_install_context_update_handler` in `ag2_network_runner.py` | There is no public round-end packet transform before workflow routing folds context updates. | `HIGH` | `test_ag2_network_execution_alignment.py`, `test_ag2_network_tool_routing.py` | Public packet-transform or context-update hook. | 1.3.0 |
-| `AG2-PRI-003` | `ag2.network.policies.CHANNEL_STATE_DEP` | `AG2TaskBatchRunner` | Standalone `Agent.ask(...)` does not expose a typed public injection surface for the channel-state context expected by the worker. | `MEDIUM` | `test_task_batch_contracts.py` | Public typed task/ask context injection. | 1.3.0 |
+| `AG2-PRI-001` | `HubClient._ensure_connected_async`, `HubClient._cache_passport`, `HubClient._clients` | `_attach_human_client` in `ag2_network_runner.py` | `HubClient.attach(...)` supports agents, but 1.3.4 has no public human-identity reattachment API. | `HIGH` | `test_ag2_network_runner_hydrates_and_continues_same_channel_after_restart` | Public `attach_human(...)` or equivalent durable identity reconnection. | 1.3.4 |
+| `AG2-PRI-002` | `ag2.network.client.handlers.default_handler` | `_install_context_update_handler` in `ag2_network_runner.py` | There is no public round-end packet transform before workflow routing folds context updates. | `HIGH` | `test_ag2_network_execution_alignment.py`, `test_ag2_network_tool_routing.py` | Public packet-transform or context-update hook. | 1.3.4 |
+| `AG2-PRI-003` | `ag2.network.policies.CHANNEL_STATE_DEP` | `AG2TaskBatchRunner` | Standalone `Agent.ask(...)` does not expose a typed public injection surface for the channel-state context expected by the worker. | `MEDIUM` | `test_task_batch_contracts.py` | Public typed task/ask context injection. | 1.3.4 |
 
 ## Supersession and Deletion Queue
 
@@ -187,8 +188,8 @@ it does not justify retaining both paths.
 
 ## Auxiliary Usage Provenance
 
-`AG2-WP-014` (`WATCH`, source-reverified against installed `ag2==1.3.0` on
-November 6, 2026): `ag2/agent.py` implements schema correction in
+`AG2-WP-014` (`WATCH`, source-reverified against installed `ag2==1.3.4` on
+December 2, 2026): `ag2/agent.py` implements schema correction in
 `AgentReply.content` via `AgentReply.ask`. Per-ask middleware is not
 inherited, but agent-level middleware is reapplied. The auxiliary runner
 therefore registers existing Mozaiks usage middleware and native AG2
@@ -260,10 +261,24 @@ native observation is not silently added as a second collector. Agent-level
 middleware still applies on schema correction, so the original correction,
 limits and provider-accounting regressions remain required.
 
+In 1.3.4 (from 1.3.2), `prompt_tokens` is the whole input for every provider,
+and cache reads and writes are parts of it. Anthropic and Bedrock previously
+reported only the uncached input, so on a cached Anthropic call the receipt's
+`min(cached, prompt)` clamp left the cache read almost unbilled. Mozaiks pricing
+already treats cached tokens as part of `prompt_tokens`, so the cache read is
+now billed at the cached rate and the rest at the input rate. Cache writes are
+billed at the base input rate because the catalog has no write rate. The new
+`cache_creation_extended_input_tokens` field is not read. `AgentReply.content()`
+correction and agent-level middleware reapplication are unchanged, and no
+attempt provenance is exposed. The `anthropic` cases of
+`test_native_provider_usage_keeps_thinking_and_cache_writes_distinct` feed the
+native mapper's output through the middleware and expect the whole input; they
+need the Anthropic extra, which the 1.3.4 upgrade environment installs.
+
 ## Workflow Provider History
 
-`AG2-WP-015` (`ACTIVE`, source-reverified November 6, 2026): native workflow views in the
-installed AG2 1.3.0 pin project an agent's own earlier packets as bare `ModelMessage` events.
+`AG2-WP-015` (`ACTIVE`, source-reverified December 2, 2026): native workflow views in the
+installed AG2 1.3.4 pin project an agent's own earlier packets as bare `ModelMessage` events.
 The OpenAI Chat, OpenAI Responses, and Anthropic mappers consume assistant
 history through `ModelResponse`; bare messages are omitted. A real discovery
 run consequently repeated its opening after human confirmation. An isolated
@@ -275,6 +290,8 @@ expected. The dependency upgrade alone does not close this watchpoint.
 AG2 1.2.1 broadened channel rendering and turn input from text to typed input
 parts. In 1.2.2, native views still project the agent's own text as bare
 `ModelMessage`; the local wrapper preserves the new parts and remains needed.
+In 1.3.4 the network views are byte-identical to 1.3.0, and the strict
+retirement gate still fails as expected.
 
 `ag2_workflow_view.py` subclasses the existing `WorkflowAdapter` and wraps its
 native view through public `Hub.register_adapter`. It converts only projected
@@ -357,6 +374,66 @@ upstream changelog into this document.
 - [ ] Independent review requested before merge.
 
 ## History
+
+### December 2, 2026
+
+- **AG2 1.3.4 security update, outcome `TEST_ONLY`**: exact runtime,
+  optional-extra and ACP image pins advance together from 1.3.0. AG2 1.3.0
+  through 1.3.3 are affected by CVE-2026-141554
+  ([GHSA-xhqj-2fcc-8vf7](https://github.com/ag2ai/ag2/security/advisories/GHSA-xhqj-2fcc-8vf7),
+  low, fixed in 1.3.4): with `SandboxShellTool(readonly=True, ignore=[...])`,
+  a recursive `grep` or `diff` reads files the `ignore` patterns hide. Mozaiks
+  attaches `SandboxShellTool()` with neither `readonly` nor `ignore`, so there
+  is no ignore filter to bypass; the pin still moves because installations
+  cannot override it. Reviewed the
+  [1.3.1](https://github.com/ag2ai/ag2/releases/tag/v.1.3.1),
+  [1.3.2](https://github.com/ag2ai/ag2/releases/tag/v1.3.2),
+  [1.3.3](https://github.com/ag2ai/ag2/releases/tag/v1.3.3) and
+  [1.3.4](https://github.com/ag2ai/ag2/releases/tag/v1.3.4) notes and the
+  installed source diff from 1.3.0. No Mozaiks runtime code changes.
+- **`agent-client-protocol` moves to exactly 1.0.0**: from 1.3.2 the `acp`
+  extra requires `agent-client-protocol>=1.0.0,<2`, so 0.12.1 no longer
+  resolves. AG2 1.3.4's ACP bridge annotates `acp.schema.ConnectMcpResponse`,
+  which ACP 1.1.0 removed, so `ag2.acp.client` fails to import on 1.1.0; 1.0.0
+  is the only release that works. The coding provider needs no change:
+  `reply.response` now carries the agent's final message instead of every
+  chunk joined, which only shortens the advisory summary; `ACPConfig` is now a
+  `ModelConfig` and still an async context manager; credentials go through
+  `env`, not the removed env-var `AuthMethod`. `create_terminal` still ignores
+  `allow_terminal=False`, so the local ACP execution gate remains necessary.
+  The pinned Claude Code and Codex adapters still initialize offline in the
+  rebuilt adapter image.
+- **No workaround became deletable**: all 16 watchpoint triggers and three
+  registered private seams were rechecked against installed 1.3.4 source.
+  Compared with 1.3.0, the hub's `post_envelope`, `_dispatch`, `_fan_out` and
+  `_transition_channel`, `default_handler`, `HubClient._ensure_connected_async`
+  and `_cache_passport`, `WorkflowAdapter.on_accepted` and
+  `build_round_envelope`, Consulting, `FromSpeaker`, and `AgentReply.content`
+  and `ask` differ at most in annotations and docstrings. `CHANNEL_STATE_DEP`, `task.py` and the
+  network views are byte-identical. There is still no public human
+  reattachment, packet transform, initial target, typed Consulting response or
+  attempt provenance. The new E2B and boxd sandbox backends run commands but
+  expose no ports or preview URLs.
+- **Workflow packets are validated more strictly**: `WorkflowAdapter`
+  `validate_send` now rejects an `EV_PACKET` whose `routing` is not an object
+  or whose `context_updates` is not `set` as an object and `delete` as a list
+  of strings, and the same shape for `EV_CONTEXT_SET`; `fold` ignores a
+  malformed one. The `AG2-WP-003` packet hook and every Mozaiks context post
+  already write that shape. `ToolCalled.evaluate` now requires `routing` to be
+  an object, which AG2's packet builder always produces.
+- **Provider behavior moved under existing adapters**: from 1.3.3 a fresh
+  install takes `google-genai` 3.x, whose Gemini Developer API default is `v1`
+  instead of `v1beta`. Mozaiks does not set `api_version`; its default
+  `gemini-3.8-flash` is neither a `-latest` alias nor a preview, and its
+  timeout-aware `httpx.AsyncClient` is still accepted. No live Gemini call was
+  made. Mozaiks does not pin `google-genai`, following AG2. The 1.3.2 usage
+  change is recorded under `AG2-WP-014`.
+- **Other changes do not reach Mozaiks**: a turn that ends on a final tool
+  result or a client-tool handoff no longer makes one more model call for
+  input queued during it. The expectation sweeper now evaluates `turn_within`
+  on workflow channels and records violations that have no handler; Mozaiks
+  declares no channel expectations. Multi-question decisions, A2UI v1.0, MCP
+  Apps and the new sandbox backends are not adopted.
 
 ### November 6, 2026
 
