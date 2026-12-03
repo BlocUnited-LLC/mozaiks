@@ -80,10 +80,10 @@ def test_real_acp_adapter_initializes_in_disposable_offline_container(
         result = json.loads(started.stdout)
         version, name = _EXPECTED[adapter]
         assert result == {
-            "acp_version": "0.12.1",
+            "acp_version": "1.0.0",
             "adapter": adapter,
             "adapter_version": version,
-            "ag2_version": "1.2.2",
+            "ag2_version": "1.3.4",
             "agent_name": name,
             "agent_version": version,
             "node_version": "v22.23.3",

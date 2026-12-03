@@ -238,10 +238,15 @@ async def test_ag2_usage_middleware_receipt_for_ag2_anthropic_usage_shape(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["openai-chat", "openai-responses", "gemini"])
+@pytest.mark.parametrize("provider", ["openai-chat", "openai-responses", "gemini", "anthropic"])
 @pytest.mark.parametrize("cache_read", [0, 2])
 async def test_native_provider_usage_keeps_thinking_and_cache_writes_distinct(monkeypatch, provider, cache_read):
-    """AG2-normalized usage reaches the receipt without double counting or a cache-write discount."""
+    """AG2-normalized usage reaches the receipt without double counting or a cache-write discount.
+
+    Since AG2 1.3.2 every mapper counts cache reads and writes inside
+    ``prompt_tokens``; Anthropic reports them beside its uncached
+    ``input_tokens``, so its mapper adds them back.
+    """
     from ag2.events import ModelResponse
 
     if provider == "openai-chat":
@@ -262,7 +267,7 @@ async def test_native_provider_usage_keeps_thinking_and_cache_writes_distinct(mo
             input_tokens_details={"cached_tokens": cache_read, "cache_write_tokens": 4},
             output_tokens_details={"reasoning_tokens": 3},
         ))
-    else:
+    elif provider == "gemini":
         pytest.importorskip("google.genai", reason="ag2[gemini] extra not installed")
         from ag2.config.gemini.mappers import normalize_usage
         from google.genai.types import GenerateContentResponseUsageMetadata
@@ -271,8 +276,17 @@ async def test_native_provider_usage_keeps_thinking_and_cache_writes_distinct(mo
             prompt_token_count=12, candidates_token_count=5, thoughts_token_count=3,
             total_token_count=20, cached_content_token_count=cache_read,
         ))
+    else:
+        pytest.importorskip("anthropic", reason="ag2[anthropic] extra not installed")
+        from ag2.config.anthropic.mappers import normalize_usage
 
-    if provider.startswith("openai"):
+        usage = normalize_usage({
+            "input_tokens": 12 - cache_read - 4, "output_tokens": 8,
+            "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": 4,
+            "output_tokens_details": {"thinking_tokens": 3},
+        })
+
+    if provider in {"openai-chat", "openai-responses", "anthropic"}:
         assert usage.cache_creation_input_tokens == 4
     assert usage.thinking_tokens == 3
     emit = AsyncMock()
