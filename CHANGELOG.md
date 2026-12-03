@@ -1309,8 +1309,11 @@ This project follows a practical pre-1.0 changelog format:
   to bypass, but installations cannot override the exact pin. AG2 1.3.4 needs
   `agent-client-protocol` 1.x, and 1.1.0 removed a type AG2 still uses, so ACP
   moves from 0.12.1 to exactly 1.0.0. Fresh installs now take `google-genai`
-  3.x, whose Gemini API default is `v1`. Anthropic prompt token counts now
-  include cache reads and writes, so cache reads are billed at the cached rate.
+  3.x, whose Gemini API default is `v1`; a configured `-latest` or preview
+  Gemini model that exists only on `v1beta` needs
+  `GOOGLE_GENAI_API_VERSION=v1beta`. Anthropic prompt token counts now include
+  cache reads and writes, so usage receipts count Anthropic cache reads as
+  cached prompt tokens, and cost estimates price them at the cached rate.
 - AI usage larger than the remaining token balance now takes the rest of the
   balance and stops further calls. It was refused and left the balance unchanged,
   so a small balance admitted calls without limit. Usage is also charged when an

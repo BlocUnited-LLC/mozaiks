@@ -263,11 +263,13 @@ limits and provider-accounting regressions remain required.
 
 In 1.3.4 (from 1.3.2), `prompt_tokens` is the whole input for every provider,
 and cache reads and writes are parts of it. Anthropic and Bedrock previously
-reported only the uncached input, so on a cached Anthropic call the receipt's
-`min(cached, prompt)` clamp left the cache read almost unbilled. Mozaiks pricing
-already treats cached tokens as part of `prompt_tokens`, so the cache read is
-now billed at the cached rate and the rest at the input rate. Cache writes are
-billed at the base input rate because the catalog has no write rate. The new
+reported only the uncached input, so on a cached Anthropic call the usage
+ledger's `min(cached, prompt)` clamp dropped most of the cache read from the
+measured usage. The ledger's cost estimate already treats cached tokens as part of
+`prompt_tokens`, so it now prices the cache read at the cached rate and the rest
+at the input rate. Cache writes are priced at the base input rate because the
+catalog has no write rate. These are measurements and estimates; authoritative
+billing belongs to the hosted product. The new
 `cache_creation_extended_input_tokens` field is not read. `AgentReply.content()`
 correction and agent-level middleware reapplication are unchanged, and no
 attempt provenance is exposed. The `anthropic` cases of
@@ -423,9 +425,12 @@ upstream changelog into this document.
   an object, which AG2's packet builder always produces.
 - **Provider behavior moved under existing adapters**: from 1.3.3 a fresh
   install takes `google-genai` 3.x, whose Gemini Developer API default is `v1`
-  instead of `v1beta`. Mozaiks does not set `api_version`; its default
-  `gemini-3.8-flash` is neither a `-latest` alias nor a preview, and its
-  timeout-aware `httpx.AsyncClient` is still accepted. No live Gemini call was
+  instead of `v1beta`. Mozaiks does not set `api_version` and its model
+  configuration has no field for it; its default `gemini-3.8-flash` is neither
+  a `-latest` alias nor a preview, and its timeout-aware `httpx.AsyncClient` is
+  still accepted. An operator who configures a `-latest` alias or a preview
+  model served only on `v1beta` sets `GOOGLE_GENAI_API_VERSION=v1beta`, which
+  google-genai 3.x reads when AG2 passes no version. No live Gemini call was
   made. Mozaiks does not pin `google-genai`, following AG2. The 1.3.2 usage
   change is recorded under `AG2-WP-014`.
 - **Other changes do not reach Mozaiks**: a turn that ends on a final tool
