@@ -9,7 +9,13 @@ const require = createRequire(import.meta.url);
 const { matchRoutes } = require("react-router");
 const pages = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../factory_app/app/admin/pages");
 const { settingsPagePath } = await import(pathToFileURL(path.join(pages, "settingsPages.js")).href);
-const link = (hostPages, kind, appId) => settingsPagePath(hostPages, kind, appId, matchRoutes);
+const { getShellRoutes } = await import(
+  pathToFileURL(path.resolve(pages, "../../../../chat-ui/src/navigation/shellRoutes.js")).href
+);
+// As SettingsRefinement calls it: with the router's matcher and the shell's core routes.
+const link = (hostPages, kind, appId) => settingsPagePath(
+  hostPages, kind, appId, matchRoutes, getShellRoutes(hostPages).coreRoutes,
+);
 
 test("without declared routes each kind keeps the framework default page", () => {
   assert.equal(link(undefined, "branding", "app-1"), "/apps/app-1/branding");
@@ -56,6 +62,13 @@ test("a URL another, more specific route would open is not used", () => {
   // A later route of the settings page that the router would open is used.
   const withLater = [...hostPages, { path: "/workspace/:appId/plans", component: "AppBillingPage" }];
   assert.equal(link(withLater, "subscription", "demo"), "/workspace/demo/plans");
+});
+
+test("a URL one of the shell's own routes would open is not used", () => {
+  // The shell registers /chat/* and /app/* before declared pages; app "chat" would open the chat.
+  const hostPages = [{ path: "/:appId", component: "AppBillingPage" }];
+  assert.equal(link(hostPages, "subscription", "chat"), "/apps/chat/billing");
+  assert.equal(link(hostPages, "subscription", "shop"), "/shop");
 });
 
 test("the project page is never guessed from the portal component that renders many portals", () => {

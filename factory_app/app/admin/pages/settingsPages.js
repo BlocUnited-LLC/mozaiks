@@ -25,16 +25,20 @@ function rendersComponent(page) {
   return Boolean(page?.component) && !page.transition && !page.workflow
 }
 
-// `matchRoutes` is the router's own matcher (react-router's). A filled-in URL is used only when
-// the router would open that same route for it, not a more specific one declared beside it.
-export function settingsPagePath(pages, kind, appId, matchRoutes) {
+// `matchRoutes` is the router's own matcher (react-router's), and `coreRoutes` the routes the shell
+// registers before the declared pages (chat-ui getShellRoutes). A filled-in URL is used only when
+// the router would open that same route for it, not a core route or a more specific page.
+export function settingsPagePath(pages, kind, appId, matchRoutes, coreRoutes = []) {
   const target = SETTINGS_PAGES[kind] || SETTINGS_PAGES.building
   const fallback = `/apps/${encodeURIComponent(appId)}/${target.segment}`
   if (!target.component || typeof matchRoutes !== 'function') return fallback
   const declared = (Array.isArray(pages) ? pages : []).filter((page) => typeof page?.path === 'string')
-  const routes = declared
-    .filter((page) => page.component || page.transition || page.workflow)
-    .map((page) => ({ path: page.path, page }))
+  const routes = [
+    ...(Array.isArray(coreRoutes) ? coreRoutes : []).map((route) => ({ path: route.path, page: route })),
+    ...declared
+      .filter((page) => page.component || page.transition || page.workflow)
+      .map((page) => ({ path: page.path, page })),
+  ]
   for (const page of declared) {
     if (page.component !== target.component || !rendersComponent(page) || !appIdOnly(page.path)) continue
     const url = page.path.replace(':appId', encodeURIComponent(appId))

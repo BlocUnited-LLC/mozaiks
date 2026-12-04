@@ -32,6 +32,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       'react-router-dom': path.join(shell, 'node_modules/react-router-dom'), 'react-icons': path.join(shell, 'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
       '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
+      '@mozaiks/chat-ui/navigation/shellRoutes.js': path.join(root, 'chat-ui/src/navigation/shellRoutes.js'),
     },
     plugins: [{ name: 'host-context', setup(builder) {
       builder.onResolve({ filter: /^@mozaiks\/chat-ui\/workspace$|ChatUIContext$|NavigationProvider$/ }, args => ({ path: args.path.endsWith('workspace') ? 'workspace' : 'context', namespace: 'fixture' }));
