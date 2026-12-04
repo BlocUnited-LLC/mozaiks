@@ -248,7 +248,8 @@ def validate_collection_fields(collection: Mapping[str, Any], location: str) -> 
     if search_fields is not None:
         strings = [str(field.get("name")) for field in fields if field.get("type") == "string"]
         if (not isinstance(search_fields, list) or not search_fields
-                or len(set(search_fields)) != len(search_fields) or any(item not in strings for item in search_fields)):
+                or not all(isinstance(item, str) and item in strings for item in search_fields)
+                or len(set(search_fields)) != len(search_fields)):
             raise DataContractFieldError(
                 f"{location}: search_fields {search_fields!r} must list distinct declared string fields, "
                 f"or be null to search every string field; valid choices={strings}"
