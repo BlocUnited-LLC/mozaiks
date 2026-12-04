@@ -242,7 +242,8 @@ than becoming synthetic IDs. Canonical get/update/delete fixtures must bind
 their target to the observer's actual `record`. Update and delete use the
 collection's canonical record ID field. Get binds its authored request key to
 the collection's canonical read lookup field (`search_by`, otherwise the
-generated record id: `<entity>_id`, else `id`, else `_id`). Setup-response IDs, literals and caller identity
+record id its canonical create assigns: `<entity>_id`, else `id`; a collection
+without canonical create uses `_id`). Setup-response IDs, literals and caller identity
 cannot replace these record bindings. This identity check runs during module
 contract admission, before service generation; full cross-module and role
 closure still runs against the assembled bundle.

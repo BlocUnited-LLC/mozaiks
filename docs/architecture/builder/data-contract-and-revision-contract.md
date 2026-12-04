@@ -337,8 +337,10 @@ design work implemented by ServiceAgent. Canonical create assigns the generated
 record id, which is the declared `<entity>_id` field, else `id`, else Mongo
 `_id`; clients never supply it. `search_by` is the canonical get lookup and may
 be a user-entered natural key, which is never overwritten with a generated id.
-Canonical get resolves `search_by`, then the generated record id (`<entity>_id`,
-else `id`, else Mongo `_id`), the same key update and delete address.
+Canonical get resolves `search_by`, then the record id canonical create assigns
+(`<entity>_id`, else `id`), the same key update and delete address. A collection
+without canonical create (workflow- or platform-written) resolves Mongo `_id`,
+because a declared id field there may be missing or repeated.
 List/get responses retain Mongo `_id` as a string when it supplies either the
 generated record identity or the get lookup, alongside the declared fields.
 When a revision introduces a managed `updated_at` timestamp, Factory checks the

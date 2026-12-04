@@ -342,15 +342,26 @@ def test_a_get_that_misses_a_record_names_the_canonical_get_key(monkeypatch):
             "field, look them up by 'note_id'.") in message
 
 
+_ACTION_WRITTEN = {"write_mode": "module_action"}
+
+
 @pytest.mark.parametrize(("collection", "expected"), [
-    ({"name": "notes", "entity": "Note", "search_by": None, "fields": [{"name": "note_id"}, {"name": "title"}]},
-     "finds a record by 'note_id' because notes declares no search_by, so the get uses the generated record id. "
-     "If the implementation looks records up by another field, look them up by 'note_id'."),
-    ({"name": "notes", "entity": "Note", "fields": [{"name": "id"}, {"name": "title"}]},
-     "finds a record by 'id' because notes declares no search_by, so the get uses the generated record id."),
-    ({"name": "notes", "entity": "Note", "fields": [{"name": "title"}]},
-     "finds a record by '_id' because notes declares no search_by and no generated record id field. If the "
-     "implementation looks records up by another field, look them up by '_id', accepting the string and its ObjectId form."),
+    ({"name": "notes", "entity": "Note", "search_by": None, "lifecycle": _ACTION_WRITTEN,
+      "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by 'note_id' because notes declares no search_by, so the get uses the record id its "
+     "canonical create assigns. If the implementation looks records up by another field, look them up by 'note_id'."),
+    ({"name": "notes", "entity": "Note", "lifecycle": _ACTION_WRITTEN, "fields": [{"name": "id"}, {"name": "title"}]},
+     "finds a record by 'id' because notes declares no search_by, so the get uses the record id its canonical "
+     "create assigns."),
+    ({"name": "notes", "entity": "Note", "lifecycle": _ACTION_WRITTEN, "fields": [{"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by, and no canonical create assigns its records a "
+     "generated id, so Mongo '_id' is the key every record carries. If the implementation looks records up by "
+     "another field, look them up by '_id', accepting the string and its ObjectId form."),
+    # A workflow writes these records, so no canonical create assigns note_id and only Mongo '_id' is certain.
+    ({"name": "notes", "entity": "Note", "lifecycle": {"write_mode": "workflow_write"},
+      "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by, and no canonical create assigns its records a "
+     "generated id, so Mongo '_id' is the key every record carries."),
     ({"name": "notes", "entity": "Note", "search_by": "title", "fields": [{"name": "note_id"}, {"name": "title"}]},
      "finds a record by 'title' because notes declares search_by: title."),
 ])

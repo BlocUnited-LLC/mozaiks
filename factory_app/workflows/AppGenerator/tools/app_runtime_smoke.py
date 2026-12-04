@@ -2100,9 +2100,10 @@ def _canonical_get_key_note(entity: _Entity, action: str, lookup_value: Any) -> 
     if entity.collection.get("search_by"):
         reason = f"{name} declares search_by: {lookup}"
     elif lookup == "_id":
-        reason = f"{name} declares no search_by and no generated record id field"
+        reason = (f"{name} declares no search_by, and no canonical create assigns its records a "
+                  "generated id, so Mongo '_id' is the key every record carries")
     else:
-        reason = f"{name} declares no search_by, so the get uses the generated record id"
+        reason = f"{name} declares no search_by, so the get uses the record id its canonical create assigns"
     return (f" The probe sent A's record {lookup!r} ({lookup_value!r}) as id: {action} finds a record by"
             f" {lookup!r} because {reason}. If the implementation looks records up by another field,"
             f" look them up by {lookup!r}"

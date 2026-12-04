@@ -27,11 +27,15 @@ from mozaiksai.core.workflow.context.authority import build_context_authority_po
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.context.schema import load_context_variables_config
 from mozaiksai.core.workflow.generator_support.code_files import discard_pack_owned_outputs
+from mozaiksai.core.workflow.generator_support.data_contract_fields import read_lookup_field
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     reachable_page_action_keys,
+)
+from mozaiksai.core.workflow.generator_support.page_binding_construction import (
+    record_identity_field,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     compile_authored_page_files,
@@ -664,6 +668,23 @@ def test_the_generated_record_id_identifies_a_record_without_a_search_key_or_ind
         "open-create_task", "open-revise_task", "open-delete_task",
     ]
     assert not [r for r in caplog.records if "declares no record identity" in r.getMessage()]
+
+
+@pytest.mark.parametrize("lifecycle", [
+    {"write_mode": "workflow_write", "migration_policy": "additive_only"},
+    {"write_mode": "module_action", "migration_policy": "additive_only",
+     "module_writes": [{"operation": "update", "fields": ["title"]}]},
+])
+def test_a_declared_id_no_canonical_create_assigns_does_not_identify_a_record(lifecycle):
+    """Codex review of 7a26eee50: without a canonical create, a declared task_id is written by
+    whoever writes the record and may be missing or repeated, so it is not the record's identity."""
+    contract = _contract_without("search_by", "indexes")
+    contract["surfaces"][0]["collections"][0]["lifecycle"] = lifecycle
+    collection = contract["surfaces"][0]["collections"][0]
+    assert record_identity_field(collection) is None
+    assert read_lookup_field(collection) == "_id"
+    stamped = {**collection, "lifecycle": {"write_mode": "module_action", "migration_policy": "additive_only"}}
+    assert record_identity_field(stamped) == read_lookup_field(stamped) == "task_id"
 
 
 def test_a_collection_with_no_identity_at_all_still_gets_the_create_and_logs_the_refusals(caplog):
