@@ -85,25 +85,50 @@ class _Records:
         self.records = records
 
     @classmethod
+    def _check(cls, filters):
+        """Refuse the whole filter before matching, so no branch escapes by short-circuit."""
+        for key, condition in filters.items():
+            if key == "$or" and isinstance(condition, list):
+                for branch in condition:
+                    cls._check(branch)
+            elif not (isinstance(condition, dict) and set(condition) == {"$regex", "$options"}
+                      and condition["$options"] == "i"):
+                raise AssertionError(f"the constructed list sent an operator this proof does not model: {condition!r}")
+
+    @classmethod
     def _matches(cls, record, filters):
         for key, condition in filters.items():
             if key == "$or":
                 if not any(cls._matches(record, branch) for branch in condition):
                     return False
-            elif set(condition) == {"$regex", "$options"} and condition["$options"] == "i":
+            else:
                 value = record.get(key)
                 if not isinstance(value, str) or not re.search(condition["$regex"], value, re.IGNORECASE):
                     return False
-            else:
-                raise AssertionError(f"the constructed list sent an operator this proof does not model: {condition!r}")
         return True
 
     async def count(self, filters):
+        self._check(filters)
         return sum(self._matches(record, filters) for record in self.records)
 
     async def aggregate(self, pipeline):
         assert set(pipeline[0]) == {"$match"}
+        self._check(pipeline[0]["$match"])
         return [record for record in self.records if self._matches(record, pipeline[0]["$match"])]
+
+
+@pytest.mark.parametrize("filters", [
+    {"$or": [{"title": {"$regex": "milk", "$options": "i"}}, {"body": {"$eq": "milk and eggs"}}]},
+    {"title": "Groceries"},
+    {"$and": [{"title": {"$regex": "milk", "$options": "i"}}]},
+])
+@pytest.mark.asyncio
+async def test_the_record_matcher_refuses_any_operator_it_does_not_model(filters):
+    records = _Records([{"id": "a", "title": "milk", "body": "milk and eggs"}])
+    with pytest.raises(AssertionError, match="does not model"):
+        await records.count(filters)
+    with pytest.raises(AssertionError, match="does not model"):
+        await records.aggregate([{"$match": filters}])
 
 
 @pytest.mark.parametrize(("search_fields", "expected"), [(None, ["a", "b"]), (["title"], ["a"])])
