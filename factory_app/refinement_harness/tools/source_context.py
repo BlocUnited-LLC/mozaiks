@@ -42,7 +42,7 @@ async def search_app_source_context(
     bundle = bundle_result["bundle"]
     # These checkpoints already have a workspace inventory and a graph.
     match_limits = {"scope_requested": 6, "coding_requested": 4}
-    limit = _bounded_int(max_results, default=12, minimum=1, maximum=match_limits.get(tool_context.checkpoint, 40))
+    limit = _bounded_int(max_results, default=12, minimum=1, maximum=match_limits.get(tool_context.checkpoint or "", 40))
     payload["present"] = True
     payload["results"] = search_source_corpus(bundle, resolved_query, max_results=limit)
     if tool_context.checkpoint not in match_limits:
