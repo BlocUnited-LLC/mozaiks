@@ -88,12 +88,15 @@ class _Records:
     def _check(cls, filters):
         """Refuse the whole filter before matching, so no branch escapes by short-circuit."""
         for key, condition in filters.items():
-            if key == "$or" and isinstance(condition, list):
+            if key == "$or":
+                if not isinstance(condition, list):
+                    raise AssertionError(f"the constructed list sent an operator this proof does not model: {condition!r}")
                 for branch in condition:
                     cls._check(branch)
-            elif not (isinstance(condition, dict) and set(condition) == {"$regex", "$options"}
-                      and condition["$options"] == "i"):
-                raise AssertionError(f"the constructed list sent an operator this proof does not model: {condition!r}")
+            elif key.startswith("$") or not (
+                isinstance(condition, dict) and set(condition) == {"$regex", "$options"} and condition["$options"] == "i"
+            ):
+                raise AssertionError(f"the constructed list sent an operator this proof does not model: {key!r}")
 
     @classmethod
     def _matches(cls, record, filters):
@@ -121,6 +124,8 @@ class _Records:
     {"$or": [{"title": {"$regex": "milk", "$options": "i"}}, {"body": {"$eq": "milk and eggs"}}]},
     {"title": "Groceries"},
     {"$and": [{"title": {"$regex": "milk", "$options": "i"}}]},
+    {"$or": [{"title": {"$regex": "milk", "$options": "i"}}, {"$comment": {"$regex": "milk", "$options": "i"}}]},
+    {"$or": {"title": {"$regex": "milk", "$options": "i"}}},
 ])
 @pytest.mark.asyncio
 async def test_the_record_matcher_refuses_any_operator_it_does_not_model(filters):
