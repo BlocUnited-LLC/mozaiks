@@ -759,6 +759,7 @@ agents:
         is null unless an explicit launch contract supplies them; export owns deployment files.
   max_consecutive_auto_reply: 8
   structured_outputs_required: true
+  prompted_schema_providers: [google]
 - name: AppSchemaAgent
   pending_turn_replay: block
   prompt_sections:
@@ -1147,6 +1148,7 @@ agents:
       **CRITICAL**: Output ONLY the raw JSON object.
   max_consecutive_auto_reply: 6
   structured_outputs_required: true
+  prompted_schema_providers: [google]
 
 - name: AppUIQualityAgent
   prompt_sections:
@@ -2006,6 +2008,7 @@ agents:
       Emit ConfigMiddlewareOutput only after all files pass. Do not include validation shell output in the JSON.
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
+  prompted_schema_providers: [google]
   sandbox_shell: true
 - name: RefinementHarnessAgent
   pending_turn_replay: block
@@ -2935,6 +2938,7 @@ agents:
       Emit ControllerOutput only after all files pass. Do not include validation shell output in the JSON.
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
+  prompted_schema_providers: [google]
   sandbox_shell: true
 - name: AdminRegistryAgent
   prompt_sections:
