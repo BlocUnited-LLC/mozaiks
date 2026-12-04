@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
+import { NavigationContext } from '@mozaiks/chat-ui/providers/NavigationProvider'
 import HarnessDecisionCard from '../../ui/components/HarnessDecisionCard.jsx'
 import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
 import RefinementControls from './RefinementControls.jsx'
 import { studioFetch } from './studioApi.js'
+import { settingsPagePath } from './settingsPages.js'
 
 export function SettingsResume({ resume, appId, onReturned }) {
   const [state, setState] = useState({})
@@ -68,7 +70,9 @@ export default function SettingsRefinement({ descriptor, appId }) {
   const [error, setError] = useState(null)
   const [cancelling, setCancelling] = useState(false)
   const [stateReady, setStateReady] = useState(false)
+  // The kind of another edit awaiting a decision; its page comes from the host's routes.
   const [otherPending, setOtherPending] = useState(null)
+  const navigation = useContext(NavigationContext)
   const active = useRef(null)
   const key = JSON.stringify(descriptor?.selection)
   const selection = descriptor?.selection
@@ -93,8 +97,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
               setOpen(true)
               setStateReady(true)
             } else {
-              const suffix = savedSelection?.kind === 'branding' ? 'branding' : savedSelection?.kind === 'subscription' ? 'billing' : 'building'
-              setOtherPending('/apps/' + encodeURIComponent(appId) + '/' + suffix)
+              setOtherPending(savedSelection?.kind || 'building')
             }
           } else setStateReady(true)
         }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
@@ -171,7 +174,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
   const decision = pending ? { ...pending, actions: currentProposal ? (pending.actions || []).filter(action =>
     ['confirm_recommended_workflow', 'run_recommended_workflow', 'apply_proposed_scope'].includes(action.action_id)) : [] } : null
   return <div className="space-y-4">
-    {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={otherPending}>Open pending edit</LinkButton></div>}
+    {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={settingsPagePath(navigation?.pages, otherPending, appId)}>Open pending edit</LinkButton></div>}
     {!otherPending && !open && !result && <ActionButton variant="outline" className="rounded-full" disabled={!stateReady} onClick={() => setOpen(true)}>Edit {label}</ActionButton>}
     {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest}
       title={'Edit ' + label} description="Describe the change to this app. The existing refinement flow stages a saved candidate for review."
