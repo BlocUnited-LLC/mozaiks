@@ -48,6 +48,7 @@ from .intelligence import (
 )
 from .journeys import (
     AppJourney,
+    AppJourneyAudience,
     AppJourneyCatalog,
     AppJourneySelection,
     load_app_journeys,
@@ -172,6 +173,7 @@ __all__ = [
     "AppContextSurfaceIndexes",
     "AppContextVersion",
     "AppJourney",
+    "AppJourneyAudience",
     "AppJourneyCatalog",
     "AppJourneySelection",
     "load_app_journeys",

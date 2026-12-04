@@ -1095,3 +1095,23 @@ only store a user's choice.
 - [Workflow Architecture](workflow-architecture.md)
 - [Workflow Authoring Contracts](workflow-authoring-contracts.md)
 - [Domain-Agnostic Build Factory](domain-agnostic-build-factory.md)
+
+### Approved build evidence for refinement
+
+A Studio refinement request can carry up to four packets in `build_evidence`
+and an opaque `evidence_approval_id` referencing the owner's saved approval.
+Each `mozaiks.refinement_evidence.v1` entry identifies its research or discovery
+source, the exact baseline build, an observation and an acceptance check.
+The producer snapshots the reviewed content and computes SHA-256 from the
+canonical JSON fields excluding the digest. Before classification, the Studio
+host calls its async `app.state.resolve_refinement_evidence_approval` with
+`principal`, `host_app_id`, `owner_user_id`, `target_app_id`, `build_registry_id`,
+`baseline_build_id` and `approval_id`. The resolver looks up the approved
+snapshot in the authenticated owner's scope and returns its `raw_user_request`,
+`build_key` and ordered `build_evidence` list, or `None`. Studio requires an
+exact match, including each digest, for initial admission, scope confirmation
+and retry. Factory persists the entries with the change request and includes
+them in the coding context. Hosts can continue to submit ordinary text edits
+without configuring an evidence resolver.
+Evidence values describe the app and the requested outcome. They do not
+authorize changes or expand the approved file scope.

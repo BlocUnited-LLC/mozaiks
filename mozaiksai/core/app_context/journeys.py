@@ -36,6 +36,16 @@ NodeId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 _MAX_CATALOG_BYTES = 4 * 1024 * 1024
 
 
+class AppJourneyAudience(BaseModel):
+    """A task perspective declared by an app for this journey."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: JourneyId
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
 class AppJourney(BaseModel):
     """One user goal and the source-backed app features it exercises."""
 
@@ -47,6 +57,14 @@ class AppJourney(BaseModel):
     success_criterion: Text
     start_route: str | None = Field(default=None, max_length=1024)
     graph_node_ids: tuple[NodeId, ...] = Field(default=(), max_length=64)
+    audiences: tuple[AppJourneyAudience, ...] = Field(default=(), max_length=8)
+
+    @field_validator("audiences")
+    @classmethod
+    def _unique_audience_ids(cls, values: tuple[AppJourneyAudience, ...]) -> tuple[AppJourneyAudience, ...]:
+        if len(values) != len({audience.id for audience in values}):
+            raise ValueError("Duplicate audience id in app journey")
+        return values
 
     @field_validator("start_route")
     @classmethod

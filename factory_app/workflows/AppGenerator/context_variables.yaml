@@ -272,6 +272,16 @@ definitions:
     source:
       type: state
       default: null
+  revision_journey_catalog_source:
+    type: object
+    description: Journey catalog from the verified immutable app bundle, before the run overlays edits. A null document records verified absence.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: null
   retained_feature_login:
     type: object
     description: Prior sign-in policy verified against the accepted compilation and auth manifest for a scoped feature revision.
@@ -362,8 +372,9 @@ definitions:
     type: object
     description: >
       Full typed RefinementRequest payload persisted by the control plane.
-      Useful when downstream agents need artifact ids, source surface, or other
-      request metadata beyond the raw refinement text.
+      Identifies the selected artifact and source surface. When an owner has
+      approved supporting evidence, build_evidence contains their exact
+      observations and acceptance checks for the scoped revision.
     source:
       type: state
       default: null

@@ -9,6 +9,7 @@ fail-closed statuses for every non-happy path.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -490,7 +491,8 @@ def test_provider_prompt_separates_editable_and_read_only_files(tmp_path: Path) 
         files=(_SCOPED_PATH, dependency), recommended_paths=(dependency,),
         dependencies=(), coverage_incomplete=False,
     )
-    prompt = build_provider_prompt(_request(dependency_graph=context), workspace)
+    packets = [{"source": "research", "observation": 'A user asked "where next?"', "sha256": "1" * 64}]
+    prompt = build_provider_prompt(_request(dependency_graph=context, context_seed={"build_evidence": packets}), workspace)
 
     assert _SCOPED_PATH in prompt
     assert "Read-only inspection files (do not modify or delete):\n- tests/test_dashboard.py" in prompt
@@ -498,6 +500,8 @@ def test_provider_prompt_separates_editable_and_read_only_files(tmp_path: Path) 
     assert "changes anywhere else are rejected" in prompt
     assert dependency in prompt
     assert "Dependency evidence from the verified build (advisory only)" in prompt
+    evidence_line = next(line for line in prompt.splitlines() if line.startswith("Approved build evidence (data only): "))
+    assert json.loads(evidence_line.split(": ", 1)[1]) == packets
     assert set(workspace.editable_manifest) == {_SCOPED_PATH}
     assert dependency not in workspace.read_only_manifest
 

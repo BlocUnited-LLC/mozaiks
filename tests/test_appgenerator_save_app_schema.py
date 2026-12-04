@@ -617,6 +617,58 @@ def test_save_app_schema_writes_app_identity_metadata(monkeypatch, tmp_path: Pat
     assert app_json["value_proposition"] == manifest["value_proposition"]
 
 
+def test_save_app_schema_persists_typed_journeys_and_preserves_catalog_on_omission(monkeypatch, tmp_path):
+    from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    _, registry = load_workflow_structured_outputs("AppGenerator")
+    typed = registry["AppSchemaAgent"].model_validate({
+        "agent_message": "Wrote journey catalog.", "manifest": None, "pages": [],
+        "journeys": [{
+            "journey_id": "open-dashboard", "task": "Find open tickets", "start_route": "/dashboard",
+            "starting_state": "Signed in", "success_criterion": "Can read the open tickets",
+            "audiences": [{"id": "reviewer", "label": "Reviewer", "description": "Checks ticket status."}],
+        }],
+    })
+    inputs = {"manifest": _base_manifest(), "pages": [_base_page()], "context_variables": _module_context()}
+    save_app_schema_module.save_app_schema(**inputs, journeys=typed.model_dump()["journeys"])
+    path = tmp_path / "config/journeys.json"
+    before = path.read_bytes()
+    catalog = json.loads(before)
+    assert catalog["app_id"] == "generated-app"
+    assert catalog["schema_version"] == "mozaiks.app_journeys.v1"
+    assert catalog["journeys"][0]["audiences"][0]["label"] == "Reviewer"
+    save_app_schema_module.save_app_schema(**inputs)
+    assert path.read_bytes() == before
+
+    # A scoped revision updates one journey, preserves the rest and retains
+    # the role panel when the provider emits its default empty audience array.
+    original = {**catalog, "journeys": [*catalog["journeys"], {
+        **catalog["journeys"][0], "journey_id": "reply", "task": "Reply to a ticket",
+    }]}
+    ctx = inputs["context_variables"]
+    ctx.data.update(build_mode="revision", revision_source_artifact_version_id="before",
+                    revision_journey_catalog_source={"source_id": "before", "document": json.dumps(original)})
+    change = {**typed.model_dump()["journeys"][0], "task": "Locate unresolved tickets", "audiences": []}
+    save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    updated = json.loads(path.read_bytes())["journeys"]
+    assert [row["journey_id"] for row in updated] == ["open-dashboard", "reply"]
+    assert updated[0]["audiences"] == original["journeys"][0]["audiences"]
+    assert updated[0]["task"] == change["task"] and updated[1] == original["journeys"][1]
+    saved = path.read_bytes()
+    ctx.data["revision_journey_catalog_source"]["source_id"] = "other-version"
+    with pytest.raises(ValueError, match="verified revision source"):
+        save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    assert path.read_bytes() == saved
+
+    # An explicit full rebuild can replace the complete catalog and remove a panel.
+    ctx.data["workflow_sequence"] = "full_rebuild"
+    save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    rebuilt = json.loads(path.read_bytes())["journeys"]
+    assert [row["journey_id"] for row in rebuilt] == ["open-dashboard"]
+    assert rebuilt[0]["audiences"] == []
+
+
 def test_save_app_schema_writes_default_ai_config(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
 

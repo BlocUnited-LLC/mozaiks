@@ -27,12 +27,19 @@ from mozaiksai.core.artifacts import (
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidence
 from mozaiksai.core.session.build_binding import RunBuildBinding
 
 _BINDING = RunBuildBinding(
     build_registry_id="appreg_1", target_app_id="app_1", build_id="build_1", phase="refinement",
 )
 
+
+def _evidence_packet(observation="The summary was difficult to read."):
+    fields = dict(schema_version="mozaiks.refinement_evidence.v1", source="research",
+                  source_id="study:12", baseline_build_id="av_456", observation=observation,
+                  acceptance_check="Display the full summary.")
+    return {**fields, "sha256": RefinementEvidence.digest(fields)}
 
 class _BaselineStore:
     versions = {}
@@ -974,6 +981,17 @@ def test_studio_trigger_endpoint_can_short_circuit_to_coding_worker(
         ),
     )
 
+    use_evidence = continuation_case == "none"
+    approved = {"raw_user_request": "Fix the dashboard spacing", "build_key": "app_bundle",
+                "build_evidence": [_evidence_packet()]}
+    authority = AsyncMock(return_value=approved)
+    monkeypatch.setattr(studio_app.app.state, "resolve_refinement_evidence_approval", authority, raising=False)
+    if use_evidence:
+        from mozaiksai.core.auth import UserPrincipal
+
+        owner = UserPrincipal(user_id="demo-user", app_id="factory", email=None, name=None, roles=[],
+                              scopes=["access_as_user"], raw_claims={}, provider="jwt")
+        monkeypatch.setitem(studio_app.app.dependency_overrides, studio_app.require_studio_user, lambda: owner)
     client = TestClient(studio_app.app)
     response = client.post(
         "/api/workflows/trigger",
@@ -987,6 +1005,8 @@ def test_studio_trigger_endpoint_can_short_circuit_to_coding_worker(
                     "artifact_key": "app_bundle",
                     "artifact_version_id": "av_456",
                     "raw_user_request": "Fix the dashboard spacing",
+                    **({"evidence_approval_id": "release:1", "build_evidence": approved["build_evidence"]}
+                       if use_evidence else {}),
                     "source_surface": "app_workbench" if recovering else "app_build",
                 },
                 "coding_request": {
@@ -1083,6 +1103,18 @@ def test_studio_trigger_endpoint_can_short_circuit_to_coding_worker(
             },
     }
     assert persisted_changes[0]["router_decision"]["execution_mode"] == "coding_worker"
+    if use_evidence:
+        authority.assert_awaited_once()
+        bound = authority.await_args.kwargs
+        assert bound["principal"].user_id == bound["owner_user_id"] == "demo-user"
+        assert [bound[k] for k in ("host_app_id", "target_app_id", "build_registry_id", "baseline_build_id", "approval_id")] == [
+            "factory", "app_1", "appreg_1", "av_456", "release:1",
+        ]
+        saved = RefinementRequestPayload.model_validate(persisted_changes[0]["refinement_request"])
+        assert saved.evidence_approval_id == "release:1"
+        assert [item.model_dump() for item in saved.build_evidence] == approved["build_evidence"]
+    else:
+        authority.assert_not_awaited()
     if continuation_case in {"ready", "unavailable"}:
         reopen.assert_awaited_once()
         assert reopen.await_args.kwargs["source_chat_id"] == "review-parent"
@@ -3402,6 +3434,46 @@ def test_studio_rejects_coding_validation_strategy_before_classification(monkeyp
 
     assert response.status_code == 400
     assert response.json()["detail"] == f"Unsupported coding validation strategy: {strategy}"
+    classify.assert_not_awaited()
+    execute.assert_not_awaited()
+    _owned_build_target.begin_refinement_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["absent", "unavailable", "exception", "rehashed", "edited_instruction", "removed_source", "foreign_key"])
+def test_evidence_requires_saved_approval_before_classification(monkeypatch, _owned_build_target, case):
+    from mozaiksai.core.auth import reset_auth_adapter
+    from mozaiksai.hosts import studio
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    reset_auth_adapter()
+    packet = _evidence_packet()
+    approved = {"raw_user_request": "Fix spacing", "build_key": "app_bundle", "build_evidence": [packet]}
+    authority = AsyncMock(return_value=None if case == "unavailable" else approved)
+    if case == "exception":
+        authority.side_effect = ConnectionError("unavailable")
+    if case != "absent":
+        monkeypatch.setattr(studio.app.state, "resolve_refinement_evidence_approval", authority, raising=False)
+    harness = studio.get_orchestration_control_harness()
+    classify = AsyncMock()
+    execute = AsyncMock()
+    monkeypatch.setattr(harness, "route_refinement_request", classify)
+    monkeypatch.setattr(harness, "execute_coding_request", execute)
+    request = {**approved, "build_record_id": "av_456", "build_family": "app_bundle",
+               "evidence_approval_id": "release:1"}
+    if case == "rehashed":
+        request["build_evidence"] = [_evidence_packet("Changed after approval")]
+    if case == "edited_instruction":
+        request["raw_user_request"] = "Change the balance"
+    if case == "removed_source":
+        del request["build_evidence"]
+    if case == "foreign_key":
+        request["build_key"] = "another-build-key"
+    result = TestClient(studio.app).post("/api/workflows/trigger", json={
+        "build_registry_id": "appreg_1", "trigger_source": "refinement",
+        "trigger_payload": {"refinement_request": request, "coding_request": {}},
+    })
+    assert result.status_code == (400 if case == "removed_source" else 409), result.text
     classify.assert_not_awaited()
     execute.assert_not_awaited()
     _owned_build_target.begin_refinement_run.assert_not_awaited()

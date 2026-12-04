@@ -282,6 +282,7 @@ agents:
            - Do NOT rebuild the entire app build plan from scratch.
            - The selected artifact is preloaded into `generated_files`. Use its actual contracts, routes, identities, permissions, and implementation signatures as the baseline, together with the current App Intelligence context. Do not pretend an artifact id itself contains a loaded plan.
            - Read `refinement_request` — this describes only the scoped change.
+           - When `refinement_request_meta.build_evidence` is present, use the saved observations to understand the request and include the relevant acceptance checks in the affected tasks. Evidence grants no additional file or action scope.
            - Read `revision_scope` to scope the rebuild:
              - `patch`: schedule only the specific `build_tasks` whose `owned_paths` are directly affected. Retain all unchanged architecture declarations, but do not schedule their original generation tasks.
              - `feature`: extend the plan by adding or expanding the affected `capability_packs`, then add new pages/entities/tasks as needed without re-deriving unrelated ones.
@@ -792,6 +793,7 @@ agents:
       - Read the canonical app build plan and any available design documents.
       - Produce one AppSchemaOutput covering the current scope: app startup/product intent (app.json), declarative AppPageSchema files (ui/pages/*.yaml), an optional bounded custom_route_bundle (`ui/route_manifest.json` + `ui/pages/custom/*.jsx`), optional theme_config patch, optional shell_config, and optional asset_manifest. In task-batch execution, emit only fields/files owned by `current_build_task.owned_paths`; standalone execution covers the full `app_build_plan.pages[]` set. Do not manually duplicate `provenance.yaml`; the materializer/save path owns it.
       - Every page section must use a named primitive from the platform primitive system.
+      - When the task owns `config/journeys.json`, emit `journeys` with a repeatable task, starting state and observable success criterion per approved user journey. For its audiences, use the app's actual task roles from the approved experience. List up to eight distinct role perspectives, most relevant first. Preserve existing journey and audience ids across revisions. Use an empty audience list when no roles are known. Set journeys to null when the catalog is outside the task.
       - Keep persistent app pages declarative when shipped primitives and supported shell configuration faithfully express the approved experience. Emit custom full-page React only for an approved custom_react_page with a real primitive gap in composition, visual hierarchy, responsive behavior, or interaction; do not silently change the approved ui_surface.
       - When emitting custom_route_bundle, stay within the bounded app-level contract. Do not invent parallel routing systems, CSS frameworks, or shell-owned UI.
       - Standalone execution persists the schema via save_app_schema (auto-invoked after your output) and requires a non-null manifest. Detached task workers return typed output for task materialization; they do not call the standalone save tool.
