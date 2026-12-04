@@ -350,6 +350,36 @@ test('an always-visible Add Note submits exactly once per creation', async (t) =
   }
 });
 
+test('a generated form with its own copy submits the title and body', async (t) => {
+  // The 2026-12-04 live run generated this shape: "Note" labels a textarea and the
+  // submit button reads "Capture Note", beside a table search box.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <form id="capture" novalidate>
+      <label for="t">Title<span>*</span></label><input id="t" placeholder="Title or quick thought...">
+      <label for="b">Note<span>*</span></label><textarea id="b" placeholder="Jot down details, ideas, or reminders..."></textarea>
+      <button type="submit">Capture Note</button>
+    </form>
+    <input type="search" aria-label="Search..." placeholder="Search..."><ul id="notes"></ul>
+    <script>
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    </script>`);
+  await createNote(page, 'Generated form note', 'Body typed into the textarea', 1000);
+  assert.deepEqual(
+    await page.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Generated form note', 'Body typed into the textarea']],
+  );
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());

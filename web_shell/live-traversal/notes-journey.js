@@ -60,18 +60,29 @@ export function requirePassedDraft(artifacts, draftId, appId) {
   return saved;
 }
 
+// Generated apps choose their own copy ("Note", "Capture Note"), so a field or
+// button is found by its role in the form that holds the title, not by wording.
+const BODY_NAME = /body|content|note text|details|^\s*note\b(?!\s*title)/i;
+
 export async function createNote(frame, title, body, timeout = 30000) {
   const titleField = frame.getByLabel(/title/i).or(frame.getByPlaceholder(/title/i)).first();
-  const bodyField = frame.getByLabel(/body|content|note text/i).or(frame.getByPlaceholder(/body|content|note text/i)).first();
   if (!await titleField.isVisible().catch(() => false)) {
     const open = frame.getByRole('button', { name: /^(new|add|create)( a)? note$/i }).first();
     if (await open.isVisible().catch(() => false)) await open.click();
   }
   await titleField.waitFor({ state: 'visible', timeout });
+  const form = frame.locator('form').filter({ has: titleField }).first();
+  const inForm = await form.count() > 0;
+  const scope = inForm ? form : frame;
+  const bodyField = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME))
+    .filter({ visible: true }).first();
   await bodyField.waitFor({ state: 'visible', timeout });
   await titleField.fill(title);
   await bodyField.fill(body);
-  await frame.getByRole('button', { name: /^(save|add|create)( a)?( note)?$/i }).first().click();
+  const submit = inForm
+    ? form.locator('button[type="submit"], input[type="submit"]').first()
+    : frame.getByRole('button', { name: /^(save|add|create|capture|submit)( a)?( note)?$/i }).first();
+  await submit.click();
   await frame.getByText(title, { exact: false }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout });
 }
 
