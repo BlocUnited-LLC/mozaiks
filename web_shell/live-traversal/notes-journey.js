@@ -64,6 +64,24 @@ export function requirePassedDraft(artifacts, draftId, appId) {
 // button is found by its role in the form that holds the title, not by wording.
 const BODY_NAME = /body|content|note text|details|^\s*note\b(?!\s*title)/i;
 
+// The first visible multiline or body-named field that is not the title field
+// itself: a title written as a textarea must never receive the body.
+async function noteBodyField(frame, scope, titleField, timeout) {
+  const title = await titleField.elementHandle();
+  const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    for (const candidate of await candidates.all()) {
+      if (await candidate.isVisible().catch(() => false)
+          && !await candidate.evaluate((element, other) => element === other, title).catch(() => true)) {
+        return candidate;
+      }
+    }
+    if (Date.now() >= deadline) throw new Error('No note body field beside the title field');
+    await frame.waitForTimeout(250);
+  }
+}
+
 export async function createNote(frame, title, body, timeout = 30000) {
   const titleField = frame.getByLabel(/title/i).or(frame.getByPlaceholder(/title/i)).first();
   if (!await titleField.isVisible().catch(() => false)) {
@@ -74,9 +92,7 @@ export async function createNote(frame, title, body, timeout = 30000) {
   const form = frame.locator('form').filter({ has: titleField }).first();
   const inForm = await form.count() > 0;
   const scope = inForm ? form : frame;
-  const bodyField = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME))
-    .filter({ visible: true }).first();
-  await bodyField.waitFor({ state: 'visible', timeout });
+  const bodyField = await noteBodyField(frame, scope, titleField, timeout);
   await titleField.fill(title);
   await bodyField.fill(body);
   const submit = inForm

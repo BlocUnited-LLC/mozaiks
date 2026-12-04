@@ -380,6 +380,33 @@ test('a generated form with its own copy submits the title and body', async (t) 
   );
 });
 
+test('a title written as a textarea never receives the body', async (t) => {
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <form id="capture" novalidate>
+      <label for="t">Note title</label><textarea id="t"></textarea>
+      <label for="b">Details</label><textarea id="b"></textarea>
+      <button type="submit">Keep it</button>
+    </form><ul id="notes"></ul>
+    <script>
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    </script>`);
+  await createNote(page, 'Textarea title note', 'Body in the details field', 1000);
+  assert.deepEqual(
+    await page.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Textarea title note', 'Body in the details field']],
+  );
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());
