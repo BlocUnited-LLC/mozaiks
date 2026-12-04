@@ -865,6 +865,28 @@ async def test_failed_runtime_stage_never_reports_a_preview(fragment, message):
 
 
 @pytest.mark.asyncio
+async def test_a_reported_configuration_error_fails_start_at_once_with_its_message():
+    """The 2026-12-04 live run waited 131 s, then said only that nothing became healthy, although the
+    runtime had already stopped on a missing preview OIDC setting."""
+    adapter = FakeSandboxAdapter()
+    adapter.command_results["preview_runtime check"] = SandboxRunResult(
+        success=False, exit_code=3, stdout="Configure preview VITE_OIDC_AUTHORITY\nfor this authenticated app\n",
+        stderr="secret-must-not-be-returned",
+    )
+    manager = _manager(adapter)
+    manager._startup_timeout_seconds = 300
+    state = await _create(manager)
+    await _sync_manifest(manager, state)
+    result = await manager.start(state.sandbox_id)
+    assert result.status == "error" and result.preview_url is None
+    assert result.last_error == (
+        "Preview runtime could not start: Configure preview VITE_OIDC_AUTHORITY for this authenticated app"
+    )
+    checks = [call for name, call in adapter.calls if name == "run_command" and "preview_runtime check" in call["command"]]
+    assert len(checks) == 1
+
+
+@pytest.mark.asyncio
 async def test_missing_manifest_fails_start():
     manager = _manager(FakeSandboxAdapter())
     state = await _create(manager)
