@@ -111,7 +111,12 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
             )
         invalid = set(names).difference(writable)
         if invalid:
-            raise DataContractFieldError(f"{location}.{operation} contains fields unavailable for client writes: {sorted(invalid)}")
+            raise DataContractFieldError(
+                f"{location}.{operation} contains fields unavailable for client writes: {sorted(invalid)}. "
+                "Remove them from this operation's fields: the runtime sets the record selector, owner and "
+                "scope fields and managed timestamps itself, and only declared string, boolean, integer, "
+                f"number and date fields are client-writable. Client-writable fields here: {sorted(writable)}."
+            )
         if len(set(names)) != len(names) or (operation == "delete" and names) or (operation == "update" and not names):
             raise DataContractFieldError(f"{location}.{operation} needs unique fields, at least one for update and none for delete")
         operations[operation] = tuple(names)
