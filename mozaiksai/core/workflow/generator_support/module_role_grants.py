@@ -242,6 +242,7 @@ def _custom_action_remedy(action: str, owner: str, collection: dict[str, Any]) -
 
 def _without_permissionless_pack_grants(
     grants: list[dict[str, Any]], index: GrantCollectionIndex, pack_authorization: PackAuthorization,
+    *, role_ids: set[str], surfaces: set[str],
 ) -> list[dict[str, Any]]:
     """Drop grants of selected pack actions that declare no permission.
 
@@ -249,8 +250,9 @@ def _without_permissionless_pack_grants(
     action, so the compiled role permissions are the same with or without it.
     The live traversal of 2026-12-03 rejected it with an exact remedy and the
     designer still repeated it on all three attempts, so it is removed here. A
-    grant left without actions is dropped. Unresolvable references are kept for
-    the checks below to report.
+    grant left without actions is dropped. A grant naming an undeclared role or
+    an unresolvable or unapproved collection is kept unchanged, so the checks
+    below still reject it rather than this cleanup hiding the error.
     """
     kept: list[dict[str, Any]] = []
     for grant in grants:
@@ -260,7 +262,7 @@ def _without_permissionless_pack_grants(
             kept.append(grant)
             continue
         pack_actions = pack_authorization.actions.get(owner)
-        if pack_actions is None:
+        if pack_actions is None or grant["role_id"] not in role_ids or owner not in surfaces:
             kept.append(grant)
             continue
         actions = [action for action in grant["actions"] if action not in pack_actions or pack_actions[action]]
@@ -293,13 +295,15 @@ def validate_access_policy(
         raise ValueError("access_policy grants require the approved data_contract and surface_map")
     pack_authorization = pack_authorization or PackAuthorization((), (), {}, {})
     index = GrantCollectionIndex(contract, pack_authorization)
-    policy["grants"] = _without_permissionless_pack_grants(policy["grants"], index, pack_authorization)
-    if not policy["grants"]:
-        return policy
     surfaces = {
         surface["surface_id"]: surface for surface in surface_map.get("surfaces", [])
         if surface.get("surface_kind") == "module" and surface.get("owner") == "app"
     }
+    policy["grants"] = _without_permissionless_pack_grants(
+        policy["grants"], index, pack_authorization, role_ids=set(role_ids), surfaces=set(surfaces),
+    )
+    if not policy["grants"]:
+        return policy
     canonical_owners: dict[tuple[str, str], str] = {}
     for (owner, name), collection in index.collections.items():
         if owner not in surfaces:
