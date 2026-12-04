@@ -240,6 +240,29 @@ def _custom_action_remedy(action: str, owner: str, collection: dict[str, Any]) -
             f"(custom_reads for a read) in this same bundle{generic}. ")
 
 
+def _permissionless_pack_grants(
+    grants: list[dict[str, Any]], index: GrantCollectionIndex, pack_authorization: PackAuthorization,
+) -> str:
+    """Name every grant of a pack action that has no permission, so one repair clears them all."""
+    found: dict[str, list[str]] = defaultdict(list)
+    for grant in grants:
+        try:
+            owner, _name = index.resolve(grant["collection"])
+        except ValueError:
+            continue
+        pack_actions = pack_authorization.actions.get(owner) or {}
+        for action in grant["actions"]:
+            qualified = f"{owner}.{action}"
+            if action in pack_actions and not pack_actions[action] and qualified not in found[grant["role_id"]]:
+                found[grant["role_id"]].append(qualified)
+    listed = "; ".join(f"role {role!r}: {', '.join(actions)}" for role, actions in found.items())
+    return (
+        "Selected pack actions that declare no permission cannot be granted: their access is set by the "
+        f"pack, not by roles. Remove each of these from grants[].actions in every role listed: {listed}. "
+        "Keep every other action unchanged, and delete a grant whose actions list becomes empty."
+    )
+
+
 def validate_access_policy(
     raw: Any, *, data_contract: Any, design_surface_map: Any, pack_authorization: PackAuthorization | None = None,
 ) -> dict[str, Any]:
@@ -332,7 +355,7 @@ def validate_access_policy(
             selected[owner, name].add(action)
             if pack_actions is not None:
                 if not pack_actions[action]:
-                    raise ValueError(f"pack action {owner}.{action} has no dispatch permission to grant")
+                    raise ValueError(_permissionless_pack_grants(policy["grants"], index, pack_authorization))
                 role_actions[role].add((owner, action))
                 role_permissions[role].update(pack_actions[action])
             else:

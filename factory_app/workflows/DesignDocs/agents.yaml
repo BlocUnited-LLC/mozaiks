@@ -105,6 +105,8 @@ agents:
       Use one collection owned by the action's module as its grant anchor.
       A role receiving a pack permission must explicitly list every action
       that shares that permission, including actions in other selected modules.
+      A pack action whose permissions list is empty has nothing to grant; leave
+      it out of every role's grants.
       The owner reviews the actual actions and pack identities.
       When verified selected packs supply all collections and the app uses default
       data policies, emit "data_contract": "selected_pack_data". Describe how

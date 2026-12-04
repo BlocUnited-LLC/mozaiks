@@ -535,6 +535,42 @@ def test_messaging_permission_uses_only_reviewed_real_pack_actions():
     ]
 
 
+def test_permissionless_pack_grants_are_all_named_with_their_remedy():
+    """The 2026-12-03 live run: DesignDocs repeated one ungrantable action because the rejection named
+    only the first occurrence and gave no remedy."""
+    root = ROOT / "factory_app/build_context/content"
+    metadata = verify_pack_integrity(root, "content")
+    authorization = _candidate_authorization({"capability_packs": [{
+        "id": "content", "pack_source_path": str(root), "capability_source": "generated_module",
+        "version": metadata["version"], "digest": metadata["digest"],
+    }]})
+    assert authorization.actions["content"]["list_entries"] == ()
+    assert authorization.actions["content"]["get_entry"] == ()
+    surface_map = {"surfaces": []}
+    data = _compose_reviewed_pack_data({"version": "1", "surfaces": [], "shared_collections": []}, surface_map, authorization)
+    roles = [{"role_id": role, "label": role.title(), "description": "Uses entries."} for role in ("viewer", "editor")]
+    writes = ["create_entry", "update_entry", "archive_entry"]
+    policy = {"roles": roles, "grants": [
+        {"role_id": "viewer", "collection": "entries", "actions": ["list_entries", "get_entry"]},
+        {"role_id": "editor", "collection": "entries", "actions": ["list_entries", *writes]},
+    ]}
+    with pytest.raises(ValueError) as rejected:
+        validate_access_policy(policy, data_contract=data, design_surface_map=surface_map,
+                               pack_authorization=authorization)
+    message = str(rejected.value)
+    assert "role 'viewer': content.list_entries, content.get_entry" in message
+    assert "role 'editor': content.list_entries" in message
+    assert "delete a grant whose actions list becomes empty" in message
+
+    repaired = {"roles": roles, "grants": [{"role_id": "editor", "collection": "entries", "actions": writes}]}
+    validated = validate_access_policy(repaired, data_contract=data, design_surface_map=surface_map,
+                                       pack_authorization=authorization)
+    assert compiled_role_grants(validated, data_contract=data, pack_authorization=authorization) == [
+        {"id": "viewer", "permissions": []},
+        {"id": "editor", "permissions": ["content.manage"]},
+    ]
+
+
 def test_selected_pack_data_cannot_be_forged_or_replaced(social):
     _, authorization, data, surface_map, policy = social
     changed = deepcopy(data)

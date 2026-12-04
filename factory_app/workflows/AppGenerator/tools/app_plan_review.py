@@ -1069,6 +1069,21 @@ def _assign_module_paths(
     return repairs
 
 
+def _waits_on(by_id: dict[str, dict[str, Any]], start: str, target: str) -> bool:
+    """Whether task ``start`` reaches ``target`` through declared depends_on edges."""
+    pending, seen = [start], set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        for dependency in (by_id.get(current) or {}).get("depends_on") or []:
+            if str(dependency) == target:
+                return True
+            pending.append(str(dependency))
+    return False
+
+
 def _repair_module_task_dependencies(
     plan: dict[str, Any], context: Any, *, revision_needs: dict[str, set[str]] | None = None,
 ) -> list[str]:
@@ -1080,7 +1095,11 @@ def _repair_module_task_dependencies(
     waiting on both data_models tasks); adding the canonical edge beside it made
     a cycle, and review rejected the plan with "dependency cycle detected". A
     reverse edge from a persistence task to a task that now depends on it is
-    dropped; every other edge the planner declared is kept.
+    dropped; every other edge the planner declared is kept. The live run of
+    2026-12-03 drafted the same reverse edge to a data_models or
+    business_services task that itself waited on the serializer, for a module
+    review had found to own no collections, three times; such an edge is
+    dropped too, because keeping it is a cycle the planner cannot see.
     """
     repairs: list[str] = []
     tasks = plan.get("build_tasks") or []
@@ -1138,11 +1157,19 @@ def _repair_module_task_dependencies(
                 repairs.append(
                     f"{task.get('task_id')}: added prerequisite contract inputs {missing}"
                 )
+    by_id = {str(task.get("task_id")): task for task in tasks}
     for task in tasks:
-        if str(task.get("task_id")) not in persistence_tasks:
+        serializer = str(task.get("task_id"))
+        if serializer not in persistence_tasks:
             continue
         declared = list(task.get("depends_on") or [])
-        reverse = [task_id for task_id in declared if str(task_id) in persistence_consumers]
+        reverse = [
+            task_id for task_id in declared
+            if str(task_id) in persistence_consumers or (
+                (by_id.get(str(task_id)) or {}).get("task_type") in {"data_models", "business_services"}
+                and _waits_on(by_id, str(task_id), serializer)
+            )
+        ]
         if reverse:
             task["depends_on"] = [task_id for task_id in declared if task_id not in reverse]
             repairs.append(

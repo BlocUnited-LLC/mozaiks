@@ -48,6 +48,18 @@ def test_invalid_operation_scopes_fail_before_generation(collection, entry):
         canonical_write_fields(collection)
 
 
+def test_unwritable_fields_name_their_remedy_and_the_writable_set(collection):
+    """The 2026-12-03 live run repeated managed timestamps in a create scope three times when the
+    rejection named only the offending fields."""
+    collection["lifecycle"]["module_writes"] = [{"operation": "create", "fields": ["title", "updated_at"]}]
+    with pytest.raises(DataContractFieldError) as rejected:
+        canonical_write_fields(collection)
+    message = str(rejected.value)
+    assert "unavailable for client writes: ['updated_at']" in message
+    assert "Remove them from this operation's fields" in message
+    assert "Client-writable fields here: ['summary', 'title']" in message
+
+
 def test_repair_distinguishes_public_update_from_record_selector_and_workflow_result(collection):
     public = {"operation": "update", "fields": ["task_id", "title"]}
     background = {"operation": "update", "fields": ["summary"]}
