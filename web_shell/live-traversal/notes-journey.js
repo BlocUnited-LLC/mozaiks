@@ -67,19 +67,22 @@ const BODY_NAME = /body|content|note text|details|^\s*note\b(?!\s*title)/i;
 // The first visible multiline or body-named field that is not the title field
 // itself: a title written as a textarea must never receive the body.
 async function noteBodyField(scope, titleField, timeout) {
-  const title = await titleField.elementHandle();
-  const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
   const deadline = Date.now() + timeout;
+  // Every wait takes the remaining budget, so no single call outlives the deadline.
+  const remaining = () => Math.max(1, deadline - Date.now());
+  const title = await titleField.elementHandle({ timeout: remaining() });
+  const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
   for (;;) {
     for (const candidate of await candidates.all()) {
       if (await candidate.isVisible().catch(() => false)
-          && !await candidate.evaluate((element, other) => element === other, title).catch(() => true)) {
+          && !await candidate.evaluate((element, other) => element === other, title, { timeout: remaining() })
+            .catch(() => true)) {
         return candidate;
       }
     }
     if (Date.now() >= deadline) throw new Error('No note body field beside the title field');
     // The live caller passes a FrameLocator, which has no waitForTimeout.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remaining())));
   }
 }
 
