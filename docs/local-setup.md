@@ -547,6 +547,13 @@ prompted schema transport while retaining the same declared model and local
 validation before automatic save/tools. Invalid output still fails; Mozaiks
 does not switch modes automatically after a provider error.
 
+Setting the mode globally affects every agent. When only some agents' schemas
+fail, declare the provider on those agents instead, with
+`prompted_schema_providers` in `agents.yaml`. The Factory already does this for
+the four AppGenerator agents whose schemas Gemini cannot compile, so the default
+Gemini model needs no global setting. In a live run, global prompted mode
+stalled a DesignDocs turn that completes in under a minute natively.
+
 For example, Anthropic documents a limit of 16 union-typed parameters across
 strict schemas, counting both `anyOf` and type arrays. A schema with more
 nullable fields can exceed that limit even when the intended answer uses
