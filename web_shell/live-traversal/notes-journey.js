@@ -102,13 +102,35 @@ async function noteBodyField(scope, titleField, timeout) {
   }
 }
 
+// Generated apps may put the form and the list on different pages (live run 25:
+// /capture and /notes). Look on the current page first, then on each page the
+// app's navigation offers, all within one deadline.
+async function onAnyPage(frame, target, timeout) {
+  const deadline = Date.now() + timeout;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  const shows = (ms) => target.waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false);
+  // The current page gets a share of the budget, so the other pages still get theirs.
+  if (await shows(Math.min(5000, Math.max(1, timeout / 4)))) return;
+  const navigation = frame.getByRole('navigation');
+  const entries = navigation.getByRole('link').or(navigation.getByRole('button'));
+  const count = await entries.count().catch(() => 0);
+  for (let index = 0; index < count && Date.now() < deadline; index += 1) {
+    const entry = entries.nth(index);
+    if (!await entry.isVisible().catch(() => false)) continue;
+    await entry.click({ timeout: remaining() }).catch(() => {});
+    // Each page left to try gets an equal share of what remains.
+    if (await shows(Math.min(8000, Math.max(1, remaining() / (count - index))))) return;
+  }
+  await target.waitFor({ state: 'visible', timeout: remaining() });
+}
+
 export async function createNote(frame, title, body, timeout = 30000) {
   const titleField = frame.getByLabel(/title/i).or(frame.getByPlaceholder(/title/i)).first();
   if (!await titleField.isVisible().catch(() => false)) {
     const open = frame.getByRole('button', { name: /^(new|add|create)( a)? note$/i }).first();
     if (await open.isVisible().catch(() => false)) await open.click();
   }
-  await titleField.waitFor({ state: 'visible', timeout });
+  await onAnyPage(frame, titleField, timeout);
   const form = frame.locator('form').filter({ has: titleField }).first();
   const inForm = await form.count() > 0;
   const scope = inForm ? form : frame;
@@ -119,14 +141,14 @@ export async function createNote(frame, title, body, timeout = 30000) {
     ? form.locator('button[type="submit"], input[type="submit"]').first()
     : frame.getByRole('button', { name: /^(save|add|create|capture|submit)( a)?( note)?$/i }).first();
   await submit.click();
-  await frame.getByText(title, { exact: false }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout });
+  await onAnyPage(frame, frame.getByText(title, { exact: false }).filter({ visible: true }).first(), timeout);
 }
 
 export async function verifyTitleSearch(frame, matchingTitle, otherTitle, query, timeout = 30000) {
   const match = frame.getByText(matchingTitle, { exact: false }).filter({ visible: true }).first();
   const other = frame.getByText(otherTitle, { exact: false }).filter({ visible: true }).first();
   // Both records must be present before filtering and after clearing the query.
-  await match.waitFor({ state: 'visible', timeout });
+  await onAnyPage(frame, match, timeout);
   await other.waitFor({ state: 'visible', timeout });
   const search = frame.getByRole('searchbox').or(frame.getByLabel(/search/i))
     .or(frame.getByPlaceholder(/search/i)).first();

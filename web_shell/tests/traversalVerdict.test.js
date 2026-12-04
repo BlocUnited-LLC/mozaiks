@@ -451,6 +451,49 @@ test('a form with no body field fails within the caller timeout', async (t) => {
   assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
 });
 
+test('a note written on one page is found on the page that lists notes', async (t) => {
+  // Live run 25 (2026-12-04) generated /capture with the form and /notes with the table.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <nav aria-label="App navigation"><button id="to-capture">Capture</button><button id="to-notes">Notes</button></nav>
+    <main>
+      <section id="capture">
+        <form id="form" novalidate>
+          <label for="t">Title</label><input id="t">
+          <label for="b">Note</label><textarea id="b"></textarea>
+          <button type="submit">Capture Note</button>
+        </form>
+      </section>
+      <section id="notes" hidden>
+        <label>Search <input id="search" type="search"></label><div id="rows"></div>
+      </section>
+    </main>
+    <script>
+      const show = id => { for (const s of ['capture', 'notes']) document.getElementById(s).hidden = s !== id; };
+      document.getElementById('to-capture').onclick = () => show('capture');
+      document.getElementById('to-notes').onclick = () => show('notes');
+      document.getElementById('form').onsubmit = event => {
+        event.preventDefault();
+        const row = document.createElement('div');
+        row.textContent = document.getElementById('t').value;
+        document.getElementById('rows').append(row);
+        event.target.reset();
+      };
+      document.getElementById('search').oninput = event => {
+        for (const row of document.querySelectorAll('#rows > div')) {
+          row.hidden = !row.textContent.toLowerCase().includes(event.target.value.toLowerCase());
+        }
+      };
+    </script>`);
+  await createNote(page, 'Cobalt split-page note', 'Body one', 3000);
+  assert.ok(await page.locator('#notes').isVisible(), 'the journey moved to the page that lists notes');
+  await createNote(page, 'Amber split-page note', 'Body two', 3000);
+  await verifyTitleSearch(page, 'Cobalt split-page note', 'Amber split-page note', 'Cobalt', 3000);
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());
