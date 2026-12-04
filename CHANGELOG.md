@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- AppGenerator can plan and build apps on the default Gemini model. Gemini
+  rejected the structured-output schemas of four AppGenerator agents (app plan,
+  app schema, module contracts, controllers) as too complex, so no app could be
+  planned.
+  Agents can now declare `prompted_schema_providers` in `agents.yaml`, and
+  those four declare `google`. They use AG2's prompted schema transport on
+  Gemini and keep native schemas on other providers.
 - Generated app validation accepts the shared auth facade across LF, CRLF and
   CR line endings while preserving source bytes and rejecting code changes.
 - AgentGenerator guidance distinguishes concurrent bundle generation from
