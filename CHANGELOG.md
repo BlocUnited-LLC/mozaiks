@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Agents on Gemini no longer leave optional fields out of their structured
+  output. Gemini now receives the same every-key-required schema as OpenAI, so
+  a field such as AgentGenerator's no-workflow rationale arrives as a value or
+  `null` instead of missing, which had failed builds of apps without AI
+  workflows.
 - AppGenerator can plan and build apps on the default Gemini model. Gemini
   rejected the structured-output schemas of four AppGenerator agents (app plan,
   app schema, module contracts, controllers) as too complex, so no app could be
