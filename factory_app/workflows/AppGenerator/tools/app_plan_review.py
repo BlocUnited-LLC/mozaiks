@@ -42,6 +42,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
     app_build_plan,
     release_pack_facade_paths,
     release_pack_owned_paths,
+    release_pack_template_module_paths,
     release_subscriptions_config,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
@@ -2204,6 +2205,22 @@ def _validate_plan_surface_inventory(plan: dict[str, Any], context: Any) -> None
             if surface_id == "page_bundle":
                 errors.append(_page_bundle_label_message(capabilities, tasks, context))
                 continue
+            serializers = [
+                task for task in tasks
+                if _owns_only_approved_data_contract({**task, "capability_pack_id": None}, context)
+            ]
+            if surface_id == "data_contract" and not capabilities and serializers == tasks:
+                # The 2026-12-03 live run tied the serializer to a module twice; the generic
+                # advice below told it to delete the task that writes data/contract.json.
+                bound = [f"{task.get('task_id')!r} (capability_pack_id {task.get('capability_pack_id')!r})"
+                         for task in tasks]
+                errors.append(
+                    f"the data/contract.json serializer belongs to no module: {'; '.join(bound)}. "
+                    "Keep exactly one persistence_contract task with surface_id 'data_contract', "
+                    "surface_kind 'module', capability_pack_id null, initial_agent 'DatabaseAgent' and "
+                    "owned_paths ['data/contract.json']; delete any other task that owns data/contract.json."
+                )
+                continue
             offenders = [
                 *(f"capability {pack_id!r}" for pack_id in capabilities),
                 *(f"task {task.get('task_id')!r} owning {list(task.get('owned_paths') or [])}" for task in tasks),
@@ -2548,6 +2565,7 @@ def review_app_build_plan(
             *_repair_selected_pack_inventory(plan, context_variables),
             *release_pack_owned_paths(plan, context_variables),
             *release_pack_facade_paths(plan, context_variables),
+            *release_pack_template_module_paths(plan, context_variables),
             *release_subscriptions_config(plan),
             *_repair_user_data_scope(plan, context_variables),
             *_repair_coverage(plan, context_variables, retained_asks),
