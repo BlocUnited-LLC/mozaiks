@@ -240,27 +240,33 @@ def _custom_action_remedy(action: str, owner: str, collection: dict[str, Any]) -
             f"(custom_reads for a read) in this same bundle{generic}. ")
 
 
-def _permissionless_pack_grants(
+def _without_permissionless_pack_grants(
     grants: list[dict[str, Any]], index: GrantCollectionIndex, pack_authorization: PackAuthorization,
-) -> str:
-    """Name every grant of a pack action that has no permission, so one repair clears them all."""
-    found: dict[str, list[str]] = defaultdict(list)
+) -> list[dict[str, Any]]:
+    """Drop grants of selected pack actions that declare no permission.
+
+    Such a grant gives a role nothing: the pack, not a role, sets access to the
+    action, so the compiled role permissions are the same with or without it.
+    The live traversal of 2026-12-03 rejected it with an exact remedy and the
+    designer still repeated it on all three attempts, so it is removed here. A
+    grant left without actions is dropped. Unresolvable references are kept for
+    the checks below to report.
+    """
+    kept: list[dict[str, Any]] = []
     for grant in grants:
         try:
             owner, _name = index.resolve(grant["collection"])
         except ValueError:
+            kept.append(grant)
             continue
-        pack_actions = pack_authorization.actions.get(owner) or {}
-        for action in grant["actions"]:
-            qualified = f"{owner}.{action}"
-            if action in pack_actions and not pack_actions[action] and qualified not in found[grant["role_id"]]:
-                found[grant["role_id"]].append(qualified)
-    listed = "; ".join(f"role {role!r}: {', '.join(actions)}" for role, actions in found.items())
-    return (
-        "Selected pack actions that declare no permission cannot be granted: their access is set by the "
-        f"pack, not by roles. Remove each of these from grants[].actions in every role listed: {listed}. "
-        "Keep every other action unchanged, and delete a grant whose actions list becomes empty."
-    )
+        pack_actions = pack_authorization.actions.get(owner)
+        if pack_actions is None:
+            kept.append(grant)
+            continue
+        actions = [action for action in grant["actions"] if action not in pack_actions or pack_actions[action]]
+        if actions:
+            kept.append({**grant, "actions": actions})
+    return kept
 
 
 def validate_access_policy(
@@ -287,6 +293,9 @@ def validate_access_policy(
         raise ValueError("access_policy grants require the approved data_contract and surface_map")
     pack_authorization = pack_authorization or PackAuthorization((), (), {}, {})
     index = GrantCollectionIndex(contract, pack_authorization)
+    policy["grants"] = _without_permissionless_pack_grants(policy["grants"], index, pack_authorization)
+    if not policy["grants"]:
+        return policy
     surfaces = {
         surface["surface_id"]: surface for surface in surface_map.get("surfaces", [])
         if surface.get("surface_kind") == "module" and surface.get("owner") == "app"
@@ -354,8 +363,6 @@ def validate_access_policy(
             action_collections[owner, action].add(name)
             selected[owner, name].add(action)
             if pack_actions is not None:
-                if not pack_actions[action]:
-                    raise ValueError(_permissionless_pack_grants(policy["grants"], index, pack_authorization))
                 role_actions[role].add((owner, action))
                 role_permissions[role].update(pack_actions[action])
             else:

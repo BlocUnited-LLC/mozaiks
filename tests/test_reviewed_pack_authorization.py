@@ -535,9 +535,10 @@ def test_messaging_permission_uses_only_reviewed_real_pack_actions():
     ]
 
 
-def test_permissionless_pack_grants_are_all_named_with_their_remedy():
-    """The 2026-12-03 live run: DesignDocs repeated one ungrantable action because the rejection named
-    only the first occurrence and gave no remedy."""
+def test_permissionless_pack_grants_are_removed_without_changing_role_permissions():
+    """The 2026-12-03 live run: DesignDocs granted the content pack's public reads to roles and repeated
+    it on every attempt, even after the rejection named each grant and its remedy. Such a grant gives a
+    role nothing, so validation drops it."""
     root = ROOT / "factory_app/build_context/content"
     metadata = verify_pack_integrity(root, "content")
     authorization = _candidate_authorization({"capability_packs": [{
@@ -554,21 +555,20 @@ def test_permissionless_pack_grants_are_all_named_with_their_remedy():
         {"role_id": "viewer", "collection": "entries", "actions": ["list_entries", "get_entry"]},
         {"role_id": "editor", "collection": "entries", "actions": ["list_entries", *writes]},
     ]}
-    with pytest.raises(ValueError) as rejected:
-        validate_access_policy(policy, data_contract=data, design_surface_map=surface_map,
-                               pack_authorization=authorization)
-    message = str(rejected.value)
-    assert "role 'viewer': content.list_entries, content.get_entry" in message
-    assert "role 'editor': content.list_entries" in message
-    assert "delete a grant whose actions list becomes empty" in message
-
-    repaired = {"roles": roles, "grants": [{"role_id": "editor", "collection": "entries", "actions": writes}]}
-    validated = validate_access_policy(repaired, data_contract=data, design_surface_map=surface_map,
+    validated = validate_access_policy(policy, data_contract=data, design_surface_map=surface_map,
                                        pack_authorization=authorization)
+    repaired = {"roles": roles, "grants": [{"role_id": "editor", "collection": "entries", "actions": writes}]}
+    assert validated == repaired
+    assert validate_access_policy(validated, data_contract=data, design_surface_map=surface_map,
+                                  pack_authorization=authorization) == validated
     assert compiled_role_grants(validated, data_contract=data, pack_authorization=authorization) == [
         {"id": "viewer", "permissions": []},
         {"id": "editor", "permissions": ["content.manage"]},
     ]
+
+    only_public = {"roles": roles, "grants": [policy["grants"][0]]}
+    assert validate_access_policy(only_public, data_contract=data, design_surface_map=surface_map,
+                                  pack_authorization=authorization) == {"roles": roles, "grants": []}
 
 
 def test_selected_pack_data_cannot_be_forged_or_replaced(social):
