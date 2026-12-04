@@ -29,7 +29,7 @@ from mozaiksai.core.auth.adapters.keycloak import (
     keycloak_issuer,
 )
 from mozaiksai.core.auth.adapters.registry import resolve_auth_config
-from mozaiksai.core.ports.sandbox import SandboxPort
+from mozaiksai.core.ports.sandbox import SandboxPort, SandboxRunResult
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, app_bundle_workspace_path
 from mozaiksai.core.sandbox.keycloak_registration import (
@@ -49,6 +49,19 @@ logger = get_core_logger("artifact_preview_sessions")
 _ARTIFACT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 _SANDBOX_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 _RUNTIME = "python -m mozaiksai.core.sandbox.preview_runtime"
+# Mirrors preview_runtime.REPORTED_START_ERROR_EXIT, which runs inside the sandbox image.
+_REPORTED_START_ERROR_EXIT = 3
+
+
+def _reported_start_error(result: SandboxRunResult) -> str | None:
+    """The preview runtime's own configuration error, as its ``check`` command reports it.
+
+    Without this the manager waited out the whole readiness deadline after the
+    runtime had already exited, and reported only that nothing became healthy.
+    """
+    if result.success or result.exit_code != _REPORTED_START_ERROR_EXIT:
+        return None
+    return " ".join((result.stdout or "").split())[:300] or "the preview runtime reported a configuration error"
 _PREVIEW_PORT = 3000
 _ENV_PREFIX = "MOZAIKS_PREVIEW_ENV_"
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -503,6 +516,8 @@ class ArtifactPreviewSessionManager:
                     )
                     if result.success:
                         break
+                    if (reason := _reported_start_error(result)) is not None:
+                        raise RuntimeError(f"Sealed preview runtime could not start: {reason}")
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Sealed preview runtime did not become healthy")
                     await asyncio.sleep(1)
@@ -860,6 +875,8 @@ class ArtifactPreviewSessionManager:
             )
             if result.success:
                 break
+            if (reason := _reported_start_error(result)) is not None:
+                return await self._fail(state, f"Preview runtime could not start: {reason}", token)
             if time.monotonic() >= deadline:
                 return await self._fail(state, "Preview backend or frontend did not become healthy", token)
             await asyncio.sleep(1)

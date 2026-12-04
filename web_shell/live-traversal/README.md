@@ -24,6 +24,19 @@ prior receipts intact. For a bounded run, pass an explicit Playwright
 separately. The notes journey uses separate disposable preview databases and
 does not prove that records survive between versions.
 
+The notes idea asks for an app with no sign-in. Previewing an app that declares
+sign-in needs an OIDC provider for the preview (see
+[App Validation Sandboxes](../../docs/architecture/builder/app-validation-sandboxes.md)),
+which a plain local stack does not have. A local notes run also needs the
+validation image in `MOZAIKS_APP_RUNTIME_IMAGE_ID` (see
+[Generated App Functional Acceptance](../../docs/architecture/app/generated-app-functional-acceptance.md))
+and the local Docker preview provider (`MOZAIKS_PREVIEW_PROVIDER=docker`, the
+default when it is unset).
+
+Generated apps word their forms freely ("Note", "Capture Note"). The journey
+finds the body field and the save button inside the form that holds the title
+field, not by their wording.
+
 The Python interpreter for the evidence probe is resolved in order:
 `MOZAIKS_TRAVERSAL_PYTHON`, a repo-local `.venv`, then `python3`/`python` on
 PATH. Nothing is hardcoded, so this runs on any checkout.
@@ -59,15 +72,14 @@ consecutive failed traversals were recorded as four passing tests.
 `artifacts/verdict.json` holds the structured outcome, provenance, chat ids,
 workflow sequence, and the artifact rows behind the verdict.
 
-### A caveat about validation
+### Validation needs the runtime image
 
 `app_validation_status` on `ArtifactVersions` is populated only when an app
-validation actually runs. At the time of writing it is absent on effectively
-every record in a development database, and the one exception reads `skipped`.
-So `VALIDATED ARTIFACT` is currently **unreachable in practice** — that is the
-honest state of the loop, not a bug in the harness. `NOT VALIDATED` is the
-verdict to expect from an otherwise complete build, and it distinguishes "the
-build finished but nothing checked it" from "the build did not finish".
+validation actually runs, and the runtime validation workers run only when
+`MOZAIKS_APP_RUNTIME_IMAGE_ID` names the built validation image. Without it, an
+otherwise complete build ends at `NOT VALIDATED`, which distinguishes "the build
+finished but nothing checked it" from "the build did not finish". With it, live
+runs on 2026-12-04 reached `VALIDATED ARTIFACT` on the default model.
 
 ## Diagnostics it emits
 

@@ -13,6 +13,48 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import approved_page_action_ids
+from mozaiksai.core.workflow.ui_primitives import (
+    get_page_ui_primitives_reading_module_data,
+    get_page_ui_primitives_without_module_bindings,
+)
+
+
+def validate_realizable_page_data_sources(plan: dict[str, Any], context: Any) -> None:
+    """Refuse a section hint whose primitive can neither load nor run its bound action.
+
+    The live traversal of 2026-12-04 planned a notes list as a Timeline bound to
+    ``note_storage/list_notes``. Timeline renders only static items, so the page
+    worker could do nothing but write placeholder entries: the app saved notes
+    and never showed them, and validation still passed it. Choosing the
+    primitive is the planner's decision, so review names the sections and the
+    primitives that load module data instead of rewriting the plan.
+    Pages a selected pack writes keep the bindings its template fixes, and a
+    custom React page loads records itself, so only declarative pages are checked.
+    """
+    static = get_page_ui_primitives_without_module_bindings()
+    if not static:
+        return
+    pack_paths = pack_owned_output_paths(context) if context is not None else frozenset()
+    errors = []
+    for page in plan.get("pages") or []:
+        if page.get("ui_surface") != "declarative_page" or planned_page_path(page) in pack_paths:
+            continue
+        for index, hint in enumerate(page.get("sections_hint") or []):
+            source = hint.get("data_source")
+            primitive = hint.get("primitive")
+            if not isinstance(source, dict) or primitive not in static:
+                continue
+            section_id = hint.get("section_id_hint") or f"sections_hint[{index}]"
+            errors.append(
+                f"{page.get('name')} section {section_id!r} binds "
+                f"{source.get('module_id')}/{source.get('action_id')} on {primitive}, which renders only static content"
+            )
+    if errors:
+        readers = ", ".join(sorted(get_page_ui_primitives_reading_module_data()))
+        raise ValueError(
+            "; ".join(errors) + f". Show module records with a primitive that loads them ({readers}), "
+            "or set data_source to null when the section is static."
+        )
 
 
 def drop_unapproved_page_data_sources(plan: dict[str, Any], context: Any) -> list[str]:

@@ -19,6 +19,15 @@ This project follows a practical pre-1.0 changelog format:
   require sign-in unless they say otherwise, so a page that left it out showed a
   blank preview. AppGenerator now makes such pages public, tells the page author
   the app has no sign-in, and refuses a page that explicitly requires sign-in.
+- AppGenerator no longer plans module records on a page section that can only
+  show static content. Plan review refuses a data binding on a primitive such
+  as Timeline and names the primitives that load records, so a generated app
+  shows what it saves.
+- Agents on Gemini no longer leave optional fields out of their structured
+  output. Gemini now receives the same every-key-required schema as OpenAI, so
+  a field such as AgentGenerator's no-workflow rationale arrives as a value or
+  `null` instead of missing, which had failed builds of apps without AI
+  workflows.
 - AppGenerator can plan and build apps on the default Gemini model. Gemini
   rejected the structured-output schemas of four AppGenerator agents (app plan,
   app schema, module contracts, controllers) as too complex, so no app could be
@@ -26,6 +35,11 @@ This project follows a practical pre-1.0 changelog format:
   Agents can now declare `prompted_schema_providers` in `agents.yaml`, and
   those four declare `google`. They use AG2's prompted schema transport on
   Gemini and keep native schemas on other providers.
+- Studio's link to another app branding or subscription settings edit awaiting
+  a decision opens the host's declared route for that page, when its only
+  parameter is the app id. A host that keeps an app's subscription plans at
+  another path than `/apps/:appId/billing` is followed there. Project (building)
+  edits and hosts without such a route keep the framework default.
 - Generated app validation accepts the shared auth facade across LF, CRLF and
   CR line endings while preserving source bytes and rejecting code changes.
 - AgentGenerator guidance distinguishes concurrent bundle generation from
