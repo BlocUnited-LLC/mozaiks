@@ -240,6 +240,32 @@ def _custom_action_remedy(action: str, owner: str, collection: dict[str, Any]) -
             f"(custom_reads for a read) in this same bundle{generic}. ")
 
 
+def _without_permissionless_pack_grants(
+    grants: list[dict[str, Any]], index: GrantCollectionIndex, pack_authorization: PackAuthorization,
+) -> list[dict[str, Any]]:
+    """Drop grants of selected pack actions that declare no permission.
+
+    Such a grant gives a role nothing: the pack, not a role, sets access to the
+    action, so the compiled role permissions are the same with or without it.
+    The live traversal of 2026-12-03 rejected it with an exact remedy and the
+    designer still repeated it on all three attempts, so it is removed here. A
+    grant left without actions is dropped. validate_access_policy calls this
+    only after every check has passed on the policy as written, so an invalid
+    reference or a repeated grant is still rejected, never hidden.
+    """
+    kept: list[dict[str, Any]] = []
+    for grant in grants:
+        owner, _name = index.resolve(grant["collection"])
+        pack_actions = pack_authorization.actions.get(owner)
+        if pack_actions is None:
+            kept.append(grant)
+            continue
+        actions = [action for action in grant["actions"] if action not in pack_actions or pack_actions[action]]
+        if actions:
+            kept.append({**grant, "actions": actions})
+    return kept
+
+
 def validate_access_policy(
     raw: Any, *, data_contract: Any, design_surface_map: Any, pack_authorization: PackAuthorization | None = None,
 ) -> dict[str, Any]:
@@ -331,8 +357,6 @@ def validate_access_policy(
             action_collections[owner, action].add(name)
             selected[owner, name].add(action)
             if pack_actions is not None:
-                if not pack_actions[action]:
-                    raise ValueError(f"pack action {owner}.{action} has no dispatch permission to grant")
                 role_actions[role].add((owner, action))
                 role_permissions[role].update(pack_actions[action])
             else:
@@ -395,6 +419,8 @@ def validate_access_policy(
                     f"role {role!r} cannot receive shared pack permission {permission!r} without reviewing "
                     f"every consuming action: {sorted(f'{owner}.{action}' for owner, action in missing_consumers)}"
                 )
+    # Every check above ran on the policy as written; only then are the no-op grants removed.
+    policy["grants"] = _without_permissionless_pack_grants(policy["grants"], index, pack_authorization)
     return policy
 
 

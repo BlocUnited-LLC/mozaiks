@@ -1171,6 +1171,21 @@ def test_persistence_serializer_preserves_a_reviewed_pack_association(tmp_path, 
     assert plan == original
 
 
+def test_a_serializer_bound_to_a_module_is_told_to_unbind_not_to_delete_itself():
+    """The 2026-12-03 live run labelled its serializer data_contract but bound it to an approved module, and
+    the generic rejection told it to remove the task that writes data/contract.json."""
+    plan, task = _mislabelled_persistence_plan()
+    task.update(surface_id="data_contract", capability_pack_id="reports")
+    context = _context()
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "needs_revision", result
+    message = result["error"]
+    assert "the data/contract.json serializer belongs to no module: 'persist-approved-contract' (capability_pack_id 'reports')" in message
+    assert "capability_pack_id null" in message
+    assert "remove its capability and tasks" not in message
+    assert not context.get("app_task_batch_items")
+
+
 @pytest.mark.parametrize("defect", ["extra_path", "module_task", "capability", "wrong_agent", "no_approved_contract"])
 def test_structural_persistence_label_cannot_authorize_other_work(defect):
     plan, task = _mislabelled_persistence_plan()

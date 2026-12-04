@@ -33,6 +33,7 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pack_facade_directories,
     pack_owned_output_paths,
+    pack_template_module_directories,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     resolve_subscription_contract,
@@ -270,6 +271,22 @@ def release_pack_facade_paths(plan: dict[str, Any], context: Any) -> list[str]:
         repairs.extend(_release_owned_paths(
             plan, facade.owns,
             owner="pack-owned", provider=f"the {facade.pack_id} pack owns its facade module {facade.path}/",
+        ))
+    return repairs
+
+
+def release_pack_template_module_paths(plan: dict[str, Any], context: Any) -> list[str]:
+    """A module a selected pack ships complete from templates is never model work.
+
+    Like a facade directory, every path under the module that the pack does not
+    leave to a model or the workspace is released (pack_template_module_directories);
+    a task left with nothing to build is dropped with its dependency edges.
+    """
+    repairs: list[str] = []
+    for module in pack_template_module_directories(context):
+        repairs.extend(_release_owned_paths(
+            plan, module.owns,
+            owner="pack-owned", provider=f"the {module.pack_id} pack ships module {module.path}/ complete from templates",
         ))
     return repairs
 
@@ -2350,6 +2367,7 @@ def app_build_plan(
     for repair in (
         *release_pack_owned_paths(released, pack_selection),
         *release_pack_facade_paths(released, pack_selection),
+        *release_pack_template_module_paths(released, pack_selection),
         *release_subscriptions_config(released),
     ):
         _logger.info("[AppGenerator] plan normalized: %s", repair)

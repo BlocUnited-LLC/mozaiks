@@ -524,6 +524,41 @@ def pack_facade_directories(context_variables: Any) -> list[PackFacadeDirectory]
     ]
 
 
+def pack_template_module_directories(context_variables: Any) -> list[PackFacadeDirectory]:
+    """The directory of every module a selected generated_module pack ships complete from templates.
+
+    Assembly admits such a module only when the bundle holds exactly the files
+    its pack declares there (``verified_template_module_ids``), so a file a task
+    adds beside them fails the build with PackIntegrityError. The live run of
+    2026-12-03 kept a task owning ``modules/content/runtime_extensions.yaml``
+    after review released the content pack's declared files, and the build
+    ended there. As for a facade, a declared path the pack leaves to a model, or
+    a ``workspace`` file outside genesis, is exempt.
+    """
+    if context_variables is None:
+        return []
+    owned = pack_owned_output_paths(context_variables)
+    directories: list[PackFacadeDirectory] = []
+    for pack in _selected_packs(context_variables):
+        if pack.root is None or pack.config is None or pack.config["pack"].get("capability_source") != "generated_module":
+            continue
+        entries = [entry for contract in pack.contracts for entry in contract.get("required_outputs") or []]
+        declared = {_bundle_relative_path(entry.get("path") if isinstance(entry, Mapping) else entry) for entry in entries}
+        templated = {
+            _bundle_relative_path(entry.get("path")) for entry in entries
+            if isinstance(entry, Mapping) and (entry.get("owner") or "templates") == "templates"
+        }
+        for manifest in sorted(path for path in declared if path and re.fullmatch(r"modules/[^/]+/module\.yaml", path)):
+            prefix = manifest.removesuffix("module.yaml")
+            if all(
+                prefix + name in templated and _pack_template_file(pack.root, pack.config, prefix + name) is not None
+                for name in TEMPLATE_BACKEND_FILES
+            ):
+                exempt = frozenset(path for path in declared if path and path.startswith(prefix) and path not in owned)
+                directories.append(PackFacadeDirectory(pack.pack_id, prefix.rstrip("/"), exempt))
+    return directories
+
+
 class PackModuleTemplate(NamedTuple):
     source: str
     # Applies to template-owned generated modules. Managed facades and

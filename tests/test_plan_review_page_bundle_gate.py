@@ -32,6 +32,7 @@ from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     _owns_only_approved_pages,
     _strip_workspace_app_root,
     review_app_build_plan,
+    validate_plan_dependencies,
 )
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     verify_pack_integrity,
@@ -214,6 +215,18 @@ def test_an_edge_to_a_module_without_persistent_collections_is_kept():
     tasks = {task["task_id"]: task for task in plan["build_tasks"]}
     assert "contract" in tasks["data_models_customer_registry"]["depends_on"]
     assert "contract" not in tasks["data_models_notes"]["depends_on"]
+
+    # The live run of 2026-12-03: the planner also made the collection-less module's
+    # tasks wait on the serializer. Keeping the serializer's edges would be a cycle.
+    tasks["business_services_notes"]["depends_on"] = ["contract", "data_models_notes"]
+    tasks["data_models_notes"]["depends_on"] = ["module_contract_notes"]
+    persistence["depends_on"] = ["module_contract_notes", "data_models_notes", "business_services_notes"]
+
+    repairs = app_plan_review._repair_module_task_dependencies(plan, context)
+
+    assert persistence["depends_on"] == ["module_contract_notes", "data_models_notes"]
+    assert any("dropped reverse edges ['business_services_notes']" in repair for repair in repairs)
+    validate_plan_dependencies(plan, context)
 
 
 def test_pack_pages_are_approved_page_artifacts_and_an_invented_page_is_not():
