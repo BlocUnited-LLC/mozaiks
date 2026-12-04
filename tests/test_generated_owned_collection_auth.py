@@ -227,6 +227,8 @@ def test_assembly_makes_the_pages_of_an_app_without_sign_in_public():
     ('{"authRequired":true}', None, None),
     ('{"authRequired":false}', "meta:\n  requiresAuth: true\n", {"requiresAuth": True}),
     ('{"authRequired":false}', "meta:\n  requiresAuth: false\n  title: Mine\n", {"requiresAuth": False, "title": "Mine"}),
+    ('{"authRequired":false}', "meta:\n  requiresAuth: null\n", {"requiresAuth": False}),
+    ('{"authRequired":false}', "meta:\n  requiresAuth: 0\n", {"requiresAuth": 0}),
 ])
 def test_materializer_keeps_sign_in_apps_and_explicit_choices(manifest, page_meta, expected):
     files = {"app.json": manifest, "ui/pages/notes.yaml": _NOTES_PAGE + (page_meta or "")}
@@ -243,8 +245,11 @@ def test_materializer_leaves_pack_pages_and_owned_apps_alone():
     assert "meta" not in yaml.safe_load(result["ui/pages/billing.yaml"])
 
 
-def test_scan_refuses_a_page_that_says_it_needs_sign_in_in_an_app_without_sign_in():
-    files = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": _NOTES_PAGE + "meta:\n  requiresAuth: true\n"}
+@pytest.mark.parametrize("value", ["true", "0", "null", "'false'"])
+def test_scan_refuses_a_page_that_says_it_needs_sign_in_in_an_app_without_sign_in(value):
+    """The shell opens a page without sign-in only when requiresAuth is exactly false
+    (RouteRenderer: ``route.meta?.requiresAuth !== false``)."""
+    files = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": _NOTES_PAGE + f"meta:\n  requiresAuth: {value}\n"}
     [error] = [error for error in scan_generated_bundle(files) if "can never open" in error]
     assert error.startswith("ui/pages/notes.yaml: app.json.authRequired is false")
     assert "Set meta.requiresAuth: false on every page of an app without sign-in." in error
@@ -302,3 +307,33 @@ def test_a_repair_copy_that_drops_the_assembled_meta_is_projected_public_again()
     unchanged = _Context({"generated_files": {**bundle, "ui/pages/notes.yaml": _NOTES_PAGE},
                           "code_files": [{"filename": "ui/pages/notes.yaml", "content": _NOTES_PAGE}]})
     assert admitted_app_file_map(unchanged)["ui/pages/notes.yaml"] == _NOTES_PAGE
+
+
+@pytest.mark.parametrize(("repaired", "refused"), [("0", True), ("null", False)])
+def test_a_repair_that_changes_false_to_another_value_is_not_kept_as_unchanged(repaired, refused):
+    """Codex review of cd4465e49: false == 0 in Python, so an untyped comparison kept a repair's
+    requiresAuth: 0 as unchanged; and a null was never made public."""
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    bundle = {"app.json": '{"appName":"Notes","authRequired":false}',
+              "ui/pages/notes.yaml": _NOTES_PAGE + "meta:\n  requiresAuth: false\n"}
+    context = _Context({"generated_files": bundle, "code_files": [
+        {"filename": "ui/pages/notes.yaml", "content": _NOTES_PAGE + f"meta:\n  requiresAuth: {repaired}\n"},
+    ]})
+    projected = admitted_app_file_map(context)
+    assert bool(_scan_public_app_page_auth(projected, frozenset())) is refused
+    if not refused:
+        assert yaml.safe_load(projected["ui/pages/notes.yaml"])["meta"] == {"requiresAuth": False}
+
+
+def test_an_impossible_date_on_a_page_is_left_for_the_page_scanner():
+    """Codex review of cd4465e49: PyYAML raises ValueError, not YAMLError, for 2026-99-99."""
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    dated = _NOTES_PAGE.replace("title: Notes", "title: 2026-99-99")
+    files = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": dated}
+    assert materialize_public_page_auth(files) == files
+    assert _scan_public_app_page_auth(files, frozenset()) == []
+    context = _Context({"generated_files": {**files, "ui/pages/notes.yaml": _NOTES_PAGE},
+                        "code_files": [{"filename": "ui/pages/notes.yaml", "content": dated}]})
+    assert admitted_app_file_map(context)["ui/pages/notes.yaml"] == dated

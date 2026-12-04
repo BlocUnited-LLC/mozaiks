@@ -2427,9 +2427,10 @@ def _scan_owned_collection_auth(files_map: dict[str, str]) -> list[str]:
 def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[str]) -> list[str]:
     """A page of an app without sign-in that requires sign-in can never open.
 
-    Assembly makes a page that leaves ``meta.requiresAuth`` out public
-    (``materialize_public_page_auth``); a page that says ``requiresAuth: true``
-    is refused here. Live run 20 (2026-12-04) shipped a no-sign-in app whose
+    Assembly makes a page that leaves ``meta.requiresAuth`` out (or null)
+    public (``materialize_public_page_auth``); any other value but ``false`` is
+    refused here, because the shell opens a page without sign-in only when it
+    is exactly ``false``. Live run 20 (2026-12-04) shipped a no-sign-in app whose
     only page required sign-in: the preview was blank and validation passed.
     Pages a selected pack ships keep their template's meta.
     """
@@ -2445,17 +2446,17 @@ def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[
             continue
         try:
             page = yaml.safe_load(content)
-        except yaml.YAMLError:
-            continue  # The page schema scanner reports it.
+        except (yaml.YAMLError, ValueError):
+            continue  # The page schema scanner reports it (ValueError: e.g. an impossible date).
         meta = page.get("meta") if isinstance(page, dict) else None
-        if isinstance(meta, dict) and meta.get("requiresAuth") is True:
+        if isinstance(meta, dict) and "requiresAuth" in meta and meta["requiresAuth"] is not False:
             locked.append(path)
     if not locked:
         return []
     return [
         f"{', '.join(locked)}: app.json.authRequired is false, so the app has no sign-in, but these pages "
-        "declare meta.requiresAuth: true, so they can never open. Set meta.requiresAuth: false on every "
-        "page of an app without sign-in."
+        "declare a meta.requiresAuth other than false, so they can never open (a page opens without sign-in "
+        "only when it is exactly false). Set meta.requiresAuth: false on every page of an app without sign-in."
     ]
 
 

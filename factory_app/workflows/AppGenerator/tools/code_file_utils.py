@@ -668,13 +668,22 @@ def _generated_file_map(context_variables: Any) -> dict[str, str]:
     return files
 
 
+def _typed(value: Any) -> Any:
+    """A comparison key that keeps types apart, so ``false`` never equals ``0``."""
+    if isinstance(value, dict):
+        return ("map", sorted(((_typed(key), _typed(item)) for key, item in value.items()), key=repr))
+    if isinstance(value, list):
+        return ("seq", [_typed(item) for item in value])
+    return (type(value).__name__, value)
+
+
 def _same_document(content: str, other: str | None) -> bool:
-    """Whether two YAML/JSON documents parse to the same value."""
+    """Whether two YAML/JSON documents parse to the same typed value."""
     if other is None:
         return False
     try:
-        return yaml.safe_load(content) == yaml.safe_load(other)
-    except yaml.YAMLError:
+        return _typed(yaml.safe_load(content)) == _typed(yaml.safe_load(other))
+    except (yaml.YAMLError, ValueError):
         return content == other
 
 

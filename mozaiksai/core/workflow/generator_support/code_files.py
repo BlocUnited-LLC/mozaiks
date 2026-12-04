@@ -435,13 +435,14 @@ def materialize_collection_auth(
 def materialize_public_page_auth(
     files: dict[str, str], *, preserved_paths: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
-    """Write ``meta.requiresAuth: false`` on the pages of an app without sign-in that leave it out.
+    """Write ``meta.requiresAuth: false`` on the pages of an app without sign-in that leave it out or null.
 
     A page requires sign-in unless it says otherwise, and an app without sign-in
     offers no way to sign in, so such a page could never open (live run 20,
     2026-12-04: a blank preview that validation passed). Making it public is the
-    only outcome the auth contract leaves. An explicit ``requiresAuth: true``
-    stays for review to refuse. ``preserved_paths`` keep their bytes: pages a
+    only outcome the auth contract leaves. Any other explicit value stays for
+    review to refuse: the shell opens a page without sign-in only when it is
+    exactly ``false``. ``preserved_paths`` keep their bytes: pages a
     selected pack ships from verified templates, and pages a revision carries
     unchanged from its baseline. Run after :func:`materialize_collection_auth`.
     """
@@ -461,14 +462,14 @@ def materialize_public_page_auth(
             continue
         try:
             page = yaml.safe_load(content)
-        except yaml.YAMLError:
-            continue  # The page schema scanner reports it.
+        except (yaml.YAMLError, ValueError):
+            continue  # The page schema scanner reports it (ValueError: e.g. an impossible date).
         if not isinstance(page, dict):
             continue
         meta = page.get("meta")
         if meta is None:
             meta = page["meta"] = {}
-        if not isinstance(meta, dict) or "requiresAuth" in meta:
+        if not isinstance(meta, dict) or meta.get("requiresAuth") is not None:
             continue
         meta["requiresAuth"] = False
         updated[path] = yaml.safe_dump(page, sort_keys=False, allow_unicode=True)
