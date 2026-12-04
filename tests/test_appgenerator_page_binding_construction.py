@@ -644,8 +644,9 @@ def test_constructions_survive_a_collection_without_a_search_key(stripped, caplo
     assert not [r for r in caplog.records if "not constructed" in r.getMessage()]
 
 
-def test_a_collection_with_no_identity_at_all_still_gets_the_create_and_logs_the_refusals(caplog):
-    """No search_by, no unique index and a non-canonical update: only the canonical create is determined."""
+def test_the_generated_record_id_identifies_a_record_without_a_search_key_or_index(caplog):
+    """No search_by, no unique index and a non-canonical update: the declared task_id is the
+    generated record id that canonical update and delete address, so it identifies the row."""
     renamed = yaml.safe_load(_module_yaml())
     for action in renamed["actions"]:
         if action["id"] == "update_task":
@@ -653,6 +654,31 @@ def test_a_collection_with_no_identity_at_all_still_gets_the_create_and_logs_the
     context = _bridge({
         "generated_files": {"modules/task_management/module.yaml": yaml.safe_dump(renamed, sort_keys=False)},
         "data_contract": _contract_without("search_by", "indexes"),
+        "design_surface_map": _surface_map(["create_task", "revise_task", "delete_task"]),
+        "app_build_plan": {"pages": [{"name": "Dashboard", "route": "/dashboard"}], "capability_packs": []},
+    })
+    caplog.set_level(logging.INFO, logger="mozaiksai.core.workflow.generator_support.page_binding_construction")
+    page = _dashboard([{"id": "tasks_completed", "label": "Done", "value_key": "tasks_completed"}], _workflow_actions()[:1])
+    dashboard = _compile({"ui/pages/dashboard.yaml": yaml.safe_dump(page)}, context)["ui/pages/dashboard.yaml"]
+    assert [a["id"] for a in _section(dashboard, "task-table")["config"]["actions"]] == [
+        "open-create_task", "open-revise_task", "open-delete_task",
+    ]
+    assert not [r for r in caplog.records if "declares no record identity" in r.getMessage()]
+
+
+def test_a_collection_with_no_identity_at_all_still_gets_the_create_and_logs_the_refusals(caplog):
+    """No search_by, no generated record id field, no unique index and a non-canonical update:
+    only the canonical create is determined."""
+    renamed = yaml.safe_load(_module_yaml())
+    for action in renamed["actions"]:
+        if action["id"] == "update_task":
+            action["id"] = action["handler_method"] = "revise_task"
+    contract = _contract_without("search_by", "indexes")
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["fields"] = [field for field in collection["fields"] if field["name"] != "task_id"]
+    context = _bridge({
+        "generated_files": {"modules/task_management/module.yaml": yaml.safe_dump(renamed, sort_keys=False)},
+        "data_contract": contract,
         "design_surface_map": _surface_map(["create_task", "revise_task", "delete_task"]),
         "app_build_plan": {"pages": [{"name": "Dashboard", "route": "/dashboard"}], "capability_packs": []},
     })

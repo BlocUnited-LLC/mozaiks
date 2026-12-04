@@ -279,8 +279,8 @@ modal that stays unopened.
 
 The collection is the approved data-contract collection whose canonical list
 read the table binds; its identifier is the `search_by` field the canonical
-get read looks up, else a declared `id` field, else the field of a unique
-single-field index. Mutation shape candidates are the surface map's
+get read looks up, else the generated record id (`<entity>_id`, else `id`),
+else the field of a unique single-field index. Mutation shape candidates are the surface map's
 `owned_mutations` together with the collection's canonical writes
 (`create_<entity>`, `update_<entity>`, `delete_<entity>`, which code compiles
 for a module-written collection whether or not the design repeats them), and

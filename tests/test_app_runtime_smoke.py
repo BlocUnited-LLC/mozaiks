@@ -343,12 +343,15 @@ def test_a_get_that_misses_a_record_names_the_canonical_get_key(monkeypatch):
 
 
 @pytest.mark.parametrize(("collection", "expected"), [
-    ({"name": "notes", "search_by": None, "fields": [{"name": "note_id"}, {"name": "title"}]},
-     "finds a record by '_id' because notes declares no search_by and no 'id' field. If the implementation "
-     "looks records up by another field, look them up by '_id', accepting the string and its ObjectId form."),
-    ({"name": "notes", "fields": [{"name": "id"}, {"name": "title"}]},
-     "finds a record by 'id' because notes declares an 'id' field and no search_by."),
-    ({"name": "notes", "search_by": "title", "fields": [{"name": "note_id"}, {"name": "title"}]},
+    ({"name": "notes", "entity": "Note", "search_by": None, "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by 'note_id' because notes declares no search_by, so the get uses the generated record id. "
+     "If the implementation looks records up by another field, look them up by 'note_id'."),
+    ({"name": "notes", "entity": "Note", "fields": [{"name": "id"}, {"name": "title"}]},
+     "finds a record by 'id' because notes declares no search_by, so the get uses the generated record id."),
+    ({"name": "notes", "entity": "Note", "fields": [{"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by and no generated record id field. If the "
+     "implementation looks records up by another field, look them up by '_id', accepting the string and its ObjectId form."),
+    ({"name": "notes", "entity": "Note", "search_by": "title", "fields": [{"name": "note_id"}, {"name": "title"}]},
      "finds a record by 'title' because notes declares search_by: title."),
 ])
 def test_the_canonical_get_key_note_states_the_key_and_its_reason(collection, expected):

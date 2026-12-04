@@ -2099,10 +2099,10 @@ def _canonical_get_key_note(entity: _Entity, action: str, lookup_value: Any) -> 
     name = entity.collection.get("name")
     if entity.collection.get("search_by"):
         reason = f"{name} declares search_by: {lookup}"
-    elif lookup == "id":
-        reason = f"{name} declares an 'id' field and no search_by"
+    elif lookup == "_id":
+        reason = f"{name} declares no search_by and no generated record id field"
     else:
-        reason = f"{name} declares no search_by and no 'id' field"
+        reason = f"{name} declares no search_by, so the get uses the generated record id"
     return (f" The probe sent A's record {lookup!r} ({lookup_value!r}) as id: {action} finds a record by"
             f" {lookup!r} because {reason}. If the implementation looks records up by another field,"
             f" look them up by {lookup!r}"

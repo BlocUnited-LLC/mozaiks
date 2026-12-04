@@ -19,6 +19,12 @@ This project follows a practical pre-1.0 changelog format:
   validation now names the field the canonical get looks records up by, and
   why, instead of only suggesting a fixture. AppGenerator states that key to
   the service author up front.
+- A generated app's canonical get finds a record by the same key its update
+  and delete use: `search_by` when the data contract sets one, else the
+  generated record id (`<entity>_id`, else `id`, else Mongo `_id`). Before,
+  a collection with a declared `<entity>_id` and no `search_by` was looked up
+  by Mongo `_id`, which the app never shows. A page can now offer edit and
+  delete on such a collection without a unique index.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

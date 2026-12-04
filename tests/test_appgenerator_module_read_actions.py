@@ -444,14 +444,17 @@ async def test_generated_reads_use_runtime_collection_pagination_and_allowlist(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("declared_id", [False, True])
-async def test_generated_reads_preserve_mongo_identity_and_distinct_natural_lookup(tmp_path, monkeypatch, declared_id):
+@pytest.mark.parametrize("lookup", ["natural", "record_id", "mongo"])
+async def test_generated_reads_preserve_mongo_identity_and_distinct_natural_lookup(tmp_path, monkeypatch, lookup):
+    """The canonical get finds a record by search_by, else by the generated record id
+    (the declared <entity>_id, else Mongo _id), the same key update and delete address."""
     from bson import ObjectId
 
+    declared_id = lookup == "record_id"
     contract = _contract()
     collection_contract = contract["surfaces"][0]["collections"][0]
     collection_contract["fields"][0]["name"] = "reference"
-    collection_contract["search_by"] = None if declared_id else "reference"
+    collection_contract["search_by"] = "reference" if lookup == "natural" else None
     if declared_id:
         collection_contract["fields"].append({"name": "task_id", "type": "string", "required": True})
     output = _output()
@@ -460,12 +463,15 @@ async def test_generated_reads_preserve_mongo_identity_and_distinct_natural_look
     for action in closed["module_contract"]["module_yaml"]["actions"]:
         properties = action["output_schema"]["properties"]
         record_schema = properties["items"]["items"] if action["id"].startswith("list_") else properties["item"]
-        assert record_schema["properties"]["_id"] == {"type": "string"}
-        assert "_id" in record_schema["required"]
+        if declared_id:  # _id is neither the record identity nor the lookup, so it is not returned.
+            assert "_id" not in record_schema["properties"]
+        else:
+            assert record_schema["properties"]["_id"] == {"type": "string"}
+            assert "_id" in record_schema["required"]
 
     files = extract_code_file_map_from_payload(closed)
     files.update(materialize_module_read_implementations(files, app_build_plan=_plan(), data_contract=contract))
-    package_name = f"generated_natural_lookup_reads_{declared_id}"
+    package_name = f"generated_natural_lookup_reads_{lookup}"
     package = tmp_path / package_name
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
@@ -483,14 +489,19 @@ async def test_generated_reads_preserve_mongo_identity_and_distinct_natural_look
                                  find_one=AsyncMock(return_value=record))
     ctx = ModuleContext(app_id="app", user_id="owner")
     ctx.persistence = SimpleNamespace(collection=lambda *_args: collection)
-    expected = {"_id": str(record_id), "reference": "natural-key", "title": "Safe", "owner_id": "owner"}
+    expected = {"reference": "natural-key", "title": "Safe", "owner_id": "owner"}
     if declared_id:
         expected["task_id"] = "generated-task-id"
+    else:
+        expected["_id"] = str(record_id)
+    key, filters = {
+        "natural": ("natural-key", {"reference": "natural-key"}),
+        "record_id": ("generated-task-id", {"task_id": "generated-task-id"}),
+        "mongo": (str(record_id), {"_id": {"$in": [str(record_id), record_id]}}),
+    }[lookup]
     assert await handler.list_tasks(ctx) == {"items": [expected], "total": 1}
-    assert await handler.get_tasks(ctx, id=str(record_id) if declared_id else "natural-key") == {"item": expected}
-    collection.find_one.assert_awaited_once_with(
-        {"_id": {"$in": [str(record_id), record_id]}} if declared_id else {"reference": "natural-key"}
-    )
+    assert await handler.get_tasks(ctx, id=key) == {"item": expected}
+    collection.find_one.assert_awaited_once_with(filters)
 
 
 def test_real_context_save_generates_only_owned_read_backend_files():

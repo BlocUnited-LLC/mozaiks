@@ -99,9 +99,14 @@ def _examples(kind: str) -> list[str]:
 
 
 def read_lookup_field(collection: Mapping[str, Any]) -> str:
-    """The canonical get input addresses search_by, then declared id, then Mongo _id."""
+    """The canonical get input addresses search_by, else the generated record id.
+
+    The record id is the one canonical create assigns and update/delete address
+    (``record_id_field``: the declared ``<entity>_id``, else ``id``, else Mongo
+    ``_id``), so a get finds a record by the same key the app already holds.
+    """
     names = {field["name"] for field in collection.get("fields") or []}
-    lookup = collection.get("search_by") or ("id" if "id" in names else "_id")
+    lookup = collection.get("search_by") or record_id_field(collection, sorted(names))
     if lookup != "_id" and lookup not in names:
         raise DataContractFieldError(
             f"collection {collection.get('name')!r} search_by {lookup!r} must name a declared field"
