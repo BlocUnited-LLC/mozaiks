@@ -652,8 +652,16 @@ def _prepare_response_schema_for_agent(
             return None
         return get_provider_response_model(structured_model_cls)
 
-    # Anthropic / Gemini / Ollama: pass the schema directly; AG2 routes it
-    # through the provider's structured-output/tool mechanism.
+    if api_type == "google":
+        # Gemini decodes against the schema and may leave out any property it
+        # marks optional, including a nullable field a workflow validator needs
+        # in some states: PatternAgent dropped pack_partition_reason in 10 of 15
+        # samples. The wire projection requires every key (null stays allowed
+        # where declared); the acceptance model still owns validation.
+        return get_provider_response_model(structured_model_cls)
+
+    # Anthropic / Ollama: pass the schema directly; AG2 routes it through the
+    # provider's structured-output/tool mechanism.
     return structured_model_cls
 
 

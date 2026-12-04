@@ -190,6 +190,27 @@ def format_page_ui_primitive_guidance(*, generated: bool = False) -> str:
     )
 
 
+def _primitive_property_names() -> dict[str, set[str]]:
+    return {name: set(definition.get("properties") or {}) for name, definition in (_load_primitive_schemas() or {}).items()}
+
+
+def get_page_ui_primitives_reading_module_data() -> frozenset[str]:
+    """Page primitives that load records from a module action (they accept ``api_endpoint``)."""
+    return frozenset(name for name, props in _primitive_property_names().items() if "api_endpoint" in props)
+
+
+def get_page_ui_primitives_without_module_bindings() -> frozenset[str]:
+    """Page primitives that neither load a module action nor run one: their content is static.
+
+    Empty when the primitive schemas cannot be read, so a missing catalog never
+    rejects a plan.
+    """
+    return frozenset(
+        name for name, props in _primitive_property_names().items()
+        if "api_endpoint" not in props and not any("action" in prop.lower() for prop in props)
+    )
+
+
 def format_generated_page_ui_primitive_guidance() -> str:
     """Guidance wrapper for generated declarative page schemas."""
     return format_page_ui_primitive_guidance(generated=True)
@@ -205,5 +226,7 @@ __all__ = [
     "get_component_ui_primitive_names",
     "get_page_ui_primitive_exports",
     "get_page_ui_primitive_names",
+    "get_page_ui_primitives_reading_module_data",
+    "get_page_ui_primitives_without_module_bindings",
     "validate_page_ui_primitives",
 ]

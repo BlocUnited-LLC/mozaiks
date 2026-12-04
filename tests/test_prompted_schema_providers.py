@@ -17,6 +17,7 @@ from ag2.response import PromptedSchema
 from pydantic import ValidationError
 
 from mozaiksai.core.workflow.declarative.contracts import AgentSpec
+from mozaiksai.core.workflow.outputs.structured import get_provider_response_model
 
 ROOT = Path(__file__).resolve().parents[1]
 GEMINI_REJECTED = {"AppPlanAgent", "AppSchemaAgent", "ConfigMiddlewareAgent", "ControllerAgent"}
@@ -81,7 +82,8 @@ async def test_a_declared_provider_uses_prompted_transport_for_the_agent_and_its
     assert isinstance(large._response_schema, PromptedSchema)
     assert isinstance(large._mozaiks_prepare_response_schema(structured_model_cls=contract), PromptedSchema)
     assert not isinstance(small._response_schema, PromptedSchema)
-    assert small._mozaiks_prepare_response_schema(structured_model_cls=contract) is contract
+    # Native Gemini gets the every-key-required wire projection, as OpenAI does.
+    assert small._mozaiks_prepare_response_schema(structured_model_cls=contract) is get_provider_response_model(contract)
 
 
 @pytest.mark.asyncio
