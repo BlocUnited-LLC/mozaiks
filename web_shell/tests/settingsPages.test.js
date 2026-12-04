@@ -34,10 +34,13 @@ test("the project page is never guessed from the portal component that renders m
   assert.equal(settingsPagePath(hostPages, "building", "app-1"), "/apps/app-1/building");
 });
 
-test("the app id is encoded, and a route needing another parameter is not used", () => {
+test("the app id is encoded, and a route needing another parameter or route syntax is not used", () => {
   const hostPages = [
     { path: "/apps/:appId/plans/:planId", component: "AppBillingPage" },
     { path: "/workspace/billing", component: "AppBillingPage" },
+    { path: "/apps/:appId?/subscriptions", component: "AppBillingPage" },
+    { path: "/apps/:appId/*", component: "AppBillingPage" },
+    { path: "/apps/app-:appId/subscriptions", component: "AppBillingPage" },
   ];
   assert.equal(settingsPagePath(hostPages, "subscription", "a b/c"), "/apps/a%20b%2Fc/billing");
   assert.equal(

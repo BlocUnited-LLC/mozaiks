@@ -12,10 +12,12 @@ const SETTINGS_PAGES = {
   building: { component: null, segment: 'building' },
 }
 
-// A declared route can be filled in from the app id alone: it names `:appId` and no other parameter.
+// A declared route can be filled in from the app id alone: a plain path whose one parameter is a
+// whole `:appId` segment. Optional, splat or pattern syntax would not yield a matching URL.
 function appIdOnly(path) {
+  if (/[?*()+]/.test(path)) return false
   const params = path.match(/:[A-Za-z_][A-Za-z0-9_]*/g) || []
-  return params.length === 1 && params[0] === ':appId'
+  return params.length === 1 && params[0] === ':appId' && /(?:^|\/):appId(?:\/|$)/.test(path)
 }
 
 export function settingsPagePath(pages, kind, appId) {
