@@ -432,6 +432,44 @@ def materialize_collection_auth(
     return {**files, "app.json": json.dumps(manifest, indent=2, ensure_ascii=False)}
 
 
+def materialize_public_page_auth(
+    files: dict[str, str], *, preserved_paths: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Write ``meta.requiresAuth: false`` on the pages of an app without sign-in that leave it out.
+
+    A page requires sign-in unless it says otherwise, and an app without sign-in
+    offers no way to sign in, so such a page could never open (live run 20,
+    2026-12-04: a blank preview that validation passed). Making it public is the
+    only outcome the auth contract leaves. An explicit ``requiresAuth: true``
+    stays for review to refuse. ``preserved_paths`` keep their bytes: pages a
+    selected pack ships from verified templates, and pages a revision carries
+    unchanged from its baseline. Run after :func:`materialize_collection_auth`.
+    """
+    raw_manifest = files.get("app.json")
+    if not raw_manifest:
+        return files
+    manifest = json.loads(raw_manifest)
+    if not isinstance(manifest, dict) or manifest.get("authRequired") is True:
+        return files
+    updated = dict(files)
+    for path, content in files.items():
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in preserved_paths:
+            continue
+        page = yaml.safe_load(content)
+        if not isinstance(page, dict):
+            continue
+        meta = page.get("meta")
+        if meta is None:
+            meta = page["meta"] = {}
+        if not isinstance(meta, dict) or "requiresAuth" in meta:
+            continue
+        meta["requiresAuth"] = False
+        updated[path] = yaml.safe_dump(page, sort_keys=False, allow_unicode=True)
+        logger.info("[pages] %s: app has no sign-in, so the page is public (meta.requiresAuth: false)", path)
+    return updated
+
+
 def _schema_members(properties: Any, *, closed_request: bool, leaf: bool) -> dict[str, Any]:
     if not isinstance(properties, list):
         raise ValueError("Schema contract properties must be a finite typed list")

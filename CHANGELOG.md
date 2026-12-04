@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A generated app without sign-in no longer ships pages nobody can open. Pages
+  require sign-in unless they say otherwise, so a page that left it out showed a
+  blank preview. AppGenerator now makes such pages public, tells the page author
+  the app has no sign-in, and refuses a page that explicitly requires sign-in.
 - AppGenerator can plan and build apps on the default Gemini model. Gemini
   rejected the structured-output schemas of four AppGenerator agents (app plan,
   app schema, module contracts, controllers) as too complex, so no app could be

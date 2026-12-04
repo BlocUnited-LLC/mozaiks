@@ -40,6 +40,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     compile_data_contract,
     materialize_collection_auth,
     materialize_data_contract,
+    materialize_public_page_auth,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
@@ -299,6 +300,8 @@ def _merge_code_files(
     file_map = materialize_collection_auth(file_map, data_contract=data_contract)
     # Selected pack manifests come from registered templates, never model tasks.
     pack_paths = pack_owned_outputs(context_variables)
+    carried = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
+    file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | carried)
     verified_pack_inputs = frozenset(
         item["filename"] for pack in inventory for item in pack["files"]
         if item["filename"] in pack_paths

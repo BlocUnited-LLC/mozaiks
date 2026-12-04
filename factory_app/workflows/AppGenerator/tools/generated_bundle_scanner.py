@@ -102,6 +102,7 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_PACK_OUTPUT_PATHS,
+    pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     capability_id_for_feature,
@@ -2423,6 +2424,41 @@ def _scan_owned_collection_auth(files_map: dict[str, str]) -> list[str]:
     return []
 
 
+def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[str]) -> list[str]:
+    """A page of an app without sign-in that requires sign-in can never open.
+
+    Assembly makes a page that leaves ``meta.requiresAuth`` out public
+    (``materialize_public_page_auth``); a page that says ``requiresAuth: true``
+    is refused here. Live run 20 (2026-12-04) shipped a no-sign-in app whose
+    only page required sign-in: the preview was blank and validation passed.
+    Pages a selected pack ships keep their template's meta.
+    """
+    try:
+        if "app.json" not in _normalized_files_map(files_map) or _app_manifest_auth_required(files_map):
+            return []
+    except ValueError:
+        return []  # The auth contract scanner reports a malformed app.json.
+    locked = []
+    for path, content in sorted(files_map.items()):
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in pack_paths:
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except yaml.YAMLError:
+            continue  # The page schema scanner reports it.
+        meta = page.get("meta") if isinstance(page, dict) else None
+        if isinstance(meta, dict) and meta.get("requiresAuth") is True:
+            locked.append(path)
+    if not locked:
+        return []
+    return [
+        f"{', '.join(locked)}: app.json.authRequired is false, so the app has no sign-in, but these pages "
+        "declare meta.requiresAuth: true, so they can never open. Set meta.requiresAuth: false on every "
+        "page of an app without sign-in."
+    ]
+
+
 def _resolved_pack_context(context_variables: Any, resolved_rows: list[dict[str, Any]]) -> Any:
     """The caller's context with its pack selection replaced by the resolved, verified rows."""
     from factory_app.workflows._shared.pack_selection import PhysicalPackContext
@@ -2708,6 +2744,7 @@ def scan_generated_bundle(
     except ValueError as exc:
         errors.append(str(exc))
     errors.extend(_scan_owned_collection_auth(scannable_files_map))
+    errors.extend(_scan_public_app_page_auth(scannable_files_map, pack_owned_output_paths(persistence_context)))
     errors.extend(_scan_outcome_feedback_contract(scannable_files_map))
     errors.extend(scan_module_persistence(scannable_files_map))
     # Generation also requires the canonical frontend adapter artifact.
