@@ -143,6 +143,11 @@ class AgentSpec(DeclarativeModel):
     pending_turn_replay: Literal["allow", "block"] = "allow"
     reply_tool: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     structured_outputs_required: bool
+    # Providers whose native schema compiler rejects this agent's structured output;
+    # on them the same declared model is sent as an AG2 PromptedSchema instead.
+    prompted_schema_providers: list[Literal["openai", "azure", "anthropic", "google", "ollama"]] = Field(
+        default_factory=list,
+    )
     image_generation_enabled: bool = False
     image_generation: ImageGenerationSpec | None = None
     sandbox_shell: bool = False

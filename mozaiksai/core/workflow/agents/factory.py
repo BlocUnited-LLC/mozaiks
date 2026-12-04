@@ -1046,13 +1046,20 @@ async def create_agents(
             logger.debug("[AGENTS] Prompt middleware pre-load failed for '%s': %s", agent_name, middleware_err)
 
         _cfg_entry = ((llm_config_dict or {}).get("config_list") or [{}])[0]
+        _api_type = str(_cfg_entry.get("api_type") or "openai").lower()
+        # An agent declares the providers whose native compiler rejects its schema;
+        # both its own turns and its task-batch workers use the same transport.
+        _schema_mode = (
+            "prompted" if _api_type in (agent_config.get("prompted_schema_providers") or [])
+            else resolve_structured_output_mode(llm_config_dict)
+        )
         # Keep only schema transport settings on the worker, never its credential-bearing config.
         prepare_response_schema = partial(
             _prepare_response_schema_for_agent,
             workflow_name=workflow_name,
             agent_name=agent_name,
             llm_config_dict={
-                "structured_output_mode": resolve_structured_output_mode(llm_config_dict),
+                "structured_output_mode": _schema_mode,
                 "config_list": [{"api_type": _cfg_entry.get("api_type")}],
             },
         )

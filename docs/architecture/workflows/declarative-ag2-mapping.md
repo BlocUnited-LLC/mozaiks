@@ -292,6 +292,16 @@ fail before a model call. This applies to Factory agents and the shared
 `AG2StructuredAgentRunner` used for auxiliary refinement and coding calls.
 Mode selection is explicit; provider errors do not switch modes automatically.
 
+An agent whose schema a provider cannot compile natively declares that provider
+in `agents.yaml`, for example `prompted_schema_providers: [google]`. On a listed
+provider the agent's own turns and its task-batch workers use the prompted
+transport; on every other provider the mode above applies unchanged. Accepted
+values are `openai`, `azure`, `anthropic`, `google` and `ollama`. AppGenerator
+declares `google` for `AppPlanAgent`, `AppSchemaAgent`, `ConfigMiddlewareAgent`
+and `ControllerAgent`. Their schemas (56 to 104 KB) exceed Gemini 3.8 Flash's
+native compiler ("too many states for serving"); every other Factory schema
+(28 KB or less) compiles.
+
 Prompted mode preserves workflow context projection and local typed validation.
 Factory output must still pass the canonical acceptance model before an
 automatic save/tool event is emitted. Provider-native constraints are absent,
