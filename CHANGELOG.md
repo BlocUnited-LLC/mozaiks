@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- AppGenerator no longer plans module records on a page section that can only
+  show static content. Plan review refuses a data binding on a primitive such
+  as Timeline and names the primitives that load records, so a generated app
+  shows what it saves.
 - AppGenerator can plan and build apps on the default Gemini model. Gemini
   rejected the structured-output schemas of four AppGenerator agents (app plan,
   app schema, module contracts, controllers) as too complex, so no app could be
