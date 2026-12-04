@@ -251,3 +251,54 @@ def test_scan_refuses_a_page_that_says_it_needs_sign_in_in_an_app_without_sign_i
     assert _scan_public_app_page_auth(files, frozenset({"ui/pages/notes.yaml"})) == []
     signed_in = {**files, "app.json": '{"authRequired":true}'}
     assert not [error for error in scan_generated_bundle(signed_in) if "can never open" in error]
+
+
+def test_pages_follow_the_auth_the_scaffold_decides(monkeypatch):
+    """Codex review of 5ad18804d: the auth scaffold can still make the app sign-in after collection auth,
+    so a page made public before it would be public in an app with sign-in."""
+    from factory_app.workflows.AppGenerator.tools import assembly_phase
+
+    def scaffold_requires_sign_in(file_map, **_kwargs):
+        manifest = json.loads(file_map["app.json"])
+        return {"app.json": json.dumps({**manifest, "authRequired": True})}
+
+    monkeypatch.setattr(assembly_phase, "materialize_auth_scaffold", scaffold_requires_sign_in)
+    result = _assembled({"app.json": '{"appName":"Notes","authRequired":false}', "ui/pages/notes.yaml": _NOTES_PAGE})
+    assert json.loads(result["app.json"])["authRequired"] is True
+    assert "meta" not in yaml.safe_load(result["ui/pages/notes.yaml"])
+
+
+def test_an_admitted_repair_page_is_projected_public_and_untouched_pages_keep_their_bytes():
+    """Codex review of 5ad18804d: validation projects admitted repair pages onto the bundle without
+    reassembly, so a repaired page without meta was validated as requiring sign-in."""
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    bundle = {
+        "app.json": '{"appName":"Notes","authRequired":false}',
+        "ui/pages/home.yaml": _NOTES_PAGE.replace("notes", "home"),
+    }
+    context = _Context({"generated_files": bundle, "code_files": [{"filename": "ui/pages/notes.yaml", "content": _NOTES_PAGE}]})
+    projected = admitted_app_file_map(context)
+    assert yaml.safe_load(projected["ui/pages/notes.yaml"])["meta"] == {"requiresAuth": False}
+    assert projected["ui/pages/home.yaml"] == bundle["ui/pages/home.yaml"]
+
+
+def test_malformed_pages_and_manifests_are_left_for_their_own_scanners():
+    broken_page = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": "sections: [\n"}
+    assert materialize_public_page_auth(broken_page) == broken_page
+    broken_manifest = {"app.json": "{not json", "ui/pages/notes.yaml": _NOTES_PAGE}
+    assert materialize_public_page_auth(broken_manifest) == broken_manifest
+
+
+def test_a_repair_copy_that_drops_the_assembled_meta_is_projected_public_again():
+    """Codex review of 5ad18804d: an overlay copy without meta replaced the assembled public page."""
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    assembled = _NOTES_PAGE + "meta:\n  requiresAuth: false\n"
+    bundle = {"app.json": '{"appName":"Notes","authRequired":false}', "ui/pages/notes.yaml": assembled}
+    context = _Context({"generated_files": bundle, "code_files": [{"filename": "ui/pages/notes.yaml", "content": _NOTES_PAGE}]})
+    assert yaml.safe_load(admitted_app_file_map(context)["ui/pages/notes.yaml"])["meta"] == {"requiresAuth": False}
+
+    unchanged = _Context({"generated_files": {**bundle, "ui/pages/notes.yaml": _NOTES_PAGE},
+                          "code_files": [{"filename": "ui/pages/notes.yaml", "content": _NOTES_PAGE}]})
+    assert admitted_app_file_map(unchanged)["ui/pages/notes.yaml"] == _NOTES_PAGE

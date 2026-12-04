@@ -300,8 +300,6 @@ def _merge_code_files(
     file_map = materialize_collection_auth(file_map, data_contract=data_contract)
     # Selected pack manifests come from registered templates, never model tasks.
     pack_paths = pack_owned_outputs(context_variables)
-    carried = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
-    file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | carried)
     verified_pack_inputs = frozenset(
         item["filename"] for pack in inventory for item in pack["files"]
         if item["filename"] in pack_paths
@@ -396,6 +394,9 @@ def _merge_code_files(
                 if path.startswith("modules/") and path.endswith("/module.yaml") and path not in pack_manifests:
                     assert_generated_action_permissions(path.split("/")[1], yaml.safe_load(content), app_build_plan, final_grants)
         file_map.setdefault("ui/lib/moduleApi.js", get_module_api_template())
+    # Pages follow the final auth decision, so this runs after the auth scaffold.
+    carried = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
+    file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | carried)
     return [{"filename": name, "content": content} for name, content in sorted(file_map.items())]
 
 

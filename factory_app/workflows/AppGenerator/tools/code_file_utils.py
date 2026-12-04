@@ -47,6 +47,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     extract_deleted_file_paths_from_payload,
     materialize_collection_auth,
     materialize_data_contract,
+    materialize_public_page_auth,
     safe_relpath,
 )
 from mozaiksai.core.workflow.generator_support.code_files import (
@@ -667,6 +668,16 @@ def _generated_file_map(context_variables: Any) -> dict[str, str]:
     return files
 
 
+def _same_document(content: str, other: str | None) -> bool:
+    """Whether two YAML/JSON documents parse to the same value."""
+    if other is None:
+        return False
+    try:
+        return yaml.safe_load(content) == yaml.safe_load(other)
+    except yaml.YAMLError:
+        return content == other
+
+
 def _overlay_file_map(context_variables: Any) -> dict[str, str]:
     """The context ``code_files`` overlay of admitted repairs."""
     return extract_code_file_map_from_payload({"code_files": detach(context_variables.get("code_files"))})
@@ -825,9 +836,16 @@ def _admitted_projection(
         )
         overlay = {path: content for path, content in overlay.items() if path not in excluded}
         deleted = [path for path in deleted if path not in excluded]
+    bundle = dict(files)
     files.update(overlay)
     for path in deleted:
         files.pop(path, None)
+    # An admitted repair can rewrite a page; it follows the bundle's auth as assembly's pages do.
+    # Only a page the overlay changes is materialized: one re-emitted unchanged keeps its bytes.
+    preserved = frozenset(
+        path for path in files if path not in overlay or _same_document(overlay[path], bundle.get(path))
+    ) | frozenset(pack_owned_output_paths(context_variables))
+    files = materialize_public_page_auth(files, preserved_paths=preserved)
     return files, roots, composed, overlay, deleted
 
 

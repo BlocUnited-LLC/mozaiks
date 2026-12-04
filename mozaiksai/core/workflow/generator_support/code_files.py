@@ -448,7 +448,10 @@ def materialize_public_page_auth(
     raw_manifest = files.get("app.json")
     if not raw_manifest:
         return files
-    manifest = json.loads(raw_manifest)
+    try:
+        manifest = json.loads(raw_manifest)
+    except ValueError:
+        return files  # The auth contract scanner reports a malformed app.json.
     if not isinstance(manifest, dict) or manifest.get("authRequired") is True:
         return files
     updated = dict(files)
@@ -456,7 +459,10 @@ def materialize_public_page_auth(
         parts = PurePosixPath(path).parts
         if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in preserved_paths:
             continue
-        page = yaml.safe_load(content)
+        try:
+            page = yaml.safe_load(content)
+        except yaml.YAMLError:
+            continue  # The page schema scanner reports it.
         if not isinstance(page, dict):
             continue
         meta = page.get("meta")
