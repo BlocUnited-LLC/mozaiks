@@ -66,7 +66,7 @@ const BODY_NAME = /body|content|note text|details|^\s*note\b(?!\s*title)/i;
 
 // The first visible multiline or body-named field that is not the title field
 // itself: a title written as a textarea must never receive the body.
-async function noteBodyField(frame, scope, titleField, timeout) {
+async function noteBodyField(scope, titleField, timeout) {
   const title = await titleField.elementHandle();
   const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
   const deadline = Date.now() + timeout;
@@ -78,7 +78,8 @@ async function noteBodyField(frame, scope, titleField, timeout) {
       }
     }
     if (Date.now() >= deadline) throw new Error('No note body field beside the title field');
-    await frame.waitForTimeout(250);
+    // The live caller passes a FrameLocator, which has no waitForTimeout.
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
 
@@ -92,7 +93,7 @@ export async function createNote(frame, title, body, timeout = 30000) {
   const form = frame.locator('form').filter({ has: titleField }).first();
   const inForm = await form.count() > 0;
   const scope = inForm ? form : frame;
-  const bodyField = await noteBodyField(frame, scope, titleField, timeout);
+  const bodyField = await noteBodyField(scope, titleField, timeout);
   await titleField.fill(title);
   await bodyField.fill(body);
   const submit = inForm

@@ -407,6 +407,39 @@ test('a title written as a textarea never receives the body', async (t) => {
   );
 });
 
+test('a body field that renders late inside the preview frame is still found', async (t) => {
+  // The live journey passes a FrameLocator, which has no waitForTimeout.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  const app = `
+    <form id="capture" novalidate>
+      <label for="t">Title</label><input id="t">
+      <span id="slot"></span>
+      <button type="submit">Save</button>
+    </form><ul id="notes"></ul>
+    <script>
+      setTimeout(() => {
+        document.querySelector('#slot').innerHTML = '<label for="b">Note</label><textarea id="b"></textarea>';
+      }, 600);
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    <\/script>`;
+  await page.setContent(`<iframe title="Draft app preview" srcdoc="${app.replace(/"/g, '&quot;')}"></iframe>`);
+  const frame = page.locator('iframe[title="Draft app preview"]').contentFrame();
+  await createNote(frame, 'Late body note', 'Typed after the field appeared', 5000);
+  assert.deepEqual(
+    await frame.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Late body note', 'Typed after the field appeared']],
+  );
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());
