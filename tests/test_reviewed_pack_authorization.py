@@ -570,11 +570,19 @@ def test_permissionless_pack_grants_are_removed_without_changing_role_permission
     assert validate_access_policy(only_public, data_contract=data, design_surface_map=surface_map,
                                   pack_authorization=authorization) == {"roles": roles, "grants": []}
 
-    # Codex review: the cleanup must not hide a grant to an undeclared role.
+    # Codex review: the cleanup runs after every check, so it hides neither an undeclared role nor a repeat.
     typo = {"roles": roles, "grants": [{**policy["grants"][0], "role_id": "typo"}]}
     with pytest.raises(ValueError, match="unknown role 'typo'"):
         validate_access_policy(typo, data_contract=data, design_surface_map=surface_map,
                                pack_authorization=authorization)
+    repeated_row = {"roles": roles, "grants": [policy["grants"][0], policy["grants"][0]]}
+    repeated_action = {"roles": roles, "grants": [
+        {"role_id": "viewer", "collection": "entries", "actions": ["list_entries", "list_entries"]},
+    ]}
+    for repeated in (repeated_row, repeated_action):
+        with pytest.raises(ValueError, match="repeats grant"):
+            validate_access_policy(repeated, data_contract=data, design_surface_map=surface_map,
+                                   pack_authorization=authorization)
 
 
 def test_selected_pack_data_cannot_be_forged_or_replaced(social):
