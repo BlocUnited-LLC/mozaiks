@@ -40,12 +40,12 @@ async def search_app_source_context(
         return {**payload, "present": False, "reason": "missing_query", "results": []}
 
     bundle = bundle_result["bundle"]
-    # Coding already has its editable files and graph neighborhood.
-    coding = tool_context.checkpoint == "coding_requested"
-    limit = _bounded_int(max_results, default=12, minimum=1, maximum=4 if coding else 40)
+    # These checkpoints already have a workspace inventory and a graph.
+    match_limits = {"scope_requested": 6, "coding_requested": 4}
+    limit = _bounded_int(max_results, default=12, minimum=1, maximum=match_limits.get(tool_context.checkpoint, 40))
     payload["present"] = True
     payload["results"] = search_source_corpus(bundle, resolved_query, max_results=limit)
-    if not coding:
+    if tool_context.checkpoint not in match_limits:
         payload["source_context_catalog"] = build_source_corpus_catalog(bundle, max_files=40, max_chunks=8)
     return payload
 

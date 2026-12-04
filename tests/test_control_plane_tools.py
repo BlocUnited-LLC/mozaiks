@@ -536,10 +536,10 @@ async def test_context_graph_catalog_tool_ranks_graph_files_from_artifact_zip(tm
     assert catalog["node_counts"]["file"] == 2
     assert any(match["path"] == "app/ui/pages/Dashboard.jsx" for match in catalog["candidate_files"])
     assert any(node["label"] == "ExportPanel" for node in catalog["matched_nodes"])
-    assert any(
-        item["contract_role"] in {"page_component", "ui_component"}
-        for item in catalog["semantic_annotation_candidates"]
-    )
+    assert any(node["contract_role"] in {"page_component", "ui_component"} for node in catalog["matched_nodes"])
+    assert "semantic_annotation_candidates" not in catalog
+    assert "file_tree" not in catalog
+    assert all("metadata" not in node for node in catalog["matched_nodes"])
 
 
 @pytest.mark.asyncio
@@ -591,7 +591,8 @@ async def test_app_intelligence_tool_summarizes_artifact_zip(tmp_path: Path) -> 
     assert intelligence["present"] is True
     assert intelligence["source"] == "artifact_zip"
     assert intelligence["app_intelligence_catalog"]["coverage"]["file_count"] == 3
-    assert intelligence["app_intelligence_catalog"]["architecture"]["module_roots"][0]["module_id"] == "reports"
+    assert "module:reports" in intelligence["app_intelligence_catalog"]["capabilities"]
+    assert "architecture" not in intelligence["app_intelligence_catalog"]
     assert any(result["section"] == "capabilities" for result in intelligence["results"])
 
     coding = await get_app_intelligence_context(
@@ -605,7 +606,10 @@ async def test_app_intelligence_tool_summarizes_artifact_zip(tmp_path: Path) -> 
     assert catalog["graph_hash"] == intelligence["app_intelligence_catalog"]["graph_hash"]
     assert set(catalog["architecture"]) == {"frameworks"}
     assert "ownership" not in catalog
-    assert coding["results"] == intelligence["results"][:4]
+    assert [result["section"] for result in coding["results"]] == [
+        result["section"] for result in intelligence["results"][:4]
+    ]
+    assert all("evidence_paths" not in result for result in intelligence["results"])
 
 
 @pytest.mark.asyncio
@@ -724,12 +728,17 @@ async def test_source_context_tools_search_read_and_related_files_from_artifact_
     assert any(result["path"] == "src/pages/Dashboard.jsx" for result in search["results"])
     assert "source_context_catalog" not in search
 
-    discovery = await search_app_source_context(
+    scope_search = await search_app_source_context(
         context=context.model_copy(update={"checkpoint": "scope_requested"}),
         artifact_store=store,
     )
+    assert "source_context_catalog" not in scope_search
+    assert search["results"] == scope_search["results"][:4]
+    discovery = await search_app_source_context(
+        context=context.model_copy(update={"checkpoint": "contract_surface_requested"}),
+        artifact_store=store,
+    )
     assert "source_context_catalog" in discovery
-    assert search["results"] == discovery["results"][:4]
 
     missing_query = await search_app_source_context(
         context=context.model_copy(update={"raw_user_request": ""}),

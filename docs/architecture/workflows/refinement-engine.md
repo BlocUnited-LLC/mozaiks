@@ -611,8 +611,10 @@ Current default classifier grounding:
   pending or was skipped, or a workflow run that launched); it marks those
   records by ID and does not propagate staleness to downstream families
   (see [Artifact Staleness and Routing](../builder/artifact-staleness-and-routing.md))
-- the first-party factory pack pairs that runtime context with
-  `get_artifact_summary`
+- for classification and scope selection, the first-party pack sends the
+  current session and build route, target lineage from `get_artifact_summary`,
+  and request-matched app intelligence. Saved plans and historical artifact
+  payloads remain available to runtime tools outside those model calls.
 - app-specific packs may add extra tools, but the harness backbone should start
   from runtime-owned revision context rather than builder-only persistence
 - that context is gathered before the model call and passed into the
@@ -680,9 +682,12 @@ Current first-party coding worker path:
   as an AG2 workflow
 - explicit file scope can now come from persisted artifact-bundle workbenches,
   not only from an in-flight workflow surface
-- when explicit file scope is missing, the default scope selector uses
-  `get_artifact_workspace_catalog` plus routing metadata to choose the
-  narrowest safe files before the worker runs
+- when explicit file scope is missing, the selector gets the workspace catalog,
+  ranked graph paths and symbols, bounded source matches, and the dependency
+  agent's directed edges from the selected build. The proposal is checked against
+  the workspace before the editor receives any files. Requests that add a
+  capability can enter contract-surface or workflow planning through the existing
+  feature route.
 - the selected refinement harness now also declares `policies.yaml`, which
   currently bounds inferred scope with:
   - `scope.max_selected_paths`

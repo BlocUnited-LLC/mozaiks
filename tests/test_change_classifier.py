@@ -138,6 +138,10 @@ async def test_change_classifier_uses_refinement_policy_llm_config() -> None:
         build_key="app_bundle",
         raw_user_request="Add exports for reporting",
         app_id="app_1", user_id="user_1",
+        extra={
+            "files_manifest": [{"path": f"private-source-path-{i}", "sha256": "a" * 64} for i in range(5_000)],
+            "settings_selection": {"kind": "subscription"},
+        },
     )
 
     assert isinstance(result, ChangeClassifierResult)
@@ -153,10 +157,14 @@ async def test_change_classifier_uses_refinement_policy_llm_config() -> None:
     assert len(created[0].calls) == 1
     assert "refinement_context_json:" in created[0].calls[0]["user_prompt"]
     assert '"get_revision_context"' in created[0].calls[0]["user_prompt"]
+    prompt = created[0].calls[0]["user_prompt"]
+    assert "Add exports for reporting" in prompt and "selected_settings_kind: subscription" in prompt
+    assert "private-source-path" not in prompt and len(prompt.encode()) < 2_000
 
     assert len(tool_executor.calls) == 2
     assert tool_executor.calls[0]["context"].build_family == "app_bundle"
     assert tool_executor.calls[0]["context"].build_key == "app_bundle"
+    assert len(tool_executor.calls[0]["context"].extra["files_manifest"]) == 5_000
 
 
 @pytest.mark.asyncio

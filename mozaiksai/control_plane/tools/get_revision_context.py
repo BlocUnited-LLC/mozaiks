@@ -24,4 +24,9 @@ async def get_revision_context(
     )
 
 
-__all__ = ["get_revision_context"]
+async def get_checkpoint_revision_context(*, context: ControlPlaneToolContext) -> dict[str, Any]:
+    """Load the revision inputs used by the Factory's classification, scope, or coding prompt."""
+    return await assemble_revision_context(context=context, for_planning=True)
+
+
+__all__ = ["get_checkpoint_revision_context", "get_revision_context"]
