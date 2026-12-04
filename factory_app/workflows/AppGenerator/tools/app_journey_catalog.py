@@ -43,4 +43,4 @@ def render_app_journey_catalog(journeys: Any, context_variables: Any, *, current
                 journey = journey.model_copy(update={"audiences": previous_journey.audiences})
             by_id[journey.journey_id] = journey
     merged = AppJourneyCatalog(schema_version=update.schema_version, app_id=target_app_id, journeys=tuple(by_id.values()))
-    return merged.model_dump_json(indent=2, exclude_unset=True)
+    return merged.to_document()

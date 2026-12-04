@@ -641,6 +641,14 @@ def test_save_app_schema_persists_typed_journeys_and_preserves_catalog_on_omissi
     save_app_schema_module.save_app_schema(**inputs)
     assert path.read_bytes() == before
 
+    # A multibyte update must fit the same UTF-8 budget as the stored catalog.
+    with monkeypatch.context() as patch:
+        patch.setattr("mozaiksai.core.app_context.journeys._MAX_CATALOG_BYTES", len(before))
+        bigger = {**catalog["journeys"][0], "task": "🗓" * len(catalog["journeys"][0]["task"])}
+        with pytest.raises(ValueError, match="4 MiB"):
+            save_app_schema_module.save_app_schema(**inputs, journeys=[bigger])
+        assert path.read_bytes() == before
+
     # A scoped revision updates one journey, preserves the rest and retains
     # the role panel when the provider emits its default empty audience array.
     original = {**catalog, "journeys": [*catalog["journeys"], {

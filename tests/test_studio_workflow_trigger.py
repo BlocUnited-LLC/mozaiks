@@ -35,6 +35,16 @@ _BINDING = RunBuildBinding(
 )
 
 
+def test_studio_validates_the_same_trigger_source_as_the_refinement_router():
+    from pydantic import ValidationError
+
+    from mozaiksai.hosts.studio import WorkflowTriggerRequest
+
+    assert WorkflowTriggerRequest(trigger_source=" Refinement ").trigger_source == "refinement"
+    with pytest.raises(ValidationError, match="reserved"):
+        WorkflowTriggerRequest(trigger_source=" RUN_COMPLETE ")
+
+
 def _evidence_packet(observation="The summary was difficult to read."):
     fields = dict(schema_version="mozaiks.refinement_evidence.v1", source="research",
                   source_id="study:12", baseline_build_id="av_456", observation=observation,

@@ -4039,7 +4039,8 @@ class WorkflowTriggerRequest(BaseModel):
 
     @field_validator("trigger_source")
     @classmethod
-    def _reject_internal_completion(cls, value: str) -> str:
+    def _normalize_public_source(cls, value: str) -> str:
+        value = value.strip().lower() or "chat"
         if value == "run_complete":
             raise ValueError("run_complete is reserved for server-owned journey advancement")
         return value
@@ -5191,7 +5192,7 @@ async def trigger_workflow(
         protected_context = {
             "run_build_binding", "build_registry_id", "build_id", "target_app_id",
             "artifact_root", "bundle_path", "lifecycle_state", "artifact_version_id",
-            "app_id", "user_id", "chat_id", "build_evidence", "evidence_approval_id",
+            "app_id", "user_id", "chat_id", "refinement_request_meta", "build_evidence", "evidence_approval_id",
         }
         if protected_context.intersection(body.context_variables):
             raise HTTPException(status_code=400, detail="Refinement context cannot override saved build identity or paths")

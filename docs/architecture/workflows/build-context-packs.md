@@ -1111,7 +1111,11 @@ snapshot in the authenticated owner's scope and returns its `raw_user_request`,
 `build_key` and ordered `build_evidence` list, or `None`. Studio requires an
 exact match, including each digest, for initial admission, scope confirmation
 and retry. Factory persists the entries with the change request and includes
-them in the coding context. Hosts can continue to submit ordinary text edits
+them in the coding context. The workflow router supplies the verified request
+through `refinement_request_meta` and carries it through subsequent stages.
+AppReview can also populate this field from its own review tool's text revision.
+Manual launch inputs and live chat inputs cannot write this field.
+Hosts can continue to submit ordinary text edits
 without configuring an evidence resolver.
 Evidence values describe the app and the requested outcome. They do not
 authorize changes or expand the approved file scope.
