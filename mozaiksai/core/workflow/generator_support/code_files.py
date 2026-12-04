@@ -462,8 +462,8 @@ def materialize_public_page_auth(
             continue
         try:
             page = yaml.safe_load(content)
-        except (yaml.YAMLError, ValueError):
-            continue  # The page schema scanner reports it (ValueError: e.g. an impossible date).
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
         if not isinstance(page, dict):
             continue
         meta = page.get("meta")

@@ -233,7 +233,12 @@ def test_assembly_makes_the_pages_of_an_app_without_sign_in_public():
 def test_materializer_keeps_sign_in_apps_and_explicit_choices(manifest, page_meta, expected):
     files = {"app.json": manifest, "ui/pages/notes.yaml": _NOTES_PAGE + (page_meta or "")}
     result = materialize_public_page_auth(files)
-    assert yaml.safe_load(result["ui/pages/notes.yaml"]).get("meta") == expected
+    meta = yaml.safe_load(result["ui/pages/notes.yaml"]).get("meta")
+    assert meta == expected
+    if expected is not None:  # False == 0 in Python, so compare the types too.
+        assert type(meta["requiresAuth"]) is type(expected["requiresAuth"])
+    if page_meta and "null" not in page_meta:
+        assert result["ui/pages/notes.yaml"] == files["ui/pages/notes.yaml"]  # an explicit choice keeps its bytes
 
 
 def test_materializer_leaves_pack_pages_and_owned_apps_alone():
@@ -326,14 +331,31 @@ def test_a_repair_that_changes_false_to_another_value_is_not_kept_as_unchanged(r
         assert yaml.safe_load(projected["ui/pages/notes.yaml"])["meta"] == {"requiresAuth": False}
 
 
-def test_an_impossible_date_on_a_page_is_left_for_the_page_scanner():
-    """Codex review of cd4465e49: PyYAML raises ValueError, not YAMLError, for 2026-99-99."""
+@pytest.mark.parametrize("title", ["2026-99-99", "!!bool invalid", "!!timestamp invalid", "!!float ''"])
+def test_a_page_yaml_cannot_construct_is_left_for_the_page_scanner(title):
+    """Codex reviews of cd4465e49 and 522b5bf90: PyYAML raises ValueError, KeyError, AttributeError
+    or IndexError (not YAMLError) for these values."""
     from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
 
-    dated = _NOTES_PAGE.replace("title: Notes", "title: 2026-99-99")
-    files = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": dated}
+    broken = _NOTES_PAGE.replace("title: Notes", f"title: {title}")
+    files = {"app.json": '{"authRequired":false}', "ui/pages/notes.yaml": broken}
     assert materialize_public_page_auth(files) == files
     assert _scan_public_app_page_auth(files, frozenset()) == []
     context = _Context({"generated_files": {**files, "ui/pages/notes.yaml": _NOTES_PAGE},
-                        "code_files": [{"filename": "ui/pages/notes.yaml", "content": dated}]})
-    assert admitted_app_file_map(context)["ui/pages/notes.yaml"] == dated
+                        "code_files": [{"filename": "ui/pages/notes.yaml", "content": broken}]})
+    assert admitted_app_file_map(context)["ui/pages/notes.yaml"] == broken
+
+
+@pytest.mark.parametrize(("content", "other", "same"), [
+    ("meta:\n  requiresAuth: false\n", "meta:\n  requiresAuth: 0\n", False),
+    ("meta:\n  requiresAuth: false\n", "meta:\n  requiresAuth: null\n", False),
+    ("count: 1\n", "count: 1.0\n", False),
+    ("meta:\n  requiresAuth: false\n", "meta: {requiresAuth: false}  # same value\n", True),
+    ("a: 1\nb: [x, y]\n", "b: [x, y]\na: 1\n", True),
+])
+def test_the_unchanged_page_check_keeps_types_apart(content, other, same):
+    """Codex review of 522b5bf90: the projection test alone passes with untyped equality,
+    because the scanner refuses 0 either way; check the comparison itself."""
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import _same_document
+
+    assert _same_document(content, other) is same

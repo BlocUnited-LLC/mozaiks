@@ -2446,8 +2446,8 @@ def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[
             continue
         try:
             page = yaml.safe_load(content)
-        except (yaml.YAMLError, ValueError):
-            continue  # The page schema scanner reports it (ValueError: e.g. an impossible date).
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
         meta = page.get("meta") if isinstance(page, dict) else None
         if isinstance(meta, dict) and "requiresAuth" in meta and meta["requiresAuth"] is not False:
             locked.append(path)
