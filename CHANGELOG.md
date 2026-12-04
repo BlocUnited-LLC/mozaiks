@@ -15,6 +15,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- When a generated app's get action misses a record it just created, runtime
+  validation now names the field the canonical get looks records up by, and
+  why, instead of only suggesting a fixture. AppGenerator states that key to
+  the service author up front.
 - Agents on Gemini no longer leave optional fields out of their structured
   output. Gemini now receives the same every-key-required schema as OpenAI, so
   a field such as AgentGenerator's no-workflow rationale arrives as a value or

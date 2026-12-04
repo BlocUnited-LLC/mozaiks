@@ -228,7 +228,11 @@ class _CrudRun:
         self.load = SimpleNamespace(modules=[module], subscriptions_config=None)
         self.last_exception_path = None
         self.outcomes: dict[str, tuple] = {}
+        self.fixtures: dict[tuple[str, str], object] = {}
         self._respond = respond
+
+    # The real positive-failure path, so its message is the one the repair agent sees.
+    record_positive_failure = app_runtime_smoke._SmokeRun.record_positive_failure
 
     def principal(self, label):
         return SimpleNamespace(label=label, user_id=f"user-{label}", workspace_id=None, token=label)
@@ -325,6 +329,36 @@ def test_a_missing_record_404_passes_without_a_declared_get_record(monkeypatch):
     assert outcomes["get_missing"][0] is True
     assert outcomes["b_get_isolated"][0] is True
     assert outcomes["a_get"][0] is False
+
+
+def test_a_get_that_misses_a_record_names_the_canonical_get_key(monkeypatch):
+    """Live runs 21-22 (2026-12-04): an authored get looked notes up by note_id while the probe sent the
+    canonical key, and the message only suggested a fixture, which cannot change that key."""
+    outcomes = _get_checks(monkeypatch, RECORD_GET, lambda who, record_id: (404, {}))
+    passed, message, _path = outcomes["a_get"]
+    assert passed is False
+    assert ("The probe sent A's record 'note_id' ('n1') as id: get_notes finds a record by 'note_id' "
+            "because notes declares search_by: note_id. If the implementation looks records up by another "
+            "field, look them up by 'note_id'.") in message
+
+
+@pytest.mark.parametrize(("collection", "expected"), [
+    ({"name": "notes", "search_by": None, "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by and no 'id' field. If the implementation "
+     "looks records up by another field, look them up by '_id', accepting the string and its ObjectId form."),
+    ({"name": "notes", "fields": [{"name": "id"}, {"name": "title"}]},
+     "finds a record by 'id' because notes declares an 'id' field and no search_by."),
+    ({"name": "notes", "search_by": "title", "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by 'title' because notes declares search_by: title."),
+])
+def test_the_canonical_get_key_note_states_the_key_and_its_reason(collection, expected):
+    entity = app_runtime_smoke._Entity(
+        module="notes", entity="Note", id_field="note_id", owner_field=None, tenancy="app_wide",
+        actions={"create": "create_note", "get": "get_notes"}, collection=collection,
+    )
+    note = app_runtime_smoke._canonical_get_key_note(entity, "get_notes", "v1")
+    assert note.startswith(f" The probe sent A's record {entity.lookup_field!r} ('v1') as id: get_notes ")
+    assert expected in note
 
 
 def test_a_get_declaring_the_id_field_returns_the_record_itself(monkeypatch):

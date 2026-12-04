@@ -2089,6 +2089,26 @@ async def _call_get(
     return await run.call(_read_request_method(module, entity.actions["get"], params), module.name, entity.actions["get"], actor, params)
 
 
+def _canonical_get_key_note(entity: _Entity, action: str, lookup_value: Any) -> str:
+    """Name the field a canonical get must find a record by, and why (live runs 21-22, 2026-12-04).
+
+    An authored get that looked records up by the generated ``<entity>_id`` missed A's record while
+    the probe sent its ``_id``; the message only suggested a fixture, which cannot change the key.
+    """
+    lookup = entity.lookup_field
+    name = entity.collection.get("name")
+    if entity.collection.get("search_by"):
+        reason = f"{name} declares search_by: {lookup}"
+    elif lookup == "id":
+        reason = f"{name} declares an 'id' field and no search_by"
+    else:
+        reason = f"{name} declares no search_by and no 'id' field"
+    return (f" The probe sent A's record {lookup!r} ({lookup_value!r}) as id: {action} finds a record by"
+            f" {lookup!r} because {reason}. If the implementation looks records up by another field,"
+            f" look them up by {lookup!r}"
+            + (", accepting the string and its ObjectId form." if lookup == "_id" else "."))
+
+
 async def _missing_get_lookup(run: _SmokeRun, module: Any, entity: _Entity) -> Any:
     """Find a bounded schema-valid absent key, without changing app data."""
     from jsonschema import Draft7Validator
@@ -2294,7 +2314,8 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                            f"{undeclared_get}, so A's record cannot be read from it.", path=path_manifest)
             elif not 200 <= status < 300 or not isinstance(record, Mapping) or record.get(entity.id_field) != record_id:
                 run.record_positive_failure(f"{tag}.a_get",
-                           f"{describe(actions['get'], 'A')}(id={lookup_value!r}): expected 2xx with A's record, got {summary}.",
+                           f"{describe(actions['get'], 'A')}(id={lookup_value!r}): expected 2xx with A's record, got {summary}."
+                           + _canonical_get_key_note(entity, actions['get'], lookup_value),
                            module=entity.module, action=actions["get"], status=status, path=failure_path())
             else:
                 run.record(f"{tag}.a_get", True, "A reads its own record by id.")
