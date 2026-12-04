@@ -440,6 +440,17 @@ test('a body field that renders late inside the preview frame is still found', a
   );
 });
 
+test('a form with no body field fails within the caller timeout', async (t) => {
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`<form><label for="t">Title</label><input id="t"><button type="submit">Save</button></form>`);
+  const started = Date.now();
+  await assert.rejects(createNote(page, 'No body note', 'Nowhere to go', 700), /No note body field beside the title field/);
+  assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());

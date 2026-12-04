@@ -67,22 +67,38 @@ const BODY_NAME = /body|content|note text|details|^\s*note\b(?!\s*title)/i;
 // The first visible multiline or body-named field that is not the title field
 // itself: a title written as a textarea must never receive the body.
 async function noteBodyField(scope, titleField, timeout) {
-  const deadline = Date.now() + timeout;
-  // Every wait takes the remaining budget, so no single call outlives the deadline.
-  const remaining = () => Math.max(1, deadline - Date.now());
-  const title = await titleField.elementHandle({ timeout: remaining() });
-  const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
-  for (;;) {
-    for (const candidate of await candidates.all()) {
-      if (await candidate.isVisible().catch(() => false)
-          && !await candidate.evaluate((element, other) => element === other, title, { timeout: remaining() })
-            .catch(() => true)) {
-        return candidate;
+  // One deadline bounds the whole search; the abandoned search stops at its next step.
+  let expired = false;
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new Error('No note body field beside the title field'));
+    }, timeout);
+  });
+  const search = async () => {
+    const title = await titleField.elementHandle({ timeout });
+    const candidates = scope.locator('textarea').or(scope.getByLabel(BODY_NAME)).or(scope.getByPlaceholder(BODY_NAME));
+    while (!expired) {
+      for (const candidate of await candidates.all()) {
+        if (expired) return null;
+        if (await candidate.isVisible().catch(() => false)
+            && !await candidate.evaluate((element, other) => element === other, title, { timeout })
+              .catch(() => true)) {
+          return candidate;
+        }
       }
+      // The live caller passes a FrameLocator, which has no waitForTimeout.
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    if (Date.now() >= deadline) throw new Error('No note body field beside the title field');
-    // The live caller passes a FrameLocator, which has no waitForTimeout.
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remaining())));
+    return null;
+  };
+  const searching = search();
+  searching.catch(() => {}); // a search that fails after the deadline is already reported
+  try {
+    return await Promise.race([searching, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
