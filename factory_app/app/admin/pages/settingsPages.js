@@ -1,20 +1,27 @@
 // Each kind of app settings edit and the Studio page that holds it. A host may route those pages
 // elsewhere (for example keep an app's own subscription plans at /apps/:appId/subscriptions and
 // use /apps/:appId/billing for something else), so a link to one comes from the host's declared
-// routes when it declares the page, and from the framework default otherwise.
+// routes when it declares that page, and from the framework default otherwise.
+//
+// Only a component that renders exactly that settings page is looked up. The project (building)
+// page is one portal of DashboardPortalPage, which renders other portals too, so its component
+// cannot identify it and the framework default is used.
 const SETTINGS_PAGES = {
   branding: { component: 'AppBrandingPage', segment: 'branding' },
   subscription: { component: 'AppBillingPage', segment: 'billing' },
-  building: { component: 'DashboardPortalPage', segment: 'building' },
+  building: { component: null, segment: 'building' },
 }
 
-// Only an app page whose sole parameter is the app id can be filled in from it.
-const APP_PAGE_PATH = /^\/apps\/:appId(?:\/[^:]*)?$/
+// A declared route can be filled in from the app id alone: it names `:appId` and no other parameter.
+function appIdOnly(path) {
+  const params = path.match(/:[A-Za-z_][A-Za-z0-9_]*/g) || []
+  return params.length === 1 && params[0] === ':appId'
+}
 
 export function settingsPagePath(pages, kind, appId) {
   const target = SETTINGS_PAGES[kind] || SETTINGS_PAGES.building
-  const declared = (Array.isArray(pages) ? pages : []).find((page) => (
-    page?.component === target.component && typeof page.path === 'string' && APP_PAGE_PATH.test(page.path)
+  const declared = target.component && (Array.isArray(pages) ? pages : []).find((page) => (
+    page?.component === target.component && typeof page.path === 'string' && appIdOnly(page.path)
   ))
   return declared
     ? declared.path.replace(':appId', encodeURIComponent(appId))

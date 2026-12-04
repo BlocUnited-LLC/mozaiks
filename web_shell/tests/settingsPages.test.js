@@ -19,15 +19,22 @@ test("a host that routes a settings page elsewhere is followed", () => {
   const hostPages = [
     { path: "/apps/:appId/billing", component: "HostBillingPage" },
     { path: "/apps/:appId/subscriptions", component: "AppBillingPage" },
-    { path: "/apps/:appId/look", component: "AppBrandingPage" },
+    { path: "/workspace/apps/:appId/look", component: "AppBrandingPage" },
   ];
   assert.equal(settingsPagePath(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
-  assert.equal(settingsPagePath(hostPages, "branding", "app-1"), "/apps/app-1/look");
-  // A kind whose page the host does not declare keeps the default.
+  // Any route the app id alone fills in, also outside /apps/:appId.
+  assert.equal(settingsPagePath(hostPages, "branding", "app-1"), "/workspace/apps/app-1/look");
+});
+
+test("the project page is never guessed from the portal component that renders many portals", () => {
+  const hostPages = [
+    { path: "/apps/:appId/overview", component: "DashboardPortalPage" },
+    { path: "/apps/:appId/project", component: "DashboardPortalPage" },
+  ];
   assert.equal(settingsPagePath(hostPages, "building", "app-1"), "/apps/app-1/building");
 });
 
-test("the app id is encoded, and only an app page with no other parameter is used", () => {
+test("the app id is encoded, and a route needing another parameter is not used", () => {
   const hostPages = [
     { path: "/apps/:appId/plans/:planId", component: "AppBillingPage" },
     { path: "/workspace/billing", component: "AppBillingPage" },
