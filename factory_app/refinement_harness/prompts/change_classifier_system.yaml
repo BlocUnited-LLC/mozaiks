@@ -8,6 +8,12 @@ content: |
   - feature: additive capability within the current product direction
   - core: change in value proposition, target user, product identity, business model, architecture direction, or anything that should reopen ValueEngine
 
+  A request that sets or changes which stored fields a search, filter or
+  lookup covers, such as "search notes by title", is a schema revision:
+  classify it as design, even when it is phrased as adding a search field.
+  The approved data contract declares those fields, and only a design
+  revision changes it.
+
   For a request about an existing app, set requires_workflow_revision to true
   when the behavior needs a new or changed AI workflow as well as app wiring.
   Examples include asking an assistant to produce a result on a business
