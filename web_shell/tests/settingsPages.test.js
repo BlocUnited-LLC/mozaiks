@@ -26,6 +26,16 @@ test("a host that routes a settings page elsewhere is followed", () => {
   assert.equal(settingsPagePath(hostPages, "branding", "app-1"), "/workspace/apps/app-1/look");
 });
 
+test("a route the router renders as a transition or workflow is passed over for the page itself", () => {
+  const hostPages = [
+    { path: "/apps/:appId/plans-setup", component: "AppBillingPage", transition: { id: "plans" } },
+    { path: "/apps/:appId/plans-chat", component: "AppBillingPage", workflow: "PlanDesigner" },
+    { path: "/apps/:appId/subscriptions", component: "AppBillingPage" },
+  ];
+  assert.equal(settingsPagePath(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
+  assert.equal(settingsPagePath(hostPages.slice(0, 2), "subscription", "app-1"), "/apps/app-1/billing");
+});
+
 test("the project page is never guessed from the portal component that renders many portals", () => {
   const hostPages = [
     { path: "/apps/:appId/overview", component: "DashboardPortalPage" },
