@@ -1,18 +1,27 @@
 // A link to another pending settings edit opens the page the host routes for that kind of edit.
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+const require = createRequire(import.meta.url);
+const { matchRoutes } = require("react-router");
 const pages = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../factory_app/app/admin/pages");
 const { settingsPagePath } = await import(pathToFileURL(path.join(pages, "settingsPages.js")).href);
+const link = (hostPages, kind, appId) => settingsPagePath(hostPages, kind, appId, matchRoutes);
 
 test("without declared routes each kind keeps the framework default page", () => {
-  assert.equal(settingsPagePath(undefined, "branding", "app-1"), "/apps/app-1/branding");
-  assert.equal(settingsPagePath([], "subscription", "app-1"), "/apps/app-1/billing");
-  assert.equal(settingsPagePath(null, "building", "app-1"), "/apps/app-1/building");
+  assert.equal(link(undefined, "branding", "app-1"), "/apps/app-1/branding");
+  assert.equal(link([], "subscription", "app-1"), "/apps/app-1/billing");
+  assert.equal(link(null, "building", "app-1"), "/apps/app-1/building");
   // An unknown kind opens the building page, as before.
-  assert.equal(settingsPagePath([], "unknown", "app-1"), "/apps/app-1/building");
+  assert.equal(link([], "unknown", "app-1"), "/apps/app-1/building");
+  // Without the router's matcher nothing declared is trusted.
+  assert.equal(
+    settingsPagePath([{ path: "/apps/:appId/subscriptions", component: "AppBillingPage" }], "subscription", "app-1"),
+    "/apps/app-1/billing",
+  );
 });
 
 test("a host that routes a settings page elsewhere is followed", () => {
@@ -21,9 +30,9 @@ test("a host that routes a settings page elsewhere is followed", () => {
     { path: "/apps/:appId/subscriptions", component: "AppBillingPage" },
     { path: "/workspace/apps/:appId/look", component: "AppBrandingPage" },
   ];
-  assert.equal(settingsPagePath(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
+  assert.equal(link(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
   // Any route the app id alone fills in, also outside /apps/:appId.
-  assert.equal(settingsPagePath(hostPages, "branding", "app-1"), "/workspace/apps/app-1/look");
+  assert.equal(link(hostPages, "branding", "app-1"), "/workspace/apps/app-1/look");
 });
 
 test("a route the router renders as a transition or workflow is passed over for the page itself", () => {
@@ -32,8 +41,21 @@ test("a route the router renders as a transition or workflow is passed over for 
     { path: "/apps/:appId/plans-chat", component: "AppBillingPage", workflow: "PlanDesigner" },
     { path: "/apps/:appId/subscriptions", component: "AppBillingPage" },
   ];
-  assert.equal(settingsPagePath(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
-  assert.equal(settingsPagePath(hostPages.slice(0, 2), "subscription", "app-1"), "/apps/app-1/billing");
+  assert.equal(link(hostPages, "subscription", "app-1"), "/apps/app-1/subscriptions");
+  assert.equal(link(hostPages.slice(0, 2), "subscription", "app-1"), "/apps/app-1/billing");
+});
+
+test("a URL another, more specific route would open is not used", () => {
+  const hostPages = [
+    { path: "/apps/:appId/subscriptions", component: "AppBillingPage" },
+    { path: "/apps/demo/subscriptions", component: "DemoPage" },
+  ];
+  assert.equal(link(hostPages, "subscription", "other"), "/apps/other/subscriptions");
+  // For app "demo" the router would open DemoPage: the default is used instead.
+  assert.equal(link(hostPages, "subscription", "demo"), "/apps/demo/billing");
+  // A later route of the settings page that the router would open is used.
+  const withLater = [...hostPages, { path: "/workspace/:appId/plans", component: "AppBillingPage" }];
+  assert.equal(link(withLater, "subscription", "demo"), "/workspace/demo/plans");
 });
 
 test("the project page is never guessed from the portal component that renders many portals", () => {
@@ -41,7 +63,7 @@ test("the project page is never guessed from the portal component that renders m
     { path: "/apps/:appId/overview", component: "DashboardPortalPage" },
     { path: "/apps/:appId/project", component: "DashboardPortalPage" },
   ];
-  assert.equal(settingsPagePath(hostPages, "building", "app-1"), "/apps/app-1/building");
+  assert.equal(link(hostPages, "building", "app-1"), "/apps/app-1/building");
 });
 
 test("the app id is encoded, and a route needing another parameter or route syntax is not used", () => {
@@ -52,9 +74,9 @@ test("the app id is encoded, and a route needing another parameter or route synt
     { path: "/apps/:appId/*", component: "AppBillingPage" },
     { path: "/apps/app-:appId/subscriptions", component: "AppBillingPage" },
   ];
-  assert.equal(settingsPagePath(hostPages, "subscription", "a b/c"), "/apps/a%20b%2Fc/billing");
+  assert.equal(link(hostPages, "subscription", "a b/c"), "/apps/a%20b%2Fc/billing");
   assert.equal(
-    settingsPagePath([{ path: "/apps/:appId/subscriptions", component: "AppBillingPage" }], "subscription", "a b"),
+    link([{ path: "/apps/:appId/subscriptions", component: "AppBillingPage" }], "subscription", "a b"),
     "/apps/a%20b/subscriptions",
   );
 });

@@ -20,15 +20,26 @@ function appIdOnly(path) {
   return params.length === 1 && params[0] === ':appId' && /(?:^|\/):appId(?:\/|$)/.test(path)
 }
 
-export function settingsPagePath(pages, kind, appId) {
+// The router renders a page's transition or workflow in place of its component.
+function rendersComponent(page) {
+  return Boolean(page?.component) && !page.transition && !page.workflow
+}
+
+// `matchRoutes` is the router's own matcher (react-router's). A filled-in URL is used only when
+// the router would open that same route for it, not a more specific one declared beside it.
+export function settingsPagePath(pages, kind, appId, matchRoutes) {
   const target = SETTINGS_PAGES[kind] || SETTINGS_PAGES.building
-  // The router renders a page's transition or workflow in place of its component, so only a page
-  // that declares neither renders the settings page its component names.
-  const declared = target.component && (Array.isArray(pages) ? pages : []).find((page) => (
-    page?.component === target.component && !page.transition && !page.workflow
-    && typeof page.path === 'string' && appIdOnly(page.path)
-  ))
-  return declared
-    ? declared.path.replace(':appId', encodeURIComponent(appId))
-    : `/apps/${encodeURIComponent(appId)}/${target.segment}`
+  const fallback = `/apps/${encodeURIComponent(appId)}/${target.segment}`
+  if (!target.component || typeof matchRoutes !== 'function') return fallback
+  const declared = (Array.isArray(pages) ? pages : []).filter((page) => typeof page?.path === 'string')
+  const routes = declared
+    .filter((page) => page.component || page.transition || page.workflow)
+    .map((page) => ({ path: page.path, page }))
+  for (const page of declared) {
+    if (page.component !== target.component || !rendersComponent(page) || !appIdOnly(page.path)) continue
+    const url = page.path.replace(':appId', encodeURIComponent(appId))
+    const matched = matchRoutes(routes, url)
+    if (matched?.[matched.length - 1]?.route.page === page) return url
+  }
+  return fallback
 }

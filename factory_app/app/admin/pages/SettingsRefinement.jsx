@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react'
+import { matchRoutes } from 'react-router-dom'
 import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
 import { NavigationContext } from '@mozaiks/chat-ui/providers/NavigationProvider'
 import HarnessDecisionCard from '../../ui/components/HarnessDecisionCard.jsx'
@@ -174,7 +175,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
   const decision = pending ? { ...pending, actions: currentProposal ? (pending.actions || []).filter(action =>
     ['confirm_recommended_workflow', 'run_recommended_workflow', 'apply_proposed_scope'].includes(action.action_id)) : [] } : null
   return <div className="space-y-4">
-    {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={settingsPagePath(navigation?.pages, otherPending, appId)}>Open pending edit</LinkButton></div>}
+    {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={settingsPagePath(navigation?.pages, otherPending, appId, matchRoutes)}>Open pending edit</LinkButton></div>}
     {!otherPending && !open && !result && <ActionButton variant="outline" className="rounded-full" disabled={!stateReady} onClick={() => setOpen(true)}>Edit {label}</ActionButton>}
     {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest}
       title={'Edit ' + label} description="Describe the change to this app. The existing refinement flow stages a saved candidate for review."
