@@ -1135,11 +1135,26 @@ setup, fixture data, browser sessions, and verification of the saved result.
       "start_route": "/projects",
       "starting_state": "The signed-in owner has a draft project.",
       "success_criterion": "A teammate can open the published project after reload.",
-      "graph_node_ids": ["route:route_projects"]
+      "graph_node_ids": ["route:route_projects"],
+      "audiences": [
+        {"id": "project-owner", "label": "Project owner", "description": "Needs to check which teammates can open the published project."},
+        {"id": "contributor", "label": "Contributor", "description": "Needs to find and open a teammate's published work."}
+      ]
     }
   ]
 }
 ```
+
+The optional `audiences` list contains up to eight distinct app-defined role perspectives.
+The first two entries are suggested for comparison. Keep each ID stable when
+rewording a label or description so a repeat study can select the same role.
+An omitted or empty list leaves audience selection to the consumer. These
+descriptions do not grant access or establish that a real person used the app.
+Factory's page worker emits `journeys` for the catalog it owns. On a partial
+revision Factory updates entries by journey ID against the verified source and
+appends new entries. Omitted journeys retain their positions and declarations.
+An empty audience list on an existing row preserves its role perspectives.
+Factory writes the target app ID from the run's build binding.
 
 Use the exact node IDs of the indexed app. The traversal follows incoming
 edges from changed dependencies to the journeys that cover their dependents.

@@ -196,7 +196,7 @@ function note(stage, detail) {
 }
 
 const IDEA = notesMode
-  ? 'A simple personal notes app. I can add a note with a title and body and see a list of my notes with their creation dates. Version one needs no editing, deleting, payments, external integrations, or AI features.'
+  ? 'A simple personal notes app that one person uses on their own device, with no sign-in or user accounts. I can add a note with a title and body and see a list of notes with their creation dates. Version one needs no editing, deleting, payments, external integrations, or AI features.'
   : 'A tool-lending library for a neighbourhood association. Members browse a catalogue of tools, request to borrow one for a date range, an admin approves or declines, and the app tracks due dates and flags overdue items.';
 
 // Substantive and non-repeating: a vague human is a different test, and an
@@ -206,7 +206,7 @@ const IDEA = notesMode
 // agrees, and the concept walks away from the stated idea. A short decisive set
 // converges; a long agreeable one trips the convergence guard.
 const ANSWERS = notesMode ? [
-  'A single user adds notes with a title and body, then sees their notes in a list with creation dates.',
+  'One person uses it on their own device with no sign-in: they add notes with a title and body, then see the notes in a list with creation dates.',
   'Keep version one small: add notes and view the notes list. No editing, deletion, payments or integrations.',
   'Use a clean light theme with a calm blue accent and readable text.',
   'That matches the notes app. Please proceed with this scope.',

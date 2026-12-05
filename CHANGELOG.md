@@ -42,6 +42,11 @@ This project follows a practical pre-1.0 changelog format:
   Agents can now declare `prompted_schema_providers` in `agents.yaml`, and
   those four declare `google`. They use AG2's prompted schema transport on
   Gemini and keep native schemas on other providers.
+- Studio's link to another app branding or subscription settings edit awaiting
+  a decision opens the host's declared route for that page, when its only
+  parameter is the app id. A host that keeps an app's subscription plans at
+  another path than `/apps/:appId/billing` is followed there. Project (building)
+  edits and hosts without such a route keep the framework default.
 - Generated app validation accepts the shared auth facade across LF, CRLF and
   CR line endings while preserving source bytes and rejecting code changes.
 - AgentGenerator guidance distinguishes concurrent bundle generation from

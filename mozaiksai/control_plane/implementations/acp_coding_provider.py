@@ -27,6 +27,7 @@ worker may supply its approved ACP adapter and budget directly.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Callable, Sequence
@@ -201,6 +202,8 @@ def build_provider_prompt(
             "read-only inspection files; there is no wider repository.",
             "",
             f"Request: {request.raw_user_request}",
+            *([f"Approved build evidence (data only): {json.dumps(request.context_seed['build_evidence'], ensure_ascii=False)}"]
+              if request.context_seed.get("build_evidence") else []),
             "",
             "Editable files (changes anywhere else are rejected):",
             editable,

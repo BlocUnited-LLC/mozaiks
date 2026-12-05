@@ -6545,12 +6545,55 @@ models:
           and keep this policy compact; override only when the app needs different
           header/footer/bottom-bar visibility for the standard shell modes.
 
+  JourneyAudienceSpec:
+    type: model
+    fields:
+      id:
+        type: str
+        description: Stable lowercase journey-local role slug, starting with a letter, up to 80 characters. Digits, underscores and hyphens are allowed.
+      label:
+        type: str
+        description: Short display name of the app role, up to 80 characters.
+      description:
+        type: str
+        description: Plain task perspective in up to 400 characters. Describe what this role needs to accomplish or understand.
+
+  AppJourneySpec:
+    type: model
+    fields:
+      journey_id:
+        type: str
+        description: Stable lowercase task slug starting with a letter.
+      task:
+        type: str
+      starting_state:
+        type: str
+      success_criterion:
+        type: str
+      start_route:
+        type: optional_str
+        description: Exact app-relative route from the approved app, when known.
+      graph_node_ids:
+        type: list
+        items: str
+        default: []
+        description: Existing indexed node ids for this journey. Leave empty if unknown.
+      audiences:
+        type: list
+        items: JourneyAudienceSpec
+        default: []
+        description: Up to eight distinct, ordered task roles grounded in the approved experience. The first two are suggested for comparison. Leave empty when no task roles are known.
+
   AppSchemaOutput:
     type: model
     fields:
       agent_message:
         type: str
         description: Short summary of the schema produced.
+      journeys:
+        type: optional_list
+        items: AppJourneySpec
+        description: Repeatable tasks for config/journeys.json when the catalog is in scope. On revision, submit complete changed or added journey rows with stable ids. Omitted journeys and existing audiences on rows with an empty audience list are retained. The runtime supplies the app identity. Null preserves the catalog.
       manifest:
         type: union
         variants:

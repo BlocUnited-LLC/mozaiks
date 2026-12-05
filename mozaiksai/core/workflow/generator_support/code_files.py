@@ -877,6 +877,7 @@ def extract_code_file_entries_from_payload(
 
 _FILE_ENTRY_LANES = ("code_files", "python_files", "database_files", "model_files", "js_files")
 _APP_SCHEMA_JSON_OUTPUTS = {
+    "journeys": "config/journeys.json",
     "theme_config_patch": "brand/theme_config.json",
     "shell_config": "config/shell.json",
     "asset_manifest": "config/asset_manifest.json",

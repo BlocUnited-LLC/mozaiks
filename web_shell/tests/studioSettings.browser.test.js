@@ -32,6 +32,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       'react-router-dom': path.join(shell, 'node_modules/react-router-dom'), 'react-icons': path.join(shell, 'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
       '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
+      '@mozaiks/chat-ui/navigation/shellRoutes.js': path.join(root, 'chat-ui/src/navigation/shellRoutes.js'),
     },
     plugins: [{ name: 'host-context', setup(builder) {
       builder.onResolve({ filter: /^@mozaiks\/chat-ui\/workspace$|ChatUIContext$|NavigationProvider$/ }, args => ({ path: args.path.endsWith('workspace') ? 'workspace' : 'context', namespace: 'fixture' }));
@@ -66,7 +67,8 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
             window.fixtureSetNavigationAuth=(auth,token)=>{window.fixtureToken=token;flushSync(()=>setNavigationAuth(auth))};
             window.fixtureSetConfigAuth=auth=>{config.auth=auth;flushSync(()=>setSession(current=>({...current,revision:current.revision+1})))};
             window.mozaiksAuth={getAccessToken:()=>window.fixtureToken};
-            return React.createElement(NavigationContext.Provider,{value:{navigation:{auth:navigationAuth}}},
+            const hostPages=JSON.parse(localStorage.getItem('fixtureHostPages')||'null')||undefined;
+            return React.createElement(NavigationContext.Provider,{value:{navigation:{auth:navigationAuth},pages:hostPages}},
               React.createElement(Context.Provider,{value:{user:session.user,config,loading:false,auth:window.mozaiksAuth}},children));
           }
           export const useChatUI=()=>useContext(Context);`
@@ -257,6 +259,14 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       pending = { decision_id: 'subscription-pending', metadata: { settings_selection: selection } };
       await page.goto(origin + '/apps/first-dashboard/branding');
       await expect(page.getByRole('link', { name: 'Open pending edit', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/billing');
+      // A host that routes the app's subscription plans elsewhere is followed there.
+      await page.evaluate(() => localStorage.setItem('fixtureHostPages', JSON.stringify([
+        { path: '/apps/:appId/billing', component: 'HostBillingPage' },
+        { path: '/apps/:appId/subscriptions', component: 'AppBillingPage' },
+      ])));
+      await page.goto(origin + '/apps/first-dashboard/branding');
+      await expect(page.getByRole('link', { name: 'Open pending edit', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/subscriptions');
+      await page.evaluate(() => localStorage.removeItem('fixtureHostPages'));
       await expect(page.getByRole('button', { name: 'Cancel edit', exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
       pending = null;outcome = 'staged';

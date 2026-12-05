@@ -23,7 +23,7 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
-from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH
+from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH
 from mozaiksai.core.validation.compilation_inputs import resolve_app_compilation_inputs
 from mozaiksai.core.workflow.context.frozen import detach
@@ -179,6 +179,7 @@ async def hydrate_revision_files(
     _set(context_variables, "revision_optional_updated_at_reads", {})
     _set(context_variables, "retained_workflow_page_bindings", {})
     _set(context_variables, "retained_feature_login", {})
+    _set(context_variables, "revision_journey_catalog_source", None)
     if context_variables.get("build_mode") != "revision":
         return {"status": "skipped", "reason": "not_revision"}
     # Recompute even after replay. A carried flag cannot waive source/owner or
@@ -196,6 +197,10 @@ async def hydrate_revision_files(
         artifact_id = revision_source_artifact_id(context_variables)
     artifact, files = await read_revision_source(context_variables, artifact_id)
     _set(context_variables, "revision_source_artifact_version_id", artifact.id)
+    # Capture directly from the verified source, before overlaying this run's edits.
+    _set(context_variables, "revision_journey_catalog_source", {
+        "source_id": artifact.id, "document": files.get(APP_JOURNEY_CATALOG_PATH),
+    })
     if load_workflows:
         # The active cursor can be a new workflow. Resolve it only after pinning its original app.
         await hydrate_workflow_integration_context_from_latest_artifact(context_variables)

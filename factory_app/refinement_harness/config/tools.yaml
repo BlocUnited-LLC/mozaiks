@@ -2,8 +2,8 @@ schema_version: mozaiks.refinement_harness.tools.v1
 tools:
   - id: get_revision_context
     kind: context_tool
-    description: Load runtime-owned revision context including session state, tracked artifact lineage, persisted summary payloads, resolved canonical inputs, and active change-request lineage.
-    entrypoint: mozaiksai.control_plane.tools.get_revision_context:get_revision_context
+    description: Load current session, staleness, and artifact dependencies for routing, or the selected build's lineage for coding.
+    entrypoint: mozaiksai.control_plane.tools.get_revision_context:get_checkpoint_revision_context
     available_to:
       - request_submitted
       - scope_requested

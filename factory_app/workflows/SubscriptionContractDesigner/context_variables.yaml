@@ -104,6 +104,8 @@ definitions:
       default: null
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
     description: Full typed RefinementRequest payload when present.
     source:
       type: state

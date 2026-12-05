@@ -203,6 +203,26 @@ async def test_pack_selector_cannot_relabel_an_accepted_generated_module_after_i
     assert "no recorded pack inventory" in agent.system_message and '"pack_id"' not in agent.system_message
 
 
+async def test_journey_revision_uses_bound_archive_before_current_run_edits(baseline):
+    from factory_app.workflows.AppGenerator.tools.app_journey_catalog import (
+        render_app_journey_catalog,
+    )
+
+    row = {"journey_id": "open", "task": "Open an item", "starting_state": "Signed in", "success_criterion": "Opened"}
+    second = {**row, "journey_id": "save", "task": "Save it"}
+    doc = json.dumps({"app_id": baseline.artifact.app_id, "journeys": [row, second]})
+    _replace_archive(baseline, {"config/journeys.json": doc})
+    baseline.context["generated_files"] = {"config/journeys.json": json.dumps({
+        "app_id": baseline.artifact.app_id, "journeys": [row],
+    })}
+    await revision.hydrate_app_revision_context(baseline.context)
+    assert baseline.context["revision_journey_catalog_source"] == {"source_id": baseline.artifact.id, "document": doc}
+    rendered = render_app_journey_catalog([{**row, "task": "Find an item"}], baseline.context,
+                                          current=baseline.context["generated_files"]["config/journeys.json"])
+    saved = json.loads(rendered)
+    assert [journey["task"] for journey in saved["journeys"]] == ["Find an item", "Save it"]
+
+
 def _replace_archive(baseline, additions):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
