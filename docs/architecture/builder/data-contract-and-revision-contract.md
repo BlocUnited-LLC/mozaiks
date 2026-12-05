@@ -36,6 +36,14 @@ workflow re-entry. It is not owned by ordinary workflow-local AG2 handoffs.
 
 ## Current Implementation Boundary
 
+For an app-owned `per_user` collection with `read_grant: verified_teammate`,
+Factory compiles each exact `grant_<entity>_read` or `revoke_<entity>_read`
+mutation listed on the reviewed module surface. Grant accepts the record key
+and `reader_user_id`. Revoke accepts the record key. The signed owner receives
+`{"granted": true}` or `{"revoked": true}` after the native persistence setter
+matches the record. Each associated event carries the record key. The runtime
+owns recipient state and checks workspace membership.
+
 This contract is implemented today as generator guidance, staged app artifacts,
 runtime `ctx.persistence` injection, data contract loading, index application,
 and additive migration application.
@@ -986,8 +994,27 @@ revokes it. Auth-disabled development uses an explicit logged development
 principal rather than treating request scope as authenticated claims.
 Aggregations cannot introduce
 foreign collection rows or write output, and admin permissions do not disable
-ownership. Cross-owner functionality is unavailable through module persistence
-until an explicit declared and auditable runtime access contract is implemented.
+ownership. To let an owner share one original record for reading, an app-owned
+`per_user` collection declares `read_grant: verified_teammate`. Its reviewed
+module action calls `collection.set_read_grantee(record_id, reader_user_id)`
+with the selected teammate's authenticated account ID. The owner can replace the
+reader or pass `None` to revoke access. An absent or null declaration keeps
+the default private behavior. The approved page, action and data contracts still
+govern which operations the app exposes.
+
+When a feature adds sharing to an existing private collection, Factory retains
+an accepted page's Ask reference only if the reviewed page binds that module's
+grant action and the module still declares the read. The accepted read must
+be public, Ask-safe, side-effect free, and free of role or entitlement gates.
+A partial design hint can identify the sharing control for this check. Write
+authority still comes from the reviewed action and data contracts.
+Newly reviewed grant or revoke actions belong in `module.yaml`. The
+`persistence_contract` task serializes the approved `data/contract.json`
+before its module model and service consumers run.
+
+For the corresponding form and selected-record controls, see the
+[AppGenerator assembly contract](appgenerator-output-assembly-contract.md).
+
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal
 operations and safe aggregation, without raw database introspection or

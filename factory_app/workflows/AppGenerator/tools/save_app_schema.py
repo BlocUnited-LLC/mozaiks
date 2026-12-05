@@ -60,6 +60,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     validate_custom_page_files,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    reviewed_page_read_grants,
     validate_page_role_preservation,
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
@@ -1417,12 +1418,13 @@ def save_app_schema(
         surface_map = detach(_context_get(context_variables, "design_surface_map"))
         # Close every page before rejecting so one corrected output fixes them all.
         page_failures: list[str] = []
+        read_grants = reviewed_page_read_grants(context_variables) if page_list else None
         for page in page_list:
             page_path = f"ui/pages/{_page_file_stem(page)}.yaml"
             try:
                 compile_page_data_sources(
                     page, modules, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
-                    data_contract=data_contract, design_surface_map=surface_map, path=page_path,
+                    data_contract=data_contract, design_surface_map=surface_map, read_grants=read_grants, path=page_path,
                 )
             except ValueError as exc:
                 page_failures.append(f"{page_path}: {exc}")

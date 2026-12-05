@@ -34,6 +34,8 @@ This project follows a practical pre-1.0 changelog format:
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app
   shows what it saves.
+- Factory assigns a module manifest and backend writer when a revision adds an
+  approved action. Final validation names any reviewed actions missing from the bundle.
 - Agents on Gemini no longer leave optional fields out of their structured
   output. Gemini now receives the same every-key-required schema as OpenAI, so
   a field such as AgentGenerator's no-workflow rationale arrives as a value or
@@ -215,6 +217,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- Private records can opt in to one read-only teammate per record. The owner can
+  replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP
   service. Self-hosted operators and managed hosts set the same `SMTP_*` names,
   which the generated env examples and deployment manifest now list. The pack's

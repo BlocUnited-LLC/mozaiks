@@ -1,4 +1,12 @@
 definitions:
+  app_contract_concept:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Selected concept projections carried from Studio's verified app-contract revision. The source record and concept values stay fixed across its downstream stages.
+    source: {type: state, default: null}
   document_revision_baseline:
     type: object
     authority_class: closed_writer_routing_state
@@ -59,6 +67,14 @@ definitions:
     persisted: true
     description: The owner requested a revised proposal. Require a fresh review until the approved replacement is saved.
     source: {type: state, default: false}
+  design_docs_owner_feedback:
+    type: string
+    authority_class: derived_information
+    authorization: false
+    writer_ids: [deterministic_tool]
+    persisted: true
+    description: Most recent correction from the bound owner's design review. Keep it available across structural repairs until the replacement is approved and saved.
+    source: {type: state, default: ""}
   access_policy:
     type: object
     authority_class: tool_only_information
@@ -490,6 +506,7 @@ agents:
     variables:
     - pack_selection
     - design_docs_save_feedback
+    - design_docs_owner_feedback
     - build_mode
     - workflow_sequence
     - revision_scope

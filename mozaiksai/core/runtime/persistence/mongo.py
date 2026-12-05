@@ -27,6 +27,7 @@ from .ownership import (
     validate_owned_pipeline,
 )
 from .platform_modules import CollectionAccess, PlatformModuleDeclarations
+from .read_grants import GRANTEE_PATH, set_read_grantee, verified_reader
 from .workflow_result import _MARKER, _insert_with_evidence, _upsert_seeds_marker
 
 DEFAULT_APP_DATABASE_NAME = "mozaiks_apps"
@@ -74,10 +75,12 @@ class MongoPersistenceCollection:
         # Identity comparison must not inherit a case-insensitive collection collation.
         self._options = {"collation": {"locale": "simple"}} if ownership is not None else {}
 
+    def _actor(self) -> PersistencePrincipal | None:
+        return self._principal() if callable(self._principal) else self._principal
+
     @property
     def _owner_scope(self) -> dict[str, str]:
-        principal = self._principal() if callable(self._principal) else self._principal
-        return self._ownership.scope(principal) if self._ownership is not None else {}
+        return self._ownership.scope(self._actor()) if self._ownership is not None else {}
 
     def _scoped_query(self, query: Query) -> dict[str, Any]:
         owner_scope = self._owner_scope
@@ -101,12 +104,32 @@ class MongoPersistenceCollection:
             return {"$and": [scope, domain]} if domain else scope
         return scope_filter_for(self._app_id, dict(query or {}))
 
+    def _read_query(self, query: Query) -> dict[str, Any]:
+        if not self._ownership or not self._ownership.read_grant_record_key:
+            return self._scoped_query(query)
+        actor = self._actor()
+        reader = verified_reader(actor)
+        if reader is None:
+            return self._scoped_query(query)
+        scope = self._scoped_query({})
+        field = self._ownership.owner_field
+        # Compare the whole stored binding (including tenant and workspace)
+        # with the current credential. User-supplied filters only narrow it.
+        scope["$or"] = [
+            {field: scope.pop(field)},
+            {"$expr": {"$eq": [f"${GRANTEE_PATH}", {"$literal": reader}]}},
+        ]
+        return {"$and": [scope, dict(query)]} if query else scope
+
+    async def set_read_grantee(self, record_id: str, reader_user_id: str | None) -> bool:
+        return await set_read_grantee(self, record_id, reader_user_id)
+
     async def find_one(
         self,
         query: Query,
         projection: Projection | None = None,
     ) -> Mapping[str, Any] | None:
-        query = self._scoped_query(query)
+        query = self._read_query(query)
         if self._result_metadata_private and projection is not None:
             projection = _private_find_projection(_plain_copy(projection))
         row = await self._collection.find_one(query, projection, **self._options)
@@ -121,7 +144,7 @@ class MongoPersistenceCollection:
         projection: Projection | None = None,
     ) -> list[Mapping[str, Any]]:
         safe_limit = max(1, min(int(limit), MAX_FIND_MANY_LIMIT))
-        query = self._scoped_query(query)
+        query = self._read_query(query)
         if self._result_metadata_private and projection is not None:
             projection = _private_find_projection(_plain_copy(projection))
         cursor = self._collection.find(query, projection, **self._options)
@@ -191,14 +214,14 @@ class MongoPersistenceCollection:
         return await self._collection.delete_many(self._scoped_query(query), **self._options)
 
     async def count(self, query: Query) -> int:
-        return int(await self._collection.count_documents(self._scoped_query(query), **self._options))
+        return int(await self._collection.count_documents(self._read_query(query), **self._options))
 
     async def aggregate(self, pipeline: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         # One plain copy is both what is validated and what the driver receives.
         stages = canonical_pipeline(pipeline or [])
         if self._restrict_aggregation:
             validate_owned_pipeline(stages)
-        scoped_pipeline: list[Mapping[str, Any]] = [{"$match": self._scoped_query({})}]
+        scoped_pipeline: list[Mapping[str, Any]] = [{"$match": self._read_query({})}]
         if self._result_metadata_private:
             scoped_pipeline.append({"$unset": _MARKER})
         scoped_pipeline.extend(stages)

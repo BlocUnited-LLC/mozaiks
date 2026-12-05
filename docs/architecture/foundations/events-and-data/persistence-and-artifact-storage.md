@@ -332,8 +332,19 @@ membership for that authenticated actor. Omission preserves the signed token's
 workspace claim; explicit `None` revokes workspace ownership. Plain
 `workspace_id`, action inputs, requested scope, and mutable context fields never
 grant ownership. The assertion is accepted only from the registered host hook.
-The hook's `verified_tenant_id` assertion keys module entitlement lookups only;
-persistence never reads it, and stored rows keep the dispatch tenant.
+The hook's `verified_tenant_id` assertion scopes entitlement lookups and
+opted-in read grants. Stored rows retain their dispatch tenant.
+
+An app-owned `per_user` collection can declare `read_grant: verified_teammate`.
+The owner can assign one reader with
+`await collection.set_read_grantee(record_id, reader_user_id)`. The reader
+must have an authenticated app profile in the owner's tenant and workspace.
+The runtime checks the reader's current signed or host-verified identity on
+each find, list, count and aggregation. All mutations still require the owner.
+Replacing the reader or passing `None` revokes the previous grant. Grants stay
+on the original row, so a permitted reader sees subsequent owner edits.
+If two records have the same owner and logical record ID, assignment fails and
+revocation clears that owner's grants for the ambiguous ID.
 
 Auth-disabled local, development, and test hosts use an explicit logged
 development principal with stable workspace `development`. This authority is

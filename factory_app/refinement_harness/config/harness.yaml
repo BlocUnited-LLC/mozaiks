@@ -50,6 +50,8 @@ routing:
       label: app bundle
       workflow_revision_route:
         workflow_sequence: design_revision
+      app_contract_revision_route:
+        workflow_sequence: app_surface_revision
       branding_routes:
         theme_color_patch:
           workflow_sequence: app_revision

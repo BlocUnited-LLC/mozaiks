@@ -41,10 +41,12 @@ async def export_input_versions(
     context: Any, *, workflow: str, app_id: str, user_id: str | None, artifact_store: Any,
     additional_families: tuple[str, ...] = (),
 ) -> dict[str, str]:
+    from factory_app.workflows._shared.revision_app_source import app_contract_source_inputs
     from factory_app.workflows._shared.subscription_revision import subscription_revision_baseline
     from mozaiksai.core.artifacts import resolve_latest_artifact_version_refs
 
     revision = subscription_revision_baseline(context)
+    app_inputs = await app_contract_source_inputs(context, artifact_store=artifact_store)
 
     predecessor_workflows: set[str] = set()
     sequence_id = context.get("workflow_sequence")
@@ -57,16 +59,20 @@ async def export_input_versions(
                     break
                 predecessor_workflows.update(step.workflows)
 
-    current_families = [] if revision else list(additional_families)
-    owned: dict[str, str] = {
-        family: revision.app_inputs[family] for family in additional_families if family in revision.app_inputs
-    } if revision else {}
+    selected_inputs = revision.app_inputs if revision else app_inputs
+    current_families = list(additional_families) if selected_inputs is None else []
+    owned = {family: selected_inputs[family] for family in additional_families
+             if selected_inputs is not None and family in selected_inputs}
     for family, producer in _PRODUCERS.items():
         record_id = revision.design_record.id if family == "design_docs" and revision else context.get(f"{family}_artifact_version_id")
         if not record_id:
             if revision or producer in predecessor_workflows:
                 raise ValueError(f"Missing exact {family} input from the preceding {producer} stage")
-            current_families.append(family)
+            if app_inputs is not None:
+                if family in app_inputs or (family == "subscription_contract" and resolve_subscription_contract(context) is not None):
+                    raise ValueError(f"The selected app's {family} must be rebuilt from the revised design")
+            else:
+                current_families.append(family)
             continue
         binding = require_build_binding(context)
         if not user_id or app_id != binding.target_app_id:
@@ -75,11 +81,15 @@ async def export_input_versions(
             artifact_store=artifact_store, family=family, record_id=record_id, app_id=app_id, user_id=user_id,
         )
         if family == "design_docs":
+            if app_inputs is not None and record.parent_build_record_id != app_inputs["design_docs"]:
+                raise ValueError("The revised design did not descend from the selected app's design")
             verify_generator_design_inputs(
                 context, record, user_id=user_id,
                 build_id=revision.input_binding.build_id if revision else binding.build_id,
             )
         else:
+            if app_inputs is not None and record.parent_build_record_id != app_inputs.get("subscription_contract"):
+                raise ValueError("The subscription did not descend from the selected app's subscription")
             if resolve_subscription_contract(context) != verified_summary_payload(record):
                 raise ValueError("The subscription presented to the generator differs from its pinned input")
             if design_id := (revision.design_record.id if revision else context.get("design_docs_artifact_version_id")):

@@ -76,8 +76,10 @@ async def test_app_origin_design_revision_hydrates_selected_archive_and_preserve
     ("missing_reference", "revision_baseline_binding_missing"),
     ("corrupt_archive", "artifact_bundle_digest_mismatch"),
 ])
-async def test_app_origin_design_revision_requires_selected_accepted_archive(baseline, fault, error):
+@pytest.mark.parametrize("sequence", ["design_revision", "app_surface_revision"])
+async def test_app_origin_design_revision_requires_selected_accepted_archive(baseline, fault, error, sequence):
     _app_origin(baseline)
+    baseline.context.update(workflow_sequence=sequence, change_intent={"requires_app_contract_revision": sequence == "app_surface_revision"})
     if fault == "foreign_owner":
         baseline.artifact.commit_metadata.author_user_id = "another-owner"
     elif fault == "unaccepted":

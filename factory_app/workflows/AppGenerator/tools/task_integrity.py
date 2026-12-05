@@ -12,6 +12,7 @@ from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context impor
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import planned_page_path, safe_relpath
+from mozaiksai.core.workflow.generator_support.design_access_policy import reviewed_page_read_grants
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     planned_page_writes,
     validate_required_page_writes,
@@ -271,6 +272,7 @@ def planned_artifact_diagnostics(context: Any, files: dict[str, str]) -> list[di
     pages = [page for page in plan.get("pages") or [] if isinstance(page, dict)]
     try:
         required_writes = planned_page_writes(pages, context)
+        read_grants = reviewed_page_read_grants(context)
     except ValueError as exc:
         add("PLAN_INVENTORY_INVALID", reason=str(exc))
         return diagnostics
@@ -278,12 +280,14 @@ def planned_artifact_diagnostics(context: Any, files: dict[str, str]) -> list[di
         path = planned_page_path(page)
         if path not in files and not any(item["path"] == path for item in diagnostics):
             add("PLANNED_ARTIFACT_MISSING", path, owners.get(path), "required planned page is missing")
-        elif path in files and page.get("route") in required_writes:
+        elif path in files and (page.get("route") in required_writes or
+                                (read_grants.known_actions and page.get("ui_surface") != "custom_react_page")):
             try:
                 retained_ask = "retained_ask_context" in page
                 if retained_ask:
                     validate_planned_page(files[path], page, path)
-                validate_required_page_writes(files[path], page["route"], required_writes, path, identity_validated=retained_ask)
+                validate_required_page_writes(files[path], page["route"], required_writes, path,
+                                              identity_validated=retained_ask, read_grants=read_grants)
             except ValueError as exc:
                 add("PLANNED_PAGE_WRITE_UNSATISFIED", path, owners.get(path), error=str(exc))
     for module in plan.get("modules") or []:

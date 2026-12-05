@@ -1,4 +1,12 @@
 definitions:
+  app_contract_concept:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Selected concept projections carried from Studio's verified app-contract revision. The source record and concept values stay fixed across its downstream stages.
+    source: {type: state, default: null}
   subscription_revision_baseline:
     type: object
     authority_class: closed_writer_routing_state
@@ -241,6 +249,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: overview}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -259,6 +268,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: blueprint}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:

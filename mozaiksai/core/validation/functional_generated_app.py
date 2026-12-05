@@ -387,6 +387,17 @@ def _validate_action_handlers(
             )
 
 
+def module_handler_diagnostics(files: dict[str, str], module_id: str) -> list[FunctionalGeneratedAppDiagnostic]:
+    """Check the implemented handlers against the effective manifest for this module."""
+    manifest = f"modules/{module_id}/module.yaml"
+    if manifest not in files:
+        raise ValueError(f"Missing module contract for handler validation: {manifest}")
+    diagnostics: list[FunctionalGeneratedAppDiagnostic] = []
+    actions = _module_action_registry({manifest: files[manifest]}, diagnostics)
+    _validate_action_handlers(files, actions, diagnostics)
+    return diagnostics
+
+
 def _route_manifest_pages(
     files: dict[str, str],
     diagnostics: list[FunctionalGeneratedAppDiagnostic],
