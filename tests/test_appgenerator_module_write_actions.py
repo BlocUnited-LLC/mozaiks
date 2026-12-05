@@ -765,6 +765,19 @@ def test_a_placeholder_hook_stays_callable_by_any_caller(caller):
     assert normalize_placeholder_write_hooks(f"{BACKEND}/service.py", "x = (", ["task"]) == "x = ("
 
 
+def test_placeholder_hook_rewrite_counts_lines_as_python_does():
+    """Codex review of #1194 at 538cbbc4b: str.splitlines also splits at a form feed in a comment,
+    which shifted the rewrite onto the wrong line and produced an IndentationError."""
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "# notes\f continued\nasync def after_create_task(ctx, record):\n    pass\n\n\nVALUE = 1\n"
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert normalized == "# notes\f continued\nasync def after_create_task(ctx, record):\n    return None\n\n\nVALUE = 1\n"
+    compile(normalized, "service.py", "exec")
+
+
 class _Cursor:
     def __init__(self, rows):
         self.rows = deepcopy(rows)

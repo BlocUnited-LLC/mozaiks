@@ -67,6 +67,7 @@ from mozaiksai.core.workflow.generator_support.module_authored_code import (
     parse_rendered_python,
     prune_repository,
     reconcile_emit_literals,
+    source_lines,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _owned_collections,
@@ -1393,7 +1394,7 @@ def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[
         tree = ast.parse(source)
     except SyntaxError:
         return source  # Hook validation and the implementation gate report it.
-    lines = source.splitlines(keepends=True)
+    lines = source_lines(source)  # The line breaks ast counts; str.splitlines also splits at form feeds.
     rewritten: list[str] = []
     for node in reversed(tree.body):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
