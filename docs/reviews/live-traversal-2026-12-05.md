@@ -5,8 +5,9 @@ Tracking issue: [#1005](https://github.com/BlocUnited-LLC/mozaiks/issues/1005).
 
 ## Result
 
-The OSS product loop ran end to end on merged main in the normal Studio
-browser UI, with real AG2 and model calls and nobody editing generated source:
+The OSS product loop ran end to end on a tree identical to merged main. It used
+the normal Studio browser UI and real AG2 and model calls, and nobody edited
+the generated source:
 
 - the idea was turned into an accepted bundle;
 - the workbench opened;
