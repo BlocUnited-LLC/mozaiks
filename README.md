@@ -349,6 +349,7 @@ new contributors whose authored commits are recognized on `main`.
   <a href="https://github.com/hammadfarooq-ai" title="hammadfarooq-ai"><img src="https://github.com/hammadfarooq-ai.png?size=80" width="64" height="64" alt="hammadfarooq-ai" /></a>
   <a href="https://github.com/itsnevu" title="itsnevu"><img src="https://github.com/itsnevu.png?size=80" width="64" height="64" alt="itsnevu" /></a>
   <a href="https://github.com/marklysze" title="marklysze"><img src="https://github.com/marklysze.png?size=80" width="64" height="64" alt="marklysze" /></a>
+  <a href="https://github.com/monkey9-Cyber-cat-Spidy" title="monkey9-Cyber-cat-Spidy"><img src="https://github.com/monkey9-Cyber-cat-Spidy.png?size=80" width="64" height="64" alt="monkey9-Cyber-cat-Spidy" /></a>
   <a href="https://github.com/sarthak-here" title="sarthak-here"><img src="https://github.com/sarthak-here.png?size=80" width="64" height="64" alt="sarthak-here" /></a>
   <a href="https://github.com/TianHengZhuang" title="TianHengZhuang"><img src="https://github.com/TianHengZhuang.png?size=80" width="64" height="64" alt="TianHengZhuang" /></a>
   <a href="https://github.com/vidhuUC" title="vidhuUC"><img src="https://github.com/vidhuUC.png?size=80" width="64" height="64" alt="vidhuUC" /></a>
