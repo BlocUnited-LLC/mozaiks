@@ -207,21 +207,39 @@ def test_real_context_loader_uses_snapshot_without_reading_current(monkeypatch):
 @pytest.mark.parametrize(("workflow", "agent"), [
     ("SubscriptionContractDesigner", "ContractDesignerAgent"), ("AgentGenerator", "PatternAgent"), ("AppGenerator", "AppPlanAgent"),
 ])
-def test_downstream_agent_prompt_uses_the_selected_apps_concept(monkeypatch, workflow, agent):
+@pytest.mark.asyncio
+async def test_downstream_agent_prompt_uses_the_selected_apps_concept(monkeypatch, workflow, agent):
     from pathlib import Path
 
+    from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+    from mozaiksai.core.session.launcher import (
+        create_routed_chat_session,
+        validate_context_for_workflow,
+    )
     from mozaiksai.core.workflow.context import variables
     from mozaiksai.core.workflow.context.context_utils import apply_context_exposures
     from mozaiksai.core.workflow.context.schema import load_context_variables_config
     from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
     from mozaiksai.core.workflow.workflow_manager import workflow_manager
+    from tests.test_persistence_initial_messages import _FakeCollection
 
-    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "factory_app" / "workflows" / workflow / "context_variables.yaml").read_text(encoding="utf-8"))
-    monkeypatch.setattr(workflow_manager, "get_config", lambda _: {"context_variables": config})
+    workflows = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
+    configs = {name: yaml.safe_load((workflows / name / "context_variables.yaml").read_text(encoding="utf-8"))
+               for name in ("DesignDocs", workflow)}
+    monkeypatch.setattr(workflow_manager, "get_config", lambda name: {"context_variables": configs[name]})
+    config = configs[workflow]
     selected = {"record_id": "concept_selected", "overview": "The original private notebook",
                 "blueprint": {"concept_overview": "The original private notebook", "target_user": "Selected teammates"},
                 "api_endpoints": []}
-    handoff = _project_launch_context({"app_contract_concept": selected}, workflow)
+    admitted = validate_context_for_workflow("DesignDocs", {"app_contract_concept": selected})
+    persistence = AG2PersistenceManager()
+    sessions = _FakeCollection({})
+    monkeypatch.setattr(persistence, "_coll", AsyncMock(return_value=sessions))
+    chat_id = await create_routed_chat_session(workflow_id="DesignDocs", app_id="studio", user_id="owner",
+                                               context_variables=admitted, trigger_meta={}, session_fields={},
+                                               persistence_manager=persistence)
+    saved_design_chat = await sessions.find_one({"_id": chat_id, "app_id": "studio"})
+    handoff = _project_launch_context(saved_design_chat, workflow)
     assert handoff == {"app_contract_concept": selected}
     names = {"app_contract_concept", "concept_blueprint", "concept_overview", "concept_api_endpoints"}
     configured = {k: v for k, v in config["definitions"].items() if k in names}
@@ -230,7 +248,7 @@ def test_downstream_agent_prompt_uses_the_selected_apps_concept(monkeypatch, wor
     adapter = SimpleNamespace(fetch_one=AsyncMock(return_value={"ConceptOverview": "Newer unrelated marketplace",
                                 "Blueprint": {"target_user": "Newer unrelated buyers"}, "ApiEndpoints": []}))
     monkeypatch.setattr(variables, "get_db_adapter", lambda _: adapter)
-    loaded = asyncio.run(variables._load_context_async(workflow, "studio", persisted_context=handoff))
+    loaded = await variables._load_context_async(workflow, "studio", persisted_context=handoff)
     prompt = apply_context_exposures("Agent instructions", [config["agents"][agent]], loaded.snapshot(), [])
     assert "The original private notebook" in prompt and "Selected teammates" in prompt
     assert "Newer unrelated" not in prompt
