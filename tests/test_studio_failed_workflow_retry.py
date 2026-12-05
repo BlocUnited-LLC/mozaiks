@@ -297,16 +297,9 @@ async def test_same_request_finishes_an_interrupted_downstream_publication(downs
     assert docs[chat]["journey_parent_chat_id"] == "subscription" and docs[chat]["journey_position"] == 2
 
 
-@pytest.mark.parametrize(("empty", "fault"), [
-    *((False, fault) for fault in (None, "app_source", "workflow_pin", "input_version", "review",
-                                    "catalog_differs", "archive", "wrong_build")),
-    *((True, fault) for fault in (None, "input_version", "review", "wrong_build", "unapproved",
-                                   "review_outcome", "executed", "file", "path", "registry", "catalog", "name", "wrong_catalog_source")),
-])
-async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, empty, fault):
+def configure_failed_app_stage(r, tmp_path, empty):
     from factory_app.workflows.AgentGenerator.tools.pattern_selection import selection_fingerprint
 
-    r = downstream
     selection = {"workflows": [] if empty else [{"name": "RecordAssistant"}], "pack_name": "RecordAssistant"}
     review = {"status": "approved", "review_id": "owner-review", "selection_hash": selection_fingerprint(selection)}
     parent = {**deepcopy(r.source), "_id": "generator", "status": 1, "journey_parent_chat_id": "subscription",
@@ -335,6 +328,18 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
                                                                                      "capability_id": "record-assistant"}]}}},
     )
     r.outputs["generator"] = [record]
+    return parent, record, archive
+
+
+@pytest.mark.parametrize(("empty", "fault"), [
+    *((False, fault) for fault in (None, "app_source", "workflow_pin", "input_version", "review",
+                                    "catalog_differs", "archive", "wrong_build")),
+    *((True, fault) for fault in (None, "input_version", "review", "wrong_build", "unapproved",
+                                   "review_outcome", "executed", "file", "path", "registry", "catalog", "name", "wrong_catalog_source")),
+])
+async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, empty, fault):
+    r = downstream
+    parent, record, archive = configure_failed_app_stage(r, tmp_path, empty)
     meta = record.commit_metadata.metadata
     if empty:
         parent.update(workflow_review_outcome="no_workflows", workflow_bundle_export_outcome="blocked", workflow_bundle_validation_status=None)
@@ -394,6 +399,44 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
     with patch.object(studio, "_select_retry_plan", AsyncMock(return_value=marker)):
         assert await launch(r, workflow_id="AppGenerator") == result
     assert "retry_plan_source" not in fresh
+
+
+@pytest.mark.parametrize("fault", [None, "upstream_workflow", "source_app", "other_prior", "prior_pins", "prior_parent", "late_prior"])
+async def test_retry_before_hydration_verifies_the_minted_edge_and_original_pins(downstream, tmp_path, fault):
+    r = downstream
+    configure_failed_app_stage(r, tmp_path, empty=False)
+    first = await launch(r, workflow_id="AppGenerator")
+    child = r.pm._default._docs[first["chat_id"]]
+    r.source["failed_at"] = r.source["created_at"] + timedelta(seconds=1)
+    child.update(status=2, created_at=r.source["failed_at"] + timedelta(seconds=1))
+    child["failed_at"] = child["created_at"] + timedelta(seconds=1)
+    assert "revision_source_artifact_version_id" not in child and "workflow_bundle_artifact_version_id" not in child
+    r.record["lifecycle_state"] = r.record["current_build_run"]["status"] = "needs_revision"
+    if fault == "upstream_workflow":
+        child["workflow_bundle_artifact_version_id"] = "another-workflow"
+    elif fault == "source_app":
+        child["revision_source_artifact_version_id"] = None
+    elif fault == "other_prior":
+        child["trigger_meta"]["retry_of_chat_id"] = "unrelated-failure"
+    elif fault == "prior_pins":
+        del r.source["revision_source_artifact_version_id"]
+    elif fault == "prior_parent":
+        r.source["journey_parent_chat_id"] = "another-parent"
+    elif fault == "late_prior":
+        r.source["failed_at"] = child["created_at"] + timedelta(seconds=1)
+    r.service.update_build_status.reset_mock()
+    if fault:
+        with pytest.raises(HTTPException) as exc:
+            await launch(r, workflow_id="AppGenerator", source_chat_id=first["chat_id"])
+        assert exc.value.status_code == 400
+        r.service.update_build_status.assert_not_called()
+        return
+    result = await launch(r, workflow_id="AppGenerator", source_chat_id=first["chat_id"])
+    next_attempt = r.pm._default._docs[result["chat_id"]]
+    assert next_attempt["trigger_meta"]["retry_of_chat_id"] == first["chat_id"]
+    assert next_attempt["refinement_request_meta"]["build_record_id"] == "baseline"
+    assert next_attempt["artifact_version_id"] == "workflow-v2"
+    assert next_attempt["journey_parent_chat_id"] == "generator"
 
 
 async def test_inserted_retry_remains_recoverable_after_a_transient_binding_error(downstream, monkeypatch):

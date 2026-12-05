@@ -133,6 +133,11 @@ records that produced it. The original app stays bound to the change request.
 A reviewed selection of zero workflows produces an empty integration catalog.
 Studio verifies the same owner decision, selection hash and input records, then
 checks that AgentGenerator recorded the empty outcome without an archive or registry.
+A retry can fail before it persists the verified app and workflow references.
+Studio can recover those references from the immediately preceding failed
+attempt when its generated retry ID, owner, build, journey, predecessor, and
+failure time establish the same launch. Any conflicting stored reference
+prevents admission.
 A workflow export citing a different version of those inputs cannot start an
 app-stage retry.
 
@@ -150,6 +155,11 @@ planner response again, and compares the resulting plan and task assignments
 with the recorded admission. The reviewed workflow artifact remains the source
 of permission for its private result action. Ordinary retries without a
 qualifying technical plan use the workflow's declared planning entry.
+
+A subsequent owner retry returns to ordinary planning if the previous retry
+received a saved plan but failed before the batch runner recorded its admission.
+When a reused plan reached the runner, its recorded plan and dispatch digests
+must match the original planner session throughout the verified retry chain.
 
 A verified plan starts the declared task batch in the replacement chat. Each
 worker runs fresh under the existing dependency and file-ownership rules.

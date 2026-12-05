@@ -4076,6 +4076,7 @@ async def _select_retry_plan(
     lookup = {key: value for key, value in scope.items() if not isinstance(value, dict)}
     child_created = None
     chat_id = failed["_id"]
+    original: RetryPlanSource | None = None
     # A bounded _id lookup per native retry, never a scan for similar sessions.
     for _ in range(16):
         row = await sessions.find_one({"_id": chat_id, **lookup}, {
@@ -4086,14 +4087,29 @@ async def _select_retry_plan(
                 or not isinstance(row.get("failed_at"), datetime) or not isinstance(row.get("created_at"), datetime)
                 or row["created_at"] > row["failed_at"] or (child_created is not None and row["failed_at"] > child_created)):
             return None
-        # A reused plan originated in an earlier WAL; keep following native edges.
-        if row.get("app_plan_ready") and not row.get("retry_plan_source"):
-            return admitted_source(row)
+        marker = row.get("retry_plan_source")
+        if marker is None and row.get("app_plan_ready"):
+            source = admitted_source(row)
+            return source if original is None or original == source else None
         trigger = row.get("trigger_meta") or {}
         parent_id = trigger.get("retry_of_chat_id")
         if (not isinstance(parent_id, str) or trigger.get("trigger_source") != "manual"
                 or _retry_chat_id(scope["app_id"], scope["user_id"], parent_id, binding) != chat_id):
             return None
+        if marker is not None:
+            # A native retry whose pinned plan never reached the batch runner
+            # must return to ordinary planning on its next owner retry.
+            evidence = admitted_source(row)
+            if evidence is None:
+                return None
+            try:
+                pinned = RetryPlanSource.model_validate(marker)
+            except ValueError:
+                return None
+            if (pinned.plan_sha256 != evidence.plan_sha256 or pinned.dispatch_sha256 != evidence.dispatch_sha256
+                    or original is not None and pinned != original):
+                return None
+            original = pinned  # This retry's planner response belongs to the original WAL.
         child_created, chat_id = row["created_at"], parent_id
     return None
 
@@ -4234,13 +4250,23 @@ async def _verified_retry_predecessor(
     workflow_handoff = (workflow_id == "AppGenerator" and journey.steps[position - 1].workflows == ["AgentGenerator"]
                         and change.build_family == "app_bundle")
     stage_artifact = change.build_record_id
+    required_prior_pins = {}
     if workflow_handoff:
         request = source.get("refinement_request_meta") or {}
-        stage_artifact = TypeAdapter(BuildIdentity).validate_python(source.get("workflow_bundle_artifact_version_id"))
-        if (not source.get("journey_parent_chat_id") or source.get("revision_source_artifact_version_id") != change.build_record_id
+        stage_artifact = TypeAdapter(BuildIdentity).validate_python(source.get("artifact_version_id"))
+        pins = {"revision_source_artifact_version_id": change.build_record_id, "workflow_bundle_artifact_version_id": stage_artifact}
+        if (not source.get("journey_parent_chat_id") or any(source[key] != value for key, value in pins.items() if key in source)
                 or not isinstance(request, dict) or request.get("build_record_id") != change.build_record_id
                 or request.get("build_family") != change.build_family):
             raise ValueError("Saved app stage does not identify its original app and upstream workflow")
+        if not pins.keys() <= source.keys():
+            # A native retry may fail before its lifecycle hook persists either pin.
+            meta = source.get("trigger_meta") or {}
+            prior_id = meta.get("retry_of_chat_id")
+            if (meta.get("trigger_source") != "manual" or not isinstance(prior_id, str) or meta.get("build_record_id") != change.build_record_id
+                    or source["_id"] != _retry_chat_id(app_id, user_id, prior_id, binding)):
+                raise ValueError("Missing verified source pins for the app-stage retry")
+            required_prior_pins = {**pins, "journey_parent_chat_id": source["journey_parent_chat_id"]}
     scope = {"run_build_binding": binding.model_dump(), "session_router_session_id": snapshot["session_id"],
              "journey_instance_id": instance, "journey_key": journey_id, "journey_total_steps": len(journey.steps),
              "revision_id": source["revision_id"], "change_request_id": change.id}
@@ -4272,10 +4298,11 @@ async def _verified_retry_predecessor(
             raise ValueError("The completed predecessor does not precede this stage")
         meta = child.get("trigger_meta") or {}
         if meta.get("trigger_source") == "manual" and meta.get("retry_of_chat_id"):
+            prior_pins = required_prior_pins if is_workflow_parent else {}
             prior = await sessions.find_one({**owned_build, **scope, "artifact_version_id": stage_artifact if is_workflow_parent else change.build_record_id,
                                              "_id": meta["retry_of_chat_id"], "workflow_name": child["workflow_name"],
-                                             "journey_position": index + 1, "status": 2}, {"_id": 1})
-            if not prior:
+                                             "journey_position": index + 1, "status": 2, **prior_pins}, {"failed_at": 1})
+            if not prior or (prior_pins and (not isinstance(prior.get("failed_at"), datetime) or prior["failed_at"] > child["created_at"])):
                 raise ValueError("Missing failed source for the saved stage retry")
         elif meta != {"trigger_source": "run_complete"}:
             raise ValueError("Workflow stage has no verified journey launch")
