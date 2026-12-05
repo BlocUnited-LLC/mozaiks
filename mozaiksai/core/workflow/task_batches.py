@@ -1289,6 +1289,23 @@ async def _run_one_task(
                 )
                 run_source_choice = run_reviewed_module_choice
     elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
+          and task.get("task_type") == "business_services"):
+        from functools import partial
+
+        from factory_app.workflows.AppGenerator.tools.reviewed_module_choice import (
+            run_reviewed_file_choice,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_service_choice import (
+            SERVICE_CHOICE_PROMPT,
+            reviewed_service_offer,
+        )
+
+        service_offer = await reviewed_service_offer(task, base_context, task_context)
+        if service_offer is not None:
+            source_candidate, offered_files, source_offer = service_offer
+            run_source_choice = partial(run_reviewed_file_choice, model_name="ReviewedModuleChoice",
+                                        prompt_projection=SERVICE_CHOICE_PROMPT, author_decision="author_module")
+    elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
           and task.get("task_type") == "page_bundle"):
         from functools import partial
 
@@ -1508,19 +1525,10 @@ async def _run_one_task(
                     validate_scoped_service_repositories(
                         read_sources, revision_paths.intersection(canonical_file_map),
                     )
-                elif sources := scoped_module_implementation_sources(read_sources, task.get("owned_paths") or []):
-                    reads = materialize_module_read_implementations(
-                        sources, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                    )
-                    canonical_file_map.update(reads)
-                    canonical_file_map.update(materialize_module_write_implementations(
-                        {**sources, **reads}, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                        access_policy=authored_access_policy,
-                        design_surface_map=task_context.get("design_surface_map"),
+                else:
+                    canonical_file_map.update(materialize_task_service_implementations(
+                        read_sources, task.get("owned_paths") or [], task_context,
+                        subscription_contract=subscription_contract, access_policy=authored_access_policy,
                     ))
                 canonical_file_map = _apply_task_entitlement_gates(
                     canonical_file_map, task_context=task_context, base_context=base_context,
@@ -1630,6 +1638,22 @@ async def _run_one_task(
         },
     )
     return output
+
+
+def materialize_task_service_implementations(
+    files: dict[str, str], owned_paths: list[str], context: dict[str, Any], *,
+    subscription_contract: dict[str, Any] | None, access_policy: dict[str, Any] | None,
+) -> dict[str, str]:
+    sources = scoped_module_implementation_sources(files, owned_paths)
+    if not sources:
+        return {}
+    args: dict[str, Any] = dict(app_build_plan=context.get("app_build_plan"), data_contract=context.get("data_contract"),
+                                owned_paths=owned_paths, subscription_contract=subscription_contract)
+    reads = materialize_module_read_implementations(sources, **args)
+    writes = materialize_module_write_implementations(
+        {**sources, **reads}, **args, access_policy=access_policy, design_surface_map=context.get("design_surface_map"),
+    )
+    return {**reads, **writes}
 
 
 def _apply_task_entitlement_gates(
