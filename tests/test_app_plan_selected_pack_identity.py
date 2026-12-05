@@ -100,6 +100,7 @@ def test_a_module_that_borrows_the_pack_surface_is_still_mislabelled():
     for task in plan["build_tasks"]:
         if task.get("capability_pack_id") == approved_id:
             task["capability_pack_id"] = "duplicate_tasks"
+            task["surface_id"] = "notifications"
             task["owned_paths"] = [
                 path.replace(f"modules/{approved_id}/", "modules/duplicate_tasks/") for path in task["owned_paths"]
             ]
