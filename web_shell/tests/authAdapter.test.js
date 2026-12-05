@@ -907,3 +907,50 @@ test('signing out during a renewal cannot restore the session', async (t) => {
   assert.equal(await adapter.getCurrentUser(), null);
   assert.ok(![...storage.keys()].some(key => key.endsWith(':session')));
 });
+
+test('a renewal keeps a profile hydrated while its request was in flight', async (t) => {
+  const { adapter } = await signedInWithRefresh(t);
+  let release;
+  const passThrough = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, json: async () => tokenResponse };
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  // Profile hydration lands while the renewal waits: a downgraded role and a cleared admin entry.
+  const key = [...storage.keys()].find(key => key.endsWith(':session'));
+  const hydrated = { ...sessionOf().user, roles: ['viewer'], admin_entry: null, scopes: ['notes.read'] };
+  storage.set(key, JSON.stringify({ ...sessionOf(), user: hydrated }));
+  release();
+  await settle();
+  assert.equal(adapter.getAccessToken(), 'renewed-access-token');
+  assert.deepEqual(sessionOf().user, hydrated);
+});
+
+test('a renewal that never answers fails in time and the session still ends at expiry', async (t) => {
+  const { adapter, users } = await signedInWithRefresh(t);
+  const passThrough = globalThis.fetch;
+  let aborted = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    return new Promise((_, reject) => options.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); }));
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  t.mock.timers.tick(15 * 1000);
+  await settle();
+  assert.equal(aborted, true);
+  assert.equal(sessionOf().refreshToken, undefined);
+  assert.equal(adapter.getAccessToken(), 'opaque-access-token');
+  t.mock.timers.tick(45 * 1000);
+  await settle();
+  assert.equal(users.at(-1), null);
+  assert.equal(adapter.getAccessToken(), null);
+  assert.equal(await adapter.getCurrentUser(), null);
+});

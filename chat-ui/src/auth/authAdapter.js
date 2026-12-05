@@ -3,6 +3,8 @@ import { createBrowserAuthorizationTransport } from './browserAuthorizationTrans
 const TRANSACTION_TTL_MS = 15 * 60 * 1000;
 // Renew an access token this long before it expires, or halfway through a shorter one.
 const REFRESH_LEAD_MS = 60 * 1000;
+// A renewal that has not answered by then (or by expiry, if sooner) has failed.
+const REFRESH_TIMEOUT_MS = 15 * 1000;
 
 export function safeReturnPath(value, fallback = '/') {
   if (typeof value !== 'string') return fallback;
@@ -292,11 +294,12 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
     return { returnPath: safeReturnPath(transaction.returnPath, routes.post_login_default) };
   }
 
-  async function requestTokens(document, form, label) {
+  async function requestTokens(document, form, label, signal) {
     const response = await fetch(document.token_endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(form).toString(),
+      ...(signal ? { signal } : {}),
     });
     if (!response.ok) throw new Error(`${label} failed: HTTP ${response.status}`);
     return response.json();
@@ -343,14 +346,29 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
         const revision = sessionRevision;
         const stored = storedSession();
         if (!stored?.refreshToken) return;
+        // A renewal must settle before the token it replaces expires, so a
+        // stalled provider cannot keep an expired session looking signed in.
+        const remaining = stored.expiresAt - Date.now();
+        const budget = remaining > 0 ? Math.min(REFRESH_TIMEOUT_MS, remaining) : REFRESH_TIMEOUT_MS;
+        const controller = new AbortController();
+        let timer;
         try {
-          const document = await metadata();
-          const data = await requestTokens(document, { grant_type: 'refresh_token', client_id: clientId, refresh_token: stored.refreshToken }, 'Token refresh');
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => { controller.abort(); reject(new Error('Token refresh timed out')); }, budget);
+          });
+          const { document, data } = await Promise.race([(async () => {
+            const document = await metadata();
+            const form = { grant_type: 'refresh_token', client_id: clientId, refresh_token: stored.refreshToken };
+            return { document, data: await requestTokens(document, form, 'Token refresh', controller.signal) };
+          })(), deadline]);
           const { expiresAt, refreshToken } = verifyTokenResponse(data, document, { subject: stored.user.id });
-          if (sessionRevision !== revision || storedSession()?.refreshToken !== stored.refreshToken) return;
+          // Write onto the session as it is now: profile hydration may have
+          // updated roles or admin entry while the request was in flight.
+          const current = storedSession();
+          if (sessionRevision !== revision || current?.refreshToken !== stored.refreshToken) return;
           sessionStorage.setItem(sessionKey, JSON.stringify({
-            ...stored, accessToken: data.access_token, idToken: data.id_token ?? stored.idToken, expiresAt,
-            refreshToken: refreshToken || stored.refreshToken,
+            ...current, accessToken: data.access_token, idToken: data.id_token ?? current.idToken, expiresAt,
+            refreshToken: refreshToken || current.refreshToken,
           }));
         } catch {
           const current = storedSession();
@@ -358,6 +376,8 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
             const { refreshToken: _spent, ...rest } = current;
             sessionStorage.setItem(sessionKey, JSON.stringify(rest));
           }
+        } finally {
+          clearTimeout(timer);
         }
       })().finally(() => { refreshPromise = undefined; });
     }
