@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A generated app's list search can cover only the fields the product asks
+  for. A data-contract collection may declare `search_fields` (for example
+  `["title"]`); the list search matches only those, and still matches every
+  text field when none are declared. A refinement such as "search notes by
+  title" is routed as a design change so the contract can change.
 - When a generated app's get action misses a record it just created, runtime
   validation now names the field the canonical get looks records up by, and
   why, instead of only suggesting a fixture. AppGenerator states that key to

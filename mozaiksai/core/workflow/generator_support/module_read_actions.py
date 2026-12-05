@@ -484,7 +484,10 @@ def _read_functions(module_id: str, collection: dict[str, Any], operation: str) 
         )
     repo = f"async def {method}(ctx, *, {params}):\n"
     if operation == "list":
-        searchable = [field["name"] for field in collection.get("fields") or [] if field.get("type") == "string"]
+        # The contract's search_fields, else every string field.
+        searchable = list(collection.get("search_fields") or [
+            field["name"] for field in collection.get("fields") or [] if field.get("type") == "string"
+        ])
         repo += (
             "    import re\n"
             "    page = max(1, int(page))\n"
