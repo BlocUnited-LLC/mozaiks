@@ -1420,6 +1420,7 @@ async def save_design_docs_bundle(
             verified_pack_authorization(context_variables, selection=selection)
         elif access_policy_review["status"] == "request_changes":
             context_variables.set("design_docs_review_requested_changes", True)
+            context_variables.set("design_docs_owner_feedback", access_policy_review["rationale"])
     except Exception as err:
         return _refused(context_variables, "access_policy_review_failed", str(err), outcome="blocked")
     if access_policy_review["status"] == "request_changes":
@@ -1534,6 +1535,7 @@ async def save_design_docs_bundle(
     _cv_set(context_variables, "access_policy", access_policy)
     if access_policy_review["status"] == "approved" and context_variables.get("design_docs_review_requested_changes"):
         context_variables.set("design_docs_review_requested_changes", False)
+        context_variables.set("design_docs_owner_feedback", "")
     for message in normalization_messages:
         logger.info(message)
 

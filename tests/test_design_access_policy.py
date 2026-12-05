@@ -166,7 +166,7 @@ def test_unknown_read_feedback_reaches_next_declared_prompt_without_authorizing(
     # The feedback is the repair turn's newest input (statusbar), not a prompt context value.
     middleware = yaml.safe_load((workflow_dir / "middleware.yaml").read_text(encoding="utf-8"))
     statusbar = {entry["agent"]: entry["variables"] for entry in middleware["statusbar_middleware"]}
-    assert statusbar["DesignDocsAgent"] == ["design_docs_save_feedback"]
+    assert statusbar["DesignDocsAgent"] == ["refinement_request", "design_docs_owner_feedback", "design_docs_save_feedback"]
     runner._context_bridge = context
     runner._context_exposures = []
     runner._context_variables = [key for key in variables if key not in statusbar["DesignDocsAgent"]]
@@ -480,6 +480,42 @@ def test_owner_correction_does_not_allow_an_extra_structural_failure(monkeypatch
     ui.assert_awaited_once()
     persistence[1].assert_not_called()
     persistence[2].assert_not_awaited()
+
+
+def test_owner_request_and_correction_reach_the_next_model_call_after_a_structural_rejection(monkeypatch, persistence):
+    import json
+
+    from ag2 import Agent
+
+    from mozaiksai.core.workflow.execution.middleware import build_statusbar_middleware
+    from tests.test_statusbar_middleware import _Provider
+
+    context = ownership._context(managed=False)
+    request = "Let me share my report with one teammate."
+    correction = "Let me edit my own report and remove the teammate's access."
+    context.set("refinement_request", request)
+    _approve(monkeypatch, persistence, action="request_changes", overrides={"rationale": correction})
+    assert inventory._save(context, _bundle())["outcome"] == "review_changes"
+    invalid = _bundle()
+    invalid["access_policy"]["grants"][0]["actions"] = ["create_report"]
+    rejected = inventory._save(context, invalid)
+    assert rejected["outcome"] == "revise"
+    assert context.get("design_docs_owner_feedback") == correction
+
+    config = yaml.safe_load((inventory.ROOT / "factory_app/workflows/DesignDocs/middleware.yaml").read_text(encoding="utf-8"))
+    variables = next(entry["variables"] for entry in config["statusbar_middleware"] if entry["agent"] == "DesignDocsAgent")
+    provider = _Provider()
+    agent = Agent("DesignDocsAgent", prompt="Propose a revised design.", config=provider, middleware=[
+        build_statusbar_middleware(context_bridge=context, variables=variables),
+    ])
+    asyncio.run(agent.ask("Continue."))
+    last_input = json.dumps(provider.calls[0]["messages"][-1])
+    for item in (request, correction, "omits canonical write grants"):
+        assert item in last_input
+    assert context.get("access_policy") is None
+    _approve(monkeypatch, persistence)
+    assert inventory._save(context, _bundle())["outcome"] == "saved"
+    assert context.get("design_docs_owner_feedback") == ""
 
 
 @pytest.mark.parametrize("overrides", [{"review_id": "old-review"}, {"approved": True}, {"approved": "false"}])

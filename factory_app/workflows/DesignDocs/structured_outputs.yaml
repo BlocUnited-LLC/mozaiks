@@ -248,7 +248,7 @@ models:
         type: union
         variants: [CollectionReadGrant, 'null']
         default: null
-        description: For a per_user collection only, verified_teammate allows the owner to grant one verified teammate read access to one record. Null preserves normal tenancy.
+        description: Select verified_teammate on the existing app-owned per_user collection when an owner shares one original record read-only with one teammate. The runtime stores and revokes that record's recipient. Declare the grant action and page control; omit a separate access collection or recipient field. Use null for ordinary private records.
       entity:
         type: str
         description: Exact entity name from the owning surface primary_entities; each collection of an owner has its own entity. No pluralization or collection-name inference is permitted. A module's missing entity is added to its primary_entities at save, unless another surface declares it or another module's collections hold it too, the module lists it under another spelling, or it is a platform identity or selected-provider entity (an Account only where its records carry a password hash).
