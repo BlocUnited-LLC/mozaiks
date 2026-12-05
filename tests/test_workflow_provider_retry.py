@@ -1,10 +1,13 @@
 """A transient provider failure must not end a workflow turn.
 
 Live traversal run 4 (mozaiks#1005, finding 4) lost a whole stage to one
-provider ``Connection error``. AG2's ``RetryMiddleware`` repeats an LLM call
-only when the failed attempt published nothing, so it cannot help a call that
-was streaming when the connection dropped, and it was attached only to agents
-with a response schema.
+provider ``Connection error``. Run 32 (mozaiks#1198) lost DesignDocs to Gemini
+``503 UNAVAILABLE`` ("high demand"), sent as an error chunk 78 seconds into a
+streamed reply. AG2's ``RetryMiddleware`` repeats an LLM call only when the
+failed attempt published nothing, so it cannot help a call that was streaming
+when the provider gave up, and it was attached only to agents with a response
+schema. Provider calls now return complete responses by default, and every
+workflow agent carries the retry.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import httpx2
 import pytest
 from ag2 import Agent
@@ -102,29 +106,13 @@ def _completion_json(text: str) -> dict:
     }
 
 
-class _DroppedStream(httpx2.AsyncByteStream):
-    async def __aiter__(self):
-        chunk = {
-            "id": "chatcmpl-drop",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "gpt-5-nano",
-            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Partial"}, "finish_reason": None}],
-        }
-        yield f"data: {json.dumps(chunk)}\n\n".encode()
-        raise httpx2.ReadError("Connection reset while streaming")
-
-
 @pytest.mark.asyncio
 async def test_a_dropped_provider_connection_is_retried_through_the_real_openai_client() -> None:
     requests: list[dict] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content)
-        requests.append(body)
+        requests.append(json.loads(request.content))
         if len(requests) == 1:
-            if body.get("stream"):
-                return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=_DroppedStream())
             raise httpx2.ConnectError("Connection error.", request=request)
         return httpx2.Response(200, json=_completion_json("Recovered."))
 
@@ -139,3 +127,100 @@ async def test_a_dropped_provider_connection_is_retried_through_the_real_openai_
 
     assert reply.body == "Recovered."
     assert len(requests) == 2
+    assert not any(body.get("stream") for body in requests)
+
+
+_HIGH_DEMAND = {"error": {
+    "code": 503, "status": "UNAVAILABLE",
+    "message": "This model is currently experiencing high demand. Please try again later.",
+}}
+
+
+def _gemini_reply(text: str) -> dict:
+    return {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1, "totalTokenCount": 4},
+    }
+
+
+def _gemini_agent(handler, **extra) -> Agent:
+    model_config = llm_config_to_ag2_config({
+        "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "test-key"}],
+        "timeout": 600,  # the workflow config default
+        "http_client": httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        **extra,
+    })
+    return Agent("DesignDocsAgent", prompt="Design the app.", config=model_config,
+                 middleware=[RetryMiddleware(max_retries=2)])
+
+
+def _gemini_server(paths: list[str]):
+    """Gemini as run 32 met it: a busy model fails each first attempt."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path.rsplit(":", 1)[-1])
+        if paths[-1] == "streamGenerateContent":
+            # Streamed: output starts, then the provider gives up mid-reply.
+            partial = {"candidates": [{"content": {"role": "model", "parts": [{"text": "Partial design"}]}}]}
+            body = f"data: {json.dumps(partial)}\r\n\r\ndata: {json.dumps(_HIGH_DEMAND)}\r\n\r\n"
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+        if len(paths) == 1:
+            return httpx.Response(503, json=_HIGH_DEMAND)
+        return httpx.Response(200, json=_gemini_reply("Recovered."))
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_gemini_high_demand_is_retried_through_the_real_gemini_client() -> None:
+    paths: list[str] = []
+
+    reply = await _gemini_agent(_gemini_server(paths)).ask("Design it.")
+
+    assert reply.body == "Recovered."
+    assert paths == ["generateContent", "generateContent"]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_reply_the_provider_abandons_cannot_be_retried() -> None:
+    # Why streaming is off by default: once output was published, AG2 refuses
+    # to repeat the call, and the stage fails as run 32 did.
+    from google.genai.errors import ServerError
+
+    paths: list[str] = []
+
+    with pytest.raises(ServerError, match="UNAVAILABLE"):
+        await _gemini_agent(_gemini_server(paths), streaming=True).ask("Design it.")
+
+    assert paths == ["streamGenerateContent"]
+
+
+@pytest.mark.asyncio
+async def test_anthropic_large_output_budget_reaches_the_provider_without_streaming() -> None:
+    # Review of this change at 55b82d7c9: with streaming off and no timeout, the
+    # Anthropic SDK refused a 32000-token budget before any HTTP request.
+    pytest.importorskip("anthropic")
+    requests: list[dict] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(json.loads(request.content))
+        return httpx2.Response(200, json={
+            "id": "msg_retry", "type": "message", "role": "assistant", "model": "claude-test",
+            "content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 3, "output_tokens": 1},
+        })
+
+    model_config = llm_config_to_ag2_config({
+        "config_list": [{"api_type": "anthropic", "model": "claude-test", "api_key": "test-key"}],
+        "max_tokens": 32000,
+        "timeout": 600,
+    })
+    assert (model_config.streaming, model_config.timeout) == (False, 600)
+    agent = Agent("Builder", prompt="Build it.", config=model_config.copy(
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    ))
+
+    reply = await agent.ask("Build it.")
+
+    assert reply.body == "Done."
+    assert [(body.get("stream"), body["max_tokens"]) for body in requests] == [(None, 32000)]

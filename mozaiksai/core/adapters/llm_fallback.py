@@ -424,6 +424,9 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "api_key": api_key,
             "base_url": base_url,
             "streaming": streaming,
+            # The Anthropic SDK refuses a non-streaming call whose output budget
+            # could outlast its default timeout unless a timeout is given.
+            "timeout": timeout,
             **_model_call_limits(llm_config, entry, ("max_tokens", "max_retries")),
         }
         return AnthropicConfig(**kwargs)
