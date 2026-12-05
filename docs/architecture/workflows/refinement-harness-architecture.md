@@ -675,6 +675,20 @@ so an app that previously had no workflow can review the new workflow surface.
 AgentGenerator then works from that design and AppGenerator wires its events
 and actions through the existing design revision sequence. Studio skips
 app-only surface regeneration for that route.
+
+A new business action or a change to which people may read or modify a record
+sets `requires_app_contract_revision`. The app-bundle policy selects
+`app_contract_revision_route` (`app_surface_revision`), retaining the feature
+scope while DesignDocs updates the selected app's contracts. When the selected
+app already pins a subscription or workflow bundle, those artifacts depend on
+the original design. The harness selects the existing `design_revision` sequence
+to regenerate those contracts from the revised design. AppGenerator
+plans from the revised design against the selected app archive. Existing-action
+presentation and implementation changes can use targeted regeneration. A
+request confined to explicit files must be resubmitted without that limit
+before Studio can start a broader design revision. A request that also changes
+an AI workflow uses `workflow_revision_route`.
+
 A change to the approved product concept still starts at ValueEngine.
 
 Stale build records do not change the class or the route. Staleness is

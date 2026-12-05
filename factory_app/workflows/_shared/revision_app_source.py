@@ -149,6 +149,26 @@ def is_accepted_revision_source(artifact: BuildRecord) -> bool:
     return True
 
 
+async def app_contract_source_inputs(context: Any, *, artifact_store: Any = None) -> dict[str, str] | None:
+    """Verify the selected source again when a staged generator records its lineage."""
+    if not (context.get("change_intent") or {}).get("requires_app_contract_revision"):
+        return None
+    binding = require_build_binding(context)
+    request = context.get("refinement_request_meta") or {}
+    selected = _requested_app_source_id(request)
+    if binding.phase != "refinement" or not selected or revision_app_source_id(context) != selected:
+        raise ValueError("revision_baseline_binding_missing")
+    store = artifact_store or get_artifact_store()
+    app = await store.get_build_record(app_id=binding.target_app_id, build_record_id=selected)
+    app = _require_owned_record(context, app, selected)
+    _require_design_revision_baseline(app)
+    if not app.canonical_inputs_version.get("design_docs") or (
+        app.canonical_inputs_version != (request.get("extra") or {}).get("canonical_inputs_version")
+    ):
+        raise ValueError("The selected app's recorded inputs differ from this contract revision")
+    return dict(app.canonical_inputs_version)
+
+
 async def read_revision_files(
     context_variables: Any, artifact_id: str | None, *, include_binary: bool = False, require_accepted: bool = False,
 ) -> dict[str, str | bytes]:
@@ -179,7 +199,8 @@ async def read_revision_source(
         if (artifact.id != baseline.app_bundle_id or original != baseline.app_binding
                 or resolve_canonical_bundle_entry(artifact).sha256 != baseline.archive_sha256):
             raise ValueError("revision_baseline_selection_mismatch")
-    if require_accepted or context_variables.get("workflow_sequence") == "design_revision":
+    if (require_accepted or context_variables.get("workflow_sequence") == "design_revision"
+            or (context_variables.get("change_intent") or {}).get("requires_app_contract_revision") is True):
         _require_design_revision_baseline(artifact)
 
     await require_accepted_genesis_baseline(

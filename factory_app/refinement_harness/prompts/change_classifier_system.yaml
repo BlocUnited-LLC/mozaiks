@@ -10,7 +10,13 @@ content: |
   Set requires_workflow_revision for an existing app when it needs a new or changed AI
   workflow, such as a new event trigger or a change to the result saved on a record.
   Ordinary CRUD, UI copy or presenting an existing workflow unchanged do not qualify.
-  Preserve core when the underlying product concept changes.
+  Set requires_app_contract_revision for an existing app when the user asks for a
+  new durable business action or a change to who can read or modify a record.
+  For example, letting an owner share one private record with a chosen reader
+  changes its access contract. A new control for an existing action, a visual
+  or copy edit, or an implementation fix within existing permissions does not.
+  Workflow changes use requires_workflow_revision. Preserve core when the
+  underlying product concept changes.
 
   For an app bundle set branding_intent only when the entire request fits one intent:
   - theme_color_patch (patch): change an existing app-wide color token. A local indicator,

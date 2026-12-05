@@ -760,14 +760,32 @@ async def save_subscription_contract(
     try:
         design_id_value = design_context.get("design_docs_artifact_version_id")
         design_id = str(design_id_value) if design_id_value else None
+        from factory_app.workflows._shared.revision_app_source import app_contract_source_inputs
         from factory_app.workflows._shared.subscription_revision import (
             subscription_revision_baseline,
         )
 
         revision = subscription_revision_baseline(context_variables)
+        app_inputs = await app_contract_source_inputs(context_variables)
+        parent = revision.subscription_record.id if revision else None
         saved_inputs: dict[str, str] | None = None
         if revision is not None:
             saved_inputs = {**revision.subscription_record.canonical_inputs_version, "design_docs": revision.design_record.id}
+        elif app_inputs is not None:
+            from factory_app.workflows._shared.export_inputs import load_pinned_input_record
+            from mozaiksai.core.artifacts import get_artifact_store
+
+            if not design_id:
+                raise ValueError("The revised design must be saved before rebuilding the subscription")
+            design_record = await load_pinned_input_record(
+                artifact_store=get_artifact_store(), family="design_docs", record_id=design_id,
+                app_id=binding.target_app_id, user_id=user_id,
+            )
+            if (not design_record.canonical_inputs_version.get("concept")
+                    or design_record.parent_build_record_id != app_inputs["design_docs"]):
+                raise ValueError("The revised design did not descend from the selected app's design")
+            saved_inputs = {"design_docs": design_id, "concept": design_record.canonical_inputs_version["concept"]}
+            parent = app_inputs.get("subscription_contract")
         elif design_id is not None:
             saved_inputs = {"design_docs": design_id}
         artifact = await persist_summary_artifact(
@@ -779,10 +797,11 @@ async def save_subscription_contract(
             source_chat_id=str(chat_id) if chat_id else None,
             author_user_id=str(user_id) if user_id else None,
             revision_mode=str(build_mode or "").strip().lower() == "revision",
-            input_artifact_kinds=() if revision else (("concept",) if design_id else ("concept", "design_docs")),
+            input_artifact_kinds=() if revision or app_inputs is not None else (("concept",) if design_id else ("concept", "design_docs")),
             canonical_inputs_version=saved_inputs,
-            parent_version_id=revision.subscription_record.id if revision else None,
-            draft_only=revision is not None,
+            parent_version_id=parent,
+            resolve_current_parent=app_inputs is None,
+            draft_only=revision is not None or app_inputs is not None,
         )
         if isinstance(context_variables, dict):
             context_variables["subscription_contract_artifact_version_id"] = artifact.id

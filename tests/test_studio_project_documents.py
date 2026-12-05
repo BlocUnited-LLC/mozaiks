@@ -246,7 +246,7 @@ async def test_exact_document_snapshot_and_registry_cas_reach_allocation(documen
     from mozaiksai.hosts import studio
 
     docs, harness, principal, body = document_trigger
-    intent = SimpleNamespace(branding_intent=None, requires_workflow_revision=False, change_class=SimpleNamespace(value="patch"), model_dump=lambda **_: {})
+    intent = SimpleNamespace(branding_intent=None, requires_workflow_revision=False, requires_app_contract_revision=False, change_class=SimpleNamespace(value="patch"), model_dump=lambda **_: {})
     harness.route_refinement_request.return_value = SimpleNamespace(is_full_restart=False, workflow_sequence="design_patch", workflow_id="DesignDocs", change_intent=intent,
         context_seed={}, impact_set=SimpleNamespace(model_dump=lambda **_: {}), explanation="Revise exact saved design")
     harness.build_harness_decision = lambda _: SimpleNamespace(requires_confirmation=False, decision_type="workflow_reentry", model_dump=lambda **_: {})
@@ -268,6 +268,58 @@ async def test_exact_document_snapshot_and_registry_cas_reach_allocation(documen
     assert seed["document_revision_baseline"]["inputs"]["concept"]["_id"] == "concept-selected"
     assert seen["extra_trigger_meta"]["document_origin"]["artifact_version_id"] == "design-selected"
     launch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("related_inputs,sequence", [({}, "app_surface_revision"),
+                                                      ({"subscription_contract": "saved-subscription"}, "design_revision"),
+                                                      ({"workflow_bundle": "saved-workflow"}, "design_revision")])
+async def test_app_chat_new_action_carries_accepted_app_and_original_design_to_designdocs(document_trigger, monkeypatch, related_inputs, sequence):
+    from fastapi import HTTPException
+
+    from mozaiksai.hosts import studio
+    from tests.test_refinement_router import (
+        _factory_resolver,
+        _FakeChangeClassifier,
+        _no_saved_build_record,
+    )
+
+    docs, harness, principal, body = document_trigger
+    app_source = BuildRecord(
+        id="app-current", app_id="notes", build_family="app_bundle", build_key="app_bundle",
+        version_number=2, lineage_root_id="notes-root", lifecycle_status="current", validation_status="passed",
+        canonical_inputs_version={"design_docs": docs.design.id, **related_inputs},
+        commit_metadata={"author_user_id": "alice", "metadata": {"build_registry_id": "reg-notes", "target_app_id": "notes"}},
+    )
+    docs.versions[app_source.id] = app_source
+    if "subscription_contract" in related_inputs:
+        row = saved_summary(related_inputs["subscription_contract"], "subscription_contract", "SubscriptionContractDesigner",
+                            {"contract_required": False}, inputs={"design_docs": docs.design.id, "concept": docs.concept.id})
+        docs.versions[row.id] = row
+    if "workflow_bundle" in related_inputs:
+        row = saved_summary(related_inputs["workflow_bundle"], "workflow_bundle", "AgentGenerator", {}, inputs={"design_docs": docs.design.id})
+        docs.versions[row.id] = row
+    body["trigger_payload"]["refinement_request"] = {
+        "build_family": "app_bundle", "build_record_id": app_source.id,
+        "raw_user_request": "Let me share one note with a teammate who can read it. Only I can edit.",
+        "source_surface": "app_workbench",
+    }
+    _no_saved_build_record(monkeypatch)
+    harness.route_refinement_request.side_effect = _factory_resolver(_FakeChangeClassifier(
+        change_class="feature", requires_app_contract_revision=True, rationale="A new record access rule.",
+    )).route
+    harness.build_harness_decision = lambda _: SimpleNamespace(requires_confirmation=False, decision_type="workflow_reentry", model_dump=lambda **_: {})
+    harness.contract_surface_enabled = lambda: True
+    allocate = AsyncMock(side_effect=ValueError("Stop after observing the routed workflow inputs"))
+    monkeypatch.setattr(studio, "prepare_routed_workflow_launch", allocate)
+    with pytest.raises(HTTPException, match="Stop after observing"):
+        await studio.trigger_workflow(studio.WorkflowTriggerRequest.model_validate(body), principal)
+    launch = allocate.await_args.kwargs["routing_contribution"]
+    assert launch.require_exact_route and launch.workflow_id == "DesignDocs" and launch.journey_id == sequence
+    seed = launch.context_seed
+    assert seed["revision_scope"] == "feature" and seed["refinement_request_meta"]["build_record_id"] == app_source.id
+    assert seed["document_revision_baseline"]["document"]["_id"] == docs.design.id
+    assert seed["document_revision_baseline"]["inputs"]["concept"]["_id"] == docs.concept.id
 
 
 def test_route_projection_uses_canonical_sequence_contract():

@@ -5193,6 +5193,7 @@ async def trigger_workflow(
             "run_build_binding", "build_registry_id", "build_id", "target_app_id",
             "artifact_root", "bundle_path", "lifecycle_state", "artifact_version_id",
             "app_id", "user_id", "chat_id", "refinement_request_meta", "build_evidence", "evidence_approval_id",
+            "document_revision_baseline", "revision_source_artifact_version_id",
         }
         if protected_context.intersection(body.context_variables):
             raise HTTPException(status_code=400, detail="Refinement context cannot override saved build identity or paths")
@@ -5347,6 +5348,7 @@ async def trigger_workflow(
             safe_extra["settings_selection"] = settings_selection.model_dump()
         if document_origin is not None:
             safe_extra["document_origin"] = document_origin.model_dump()
+        if document_origin is not None or (source_version.build_family == "app_bundle" and source_version.canonical_inputs_version):
             safe_extra["canonical_inputs_version"] = dict(source_version.canonical_inputs_version)
         safe_extra["files_manifest"] = [entry.model_dump(mode="python") for entry in source_version.files_manifest]
         if metadata.get("workspace_dir"):
@@ -5507,6 +5509,7 @@ async def trigger_workflow(
             and not workflow_continuation
             and not branding_workflow
             and not refinement_decision.change_intent.requires_workflow_revision
+            and not refinement_decision.change_intent.requires_app_contract_revision
             and orchestration_control.contract_surface_enabled()
             and refinement_decision.change_intent.change_class.value in {"design", "feature"}
             and refinement_request.build_family == "app_bundle"
@@ -5517,6 +5520,17 @@ async def trigger_workflow(
                 status_code=409,
                 detail="This change needs a broader plan than the selected files allow. Narrow the request, or clear the file limit and submit it for a broader review. No files were changed.",
             )
+        if refinement_decision.change_intent.requires_app_contract_revision:
+            from factory_app.workflows._shared.document_revision import (
+                capture_app_design_revision_baseline,
+            )
+
+            try:
+                refinement_decision.context_seed["document_revision_baseline"] = await capture_app_design_revision_baseline(
+                    source_version, owner_user_id=user_id, build_registry_id=build_registry_id, artifact_store=get_artifact_store(),
+                )
+            except (ValueError, OSError, ContentNotFoundError) as exc:
+                raise HTTPException(status_code=409, detail="The selected app's saved design inputs could not be verified") from exc
         if branding_workflow:
             saved_context_keys = {
                 "parent_theme_config", "parent_shell_config", "refinement_request",
@@ -6034,7 +6048,8 @@ async def trigger_workflow(
                 TriggerRoutingContribution(
                     workflow_id=refinement_decision.workflow_id,
                     journey_id=refinement_decision.workflow_sequence,
-                    require_exact_route=settings_selection is not None or document_origin is not None,
+                    require_exact_route=(settings_selection is not None or document_origin is not None
+                                         or refinement_decision.change_intent.requires_app_contract_revision),
                     context_seed=refinement_decision.context_seed,
                     explanation=refinement_decision.explanation,
                     is_full_restart=refinement_decision.is_full_restart,

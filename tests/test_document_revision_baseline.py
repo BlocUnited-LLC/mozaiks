@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from factory_app.workflows._shared.document_revision import (
+    capture_app_design_revision_baseline,
     capture_document_revision_baseline,
     document_revision_baseline,
     document_revision_context,
@@ -77,6 +78,62 @@ def test_snapshot_requires_same_registered_app_and_refinement(field, value):
     context, *_ = _fixture()
     context["run_build_binding"][field] = value
     with pytest.raises(ValueError, match="different request"):
+        document_revision_baseline(context)
+
+
+@pytest.mark.parametrize("state", ["accepted", "unaccepted", "missing-design", "different-app", "different-owner", "incompatible-subscription", "incompatible-workflow"])
+def test_accepted_app_design_uses_only_its_recorded_inputs(state):
+    _, design, concept, store = _fixture()
+    app = BuildRecord(
+        id="selected-app", app_id=design.app_id, build_family="app_bundle", build_key="app_bundle",
+        lifecycle_status="draft" if state == "unaccepted" else "current", validation_status="passed",
+        version_number=1, lineage_root_id="app-root",
+        canonical_inputs_version={"design_docs": "absent" if state == "missing-design" else design.id},
+        commit_metadata={"author_user_id": "user_123",
+                         "metadata": {"build_registry_id": "registry_fixture", "target_app_id": design.app_id}},
+    )
+    if state == "different-app":
+        design.app_id = "other-app"
+    if state == "different-owner":
+        design.commit_metadata.author_user_id = "other-owner"
+    if state in {"incompatible-subscription", "incompatible-workflow"}:
+        from tests.factory_export_fixture import summary_record
+
+        subscription = summary_record("subscription_contract", {"contract_required": False}, app=app.app_id, user="user_123")
+        subscription.canonical_inputs_version = {"design_docs": design.id, "concept": "wrong-concept" if state == "incompatible-subscription" else concept.id}
+        records = {row.id: row for row in (design, concept, subscription)}
+        app.canonical_inputs_version["subscription_contract"] = subscription.id
+        if state == "incompatible-workflow":
+            workflow = BuildRecord(
+                id="workflow", app_id=app.app_id, build_family="workflow_bundle", build_key="helpers", version_number=1,
+                lineage_root_id="workflow", source_workflow="AgentGenerator", commit_metadata={"author_user_id": "user_123"},
+                canonical_inputs_version={"design_docs": design.id, "subscription_contract": "different-subscription"},
+            )
+            records[workflow.id] = workflow
+            app.canonical_inputs_version["workflow_bundle"] = workflow.id
+        store.get_build_record.side_effect = lambda *, app_id, build_record_id: records.get(build_record_id)
+    kwargs = dict(owner_user_id="user_123", build_registry_id="registry_fixture", artifact_store=store)
+    if state == "accepted":
+        snapshot = asyncio.run(capture_app_design_revision_baseline(app, **kwargs))
+        assert snapshot["document"]["_id"] == design.id
+        assert snapshot["inputs"]["concept"]["_id"] == concept.id
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(capture_app_design_revision_baseline(app, **kwargs))
+    store.list_build_records.assert_not_called()
+
+
+def test_app_contract_revision_reads_only_its_selected_apps_design():
+    context, design, *_ = _fixture()
+    context.update(workflow_sequence="app_surface_revision", change_intent={"requires_app_contract_revision": True},
+                   refinement_request_meta={"build_family": "app_bundle", "build_record_id": "selected-app",
+                                            "extra": {"canonical_inputs_version": {"design_docs": design.id}}})
+    assert document_revision_baseline(context).document.id == design.id
+    context["refinement_request_meta"]["extra"]["canonical_inputs_version"]["design_docs"] = "later-design"
+    with pytest.raises(ValueError, match="different request"):
+        document_revision_baseline(context)
+    context.pop("document_revision_baseline")
+    with pytest.raises(ValueError, match="missing its admitted"):
         document_revision_baseline(context)
 
 
