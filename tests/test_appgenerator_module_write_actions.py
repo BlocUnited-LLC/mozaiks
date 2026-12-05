@@ -370,40 +370,23 @@ def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
             "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
 
 
-@pytest.mark.parametrize("surface", ["public", "public_readonly"])
-def test_an_anonymous_surface_on_a_write_in_an_app_without_sign_in_is_dropped(surface, caplog):
-    """F18, live runs 21-28a: every first attempt lost a round to this one field in a no-sign-in app.
-
-    Run 26 proved a null-surface canonical write serves an anonymous visitor of a
-    public app, so the surface is redundant there and is dropped, not refused.
-    """
-    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
-    with caplog.at_level(logging.WARNING):
-        actions = _actions(_closed(output, _contract("app_wide")))
-    assert actions["create_task"]["api_surface"] is None
-    assert actions["create_task"]["permissions"] == []
-    assert f"dropped api_surface '{surface}'; the app has no sign-in" in caplog.text
-
-
-@pytest.mark.parametrize("plan_auth, refusal", [
-    ({"auth_strategy": "basic-login"}, "anonymous canonical writes are never constructed"),
-    ({"auth_strategy": "role-based", "roles": ["editor"]}, "anonymous canonical writes are never constructed"),
-    ({"auth_strategy": "not-a-strategy"}, "auth_strategy must be public, basic-login"),
+@pytest.mark.parametrize("plan_extra, access_policy, refusal", [
+    ({"auth_strategy": "public"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "basic-login"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "role-based", "roles": ["editor"]}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_mode": "public_self_signup"}, None, "anonymous canonical writes are never constructed"),
+    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []},
+     "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "not-a-strategy"}, None, "auth_strategy must be public, basic-login"),
 ])
-def test_an_anonymous_surface_on_a_write_still_fails_closed_unless_the_app_clearly_has_no_sign_in(plan_auth, refusal):
+def test_an_anonymous_surface_on_an_app_wide_write_is_refused_in_every_app(plan_extra, access_policy, refusal):
+    """F18 is prevented up front ([APP SIGN-IN] for the module author), never by rewriting the surface.
+
+    Whether an app ends up with sign-in also depends on the app manifest and
+    on reusable packs, which the write closure cannot see, so it always refuses.
+    """
     output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
     with pytest.raises(ValueError, match=refusal):
-        _closed(output, _contract("app_wide"), plan={**_plan(), **plan_auth})
-
-
-@pytest.mark.parametrize("plan_extra, access_policy", [
-    ({"auth_mode": "public_self_signup"}, None),
-    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []}),
-])
-def test_a_sign_in_mode_or_a_reviewed_role_keeps_the_anonymous_write_refusal(plan_extra, access_policy):
-    """The auth scaffold turns sign-in on for either, so the surface would ask for anonymous writes."""
-    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
-    with pytest.raises(ValueError, match="anonymous canonical writes are never constructed"):
         close_module_actions(
             output, app_build_plan={**_plan(), **plan_extra}, data_contract=_contract("app_wide"),
             access_policy=access_policy,

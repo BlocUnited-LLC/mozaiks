@@ -33,14 +33,15 @@ This project follows a practical pre-1.0 changelog format:
 - Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
   beside a live table on a list or dashboard page, which the bundle scan
   would later refuse, and tells the planner to use the table's empty copy.
-- In an app without sign-in, a built-in create, update or delete action
-  marked `api_surface: public` no longer fails the build. Every visitor of
-  such an app already reaches it as the anonymous user, so the redundant
-  surface is dropped with a warning. Apps with sign-in still refuse it, and
-  "without sign-in" now follows the same inputs as the auth scaffold: an auth
-  strategy that needs login, a sign-in mode, an owned collection or a reviewed
-  role each give the app sign-in. The page author's "this app has no sign-in"
-  hint uses the same check.
+- The module author is told up front when an app has no sign-in: leave the
+  built-in create, update and delete actions without an `api_surface`, since
+  every visitor already reaches them as the anonymous user. Marking them
+  `public` cost a repair round in most no-sign-in builds, and is still
+  refused. The hint, like the page author's, is given only when every input
+  that decides sign-in agrees, and never when a reusable pack is selected.
+- The app manifest must copy the approved plan's `auth_strategy` and roles.
+  `app.json` takes its sign-in from the manifest, so before this a manifest
+  could drop the sign-in an owner approved, or add one the plan never had.
 - A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
   reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only

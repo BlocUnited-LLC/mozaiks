@@ -168,6 +168,40 @@ def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy,
         assert "Every page you write must declare meta: {requiresAuth: false}." in agent.system_message
 
 
+@pytest.mark.parametrize(("auth_strategy", "tenancy", "packs", "told"), [
+    ("public", "app_wide", [], True),
+    ("public", "per_user", [], False),
+    ("basic-login", "app_wide", [], False),
+    ("public", "app_wide", [{"pack_id": "messaging"}], False),
+])
+def test_module_contract_author_is_told_when_the_app_has_no_sign_in(monkeypatch, auth_strategy, tenancy, packs, told):
+    """F18 (live runs 21-28a): the module author marked the canonical create public in a no-sign-in app.
+
+    A reviewed reusable pack may add owner-scoped data, so with one selected
+    the app is not certainly without sign-in and no hint is given.
+    """
+    from factory_app.workflows._shared import design_access_policy as hooks
+
+    monkeypatch.setattr(hooks, "resolve_reviewed_pack_selection", lambda _context: packs)
+    contract = {"version": "1", "shared_collections": [], "surfaces": [{
+        "surface_id": "notes", "surface_kind": "module", "collections": [{
+            "name": "notes", "entity": "Note", "scope": "app", "tenancy": tenancy,
+            "owner_field": None if tenancy == "app_wide" else "created_by",
+            "fields": [{"name": "created_by", "type": "string", "required": True}],
+            "ownership": {"surface_id": "notes", "surface_kind": "module"},
+        }],
+    }]}
+    context = ContextVariablesBridge({
+        "app_build_plan": {"auth_strategy": auth_strategy, "roles": []}, "data_contract": contract,
+    })
+    agent = SimpleNamespace(name="ConfigMiddlewareAgent", system_message="", context_variables=context)
+    agent.update_system_message = lambda message: setattr(agent, "system_message", message)
+    hooks.inject_app_sign_in(agent, [])
+    assert ("[APP SIGN-IN]" in agent.system_message) is told
+    if told:
+        assert "Leave api_surface null on canonical create, update and delete actions" in agent.system_message
+
+
 def test_compiler_rejects_invented_workflow_and_accepts_supplied_workflow():
     page = {"name": "dashboard", "sections": [{"id": "create", "primitive": "Button", "config": {
         "action": {"action_type": "workflow", "label": "Create", "workflow_id": "CreateTask"},

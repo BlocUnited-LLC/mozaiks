@@ -36,7 +36,6 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     _FILE_ENTRY_LANES,
     _materialize_schema_contract,
     _unwrap_output_envelope,
-    app_has_no_sign_in,
     auth_required_from_strategy,
     data_contract_requires_auth,
     extract_code_file_map_from_payload,
@@ -511,33 +510,10 @@ def _drop_stripped_permission_declarations(
     )
 
 
-def _drop_anonymous_write_surfaces(
-    module_id: str, collection: dict[str, Any], existing: Mapping[str, dict[str, Any]], write_ids: list[str],
-) -> None:
-    """In an app without sign-in, an anonymous surface on a canonical write is redundant: drop it.
-
-    A null surface already reaches every visitor of such an app as the
-    anonymous user, so this keeps what the author meant and widens nothing.
-    In an app with sign-in the same surface would ask for anonymous writes,
-    which are never constructed, and ``_apply_prior_access`` still refuses it.
-    Live run 28a failed a whole build on this one field (F18).
-    """
-    for action_id in write_ids:
-        prior = existing.get(action_id)
-        if prior is None or prior.get("api_surface") not in _ANONYMOUS_SURFACES:
-            continue
-        logger.warning(
-            "CANONICAL_WRITE_NORMALIZED: module=%s action=%s collection=%s dropped api_surface %r; "
-            "the app has no sign-in, so every visitor already reaches this write as the anonymous user",
-            module_id, action_id, collection["name"], prior["api_surface"],
-        )
-        prior["api_surface"] = None
-
-
 def _close_manifest_writes(
     module_id: str, manifest: dict[str, Any], plan: dict[str, Any], contract: Any, *,
     subscription_contract: Any, granted: frozenset[str], companions: Mapping[str, Any],
-    role_permissions: Mapping[str, str], no_sign_in: bool,
+    role_permissions: Mapping[str, str],
 ) -> None:
     collections = _write_collections(module_id, plan, contract)
     if not collections:
@@ -556,8 +532,6 @@ def _close_manifest_writes(
                 f"the reviewed lifecycle.module_writes for collection {collection['name']!r} allows {list(operations)}"
             )
         write_ids = [canonical_write_action_id(shape["entity"], op) for op in operations]
-        if no_sign_in:
-            _drop_anonymous_write_surfaces(module_id, collection, existing, write_ids)
         authored = _uses_authored_writes(
             module_id, collection, actions, read_ids,
             subscription_contract=subscription_contract, role_permissions=role_permissions,
@@ -955,7 +929,6 @@ def close_module_actions(
         _close_manifest_writes(
             module_id, manifest, plan, contract, subscription_contract=subscription_contract, granted=granted,
             companions=companions, role_permissions=role_permissions,
-            no_sign_in=app_has_no_sign_in(plan, contract, detach(access_policy)),
         )
     except ValueError as write_error:
         # Read closure is diagnostic only: it cannot make a rejected write admissible.

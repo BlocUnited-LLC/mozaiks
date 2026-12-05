@@ -653,6 +653,35 @@ def test_save_app_schema_writes_app_identity_metadata(monkeypatch, tmp_path: Pat
     assert app_json["value_proposition"] == manifest["value_proposition"]
 
 
+@pytest.mark.parametrize("plan_auth, manifest_auth, refused", [
+    ({"auth_strategy": "public"}, {"auth_strategy": "basic-login"}, True),
+    ({"auth_strategy": "basic-login"}, {"auth_strategy": "public"}, True),
+    ({"auth_strategy": "role-based", "roles": ["admin"]}, {"auth_strategy": "role-based", "roles": ["admin", "user"]}, True),
+    ({"auth_strategy": None}, {"auth_strategy": "public"}, False),
+    ({"auth_strategy": "basic-login"}, {"auth_strategy": "basic-login"}, False),
+])
+def test_the_manifest_copies_the_approved_plan_sign_in(monkeypatch, tmp_path, plan_auth, manifest_auth, refused):
+    """app.json.authRequired follows the manifest, so a manifest may not change the sign-in the owner approved."""
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    context = _module_context()
+    context.set("app_build_plan", {"roles": [], **plan_auth})
+
+    def save():
+        return save_app_schema_module.save_app_schema(
+            manifest={**_base_manifest(), **manifest_auth}, pages=[_canonical_page()],
+            theme_config_patch=None, context_variables=context,
+        )
+
+    if refused:
+        with pytest.raises(ValueError, match="differs from the approved app_build_plan"):
+            save()
+        assert not (tmp_path / "app.json").exists()
+    else:
+        save()
+        app_json = json.loads((tmp_path / "app.json").read_text(encoding="utf-8"))
+        assert app_json["authRequired"] is (plan_auth["auth_strategy"] == "basic-login")
+
+
 def test_save_app_schema_persists_typed_journeys_and_preserves_catalog_on_omission(monkeypatch, tmp_path):
     from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 
