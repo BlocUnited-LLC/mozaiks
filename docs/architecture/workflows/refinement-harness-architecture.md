@@ -686,7 +686,11 @@ the original design. The harness selects the existing `design_revision` sequence
 to regenerate those contracts from the revised design. Their concept inputs
 come from the selected design's saved concept snapshot throughout the journey. AppGenerator
 plans from the revised design against the selected app archive. Existing-action
-presentation and implementation changes can use targeted regeneration. A
+presentation and implementation changes can use targeted regeneration. For a
+declarative page, AG2 checks the returned file against the runtime page schema.
+A response containing only sections gets the missing-field diagnostics during
+the worker's bounded correction turn. Studio validates the resulting bundle
+before it can be accepted. A
 request confined to explicit files must be resubmitted without that limit
 before Studio can start a broader design revision. A request that also changes
 an AI workflow uses `workflow_revision_route`.

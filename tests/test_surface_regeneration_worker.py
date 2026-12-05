@@ -197,6 +197,34 @@ def _prompt_payload(call: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target,path,fragment,diagnostic", [
+    ("notes", "ui/pages/notes.yaml", "sections: []\n", "$.route"),
+    ("notes", "ui/pages/notes.yaml", "sections: [\n", "invalid YAML"),
+    ("notes", "ui/pages/notes.yaml", None, "page_schema.name_mismatch"),
+    ("notes", "ui/pages/notes/page.yml", None, "page_schema.name_mismatch"),
+    ("page", "ui/pages/page.yaml", None, "page_schema.name_mismatch"),
+])
+async def test_page_worker_returns_syntax_contract_and_identity_errors_to_agent(target, path, fragment, diagnostic):
+    saved = (
+        f"schema_version: mozaiks.app_page.v1\nname: {target}\nroute: /notes\ntitle: Notes\n"
+        "page_type: record_list\nlayout: full-width\nsections:\n"
+        "  - id: heading\n    primitive: PageHeader\n    config: {title: Notes}\n"
+    )
+    surface = _make_surface("page_binding", target, [path], target_kind="page")
+    worker = _make_worker_with_mock_llm([{
+        "summary": "Update the page", "rationale": "Move the controls",
+        "updated_files": [{"path": path, "content": fragment or saved.replace(f"name: {target}", "name: other")}],
+    }])
+    result = await worker.execute_plan(
+        plan=_plan_for(surface), refinement_request=_make_refinement_request(),
+        routing_decision=_make_routing_decision(), workspace_files={path: saved},
+    )
+    assert result.status == "failed"
+    assert diagnostic in result.surfaces_executed[0].error
+    assert not result.all_files
+
+
+@pytest.mark.asyncio
 async def test_page_worker_receives_saved_pack_design_and_domain_context_without_write_access():
     files = _custom_page_workspace()
     files.update({
