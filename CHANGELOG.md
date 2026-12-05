@@ -15,6 +15,20 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A repaired page is no longer discarded when the repair uses the page's
+  display label as its name. Assembly names a page after its file (`notes`);
+  a repair that sent `Notes` kept both copies, and their shared route
+  rejected every such repair. The repaired page now replaces the assembled
+  page with the same name or route and takes its file name.
+- A write hook that does nothing (`pass`, `...`, a docstring, `return None`)
+  is removed from a generated service instead of failing the build. The
+  service already skips a missing hook, so behaviour is unchanged.
+- A repair whose output was rejected at save gets one retry that names the
+  rejection, when budget remains and no untried task is waiting. Before, one
+  stray token in an unrelated file blocked the task for the rest of the run.
+- Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
+  beside a live table on a list or dashboard page, which the bundle scan
+  would later refuse, and tells the planner to use the table's empty copy.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

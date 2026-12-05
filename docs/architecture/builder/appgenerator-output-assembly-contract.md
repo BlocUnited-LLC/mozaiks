@@ -1613,9 +1613,11 @@ the outcome; `app_task_recovery_status` projects completed/partial progress back
 to assembly. Unknown root diagnostics are never reconstructed.
 
 Accepted tasks may receive a scoped artifact correction. The same two-proposal
-budget covers all artifact diagnostics. A repeated, rejected, or interrupted
-lane stays blocked while an independent eligible owner can use a remaining
-proposal. Each save validates the entire candidate before applying any change;
+budget covers all artifact diagnostics. A saved proposal that leaves the same
+diagnostics (no progress), an interrupted proposal, or a second rejected one
+blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
+retry whose request names the rejection, after every untried eligible owner has
+used the budget first. Each save validates the entire candidate before applying any change;
 foreign writes/deletions are rejected, and unrelated accepted output is preserved.
 Canonical optional-path rules cannot override another explicit task owner.
 

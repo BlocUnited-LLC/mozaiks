@@ -57,6 +57,47 @@ def validate_realizable_page_data_sources(plan: dict[str, Any], context: Any) ->
         )
 
 
+_STATUS_COMPANIONS = frozenset({"InlineEmptyState", "LoadingState", "ErrorState"})
+_LIVE_TABLES = frozenset({"DataTable", "ResourceTable"})
+
+
+def validate_page_status_companions(plan: dict[str, Any], context: Any) -> None:
+    """Refuse a planned status section beside a live table on a list or dashboard page.
+
+    Live run 28a (2026-12-05) planned a notes record_list with an
+    InlineEmptyState section next to the DataTable bound to list_notes. The page
+    worker built what the plan asked for, the bundle scan refused it (the empty
+    state stays on screen after rows load), and two repair rounds could not
+    clear it. A table shows its own empty, error and loading states, so the
+    planner moves that copy into the table and drops the section; this is the
+    same rule the bundle scan applies to the compiled page.
+    """
+    pack_paths = pack_owned_output_paths(context) if context is not None else frozenset()
+    errors = []
+    for page in plan.get("pages") or []:
+        if (page.get("ui_surface") != "declarative_page" or planned_page_path(page) in pack_paths
+                or page.get("page_type_hint") not in {"record_list", "analytics_dashboard"}):
+            continue
+        hints = [hint for hint in page.get("sections_hint") or [] if isinstance(hint, dict)]
+        tables = [hint.get("section_id_hint") or hint.get("primitive") for hint in hints
+                  if hint.get("primitive") in _LIVE_TABLES and isinstance(hint.get("data_source"), dict)]
+        if not tables:
+            continue
+        for index, hint in enumerate(hints):
+            if hint.get("primitive") in _STATUS_COMPANIONS:
+                section_id = hint.get("section_id_hint") or f"sections_hint[{index}]"
+                errors.append(
+                    f"{page.get('name')} section {section_id!r} plans an unconditional {hint['primitive']} "
+                    f"beside the live table {tables[0]!r}"
+                )
+    if errors:
+        raise ValueError(
+            "; ".join(errors) + ". It stays visible after the rows load, so validation refuses it. "
+            "Put the empty or error copy in that table's config.empty, which the table shows only when "
+            "it has no rows, rely on its built-in loading state, and remove the section."
+        )
+
+
 def drop_unapproved_page_data_sources(plan: dict[str, Any], context: Any) -> list[str]:
     """Remove a section hint's data_source that names no approved action.
 

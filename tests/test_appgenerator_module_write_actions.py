@@ -662,6 +662,27 @@ def test_model_authored_canonical_crud_is_replaced_and_hooks_are_kept():
     assert "async def before_create_task" in files[f"{BACKEND}/service.py"]
 
 
+def test_hooks_that_do_nothing_are_removed_and_real_hooks_are_kept():
+    # Live run 28a (2026-12-05): an after_create hook that only held `pass`
+    # failed the runtime-code gate and its repair was lost. The canonical
+    # service looks hooks up with globals().get, so removing it changes nothing.
+    authored = {
+        f"{BACKEND}/service.py": (
+            "async def after_create_task(ctx, record):\n    pass\n\n\n"
+            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    return None\n\n"
+            "async def after_delete_task(ctx, record):\n    ...\n\n"
+            "async def before_create_task(ctx, values):\n    return {**values, 'title': values['title'].strip()}\n\n"
+            "async def after_update_task(ctx, record, changes):\n    await ctx.emit('task.touched', record)\n\n"
+            "def helper():\n    pass\n"
+        ),
+    }
+    service = _files(model_files=authored)[f"{BACKEND}/service.py"]
+    for removed in ("after_create_task", "before_update_task", "after_delete_task"):
+        assert f"def {removed}(" not in service
+    assert "async def before_create_task" in service and "async def after_update_task" in service
+    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to drop.
+
+
 class _Cursor:
     def __init__(self, rows):
         self.rows = deepcopy(rows)

@@ -84,6 +84,7 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _normalize_custom_route_bundle,
     _strip_none,
     _to_plain,
+    align_page_name_with_file,
     compile_page_data_sources,
     materialize_modal_targets,
     module_action_index_from_context,
@@ -823,6 +824,42 @@ def _validate_page_section(section: dict[str, Any], *, path: str, require_id: bo
     _validate_section_config(validated[0], section.get("config"), path=f"{path}.config")
 
 
+def _merge_repaired_pages(baseline_files: dict[str, str], page_list: list[Any]) -> list[Any]:
+    """Overlay a repair's pages on the assembled bundle's pages, one page per file.
+
+    Repairs are partial typed outputs, so unchanged pages keep their files and
+    routes. A repaired page replaces the assembled page with the same name, or
+    else the same route, and takes that page's file identity as its name. The
+    batch lane names each page after its file (``notes``), while a repair may
+    use the display label (``Notes``). Matching on the label kept both copies,
+    and their shared route rejected every such repair (live run 28a,
+    2026-12-05: a correct notes.yaml fix was discarded twice).
+    """
+    merged: dict[str, Any] = {}
+    for path, content in baseline_files.items():
+        parts = Path(path).parts
+        if len(parts) == 3 and parts[:2] == ("ui", "pages") and path.endswith(".yaml"):
+            merged[path] = yaml.safe_load(content)
+    assembled = dict(merged)
+    for page in page_list:
+        if not isinstance(page, dict):
+            merged[f"#{len(merged)}"] = page  # Validation below reports the malformed entry.
+            continue
+        match = next((path for path, old in assembled.items()
+                      if isinstance(old, dict) and old.get("name") == page.get("name")), None)
+        if match is None and page.get("route"):
+            match = next((path for path, old in assembled.items()
+                          if isinstance(old, dict) and old.get("route") == page.get("route")), None)
+        if match is None:
+            merged[f"ui/pages/{page.get('name')}.yaml"] = page
+            continue
+        renamed = align_page_name_with_file(page, match)
+        if renamed is not None:
+            _logger.info("[pages] repaired page %r replaces %s and takes its name %r", renamed, match, page["name"])
+        merged[match] = page
+    return list(merged.values())
+
+
 def _validate_manifest_against_pages(
     manifest_dict: dict[str, Any],
     page_list: list[dict[str, Any]],
@@ -1434,15 +1471,7 @@ def save_app_schema(
         )
         baseline_files = {**baseline_files, **code_files}
         if baseline_files:
-            # Repairs are partial typed outputs; unchanged pages still own their routes.
-            baseline_pages = {}
-            for path, content in baseline_files.items():
-                parts = Path(path).parts
-                if len(parts) == 3 and parts[:2] == ("ui", "pages") and path.endswith(".yaml"):
-                    page = yaml.safe_load(content)
-                    baseline_pages[page["name"]] = page
-            baseline_pages.update({page["name"]: page for page in page_list})
-            page_list = list(baseline_pages.values())
+            page_list = _merge_repaired_pages(baseline_files, page_list)
             if custom_route_bundle is None:
                 custom_route_bundle = detach(_context_get(context_variables, "app_custom_route_bundle"))
         if page_list and not isinstance(page_list, list):

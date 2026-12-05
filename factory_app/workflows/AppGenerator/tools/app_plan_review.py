@@ -51,6 +51,7 @@ from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context impor
 )
 from factory_app.workflows.AppGenerator.tools.plan_page_data_sources import (
     drop_unapproved_page_data_sources,
+    validate_page_status_companions,
     validate_realizable_page_data_sources,
 )
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
@@ -2585,6 +2586,7 @@ def review_app_build_plan(
         ):
             logger.info("[AppGenerator] plan repaired: %s", repair)
         validate_realizable_page_data_sources(plan, context_variables)
+        validate_page_status_companions(plan, context_variables)
         validate_plan_dependencies(plan, context_variables)
         validate_plan_origins(plan, context_variables)
         validate_plan_coverage(plan, context_variables)
