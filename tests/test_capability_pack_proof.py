@@ -67,6 +67,7 @@ from mozaiksai.core.validation.workspace import (
 )
 from mozaiksai.core.workflow.context.adapter import create_context_container
 from mozaiksai.core.workflow.generator_support.code_files import compile_data_contract
+from mozaiksai.core.workflow.generator_support.module_action_inventory import TEMPLATE_BACKEND_FILES
 from mozaiksai.core.workflow.generator_support.module_role_grants import verified_pack_authorization
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
@@ -351,7 +352,7 @@ FIXTURE_ACTION_GRANTS = {
 }
 
 
-def _fixture_inputs(pack_id):
+def _fixture_inputs(pack_id, *, module_rows=False):
     rows, plan_rows, identities = [], [], []
     for member in _required_packs(pack_id):
         source_root = BUILD_CONTEXT / member
@@ -377,6 +378,19 @@ def _fixture_inputs(pack_id):
     seed["data_contract"] = compile_data_contract(approved,
         subscription_contract=inputs.get("subscription_contract"), context_variables=physical,
         pack_data_contracts=verified_pack_data_contracts(inventory))
+    if module_rows:
+        # A real build's plan also carries a row for each module a selected pack
+        # ships: DesignDocs approves it as an app module surface and plan review
+        # gives each one a generated_module capability.
+        present = {row["capability_pack_id"] for row in plan_rows}
+        plan_rows.extend(
+            {"surface_id": surface["surface_id"], "surface_kind": "module",
+             "capability_source": "generated_module", "capability_pack_id": surface["surface_id"],
+             "primary_entities": [collection["entity"] for collection in surface["collections"]],
+             "operations": []}
+            for surface in seed["data_contract"]["surfaces"]
+            if surface["surface_kind"] == "module" and surface["surface_id"] not in present
+        )
     return seed, identities
 
 
@@ -434,8 +448,8 @@ def _fixture_files(pack_id, seed):
                         for page in pages]})}
 
 
-async def _assemble(pack_id: str) -> tuple[dict[str, str], Any, list[dict[str, str]]]:
-    seed, identities = _fixture_inputs(pack_id)
+async def _assemble(pack_id: str, *, module_rows: bool = False) -> tuple[dict[str, str], Any, list[dict[str, str]]]:
+    seed, identities = _fixture_inputs(pack_id, module_rows=module_rows)
     policy = _reviewed_fixture_policy(pack_id, seed, identities)
     app_id, files = _fixture_files(pack_id, seed)
     seed.update(app_id=app_id, generated_files=files)
@@ -447,6 +461,30 @@ async def _assemble(pack_id: str) -> tuple[dict[str, str], Any, list[dict[str, s
     expected = [] if pack_id in AUTHORED_ROLE_PACKS else _expected_roles(pack_id)
     assert yaml.safe_load(files["config/auth.yaml"])["authorization"]["roles"] == expected
     return files, context, identities
+
+
+def _ships_generated_modules(pack_id: str) -> bool:
+    config = yaml.safe_load((BUILD_CONTEXT / pack_id / "context.yaml").read_text(encoding="utf-8"))
+    return (config["pack"].get("capability_source") == "generated_module"
+            and (BUILD_CONTEXT / pack_id / "templates" / "modules").is_dir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pack_id", [pack_id for pack_id in SHIPPED_PACKS if _ships_generated_modules(pack_id)])
+async def test_shipped_pack_assembles_with_the_module_rows_a_real_plan_carries(pack_id):
+    # Run 33 (#1198) lost a tool-lending build at assembly: the plan carried the
+    # notification_settings row, and the compiler re-rendered the notifications
+    # pack's own schemas.py under its service. A module a pack ships complete
+    # leaves assembly exactly as the templates ship it.
+    files, _, _ = await _assemble(pack_id, module_rows=True)
+    for member in _required_packs(pack_id):
+        for manifest in sorted((BUILD_CONTEXT / member / "templates" / "modules").glob("*/module.yaml")):
+            module = manifest.parent
+            if all((module / name).is_file() for name in TEMPLATE_BACKEND_FILES):
+                for name in TEMPLATE_BACKEND_FILES[1:]:
+                    path = f"modules/{module.name}/{name}"
+                    shipped = (module / name).read_text(encoding="utf-8")
+                    assert files[path].replace("\r\n", "\n") == shipped, path
 
 
 @pytest.mark.asyncio

@@ -277,6 +277,15 @@ files fail admission; the exemption does not skip runtime, schema,
 implementation, or browser validation. How a selected row resolves to a
 verified source is described in [Pack identity authority](#pack-identity-authority).
 
+A pack whose module carries hand-written `service.py`, `repo.py` and
+`schemas.py` must ship that module complete, `policy.py` included. A real
+build's plan carries a `generated_module` row for each module a selected pack
+ships, and a partial module with that row gets canonical schemas compiled over
+its own. Notifications `0.1.17` ships `notification_settings` complete for this
+reason; its `policy.py` is the one the compiler renders from its data contract.
+`test_shipped_pack_assembles_with_the_module_rows_a_real_plan_carries` assembles
+every generated-module pack with those rows.
+
 Messaging `0.1.14` declares `threads`, `messages`, and `thread_reads` under the
 `messages` module. These app-wide collections retain participant and verified
 workspace authorization in the shipped service and policy; generic collection
