@@ -439,6 +439,44 @@ async def test_retry_before_hydration_verifies_the_minted_edge_and_original_pins
     assert next_attempt["journey_parent_chat_id"] == "generator"
 
 
+@pytest.mark.parametrize("fault", [None, "wrong_parent", "conflicting_pin", "late_failure", "other_owner"])
+async def test_consecutive_pre_hydration_retries_require_the_same_pinned_ancestor(downstream, tmp_path, fault):
+    r = downstream
+    configure_failed_app_stage(r, tmp_path, empty=False)
+    previous = r.source
+    early = []
+    for _ in range(2):
+        retry = await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+        child = r.pm._default._docs[retry["chat_id"]]
+        previous["failed_at"] = previous["created_at"] + timedelta(seconds=1)
+        child.update(status=2, created_at=previous["failed_at"] + timedelta(seconds=1))
+        child["failed_at"] = child["created_at"] + timedelta(seconds=1)
+        assert "revision_source_artifact_version_id" not in child and "workflow_bundle_artifact_version_id" not in child
+        r.record["lifecycle_state"] = r.record["current_build_run"]["status"] = "needs_revision"
+        early.append(child)
+        previous = child
+    if fault == "wrong_parent":
+        early[0]["trigger_meta"]["retry_of_chat_id"] = "unrelated"
+    elif fault == "conflicting_pin":
+        early[0]["workflow_bundle_artifact_version_id"] = "unrelated"
+    elif fault == "late_failure":
+        early[0]["failed_at"] = early[1]["created_at"] + timedelta(seconds=1)
+    elif fault == "other_owner":
+        r.source["user_id"] = "someone-else"
+    if fault:
+        r.service.update_build_status.reset_mock()
+        with pytest.raises(HTTPException) as exc:
+            await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+        assert exc.value.status_code == 400
+        r.service.update_build_status.assert_not_called()
+        return
+    next_retry = await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+    next_chat = r.pm._default._docs[next_retry["chat_id"]]
+    assert next_chat["artifact_version_id"] == "workflow-v2"
+    assert next_chat["refinement_request_meta"]["build_record_id"] == "baseline"
+    assert next_chat["journey_parent_chat_id"] == "generator"
+
+
 async def test_inserted_retry_remains_recoverable_after_a_transient_binding_error(downstream, monkeypatch):
     r = downstream
     with monkeypatch.context() as unavailable:

@@ -134,10 +134,10 @@ A reviewed selection of zero workflows produces an empty integration catalog.
 Studio verifies the same owner decision, selection hash and input records, then
 checks that AgentGenerator recorded the empty outcome without an archive or registry.
 A retry can fail before it persists the verified app and workflow references.
-Studio can recover those references from the immediately preceding failed
-attempt when its generated retry ID, owner, build, journey, predecessor, and
-failure time establish the same launch. Any conflicting stored reference
-prevents admission.
+Studio follows up to 16 consecutive failed retries to the attempt that saved
+both references. Each step must match the generated retry ID, owner, build,
+journey and workflow predecessor. Each failure must precede the next launch.
+A conflicting stored reference anywhere on that path prevents admission.
 A workflow export citing a different version of those inputs cannot start an
 app-stage retry.
 

@@ -4209,6 +4209,36 @@ async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str
         raise ValueError("The workflow export differs from the reviewed result plan")
 
 
+async def _verify_pre_hydration_retry_pins(
+    sessions: Any, *, child: dict[str, Any], query: dict[str, Any], pins: dict[str, str],
+    app_id: str, user_id: str, binding: RunBuildBinding,
+) -> None:
+    """Follow only native retry edges back to the app and workflow pins recorded by hydration."""
+    for _ in range(16):
+        meta = child.get("trigger_meta")
+        if not isinstance(meta, dict):
+            break
+        prior_id = meta.get("retry_of_chat_id")
+        if (meta.get("trigger_source") != "manual" or not isinstance(prior_id, str)
+                or meta.get("build_record_id") != pins["revision_source_artifact_version_id"]
+                or child["_id"] != _retry_chat_id(app_id, user_id, prior_id, binding)):
+            break
+        prior = await sessions.find_one(
+            {**query, "_id": prior_id}, dict.fromkeys((*pins, "created_at", "failed_at", "trigger_meta"), 1),
+        )
+        if not prior:
+            break
+        started, failed, next_start = prior.get("created_at"), prior.get("failed_at"), child.get("created_at")
+        if (not all(isinstance(stamp, datetime) for stamp in (started, failed, next_start))
+                or not started <= failed <= next_start
+                or any(prior[key] != value for key, value in pins.items() if key in prior)):
+            break
+        if pins.keys() <= prior.keys():
+            return
+        child = prior
+    raise ValueError("Missing verified source pins for the app-stage retry")
+
+
 async def _verified_retry_predecessor(
     *, source: dict[str, Any], change: ChangeRequestDoc, binding: RunBuildBinding,
     app_id: str, user_id: str, workflow_id: str, sessions: Any,
@@ -4250,7 +4280,7 @@ async def _verified_retry_predecessor(
     workflow_handoff = (workflow_id == "AppGenerator" and journey.steps[position - 1].workflows == ["AgentGenerator"]
                         and change.build_family == "app_bundle")
     stage_artifact = change.build_record_id
-    required_prior_pins = {}
+    pins: dict[str, str] = {}
     if workflow_handoff:
         request = source.get("refinement_request_meta") or {}
         stage_artifact = TypeAdapter(BuildIdentity).validate_python(source.get("artifact_version_id"))
@@ -4259,14 +4289,6 @@ async def _verified_retry_predecessor(
                 or not isinstance(request, dict) or request.get("build_record_id") != change.build_record_id
                 or request.get("build_family") != change.build_family):
             raise ValueError("Saved app stage does not identify its original app and upstream workflow")
-        if not pins.keys() <= source.keys():
-            # A native retry may fail before its lifecycle hook persists either pin.
-            meta = source.get("trigger_meta") or {}
-            prior_id = meta.get("retry_of_chat_id")
-            if (meta.get("trigger_source") != "manual" or not isinstance(prior_id, str) or meta.get("build_record_id") != change.build_record_id
-                    or source["_id"] != _retry_chat_id(app_id, user_id, prior_id, binding)):
-                raise ValueError("Missing verified source pins for the app-stage retry")
-            required_prior_pins = {**pins, "journey_parent_chat_id": source["journey_parent_chat_id"]}
     scope = {"run_build_binding": binding.model_dump(), "session_router_session_id": snapshot["session_id"],
              "journey_instance_id": instance, "journey_key": journey_id, "journey_total_steps": len(journey.steps),
              "revision_id": source["revision_id"], "change_request_id": change.id}
@@ -4297,12 +4319,15 @@ async def _verified_retry_predecessor(
                 or parent["completed_at"] > child["created_at"]):
             raise ValueError("The completed predecessor does not precede this stage")
         meta = child.get("trigger_meta") or {}
-        if meta.get("trigger_source") == "manual" and meta.get("retry_of_chat_id"):
-            prior_pins = required_prior_pins if is_workflow_parent else {}
-            prior = await sessions.find_one({**owned_build, **scope, "artifact_version_id": stage_artifact if is_workflow_parent else change.build_record_id,
-                                             "_id": meta["retry_of_chat_id"], "workflow_name": child["workflow_name"],
-                                             "journey_position": index + 1, "status": 2, **prior_pins}, {"failed_at": 1})
-            if not prior or (prior_pins and (not isinstance(prior.get("failed_at"), datetime) or prior["failed_at"] > child["created_at"])):
+        prior_scope = {**owned_build, **scope, "artifact_version_id": expected_artifact, "workflow_name": child["workflow_name"],
+                       "journey_position": index + 1, "status": 2}
+        if is_workflow_parent and not pins.keys() <= child.keys():
+            await _verify_pre_hydration_retry_pins(
+                sessions, child=child, query={**prior_scope, "journey_parent_chat_id": parent["_id"]}, pins=pins,
+                app_id=app_id, user_id=user_id, binding=binding,
+            )
+        elif meta.get("trigger_source") == "manual" and meta.get("retry_of_chat_id"):
+            if not await sessions.find_one({**prior_scope, "_id": meta["retry_of_chat_id"]}, {"_id": 1}):
                 raise ValueError("Missing failed source for the saved stage retry")
         elif meta != {"trigger_source": "run_complete"}:
             raise ValueError("Workflow stage has no verified journey launch")
