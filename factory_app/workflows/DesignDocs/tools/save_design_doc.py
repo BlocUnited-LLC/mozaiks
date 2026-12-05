@@ -42,6 +42,7 @@ from mozaiksai.core.workflow.generator_support.data_contract_fields import (
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     access_policy_sha256,
+    collection_read_grants,
     explicit_module_writes,
     validate_design_page_roles,
 )
@@ -123,14 +124,15 @@ async def _review_access_policy(
     page_roles = validate_design_page_roles(experience_spec, policy)
     identities = [row.model_dump() for row in (pack_authorization.identities if pack_authorization else ())]
     module_writes = explicit_module_writes(data_contract)
+    read_grants = collection_read_grants(data_contract)
     receipt = {
         "status": "not_required", "policy_sha256": access_policy_sha256(
-            policy, experience_spec, pack_identities=identities, module_writes=module_writes,
+            policy, experience_spec, pack_identities=identities, module_writes=module_writes, read_grants=read_grants,
         ),
         "target_app_id": binding.target_app_id, "build_id": binding.build_id,
         "pack_identities": identities,
     }
-    empty_scope = not module_writes and not identities and not policy["grants"] and not any(page_roles.values())
+    empty_scope = not (module_writes or read_grants or identities or policy["grants"] or any(page_roles.values()))
     if empty_scope and not context_variables.get("design_docs_review_requested_changes"):
         return receipt
     user_id, chat_id = _cv_get(context_variables, "user_id"), _cv_get(context_variables, "chat_id")
@@ -153,6 +155,9 @@ async def _review_access_policy(
         for action, fields in row["actions"].items():
             inputs = "client-editable fields " + ", ".join(fields) if fields else "no client-editable fields"
             checkpoints.append(f"{collection} allows {action} with {inputs}.")
+    for row in read_grants:
+        checkpoints.append(f"{row['module']}.{row['collection']} lets an owner share one record with one verified teammate "
+                           "in the same workspace. The teammate can read it. Only the owner can edit or change sharing.")
     checkpoints.extend(f"Selected pack {row['pack_id']} version {row['version']} ({row['digest']})." for row in identities)
     from factory_app.workflows._shared.pack_selection import rows_for_pack_choices
 

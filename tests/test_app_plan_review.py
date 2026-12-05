@@ -188,6 +188,43 @@ def _revision_waiting_for_module():
     return plan, context, path, ask
 
 
+@pytest.mark.asyncio
+async def test_new_reviewed_action_assigns_its_manifest_and_implementation_before_callers():
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+
+    plan, context, _, _ = _revision_with_form("publish_report")
+    context.set("revision_scope", "feature")
+    surfaces = detach(context.get("design_surface_map"))
+    surfaces["surfaces"][0].update(owned_mutations=["publish_report"], custom_reads=["summary"])
+    context.set("design_surface_map", surfaces)
+    receipt = detach(context.get("design_docs_build_artifact"))
+    receipt["commit_metadata"]["metadata"]["summary_payload"]["surface_map"] = surfaces
+    context.set("design_docs_build_artifact", receipt)
+    context.set("revision_added_module_actions", {"reports": ["publish_report"]})
+    plan["build_tasks"] = [task for task in plan["build_tasks"] if task["task_type"] != "module_contract"]
+    plan["generation_order"] = [task["task_id"] for task in plan["build_tasks"]]
+    for task in plan["build_tasks"]:
+        task["depends_on"] = [ref for ref in task["depends_on"] if ref in plan["generation_order"]]
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    by_type = {task["task_type"]: task for task in cached["build_tasks"]}
+    writer = by_type["module_contract"]
+    assert "modules/reports/module.yaml" in writer["owned_paths"]
+    assert "publish_report" in writer["initial_message"] and "summary" in writer["initial_message"]
+    assert writer["task_id"] in by_type["business_services"]["depends_on"]
+    assert writer["task_id"] in by_type["page_bundle"]["depends_on"]
+    assert cached["pages"][0]["required_write_actions"] == [{"module_id": "reports", "action_id": "publish_report"}]
+    assert "modules/reports/backend/handler.py" in by_type["business_services"]["owned_paths"]
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+    cached["build_tasks"].remove(writer)
+    context.set("app_build_plan", cached)
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "revision_module_plan_requires_review"
+    assert not context.get("app_task_batch_items")
+
+
 def test_feature_revision_assigns_missing_result_module_before_the_page():
     plan, context, path, ask = _revision_waiting_for_module()
     context.set("revision_result_module_coverage", {

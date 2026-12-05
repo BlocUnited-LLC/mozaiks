@@ -66,8 +66,17 @@ def explicit_module_writes(data_contract: Any) -> list[dict[str, Any]]:
     return sorted(result, key=lambda row: (row["module"], row["collection"]))
 
 
+def collection_read_grants(data_contract: Any) -> list[dict[str, str]]:
+    return sorted((
+        {"module": module, "collection": collection["name"], "read_grant": collection["read_grant"]}
+        for module, _, collection in iter_data_contract_collections(data_contract)
+        if collection.get("read_grant")
+    ), key=lambda row: (row["module"], row["collection"]))
+
+
 def access_policy_sha256(
     policy: dict[str, Any], experience_spec: Any = None, *, pack_identities: Any = None, module_writes: Any = None,
+    read_grants: Any = None,
 ) -> str:
     reviewed: dict[str, Any] = {"access_policy": policy, "page_roles": validate_design_page_roles(experience_spec, policy)}
     if pack_identities:
@@ -77,6 +86,8 @@ def access_policy_sha256(
         reviewed["pack_identities"] = sorted(identities, key=lambda row: row["pack_id"])
     if module_writes:
         reviewed["module_writes"] = module_writes
+    if read_grants:
+        reviewed["read_grants"] = read_grants
     encoded = json.dumps(reviewed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -96,6 +107,8 @@ def _resolve_reviewed_design(context: Any) -> tuple[
     record = build_record if build_record is not None else detach(context.get("design_docs_artifact"))
     candidate = detach(context.get("access_policy"))
     if record is None:
+        if collection_read_grants(detach(context.get("data_contract"))):
+            raise ValueError("Collection read grants require a reviewed DesignDocs artifact")
         if explicit_module_writes(detach(context.get("data_contract"))):
             raise ValueError("Explicit module writes require a reviewed DesignDocs artifact")
         if isinstance(candidate, dict) and candidate.get("grants"):
@@ -117,7 +130,10 @@ def _resolve_reviewed_design(context: Any) -> tuple[
     if not isinstance(summary, dict):
         raise ValueError("access_policy artifact has no design summary")
     module_writes = explicit_module_writes(summary.get("data_contract"))
+    read_grants = collection_read_grants(summary.get("data_contract"))
     if "access_policy" not in summary:
+        if read_grants or collection_read_grants(detach(context.get("data_contract"))):
+            raise ValueError("Collection read grants require a DesignDocs owner review")
         if module_writes:
             raise ValueError("Explicit module writes require a DesignDocs owner review")
         if isinstance(candidate, dict) and candidate.get("grants"):
@@ -134,6 +150,7 @@ def _resolve_reviewed_design(context: Any) -> tuple[
     if not isinstance(review, dict) or (
         review.get("policy_sha256") != access_policy_sha256(
             raw_policy, summary.get("experience_spec"), pack_identities=reviewed_packs, module_writes=module_writes,
+            read_grants=read_grants,
         )
         or review.get("target_app_id") != binding.target_app_id
         or not review.get("build_id")
@@ -160,7 +177,7 @@ def _resolve_reviewed_design(context: Any) -> tuple[
             raise ValueError("access_policy draft belongs to a different build")
     elif record.get("lifecycle_status") != "current":
         raise ValueError("access_policy artifact is not current or this build's reviewed draft")
-    if module_writes or current_packs or policy["grants"] or any(page_roles.values()):
+    if module_writes or read_grants or current_packs or policy["grants"] or any(page_roles.values()):
         if (
             review.get("status") != "approved" or not review.get("review_id")
             or not review.get("reviewed_by")
@@ -239,6 +256,12 @@ def resolve_reviewed_page_writes(context: Any) -> dict[str, list[dict[str, str]]
         if kind == "module"
         for operation in canonical_write_operations(collection) if operation in {"create", "update"}
     }
+    form_actions.update(
+        (surface["surface_id"], action)
+        for surface in ((summary or {}).get("surface_map") or {}).get("surfaces") or []
+        if surface.get("surface_kind") == "module" and surface.get("owner") == "app"
+        for action in surface.get("owned_mutations") or []
+    )
     required: dict[str, list[dict[str, str]]] = {}
     for page in experience.get("pages") or []:
         if page.get("ui_surface") != "declarative_page":

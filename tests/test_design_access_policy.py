@@ -290,6 +290,39 @@ def test_explicit_module_writes_require_review_and_bind_the_saved_contract(monke
         resolve_design_access_policy(context)
 
 
+def test_single_teammate_read_grant_requires_review_and_survives_design_materialization(monkeypatch, persistence):
+    bundle = _bundle()
+    bundle["access_policy"] = {"roles": [], "grants": []}
+    collection = bundle["data_contract"]["surfaces"][0]["collections"][0]
+    collection.update(tenancy="per_user", owner_field="author", read_grant="verified_teammate")
+    collection["fields"].append({**collection["fields"][0], "name": "author"})
+    models, _ = load_workflow_structured_outputs("DesignDocs")
+    schema = models["DataContractCollection"]
+    assert schema.model_validate(collection).model_dump(mode="json")["read_grant"] == "verified_teammate"
+    private = {key: value for key, value in collection.items() if key != "read_grant"}
+    assert schema.model_validate(private).read_grant is None
+    with pytest.raises(ValueError):
+        schema.model_validate({**collection, "read_grant": "public"})
+
+    async def review(_tool, payload, **_kwargs):
+        assert any("reports.reports" in line and "one verified teammate" in line for line in payload["checkpoints"])
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr(save_design_doc, "use_ui_tool", AsyncMock(side_effect=review))
+    context = ownership._context(managed=False)
+    result = inventory._save(context, bundle)
+    assert result["outcome"] == "saved", result
+    summary = persistence[2].await_args.kwargs["summary_payload"]
+    saved = summary["data_contract"]["surfaces"][0]["collections"][0]
+    assert saved["read_grant"] == "verified_teammate"
+    context.set("design_docs_artifact", _record(summary))
+    assert resolve_design_access_policy(context) == bundle["access_policy"]
+    del saved["read_grant"]
+    context.set("design_docs_artifact", _record(summary))
+    with pytest.raises(ValueError, match="review does not match"):
+        resolve_design_access_policy(context)
+
+
 def test_disabled_canonical_mutation_rejected_before_review(monkeypatch, persistence):
     bundle = _bundle()
     collection = bundle["data_contract"]["surfaces"][0]["collections"][0]

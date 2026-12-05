@@ -65,6 +65,27 @@ def test_reviewed_result_requires_the_actual_missing_owners(tmp_path):
     }
 
 
+def test_candidate_action_check_reexamines_exact_manifest_even_when_hydrated_state_claims_no_change(tmp_path):
+    ctx, files = _case(tmp_path)
+    ctx["revision_added_module_actions"] = {}
+    surfaces = ctx["design_surface_map"]["surfaces"]
+    surfaces[0].update(owned_mutations=["create", "publish_task"], custom_reads=["summary"])
+    _design(ctx, ctx["data_contract"], {"surfaces": surfaces})
+    missing = hydration.missing_revision_module_actions(ctx, files)
+    assert missing == {"tasks": ["publish_task", "summary"]}
+    path = "modules/tasks/module.yaml"
+    manifest = yaml.safe_load(files[path])
+    manifest["actions"].extend({"id": name} for name in missing["tasks"])
+    files[path] = yaml.safe_dump(manifest).encode("utf-8")
+    files["brand/logo.png"] = b"\xff"
+    assert hydration.missing_revision_module_actions(ctx, files) == {}
+    with pytest.raises(ValueError, match="module manifest must be UTF-8"):
+        hydration.missing_revision_module_actions(ctx, {path: b"\xff"})
+    manifest["actions"] = [action for action in manifest["actions"] if action["id"] != "create"]
+    files[path] = yaml.safe_dump(manifest)
+    assert hydration.missing_revision_module_actions(ctx, files) == {"tasks": ["create"]}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrupt", [False, True])
 async def test_hydration_verifies_coverage_before_overlay_and_clears_a_failed_recheck(tmp_path, monkeypatch, corrupt):
@@ -81,6 +102,7 @@ async def test_hydration_verifies_coverage_before_overlay_and_clears_a_failed_re
         with pytest.raises(ValueError, match="registered workflow bundle"):
             await hydration.hydrate_app_revision_context(ctx)
         assert ctx["revision_result_module_coverage"] is None
+        assert ctx["revision_added_module_actions"] == {}
         assert ctx["app_task_batch_items"] == [] and ctx["app_plan_ready"] is False
     else:
         result = await hydration.hydrate_app_revision_context(ctx)
@@ -88,6 +110,7 @@ async def test_hydration_verifies_coverage_before_overlay_and_clears_a_failed_re
         assert ctx["revision_result_module_coverage"] == {
             "tasks": {"module_contract": True, "data_models": True, "business_services": True},
         }
+        assert ctx["revision_added_module_actions"] == {"tasks": ["create_task", "update_task"]}
         assert ctx["generated_files"]["modules/tasks/module.yaml"] == "unverified draft overlay"
 
 

@@ -16,7 +16,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
 from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     _clear_plan,
     _missing_revision_page_tasks,
-    validate_revision_result_module_coverage,
+    validate_revision_module_coverage,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
@@ -54,8 +54,8 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
 
     existing_items = data.get("app_task_batch_items")
     try:
-        validate_revision_result_module_coverage(plan, data)
-        if data.get("revision_result_module_coverage") and existing_items and (
+        validate_revision_module_coverage(plan, data)
+        if (data.get("revision_result_module_coverage") or data.get("revision_added_module_actions")) and existing_items and (
             not data.get("app_plan_ready")
             or existing_items != [batch_item_for_plan_task(task) for task in plan["build_tasks"]]
         ):

@@ -755,6 +755,7 @@ def _repair_coverage(
             })
             repairs.append(f"{task_id}: assigned {path} for reviewed writes {actions}")
         repairs.extend(_repair_revision_result_module_coverage(plan, context))
+        repairs.extend(_repair_revision_action_tasks(plan, context))
         return repairs
     if context.get("brownfield_build_path"):
         return repairs
@@ -1024,12 +1025,40 @@ def _repair_revision_result_module_coverage(plan: dict[str, Any], context: Any) 
     return repairs
 
 
-def validate_revision_result_module_coverage(plan: dict[str, Any], context: Any) -> None:
-    # Empty/unverified projections never mutate the plan. Only copy plans with pending gaps.
-    candidate = deepcopy(plan) if context.get("revision_result_module_coverage") else plan
+def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[str]:
+    """A newly approved module action needs a manifest writer and a dispatch implementation."""
+    additions = context.get("revision_added_module_actions") or {}
+    if not additions:
+        return []
+    if not revision_baseline_required(context) or context.get("revision_scope") != "feature":
+        raise ValueError("Added module actions require an accepted feature revision")
+    approved = all_module_actions(context)
+    needs = {}
+    repairs = []
+    for module, actions in additions.items():
+        packs = [pack for pack in plan.get("capability_packs") or []
+                 if pack.get("surface_id") == module and _pack_id_from_descriptor(pack) == module
+                 and pack.get("surface_kind") == "module" and pack.get("capability_source") == "generated_module"]
+        if len(packs) != 1 or not actions or set(actions).difference(approved.get(module, [])):
+            raise ValueError(f"{module}: new actions {list(actions)} require their reviewed, app-owned module")
+        required = {
+            "module_contract": {f"modules/{module}/module.yaml"},
+            "business_services": {f"modules/{module}/backend/{name}.py" for name in ("handler", "service")},
+        }
+        repairs.extend(_assign_module_paths(plan["build_tasks"], packs[0], required, revision=True))
+        needs[module] = set(required)
+    repairs.extend(_repair_module_task_dependencies(plan, context, revision_needs=needs))
+    repairs.extend(_repair_page_contract_dependencies(plan, context, modules=set(needs)))
+    return repairs
+
+
+def validate_revision_module_coverage(plan: dict[str, Any], context: Any) -> None:
+    pending = context.get("revision_result_module_coverage") or context.get("revision_added_module_actions")
+    candidate = deepcopy(plan) if pending else plan
     missing = _repair_revision_result_module_coverage(candidate, context)
+    missing.extend(_repair_revision_action_tasks(candidate, context))
     if missing:
-        raise ValueError(f"Incomplete reviewed workflow result task ownership or dependency links: {missing}")
+        raise ValueError(f"Incomplete reviewed module task ownership or dependency links: {missing}")
 
 
 def _assign_module_paths(
@@ -2367,7 +2396,7 @@ def validate_plan_coverage(plan: dict[str, Any], context: Any) -> None:
             + "; ".join(f"{task_id} owns {paths}" for task_id, paths in sorted(pack_owned.items()))
         )
     if revision_baseline_required(context):
-        validate_revision_result_module_coverage(plan, context)
+        validate_revision_module_coverage(plan, context)
         if missing_writes := _missing_revision_page_tasks(plan, context):
             raise ValueError(f"Missing page_bundle task ownership for reviewed page writes: {missing_writes}")
         return

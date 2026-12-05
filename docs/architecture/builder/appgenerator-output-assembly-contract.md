@@ -901,6 +901,14 @@ code implements the instructions. Generated-app acceptance must still probe
 later-page records, literal matching, and foreign/no-op mutations with event
 observation.
 
+For a feature revision, Factory compares the approved app-owned module actions
+with the declarations in the accepted source archive. If an action is missing,
+the reviewed plan assigns `modules/{module}/module.yaml` to a `module_contract`
+task. The backend task depends on that contract, as do page tasks that call the
+module. The contract worker receives the full approved action inventory,
+including the actions the revision retains. DesignDocs and the data contract
+supply action IDs. The interview describes the work to the user.
+
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,
 not a required output: a module with no events still emits no manifest, as with

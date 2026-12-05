@@ -867,6 +867,34 @@ async def test_generated_writes_scope_stamp_and_hook_through_the_real_adapter(tm
 
 
 @pytest.mark.asyncio
+async def test_shared_reads_reach_the_runtime_filter_but_mutation_hooks_load_only_the_owner_record(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    files = _files(contract)
+    handler_module, service = _import_backend(tmp_path, monkeypatch, files, "shared_tasks")
+    handler = handler_module.TaskManagementHandler()
+    record = {"task_id": "row", "user_id": "author", "title": "Shared"}
+    collection = SimpleNamespace(
+        find_one=AsyncMock(side_effect=lambda query: record if query == {"task_id": "row"} else None),
+        count=AsyncMock(return_value=1), aggregate=AsyncMock(return_value=[record]),
+    )
+    ctx = SimpleNamespace(persistence=SimpleNamespace(
+        app_id="app", principal=PersistencePrincipal(user_id="reader"),
+        collection=lambda module, name: collection,
+    ))
+    assert (await handler.get_tasks(ctx, id="row"))["item"]["title"] == "Shared"
+    assert (await handler.list_tasks(ctx))["items"][0]["title"] == "Shared"
+    collection.count.assert_awaited_once_with({})
+    assert collection.aggregate.await_args.args[0][0] == {"$match": {}}
+    before = AsyncMock()
+    monkeypatch.setattr(service, "before_update_task", before, raising=False)
+    with pytest.raises(ModuleRecordNotFoundError):
+        await handler.update_task(ctx, task_id="row", title="Changed")
+    collection.find_one.assert_awaited_with({"task_id": "row", "user_id": "reader"})
+    before.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_object_id_keyed_collections_create_and_address_records_by_id(tmp_path, monkeypatch):
     from bson import ObjectId
 

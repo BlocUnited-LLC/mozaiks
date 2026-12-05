@@ -140,7 +140,7 @@ def collection_record_shape(module_id: str, collection: Mapping[str, Any]) -> di
         "name": name, "entity": entity, "identifier": identifier, "class_name": _pascal(identifier),
         "constant": identifier.upper(), "fields": fields, "field_names": names,
         "id_field": id_field, "search_by": collection.get("search_by"), "owner_field": owner_field,
-        "timestamps": timestamps, "writable": writable,
+        "timestamps": timestamps, "writable": writable, "read_grant": collection.get("read_grant"),
         "operations": canonical_write_operations(collection), "write_policy": policy,
         "request_fields": [field for field in writable if field["json_type"] is not None],
     }
@@ -1530,11 +1530,16 @@ def _write_functions(
 
 
 def _load_function(module_id: str, shape: dict[str, Any]) -> str:
-    """Render the repo function that addresses one record by its generated id."""
+    """Load an owner's write target before invoking any mutation hook."""
     id_field = shape["id_field"]
     lookup = "_id_filter(id)" if id_field == "_id" else f"{{{id_field!r}: id}}"
+    scope_import = ""
+    if shape["read_grant"] == "verified_teammate":
+        scope_import = "    from .policy import scoped_query\n"
+        lookup = f"scoped_query(ctx, {lookup}, entity_name={shape['name']!r})"
     return (
         f"async def load_{shape['identifier']}(ctx, id):\n"
+        f"{scope_import}"
         f"    collection = ctx.persistence.collection({module_id!r}, {shape['name']!r})\n"
         f"    record = await collection.find_one({lookup})\n"
         "    if record is None:\n"

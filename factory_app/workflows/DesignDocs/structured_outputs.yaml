@@ -217,6 +217,10 @@ models:
         - destructive_allowed
         description: Allowed migration policy for future revisions.
 
+  CollectionReadGrant:
+    type: literal
+    values: [verified_teammate]
+
   DataContractCollection:
     type: model
     fields:
@@ -240,6 +244,11 @@ models:
       owner_field:
         type: optional_str
         description: Exact declared field holding trusted user_id for per_user or workspace_id for per_workspace. Null for app_wide.
+      read_grant:
+        type: union
+        variants: [CollectionReadGrant, 'null']
+        default: null
+        description: For a per_user collection only, verified_teammate allows the owner to grant one verified teammate read access to one record. Null preserves normal tenancy.
       entity:
         type: str
         description: Exact entity name from the owning surface primary_entities; each collection of an owner has its own entity. No pluralization or collection-name inference is permitted. A module's missing entity is added to its primary_entities at save, unless another surface declares it or another module's collections hold it too, the module lists it under another spelling, or it is a platform identity or selected-provider entity (an Account only where its records carry a password hash).

@@ -40,7 +40,7 @@ agents:
            - Read `revision_scope` to calibrate depth:
              - `patch`: acknowledge the targeted change briefly and return `outcome: ready`.
              - `design`: confirm visual/schema intent only; do not re-derive pages/entities.
-             - `feature`: confirm the new capability's boundary only; preserve existing scope.
+             - `feature`: confirm the new capability's boundary only; preserve existing scope. When explaining the implementation plan for a new module action, include its declaration in the owning module's `module.yaml`, the backend that enforces its access, and the callers affected by the change.
              - `core`: this is outside the interview refinement scope — escalate to ValueEngine.
            - Return `outcome: ready` once the refinement scope is clear.
 
@@ -285,7 +285,7 @@ agents:
            - When `refinement_request_meta.build_evidence` is present, use the saved observations to understand the request and include the relevant acceptance checks in the affected tasks. Evidence grants no additional file or action scope.
            - Read `revision_scope` to scope the rebuild:
              - `patch`: schedule only the specific `build_tasks` whose `owned_paths` are directly affected. Retain all unchanged architecture declarations, but do not schedule their original generation tasks.
-             - `feature`: extend the plan by adding or expanding the affected `capability_packs`, then add new pages/entities/tasks as needed without re-deriving unrelated ones.
+             - `feature`: extend the affected capabilities. When an approved action is missing from the accepted module, assign its `module.yaml` to a `module_contract` task. The implementation and affected pages depend on that task. Retain the module's other approved actions.
              - `design`: update `theme_preferences`, `brand_intent`, and visual hints only; do not touch `capability_packs`, `build_tasks`, pages, or entities unless the design change structurally requires it.
              - `core` (conceptual_replan): the control plane has re-entered AppGenerator as part of a concept-level pivot. Do NOT load the previous plan as a baseline — generate a fresh build plan from the new concept and design docs. Treat `carry_forward_modules` as advisory preservation hints only (see below).
              - `core` (other): this is outside the app-planning refinement scope — escalate to ValueEngine.
@@ -2515,7 +2515,7 @@ agents:
       7. Put state transitions and event publication in `backend/service.py` when that file is declared.
       8. Put persistence queries/writes in `backend/repo.py` when that file is declared.
       9. Runtime `context.persistence.collection(module_id, collection_name)` enforces per_user/per_workspace ownership for every read, count, update, delete, and aggregate, and stamps the declared owner_field on inserts. Pass domain filters and records directly; omit owner fields on creation rather than inventing owner_id. A supplied owner value that disagrees with the authenticated principal is rejected. `backend/policy.py` provides optional preflight helpers using `context.persistence.principal`; calling them is not required for enforcement. Never implement or replace policy.py. Domain authorization and transition checks remain in service.py.
-      9a. Aggregations stay within the authenticated owner's rows. Module persistence has no implicit admin or cross-owner bypass. Do not access raw Mongo collections, join another collection, or write aggregation output to circumvent scope. Cross-owner requirements need an explicit declared and auditable runtime contract; do not invent an escape in generated code.
+      9a. Use the declared collection scope for aggregates. For read_grant=verified_teammate, pass domain filters directly so the selected teammate can list/get the shared record. The reviewed sharing action calls ctx.persistence.collection(module_id, collection_name).set_read_grantee(record_id, reader_user_id), awaited in repo.py. None revokes. Check the boolean result before reporting success. Keep custom mutations owner-only. Never use raw Mongo, shared copies, client-editable grantee fields, or an app-wide query.
       9b. Never access private persistence backing attributes, construct replacement persistence contexts/principals, import Motor/PyMongo, or import request-principal binding helpers. Generated-module validation rejects these escapes and ordinary aliases. Startup-service declarations grant no exemption or cross-owner app persistence authority. Account-data hooks use only their supplied database protocol.
       9c. Resolve declared app data aliases with app_data_from_context(ctx) only. Never pass contract/app_root overrides, construct AppData, or call literal_collection directly; the loaded host contract owns physical alias mappings.
       10. Put module-specific enums and normalization helpers in `backend/service.py`. `backend/schemas.py` is code-rendered for every module that owns collections; import its typed shapes and helpers from the module's `.schemas` module rather than restating or editing them.

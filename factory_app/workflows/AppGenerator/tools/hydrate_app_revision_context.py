@@ -34,6 +34,12 @@ from mozaiksai.core.workflow.generator_support.code_files import (
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_design_access_policy,
 )
+from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+    all_module_actions,
+    managed_facade_actions,
+    module_action_index,
+    pack_module_templates,
+)
 from mozaiksai.core.workflow.generator_support.module_revision import (
     retained_workflow_page_bindings,
     revision_optional_updated_at_reads,
@@ -170,12 +176,37 @@ def bind_retained_feature_login(plan: dict[str, Any], context: Any) -> None:
     plan.update(auth_strategy=retained["auth_strategy"], auth_mode=retained["auth_mode"])
 
 
+def missing_revision_module_actions(context: Any, files: Mapping[str, str | bytes]) -> dict[str, list[str]]:
+    """Compare authored module manifests with the feature's reviewed action inventory."""
+    if not revision_baseline_required(context) or context.get("revision_scope") != "feature":
+        return {}
+    approved = all_module_actions(context)
+    templates = pack_module_templates(context)
+    facades = managed_facade_actions(context)
+    missing = {}
+    for module, actions in approved.items():
+        path = f"modules/{module}/module.yaml"
+        if module in facades or path in templates:
+            continue
+        source = files.get(path, "")
+        if isinstance(source, bytes):
+            try:
+                source = source.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{path}: module manifest must be UTF-8 text") from exc
+        declared = module_action_index({path: source}, http_only=False).get(module, {})
+        if absent := sorted(set(actions).difference(declared)):
+            missing[module] = absent
+    return missing
+
+
 async def hydrate_revision_files(
     context_variables: Any, *, initialize_theme: bool = False, load_workflows: bool = False,
 ) -> dict[str, Any]:
     if context_variables is None:
         return {"status": "skipped", "reason": "not_revision"}
     _set(context_variables, "revision_result_module_coverage", None)
+    _set(context_variables, "revision_added_module_actions", {})
     _set(context_variables, "revision_optional_updated_at_reads", {})
     _set(context_variables, "retained_workflow_page_bindings", {})
     _set(context_variables, "retained_feature_login", {})
@@ -217,6 +248,7 @@ async def hydrate_revision_files(
     if is_accepted_revision_source(artifact):
         coverage = revision_result_module_coverage(context_variables, files)
         _set(context_variables, "revision_result_module_coverage", coverage)
+        _set(context_variables, "revision_added_module_actions", missing_revision_module_actions(context_variables, files))
         _set(context_variables, "retained_workflow_page_bindings", retained_workflow_page_bindings(context_variables, files))
         reads = revision_optional_updated_at_reads(files, context_variables.get("data_contract"))
         _set(context_variables, "revision_optional_updated_at_reads", reads)
