@@ -264,6 +264,11 @@ primitives from `@mozaiks/chat-ui/ui` for the common UI shapes:
 - `CollectionToolbar`, `ResourceList`, `ResourceTable`, `DataTable` for search,
   lists, and tabular records
 - `InlineEmptyState`, `LoadingState`, `ErrorState`, `Skeleton` for feedback
+- `InAppFeedback` for an optional reaction next to a displayed result. Pass
+  `onSubmit(value)` to save the choice through the app's declared action.
+  Helpful sends `true` and Not helpful sends `false`. Supply `question` for
+  a more specific prompt or `choices` for custom `{ label, value }` options.
+  Key the control by the result identifier when reusing a page for a new result.
 
 Thin domain wrappers are allowed when they delegate to shared primitives. For
 example, a notifications page can implement `NotificationRow` as a wrapper

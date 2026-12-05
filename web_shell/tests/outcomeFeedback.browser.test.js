@@ -1,12 +1,70 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
+import postcss from 'postcss';
+import tailwindcss from '@tailwindcss/postcss';
 
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('app feedback offers helpfulness by default and preserves task-specific choices', async (t) => {
+  const entry = `
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { InAppFeedback } from '../chat-ui/src/ui/components/InAppFeedback.jsx';
+    const root = createRoot(document.getElementById('root'));
+    window.answers = [];
+    const onSubmit = async value => {
+      window.answers.push(value);
+      if (window.answers.length === 1) throw new Error('Save failed');
+    };
+    window.mount = (key, props) => root.render(<InAppFeedback key={key} onSubmit={onSubmit} {...props} />);
+    window.mount('one');
+  `;
+  const bundle = await build({
+    stdin: { contents: entry, resolveDir: shell, loader: 'jsx' }, bundle: true, write: false, jsx: 'automatic',
+    nodePaths: [path.join(shell, 'node_modules')],
+    alias: { react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom') },
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const from = path.join(shell, 'styles.css');
+  const styles = await postcss([tailwindcss()]).process(
+    await readFile(from, 'utf8') + '\n@source "../chat-ui/src/ui/base/components/button.jsx";', { from },
+  );
+  await page.setContent('<div id="root" style="color:#163b32;background:white"></div>');
+  await page.addStyleTag({ content: styles.css + '\n:root{--mz-background:0 0% 10%;--mz-foreground:0 0% 100%;--mz-muted:0 0% 20%;--mz-ring:200 100% 50%}' });
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const defaultPrompt = page.getByRole('group', { name: 'Was this helpful?' });
+  const helpful = defaultPrompt.getByRole('button', { name: 'Helpful', exact: true });
+  await expect(helpful).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await helpful.hover();
+  await expect(helpful).toHaveCSS('background-color', 'rgb(51, 51, 51)');
+  await expect(helpful).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await page.mouse.move(0, 0);
+  await page.keyboard.press('Tab');
+  await expect(helpful).toBeFocused();
+  await expect(helpful).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await defaultPrompt.getByRole('button', { name: 'Not helpful', exact: true }).click();
+  await page.getByRole('alert').waitFor();
+  await defaultPrompt.getByRole('button', { name: 'Not helpful', exact: true }).click();
+  await page.getByText('Thanks for your feedback.').waitFor();
+  await page.evaluate(() => window.mount('two'));
+  await defaultPrompt.getByRole('button', { name: 'Helpful', exact: true }).click();
+  await page.getByText('Thanks for your feedback.').waitFor();
+  await page.evaluate(() => window.mount('three', {
+    question: 'Who reviews this?',
+    choices: [{ label: 'My manager', value: 'manager' }],
+  }));
+  await page.getByRole('group', { name: 'Who reviews this?' }).getByRole('button', { name: 'My manager' }).click();
+  await page.getByText('Thanks for your feedback.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.answers), [false, false, true, 'manager']);
+});
 
 test('human feedback awaits authenticated acceptance, retries failures, and permits skipping', async (t) => {
   const entry = `

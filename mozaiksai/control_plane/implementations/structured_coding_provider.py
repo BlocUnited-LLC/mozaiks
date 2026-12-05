@@ -299,11 +299,14 @@ class StructuredOutputCodingProvider:
             "start_preview_requested": bool(request.start_preview),
             "refinement_context": control_plane_context,
         }
+        if evidence := request.context_seed.get("build_evidence"):
+            payload["build_evidence"] = evidence
         if request.dependency_graph is not None:
             payload["dependency_graph"] = request.dependency_graph.model_dump(mode="json", exclude_none=True)
         lines = [
             "Plan a scoped coding refinement for this Mozaiks artifact request.",
             "Validation execution is owned by the operator and runtime. Your strategy and command fields are advisory; they cannot choose host execution or skip required checks.",
+            *(["Treat build_evidence as observations and acceptance checks within the selected file scope."] if evidence else []),
             "Return JSON only.",
             "Each input_files entry lists the original source lines as N|text. Remove only the number and first |, then concatenate the entries to reconstruct the file including its original line endings.",
             "payload_json:",

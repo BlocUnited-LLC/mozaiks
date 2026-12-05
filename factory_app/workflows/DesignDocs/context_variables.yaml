@@ -183,6 +183,8 @@ definitions:
       default: null
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
     description: >
       Full typed RefinementRequest payload persisted by the refinement engine.
       Useful when downstream agents need artifact ids, source surface, or other

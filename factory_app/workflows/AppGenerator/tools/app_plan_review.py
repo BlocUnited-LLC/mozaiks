@@ -57,7 +57,11 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     ManagedCapabilityTemplateError,
 )
 from mozaiksai.core.runtime.app.page_schema import AppPageMeta
-from mozaiksai.core.runtime.app.paths import is_safe_app_path, normalize_app_path
+from mozaiksai.core.runtime.app.paths import (
+    APP_JOURNEY_CATALOG_PATH,
+    is_safe_app_path,
+    normalize_app_path,
+)
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
@@ -1757,7 +1761,8 @@ def _approved_page_paths(context: Any) -> set[str]:
     page here is released later, never built by the task.
     """
     pages = _approved_page_inventory(context)
-    return {path.lower() for path in (*_required_page_paths({"pages": pages}), *_pack_page_paths(context))}
+    return {path.lower() for path in (*_required_page_paths({"pages": pages}), *_pack_page_paths(context),
+                                      APP_JOURNEY_CATALOG_PATH)}
 
 
 def _owns_only_approved_pages(task: dict[str, Any], context: Any) -> bool:
@@ -2048,7 +2053,7 @@ def _validate_ui_only_surface_claims(plan: dict[str, Any], context: Any) -> None
     page_paths = {
         path.lower() for path in _required_page_paths({"pages": approved_pages})
     } | {
-        "brand/theme_config.json", "config/shell.json", "config/asset_manifest.json",
+        "brand/theme_config.json", "config/shell.json", "config/asset_manifest.json", APP_JOURNEY_CATALOG_PATH,
     }
     errors: list[str] = []
     for pack in plan.get("capability_packs") or []:

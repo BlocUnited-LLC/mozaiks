@@ -20,6 +20,7 @@ from factory_app.workflows._shared.generated_ui_contract import (
 )
 from factory_app.workflows._shared.hook_utils import merge_config_mapping as _deep_merge_dicts
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows.AppGenerator.tools.app_journey_catalog import render_app_journey_catalog
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     _assembled_data_contract,
     extract_code_file_map_from_payload,
@@ -39,6 +40,7 @@ from mozaiksai.core.runtime.app.page_schema import (
     PageSchemaValidationError,
     validate_page_schema,
 )
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.runtime.app.provenance import (
     build_default_app_provenance,
     dump_app_provenance_yaml,
@@ -1335,6 +1337,10 @@ def save_app_schema(
         dict[str, Any] | None,
         Field(description="Optional asset manifest to merge into config/asset_manifest.json. None to skip."),
     ] = None,
+    journeys: Annotated[
+        list[dict[str, Any]] | None,
+        Field(description="Optional complete set of app journeys to save in config/journeys.json."),
+    ] = None,
     custom_route_bundle: Annotated[
         dict[str, Any] | None,
         Field(description="Optional bounded custom full-page React route bundle persisted to ui/route_manifest.json and ui/pages/custom/*.jsx."),
@@ -1356,6 +1362,7 @@ def save_app_schema(
       - brand/theme_config.json (merge)  → theme_config_patch when set
       - config/shell.json (merge)        → shell_config when set
       - config/asset_manifest.json       → asset_manifest when set
+      - config/journeys.json             → journeys when set, scoped to this build target
       - data/contract.json                 → approved DesignDocs data_contract from context, compiled
                                            as assembly compiles it (verified pack contributions,
                                            subscription assignment stores); not written when the
@@ -1596,6 +1603,15 @@ def save_app_schema(
                 # Only data/contract.json is skipped when the packs fail; auth still follows the approved contract.
                 auth_data_contract=resolved_data_contract,
             )
+            if journeys is not None and APP_JOURNEY_CATALOG_PATH not in pack_paths:
+                current = baseline_files.get(APP_JOURNEY_CATALOG_PATH)
+                if current is None and (output_dir / APP_JOURNEY_CATALOG_PATH).is_file():
+                    current = (output_dir / APP_JOURNEY_CATALOG_PATH).read_bytes()
+                content = render_app_journey_catalog(_to_plain(journeys), context_variables, current=current)
+                journey_path = staging / APP_JOURNEY_CATALOG_PATH
+                journey_path.parent.mkdir(parents=True, exist_ok=True)
+                journey_path.write_text(content, encoding="utf-8")
+                rendered_paths.append(APP_JOURNEY_CATALOG_PATH)
         except OSError as exc:
             raise RuntimeError("Could not write schema files to disk") from exc
         except (TypeError, ValueError) as exc:
