@@ -35,7 +35,9 @@ stamp any hosted product's readiness gate.
 - The validation and preview image `mozaiks-sandbox:run28`
   (`sha256:c5ad679ea8dedb07f4e739b85eed5531af68307a91b94d3ad1db4d78306274f5`)
   was built from the same tree using `infra/docker/Dockerfile.preview`.
-- Model: the platform default, Gemini 3.8 Flash; this run spent 503,664 tokens.
+- Model: the platform default, Gemini 3.8 Flash.
+- Tokens: the backend log's 24 model-usage records sum to 606,137 tokens.
+  Studio's run counter for AppGenerator alone showed 503,664.
 - Storage was a local MongoDB 7.
 - Previews used the local Docker provider.
 
@@ -114,8 +116,13 @@ Each version was exported with
 
 ## Defects Found and Fixed on the Way
 
-What run 27 needed open PRs for, and what made run 28a fail, merged to main
-before run 28:
+Run 27 (2026-12-04) also reached `VALIDATED_NOTES_JOURNEY`, but only with
+#1185, #1186 and #1187 applied uncommitted. Run 28a (2026-12-05) failed in
+AppGenerator.
+
+- #1185, #1186, #1187 and #1192 merged to main before run 28.
+- Run 28 ran on #1194's cleared head. #1194 merged afterwards, at 16:05 UTC,
+  as `e2c5d75ca`, whose tree is identical to the head run 28 tested.
 
 | PR | Merge | Fix |
 |---|---|---|
@@ -157,8 +164,28 @@ Findings F1 to F19 from the runs of 2026-12-03 to 2026-12-05 are recorded on
     plan review then drops that module's page data sources.
   - F6: a plan that declares roles with a public `auth_strategy` depends on
     the model to repair it.
-- Repeatability: run 28 is one passing run. Runs 1 to 27 and 28a are the
-  failure history that produced the fixes above.
+- Search contract drift:
+  - Nothing checks an authored list read's search against the approved
+    `search_fields`. In run 27 the contract said `body` was searchable, but
+    the authored read searched only `title`.
+  - Data-contract admission still accepts a `search_by` that names the owner
+    field or a non-unique field, so a canonical get by it can return another
+    record. On 2026-12-04 the owner decided `search_by` must be unique and must
+    not be the owner field. That rule is not implemented yet.
+- Local Studio diagnostics and model policy:
+  - F1: a provider billing failure reaches the user only as "workflow failed".
+  - F2: Studio builds ignore the documented provider selector, and local
+    no-auth Studio cannot change its default model.
+  - F3: in local no-auth Studio, the model policy and the chat belong to
+    different identities.
+  - F13: when preview creation failed, the log showed a `RuntimeError`
+    without its message. This was observed on 2026-12-03 and has not been
+    re-checked since.
+- Anonymous persistence principal: a public app's anonymous writes are logged
+  under a development principal. This was not examined further.
+- Repeatability: two notes journeys have passed. Run 27 had open PRs applied;
+  run 28 ran on what is now main. Runs 1 to 26 and 28a failed and produced the
+  fixes above. Different ideas have not been measured.
 
 ## Evidence
 
