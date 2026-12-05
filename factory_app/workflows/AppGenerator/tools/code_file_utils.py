@@ -682,7 +682,7 @@ def _same_document(content: str, other: str | None) -> bool:
     if other is None:
         return False
     try:
-        return _typed(yaml.safe_load(content)) == _typed(yaml.safe_load(other))
+        return bool(_typed(yaml.safe_load(content)) == _typed(yaml.safe_load(other)))
     except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
         return content == other
 

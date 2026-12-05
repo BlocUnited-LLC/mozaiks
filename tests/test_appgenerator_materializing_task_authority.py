@@ -182,4 +182,9 @@ async def test_workflow_module_batch_executes_and_assembles_without_interface(mo
         assert files[f"workflows/DocumentAnalysis/{path}"] == content
     assert context["app_build_plan"]["pages"] == fixture()["plan"]["pages"]
     page_output = next(entry["content"] for entry in results["page_bundle"]["code_files"] if entry["filename"] == "ui/pages/documents.yaml")
-    assert files["ui/pages/documents.yaml"] == page_output
+    # The plan declares no sign-in, so assembly opens the page without sign-in (requiresAuth: false)
+    # and changes nothing else in it.
+    assembled = yaml.safe_load(files["ui/pages/documents.yaml"])
+    assert assembled.pop("meta") == {"requiresAuth": False}
+    assert "meta" not in yaml.safe_load(page_output)
+    assert assembled == yaml.safe_load(page_output)
