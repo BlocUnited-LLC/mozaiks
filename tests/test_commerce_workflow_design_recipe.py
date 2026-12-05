@@ -58,8 +58,9 @@ def test_pinned_commerce_recipe_reaches_real_design_prompt_without_implementatio
     contract = yaml.safe_load((PACK / "contract.yaml").read_text())
     for boundary in contract["runtime_boundaries"]:
         assert boundary["rule"] in prompt
+    assert "Pack module actions (module commerce)." in prompt
     for action in ("get_product", "update_product", "get_order", "update_order_status", "record_checkout_result"):
-        assert f"commerce.{action}:" in prompt
+        assert f"\n  {action}: " in prompt
     assert '"api_surface":"internal"' in prompt
     assert "commerce.catalog.manage" in prompt and "commerce.orders.manage" in prompt
     assert '"collection":"products"' in prompt and '"collection":"orders"' in prompt
@@ -104,7 +105,7 @@ def test_named_read_scopes_in_projection_match_the_commerce_manifest(commerce_co
         "get_order": ["commerce.orders.read"],
         "update_order_status": ["commerce.orders.manage"],
     }.items():
-        line = next(line for line in prompt.splitlines() if line.startswith(f"  commerce.{action}: "))
+        line = next(line for line in prompt.splitlines() if line.startswith(f"  {action}: "))
         projection = json.loads(line.split(": ", 1)[1])
         assert projection["permissions"] == actions[action]["permissions"] == expected
     assert "draft visibility additionally requires commerce.catalog.manage" in prompt

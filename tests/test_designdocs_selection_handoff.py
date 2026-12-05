@@ -86,7 +86,8 @@ async def test_actual_auto_tool_pins_content_then_prompt_and_owner_gate(selector
     assert [row["pack_id"] for row in pins] == ["content"]
     assert bridge.get("pack_selection_outcome") == "selected"
     prompt = await _prompt_runner(bridge)._run_prompt_middleware(SimpleNamespace(variables={}, prompt=[]))
-    assert "content.list_entries" in prompt and "content.manage" in prompt
+    assert "Pack module actions (module content)." in prompt and "\n  list_entries: " in prompt
+    assert "content.manage" in prompt
     assert "class ContentHandler" not in prompt
     authorization = verified_pack_authorization(bridge, selection=pins)
     shown = []
