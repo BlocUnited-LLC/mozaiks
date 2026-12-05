@@ -162,8 +162,9 @@ def _env_list(key: str) -> list[str]:
 
 DEFAULT_LLM_API_TYPE = "google"
 DEFAULT_LLM_MODEL = "gemini-3.8-flash"
-# A call that does not stream waits for the whole reply. Live builds' longest
-# model calls took about 200 s; this bound leaves room above that.
+# A call that does not stream receives nothing until its reply is complete, so
+# the read timeout bounds that wait. Live builds' longest model calls took about
+# 200 s; this leaves room above that.
 DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
 DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL, "openai": "gpt-5-nano"}
 
@@ -372,7 +373,8 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     streaming_raw = llm_config.get("streaming")
     streaming = False if streaming_raw is None else bool(streaming_raw)
     timeout = llm_config.get("timeout")
-    if timeout is None and not streaming:
+    # A caller-supplied http_client carries its own timeout.
+    if timeout is None and not streaming and llm_config.get("http_client") is None:
         timeout = DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 
     if api_type != "google" and (entry.get("thinking_level") is not None or llm_config.get("thinking_level") is not None):

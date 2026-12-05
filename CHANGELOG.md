@@ -21,10 +21,10 @@ This project follows a practical pre-1.0 changelog format:
   stream by default: no Mozaiks consumer reads provider chunks, and a call that
   has streamed cannot be retried. A live build lost DesignDocs to Gemini
   `503 UNAVAILABLE` ("high demand") sent 78 seconds into a streamed reply; the
-  same error on a complete response is retried. A call that does not stream is
-  bounded by the configured timeout, 600 seconds unless set, and Anthropic now
-  receives it, so a large output budget no longer needs streaming. Set
-  `streaming: true` in the LLM config to opt back in.
+  same error on a complete response is retried. A call that does not stream now
+  always has a timeout: the configured one, the supplied HTTP client's, or 600
+  seconds. Anthropic now receives it, so a large output budget no longer needs
+  streaming. Set `streaming: true` in the LLM config to opt back in.
 
 - An app whose reviewed data contract lists the exact fields a role-protected
   write accepts (`lifecycle.module_writes`) no longer fails at the end of

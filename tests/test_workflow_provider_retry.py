@@ -213,6 +213,26 @@ def test_a_call_that_does_not_stream_is_always_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_caller_supplied_gemini_client_keeps_its_own_timeout() -> None:
+    # SimpleLLMCapabilityService hands Gemini its own client and names no timeout.
+    read_timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        read_timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json=_gemini_reply("Done."))
+
+    model_config = llm_config_to_ag2_config({
+        "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "test-key"}],
+        "http_client": httpx.AsyncClient(timeout=47, transport=httpx.MockTransport(handler)),
+    })
+
+    reply = await Agent("Writer", prompt="Write it.", config=model_config).ask("Write it.")
+
+    assert reply.body == "Done."
+    assert read_timeouts == [47]
+
+
+@pytest.mark.asyncio
 async def test_anthropic_large_output_budget_reaches_the_provider_without_streaming() -> None:
     # Review of this change at 55b82d7c9, and again at 2fed2d2e7 for checkpoint
     # profiles: with streaming off and no timeout, the Anthropic SDK refused a
