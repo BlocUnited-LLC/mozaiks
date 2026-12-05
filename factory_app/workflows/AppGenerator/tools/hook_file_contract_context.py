@@ -9,11 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from factory_app.workflows._shared.hook_utils import update_agent_section, workflow_context_path
+from factory_app.workflows._shared.revision_app_source import revision_source_artifact_id
 from factory_app.workflows.AppGenerator.tools.app_build_plan import _ALLOWED_TASK_TYPES
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
 )
 from mozaiksai.core.runtime.persistence.adapter import PersistenceCollection
+from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.naming import collection_name_for
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
@@ -36,6 +38,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     module_read_implementation_ownership,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.module_revision import scoped_service_revision_paths
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     module_write_implementation_ownership,
@@ -150,8 +153,59 @@ def _current_task_type(agent: Any) -> str:
     return str(_context_get(context_variables, "current_build_task_type", "") or "").strip()
 
 
+def _reviewed_sharing_task_owners(context: Any, inventory: dict[str, list[str]], optional_module_outputs: list[str]) -> list[str]:
+    additions = _context_get(context, "revision_added_module_actions") or {}
+    if not additions or context.get("revision_scope") != "feature" or not context.get("design_docs_build_artifact"):
+        return []
+    source_id = revision_source_artifact_id(context)
+    if not source_id or source_id != context.get("revision_source_artifact_version_id") or resolve_authored_module_access_policy(context) is None:
+        return []
+    from factory_app.workflows.AppGenerator.tools.app_plan_review import _required_module_paths
+
+    data = _context_get(context, "data_contract")
+    surfaces = _context_get(context, "design_surface_map")
+    pack_paths = pack_owned_output_paths(context)
+    files = context.get("generated_files") or {}
+    lines: list[str] = []
+    for module, added in sorted(additions.items()):
+        if not set(added) <= set(inventory.get(module, [])):
+            continue
+        owners = _required_module_paths({"capability_pack_id": module, "user_data_scope": owns_per_user_collections(module, data)}, context)
+        manifest, = owners["module_contract"]
+        if manifest in pack_paths or manifest not in files:
+            continue
+        collections = [c for owner, kind, c in iter_data_contract_collections(data) if (owner, kind) == (module, "module")]
+        grants = reviewed_read_grant_actions(module, collections, surfaces, {})
+        selected = sorted(grants.keys() & set(added))
+        if not selected:
+            continue
+        base = f"modules/{module}/backend/base_handler.py"
+        if base in files:
+            owners["business_services"].add(base)
+        companions = [path.replace("{pack_name}", module) for path in optional_module_outputs]
+        lines.extend((
+            f"Reviewed private record sharing for {module}. "
+            + ", ".join(f"{name} on collection {grants[name].collection}" for name in selected) + ".",
+            f"module_contract (ConfigMiddlewareAgent) declares {', '.join(sorted(added))} in {manifest}. "
+            "Its optional companion paths are " + ", ".join(companions) + ". Include only companions needed by the reviewed change.",
+            "data_models (ModelAgent) owns " + ", ".join(sorted(owners["data_models"])) + ". "
+            "business_services (ServiceAgent) owns " + ", ".join(sorted(owners["business_services"])) + ".",
+        ))
+    if lines:
+        lines.append("Use one persistence_contract (DatabaseAgent), surface_id data_contract, surface_kind module, "
+                     "capability_pack_id null, owning data/contract.json. The native grant uses hidden record metadata. "
+                     "Schedule data_migrations only for a separately reviewed migration.")
+        routes = set(_context_get(context, "revision_changed_page_routes") or [])
+        for page in (_context_get(context, "experience_spec") or {}).get("pages") or []:
+            if page.get("route") in routes and page.get("ui_surface") == "declarative_page" and (path := planned_page_path(page)) not in pack_paths:
+                lines.append(f"page_bundle (AppSchemaAgent) owns {path} for the reviewed changes to {page['route']}.")
+    return lines
+
+
 def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> str:
-    task_contracts = file_contracts.get("task_contracts") if isinstance(file_contracts.get("task_contracts"), dict) else {}
+    task_contracts = file_contracts.get("task_contracts")
+    if not isinstance(task_contracts, dict):
+        task_contracts = {}
     agent_name = getattr(agent, "name", "")
 
     lines = [
@@ -206,6 +260,7 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
         if login:
             lines.append("Preserve these exact accepted AppBuildPlan fields: "
                          + json.dumps({**login, "roles": []}, sort_keys=True) + ".")
+        lines.extend(_reviewed_sharing_task_owners(context, inventory, (task_contracts.get("module_contract") or {}).get("optional_outputs") or []))
         coverage = _context_get(context, "revision_result_module_coverage") or {}
         if coverage:
             from factory_app.workflows.AppGenerator.tools.app_plan_review import (
