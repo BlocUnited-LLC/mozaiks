@@ -1056,6 +1056,12 @@ Authentication is required by default; only `meta.requiresAuth: false` makes a
 page public. A missing registered component reports the binding error instead of
 silently opening Chat.
 
+A generated app without sign-in (`app.json.authRequired` false) has no way to
+sign in, so AppGenerator writes `meta.requiresAuth: false` on every page that
+leaves it out (`materialize_public_page_auth`). Pages a selected pack ships and
+pages a revision carries unchanged keep their bytes. Bundle validation refuses
+a page that declares `requiresAuth: true` in such an app.
+
 Chat remains the root fallback when the app declares no root page. The explicit
 `/chat/*` and `/app/*` routes retain their core chat owner. An explicit non-root
 landing spot retains its redirect from `/`.
