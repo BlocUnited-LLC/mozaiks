@@ -716,7 +716,7 @@ def _missing_revision_page_tasks(
             continue
         if route not in planned or path in pack_paths:
             raise ValueError(f"Reviewed writes {absent} require an app-owned planned page at {route!r} ({path})")
-        if actions and retained_asks is not None and isinstance(document, dict) and document.get("route") == route:
+        if retained_asks is not None and isinstance(document, dict) and document.get("route") == route:
             meta = AppPageMeta.model_validate(document.get("meta") or {})
             retained_asks[path] = [ref.model_dump(mode="json", exclude_none=True) for ref in meta.ask_context or []]
         missing[path] = absent

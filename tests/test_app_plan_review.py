@@ -194,14 +194,13 @@ async def test_reviewed_section_change_owns_existing_page_even_without_an_execut
     from unittest.mock import AsyncMock
 
     from factory_app.workflows.AppGenerator.tools import app_plan_review
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as restore
     from factory_app.workflows.AppGenerator.tools import hydrate_app_revision_context as hydration
-    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
-        hydrate_app_build_plan_context,
-    )
     from mozaiksai.core.workflow.generator_support.design_access_policy import access_policy_sha256
+    from mozaiksai.core.workflow.generator_support.page_plan_utils import validate_planned_page
     from tests.test_document_revision_baseline import _record
 
-    plan, context, path, _ = _revision_with_form(None)
+    plan, context, path, ask = _revision_with_form(None)
     data = context.snapshot()
     app_id = data["run_build_binding"]["target_app_id"]
     owner = data["user_id"] = "fixture-owner"
@@ -245,12 +244,31 @@ async def test_reviewed_section_change_owns_existing_page_even_without_an_execut
     [writer] = [task for task in cached["build_tasks"] if task["task_type"] == "page_bundle"]
     assert writer["initial_agent"] == "AppSchemaAgent" and writer["owned_paths"] == [path]
     assert cached["pages"][0]["required_write_actions"] == []
-    assert (await hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+    assert cached["pages"][0]["retained_ask_context"] == ask
+    assert (await restore.hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+
+    immutable_source = detach(context.get("generated_files"))
+    monkeypatch.setattr(restore, "read_bound_revision_files", AsyncMock(return_value=immutable_source))
+    context.set("app_task_batch_items", [])
+    cached["pages"][0]["retained_ask_context"] = []
+    context.set("app_build_plan", cached)
+    assert (await restore.hydrate_app_build_plan_context(context))["status"] == "hydrated"
+    cached = detach(context.get("app_build_plan"))
+    assert cached["pages"][0]["retained_ask_context"] == ask
+    rewritten = {
+        "schema_version": "mozaiks.app_page.v1", "name": "reports", "title": "Reports",
+        "route": "/reports", "page_type": "record_list", "layout": "full-width",
+        "sections": [{"id": "header", "primitive": "PageHeader", "config": {"title": "Reports"}}],
+    }
+    with pytest.raises(ValueError, match="preserve the accepted meta.ask_context"):
+        validate_planned_page(yaml.safe_dump(rewritten), cached["pages"][0], path)
+    rewritten["meta"] = {"ask_context": ask}
+    validate_planned_page(yaml.safe_dump(rewritten), cached["pages"][0], path)
     cached["build_tasks"].remove(writer)
     context.set("app_build_plan", cached)
     context.set("app_task_batch_items", [item for item in detach(context.get("app_task_batch_items"))
                                          if item["task_id"] != writer["task_id"]])
-    assert (await hydrate_app_build_plan_context(context))["reason"] == "revision_page_plan_requires_review"
+    assert (await restore.hydrate_app_build_plan_context(context))["reason"] == "revision_page_plan_requires_review"
     assert not context.get("app_task_batch_items")
     monkeypatch.setattr(app_plan_review, "pack_owned_output_paths", lambda _: {path})
     with pytest.raises(ValueError, match="app-owned planned page"):

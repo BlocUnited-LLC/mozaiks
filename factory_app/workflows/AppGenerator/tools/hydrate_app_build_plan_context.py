@@ -94,7 +94,8 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
         if isinstance(page, dict) and "retained_ask_context" in page
     }
     retained_asks: dict[str, list[dict[str, Any]]] = {}
-    if revision_baseline_required(data) and data.get("design_docs_build_artifact") and resolve_reviewed_page_writes(data):
+    if (revision_baseline_required(data) and data.get("design_docs_build_artifact")
+            and (changed_pages or resolve_reviewed_page_writes(data))):
         # A plan without its dispatch rows cannot prove that an unmarked page was
         # an explicit coordinated edit. Recover additive duties from the accepted
         # source, or leave AppPlanAgent to produce a fresh review.

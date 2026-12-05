@@ -1408,7 +1408,7 @@ def _apply_reviewed_page_writes(
                 page["retained_ask_context"] = retained["ask_context"]
                 if retained.get("partial_ask_context"):
                     page["partial_ask_context"] = True
-        elif required and retained_asks is not None and path in retained_asks:
+        elif retained_asks is not None and path in retained_asks:
             page["retained_ask_context"] = retained_asks[path]
 
 
