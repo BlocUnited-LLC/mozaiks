@@ -1692,6 +1692,17 @@ async def test_revision_acceptance_binds_source_hashes_and_tombstones(baseline, 
         unreadable = await app_validation.run_app_bundle_acceptance_gate(files=files, context_variables=context)
         assert unreadable["passed"] is False
         assert unreadable["workflow_integration"]["failed_tests"][0]["test"] == "workflow_integration_source"
+    else:
+        context.set("deleted_files", [])
+        context.set("revision_scope", "feature")
+        context.set("revision_added_module_actions", {})
+        context.set("design_surface_map", {"surfaces": [{
+            "owner": "app", "surface_kind": "module", "surface_id": "support_tickets",
+            "owned_mutations": ["archive_ticket"],
+        }]})
+        undeclared = await app_validation.run_app_bundle_acceptance_gate(files=files, context_variables=context)
+        assert undeclared["passed"] is False
+        assert "modules/support_tickets/module.yaml: missing reviewed actions ['archive_ticket']" in undeclared["bundle_scan"]["errors"]
 
 
 @pytest.mark.asyncio

@@ -297,13 +297,10 @@ async def test_same_request_finishes_an_interrupted_downstream_publication(downs
     assert docs[chat]["journey_parent_chat_id"] == "subscription" and docs[chat]["journey_position"] == 2
 
 
-@pytest.mark.parametrize("fault", [None, "app_source", "workflow_pin", "input_version", "review",
-                                   "catalog_differs", "archive", "wrong_build"])
-async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, fault):
+def configure_failed_app_stage(r, tmp_path, empty):
     from factory_app.workflows.AgentGenerator.tools.pattern_selection import selection_fingerprint
 
-    r = downstream
-    selection = {"workflows": [{"name": "RecordAssistant"}]}
+    selection = {"workflows": [] if empty else [{"name": "RecordAssistant"}], "pack_name": "RecordAssistant"}
     review = {"status": "approved", "review_id": "owner-review", "selection_hash": selection_fingerprint(selection)}
     parent = {**deepcopy(r.source), "_id": "generator", "status": 1, "journey_parent_chat_id": "subscription",
               "completed_at": r.source["created_at"] + timedelta(seconds=1), "artifact_version_id": "workflow-v2",
@@ -331,6 +328,26 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
                                                                                      "capability_id": "record-assistant"}]}}},
     )
     r.outputs["generator"] = [record]
+    return parent, record, archive
+
+
+@pytest.mark.parametrize(("empty", "fault"), [
+    *((False, fault) for fault in (None, "app_source", "workflow_pin", "input_version", "review",
+                                    "catalog_differs", "archive", "wrong_build")),
+    *((True, fault) for fault in (None, "input_version", "review", "wrong_build", "unapproved",
+                                   "review_outcome", "executed", "file", "path", "registry", "catalog", "name", "wrong_catalog_source")),
+])
+async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, empty, fault):
+    r = downstream
+    parent, record, archive = configure_failed_app_stage(r, tmp_path, empty)
+    meta = record.commit_metadata.metadata
+    if empty:
+        parent.update(workflow_review_outcome="no_workflows", workflow_bundle_export_outcome="blocked", workflow_bundle_validation_status=None)
+        if fault != "file":
+            record.files_manifest = []
+        meta.update(artifact_path=None, workflow_registry=None, workflow_registry_sha256=None,
+                    workflow_integration_metadata={"bundle_name": "RecordAssistant", "workflows": [], "primary_workflow": None})
+        archive.unlink()
     if fault == "app_source":
         r.source["refinement_request_meta"]["build_record_id"] = "other-app-version"
     elif fault == "workflow_pin":
@@ -345,6 +362,22 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
         archive.write_bytes(b"changed")
     elif fault == "wrong_build":
         record.commit_metadata.metadata["build_id"] = "other-build"
+    elif fault == "unapproved":
+        parent["workflow_plan_review"]["status"] = meta["workflow_plan_review"]["status"] = "not_required"
+    elif fault == "review_outcome":
+        parent["workflow_review_outcome"] = "approved"
+    elif fault == "executed":
+        parent["workflow_bundle_validation_status"] = "failed"
+    elif fault == "path":
+        meta["artifact_path"] = str(archive)
+    elif fault == "registry":
+        meta["workflow_registry"] = {"workflows": []}
+    elif fault == "catalog":
+        meta["workflow_integration_metadata"] = {"workflows": [{"workflow_name": "Unreviewed"}]}
+    elif fault == "name":
+        meta["workflow_integration_metadata"]["bundle_name"] = "AnotherPack"
+    elif fault == "wrong_catalog_source":
+        meta["workflow_integration_metadata"]["source_artifact_version_id"] = "another-record"
     if fault:
         with pytest.raises(HTTPException) as exc:
             await launch(r, workflow_id="AppGenerator")
@@ -366,6 +399,82 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
     with patch.object(studio, "_select_retry_plan", AsyncMock(return_value=marker)):
         assert await launch(r, workflow_id="AppGenerator") == result
     assert "retry_plan_source" not in fresh
+
+
+@pytest.mark.parametrize("fault", [None, "upstream_workflow", "source_app", "other_prior", "prior_pins", "prior_parent", "late_prior"])
+async def test_retry_before_hydration_verifies_the_minted_edge_and_original_pins(downstream, tmp_path, fault):
+    r = downstream
+    configure_failed_app_stage(r, tmp_path, empty=False)
+    first = await launch(r, workflow_id="AppGenerator")
+    child = r.pm._default._docs[first["chat_id"]]
+    r.source["failed_at"] = r.source["created_at"] + timedelta(seconds=1)
+    child.update(status=2, created_at=r.source["failed_at"] + timedelta(seconds=1))
+    child["failed_at"] = child["created_at"] + timedelta(seconds=1)
+    assert "revision_source_artifact_version_id" not in child and "workflow_bundle_artifact_version_id" not in child
+    r.record["lifecycle_state"] = r.record["current_build_run"]["status"] = "needs_revision"
+    if fault == "upstream_workflow":
+        child["workflow_bundle_artifact_version_id"] = "another-workflow"
+    elif fault == "source_app":
+        child["revision_source_artifact_version_id"] = None
+    elif fault == "other_prior":
+        child["trigger_meta"]["retry_of_chat_id"] = "unrelated-failure"
+    elif fault == "prior_pins":
+        del r.source["revision_source_artifact_version_id"]
+    elif fault == "prior_parent":
+        r.source["journey_parent_chat_id"] = "another-parent"
+    elif fault == "late_prior":
+        r.source["failed_at"] = child["created_at"] + timedelta(seconds=1)
+    r.service.update_build_status.reset_mock()
+    if fault:
+        with pytest.raises(HTTPException) as exc:
+            await launch(r, workflow_id="AppGenerator", source_chat_id=first["chat_id"])
+        assert exc.value.status_code == 400
+        r.service.update_build_status.assert_not_called()
+        return
+    result = await launch(r, workflow_id="AppGenerator", source_chat_id=first["chat_id"])
+    next_attempt = r.pm._default._docs[result["chat_id"]]
+    assert next_attempt["trigger_meta"]["retry_of_chat_id"] == first["chat_id"]
+    assert next_attempt["refinement_request_meta"]["build_record_id"] == "baseline"
+    assert next_attempt["artifact_version_id"] == "workflow-v2"
+    assert next_attempt["journey_parent_chat_id"] == "generator"
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_parent", "conflicting_pin", "late_failure", "other_owner"])
+async def test_consecutive_pre_hydration_retries_require_the_same_pinned_ancestor(downstream, tmp_path, fault):
+    r = downstream
+    configure_failed_app_stage(r, tmp_path, empty=False)
+    previous = r.source
+    early = []
+    for _ in range(2):
+        retry = await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+        child = r.pm._default._docs[retry["chat_id"]]
+        previous["failed_at"] = previous["created_at"] + timedelta(seconds=1)
+        child.update(status=2, created_at=previous["failed_at"] + timedelta(seconds=1))
+        child["failed_at"] = child["created_at"] + timedelta(seconds=1)
+        assert "revision_source_artifact_version_id" not in child and "workflow_bundle_artifact_version_id" not in child
+        r.record["lifecycle_state"] = r.record["current_build_run"]["status"] = "needs_revision"
+        early.append(child)
+        previous = child
+    if fault == "wrong_parent":
+        early[0]["trigger_meta"]["retry_of_chat_id"] = "unrelated"
+    elif fault == "conflicting_pin":
+        early[0]["workflow_bundle_artifact_version_id"] = "unrelated"
+    elif fault == "late_failure":
+        early[0]["failed_at"] = early[1]["created_at"] + timedelta(seconds=1)
+    elif fault == "other_owner":
+        r.source["user_id"] = "someone-else"
+    if fault:
+        r.service.update_build_status.reset_mock()
+        with pytest.raises(HTTPException) as exc:
+            await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+        assert exc.value.status_code == 400
+        r.service.update_build_status.assert_not_called()
+        return
+    next_retry = await launch(r, workflow_id="AppGenerator", source_chat_id=previous["_id"])
+    next_chat = r.pm._default._docs[next_retry["chat_id"]]
+    assert next_chat["artifact_version_id"] == "workflow-v2"
+    assert next_chat["refinement_request_meta"]["build_record_id"] == "baseline"
+    assert next_chat["journey_parent_chat_id"] == "generator"
 
 
 async def test_inserted_retry_remains_recoverable_after_a_transient_binding_error(downstream, monkeypatch):
@@ -624,6 +733,68 @@ async def test_evidence_workflow_retry_rechecks_saved_approval(retry, monkeypatc
     resolve.assert_awaited_once_with(principal=retry.principal, host_app_id="host", owner_user_id="owner",
                                      target_app_id="target", build_registry_id=BINDING["build_registry_id"],
                                      baseline_build_id="baseline", approval_id="study:1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "changed_pins", "missing_concept"])
+async def test_app_contract_retry_rebuilds_selected_design_inputs_from_verified_records(retry, fault):
+    from factory_app.workflows._shared.document_revision import (
+        document_revision_baseline,
+        inject_document_revision_context,
+    )
+    from mozaiksai.control_plane.contracts import build_acceptance_evidence
+    from mozaiksai.core.artifacts import ChangeClassification
+    from mozaiksai.core.artifacts.models import BuildRecordValidationStatus
+    from tests.test_document_revision_baseline import _record
+
+    journey, workflow = "app_surface_revision", "DesignDocs"
+    retry.source.update(workflow_name=workflow, document_revision_baseline=None, app_contract_concept=None)
+    retry.source["trigger_meta"].update(workflow_sequence=journey, journey_id=journey, change_class="feature")
+    retry.change.classification = retry.change.change_intent.change_class = ChangeClassification.FEATURE
+    retry.change.change_intent.requires_app_contract_revision = True
+    retry.change.impact_set.workflow_sequence = journey
+    retry.change.router_decision.update(workflow_id=workflow, workflow_sequence=journey)
+
+    concept = _record("concept", "selected-concept", {"concept_overview": "Selected notes concept"})
+    policy = {"roles": [{"role_id": "editor", "label": "Editor", "description": "Edit own notes."}],
+              "grants": [{"role_id": "editor", "collection": "notes", "actions": ["update_note"]}]}
+    design = _record("design_docs", "selected-design", {"access_policy": policy}, inputs={"concept": concept.id})
+    for row in (design, concept):
+        row.app_id = retry.baseline.app_id
+        row.commit_metadata.author_user_id = retry.principal.user_id
+    retry.baseline.validation_status = BuildRecordValidationStatus.PASSED
+    retry.baseline.commit_metadata.metadata["acceptance"] = build_acceptance_evidence(
+        retry.baseline, accepted_by=retry.principal.user_id, accepted_at=datetime.now(UTC).isoformat(), transition="studio_accept",
+    )
+    retry.baseline.canonical_inputs_version = {"design_docs": design.id}
+    retry.change.refinement_request.extra["canonical_inputs_version"] = {
+        "design_docs": "different-design" if fault == "changed_pins" else design.id,
+    }
+    records = {r.id: r for r in (retry.baseline, design, concept)}
+    if fault == "missing_concept":
+        del records[concept.id]
+    retry.store.get_build_record.side_effect = lambda *, app_id, build_record_id: records.get(build_record_id)
+
+    if fault:
+        before = set(retry.pm._default._docs)
+        with pytest.raises(HTTPException) as err:
+            await launch(retry, workflow_id=workflow)
+        assert err.value.status_code == 400
+        assert set(retry.pm._default._docs) == before
+        return
+    result = await launch(retry, workflow_id=workflow)
+    fresh = retry.pm._default._docs[result["chat_id"]]
+    snapshot = document_revision_baseline(fresh)
+    assert snapshot.document.id == design.id
+    assert snapshot.inputs["concept"].id == concept.id
+    assert snapshot.context["concept_overview"] == "Selected notes concept"
+    assert fresh["app_contract_concept"]["record_id"] == concept.id
+    assert fresh["refinement_request_meta"]["extra"]["canonical_inputs_version"] == retry.baseline.canonical_inputs_version
+    agent = SimpleNamespace(context_variables=fresh, _system_message="")
+    inject_document_revision_context(agent, [])
+    prompt_input = json.loads(agent._system_message.splitlines()[-1])
+    assert prompt_input["access_policy"] == policy
+    assert prompt_input["concept_overview"] == "Selected notes concept"
 
 
 @pytest.mark.asyncio

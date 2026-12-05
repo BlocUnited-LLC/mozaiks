@@ -207,6 +207,10 @@ async def _register_workflow_bundle_artifact_version(
     canonical_inputs_version = await export_input_versions(
         context_variables, workflow=workflow_name, app_id=str(app_id), user_id=user_id, artifact_store=artifact_store,
     )
+    app_contract_revision = (context_variables.get("change_intent") or {}).get("requires_app_contract_revision") is True
+    if app_contract_revision:
+        # export_input_versions verified these saved refs against the selected app.
+        parent_version_id = context_variables.get("refinement_request_meta")["extra"]["canonical_inputs_version"].get("workflow_bundle")
     artifact_version = await artifact_store.create_build_record(
         app_id=str(app_id),
         build_family="workflow_bundle",
@@ -217,7 +221,7 @@ async def _register_workflow_bundle_artifact_version(
         source_workflow=workflow_name,
         source_chat_id=chat_id,
         lifecycle_status=(
-            ArtifactLifecycleStatus.DRAFT if parent_version_id else ArtifactLifecycleStatus.CURRENT
+            ArtifactLifecycleStatus.DRAFT if parent_version_id or app_contract_revision else ArtifactLifecycleStatus.CURRENT
         ),
         validation_status=ArtifactValidationStatus.PENDING,
         commit_metadata={

@@ -43,6 +43,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     load_revision_baseline,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
+    missing_revision_module_actions,
     revision_asset_evidence,
     revision_baseline_required,
 )
@@ -2037,6 +2038,8 @@ async def run_app_bundle_acceptance_gate(
                 await hydrate_workflow_integration_context_from_latest_artifact(context_variables)
             except (OSError, ValueError, RuntimeError) as exc:
                 required_bundle_errors.append(f"Revision workflow inputs are unavailable: {exc}")
+    for module, actions in missing_revision_module_actions(context_variables, generated_files).items():
+        required_bundle_errors.append(f"modules/{module}/module.yaml: missing reviewed actions {actions}")
     if not generated_files:
         required_bundle_errors.append("No generated files were available for app-bundle acceptance.")
     if "app.json" not in generated_files:

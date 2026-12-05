@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from factory_app.workflows._shared.document_revision import (
+    capture_app_design_revision_baseline,
     capture_document_revision_baseline,
     document_revision_baseline,
     document_revision_context,
@@ -80,6 +81,62 @@ def test_snapshot_requires_same_registered_app_and_refinement(field, value):
         document_revision_baseline(context)
 
 
+@pytest.mark.parametrize("state", ["accepted", "unaccepted", "missing-design", "different-app", "different-owner", "incompatible-subscription", "incompatible-workflow"])
+def test_accepted_app_design_uses_only_its_recorded_inputs(state):
+    _, design, concept, store = _fixture()
+    app = BuildRecord(
+        id="selected-app", app_id=design.app_id, build_family="app_bundle", build_key="app_bundle",
+        lifecycle_status="draft" if state == "unaccepted" else "current", validation_status="passed",
+        version_number=1, lineage_root_id="app-root",
+        canonical_inputs_version={"design_docs": "absent" if state == "missing-design" else design.id},
+        commit_metadata={"author_user_id": "user_123",
+                         "metadata": {"build_registry_id": "registry_fixture", "target_app_id": design.app_id}},
+    )
+    if state == "different-app":
+        design.app_id = "other-app"
+    if state == "different-owner":
+        design.commit_metadata.author_user_id = "other-owner"
+    if state in {"incompatible-subscription", "incompatible-workflow"}:
+        from tests.factory_export_fixture import summary_record
+
+        subscription = summary_record("subscription_contract", {"contract_required": False}, app=app.app_id, user="user_123")
+        subscription.canonical_inputs_version = {"design_docs": design.id, "concept": "wrong-concept" if state == "incompatible-subscription" else concept.id}
+        records = {row.id: row for row in (design, concept, subscription)}
+        app.canonical_inputs_version["subscription_contract"] = subscription.id
+        if state == "incompatible-workflow":
+            workflow = BuildRecord(
+                id="workflow", app_id=app.app_id, build_family="workflow_bundle", build_key="helpers", version_number=1,
+                lineage_root_id="workflow", source_workflow="AgentGenerator", commit_metadata={"author_user_id": "user_123"},
+                canonical_inputs_version={"design_docs": design.id, "subscription_contract": "different-subscription"},
+            )
+            records[workflow.id] = workflow
+            app.canonical_inputs_version["workflow_bundle"] = workflow.id
+        store.get_build_record.side_effect = lambda *, app_id, build_record_id: records.get(build_record_id)
+    kwargs = dict(owner_user_id="user_123", build_registry_id="registry_fixture", artifact_store=store)
+    if state == "accepted":
+        snapshot = asyncio.run(capture_app_design_revision_baseline(app, **kwargs))
+        assert snapshot["document"]["_id"] == design.id
+        assert snapshot["inputs"]["concept"]["_id"] == concept.id
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(capture_app_design_revision_baseline(app, **kwargs))
+    store.list_build_records.assert_not_called()
+
+
+def test_app_contract_revision_reads_only_its_selected_apps_design():
+    context, design, *_ = _fixture()
+    context.update(workflow_sequence="app_surface_revision", change_intent={"requires_app_contract_revision": True},
+                   refinement_request_meta={"build_family": "app_bundle", "build_record_id": "selected-app",
+                                            "extra": {"canonical_inputs_version": {"design_docs": design.id}}})
+    assert document_revision_baseline(context).document.id == design.id
+    context["refinement_request_meta"]["extra"]["canonical_inputs_version"]["design_docs"] = "later-design"
+    with pytest.raises(ValueError, match="different request"):
+        document_revision_baseline(context)
+    context.pop("document_revision_baseline")
+    with pytest.raises(ValueError, match="missing its admitted"):
+        document_revision_baseline(context)
+
+
 def test_snapshot_rejects_changed_selection_and_tampered_content():
     context, *_ = _fixture()
     context["refinement_request_meta"]["build_record_id"] = "newer_design"
@@ -145,6 +202,58 @@ def test_real_context_loader_uses_snapshot_without_reading_current(monkeypatch):
     assert detach(loaded.get("concept_blueprint"))["agentic_capabilities"] == []
     assert loaded.get("captured_theme_config") is None
     adapter.fetch_one.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("workflow", "agent"), [
+    ("SubscriptionContractDesigner", "ContractDesignerAgent"), ("AgentGenerator", "PatternAgent"), ("AppGenerator", "AppPlanAgent"),
+])
+@pytest.mark.asyncio
+async def test_downstream_agent_prompt_uses_the_selected_apps_concept(monkeypatch, workflow, agent):
+    from pathlib import Path
+
+    from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+    from mozaiksai.core.session.launcher import (
+        create_routed_chat_session,
+        validate_context_for_workflow,
+    )
+    from mozaiksai.core.workflow.context import variables
+    from mozaiksai.core.workflow.context.context_utils import apply_context_exposures
+    from mozaiksai.core.workflow.context.schema import load_context_variables_config
+    from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+    from tests.test_persistence_initial_messages import _FakeCollection
+
+    workflows = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
+    configs = {name: yaml.safe_load((workflows / name / "context_variables.yaml").read_text(encoding="utf-8"))
+               for name in ("DesignDocs", workflow)}
+    monkeypatch.setattr(workflow_manager, "get_config", lambda name: {"context_variables": configs[name]})
+    config = configs[workflow]
+    selected = {"record_id": "concept_selected", "overview": "The original private notebook",
+                "blueprint": {"concept_overview": "The original private notebook", "target_user": "Selected teammates"},
+                "api_endpoints": []}
+    admitted = validate_context_for_workflow("DesignDocs", {"app_contract_concept": selected})
+    persistence = AG2PersistenceManager()
+    sessions = _FakeCollection({})
+    monkeypatch.setattr(persistence, "_coll", AsyncMock(return_value=sessions))
+    chat_id = await create_routed_chat_session(workflow_id="DesignDocs", app_id="studio", user_id="owner",
+                                               context_variables=admitted, trigger_meta={}, session_fields={},
+                                               persistence_manager=persistence)
+    saved_design_chat = await sessions.find_one({"_id": chat_id, "app_id": "studio"})
+    handoff = _project_launch_context(saved_design_chat, workflow)
+    assert handoff == {"app_contract_concept": selected}
+    names = {"app_contract_concept", "concept_blueprint", "concept_overview", "concept_api_endpoints"}
+    configured = {k: v for k, v in config["definitions"].items() if k in names}
+    plan = load_context_variables_config({"definitions": configured})
+    monkeypatch.setattr(variables, "_load_workflow_plan", lambda _: (plan, {}))
+    adapter = SimpleNamespace(fetch_one=AsyncMock(return_value={"ConceptOverview": "Newer unrelated marketplace",
+                                "Blueprint": {"target_user": "Newer unrelated buyers"}, "ApiEndpoints": []}))
+    monkeypatch.setattr(variables, "get_db_adapter", lambda _: adapter)
+    loaded = await variables._load_context_async(workflow, "studio", persisted_context=handoff)
+    prompt = apply_context_exposures("Agent instructions", [config["agents"][agent]], loaded.snapshot(), [])
+    assert "The original private notebook" in prompt and "Selected teammates" in prompt
+    assert "Newer unrelated" not in prompt
+    adapter.fetch_one.assert_not_awaited()
+    assert "app_contract_concept" not in _project_launch_context({}, workflow)
 
 
 def test_save_revision_pins_parent_and_inputs_instead_of_current(monkeypatch):

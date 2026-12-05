@@ -364,7 +364,7 @@ def _replace_functions(
         raise ValueError(syntax_error_diagnostic(path, source, exc)) from exc
     class_node = None
     if class_name is not None:
-        class_node = _class_named(tree, class_name)
+        class_node = _class_named(tree, class_name, path)
         if class_node is None:
             if source.strip():
                 raise ValueError(
@@ -382,7 +382,7 @@ def _replace_functions(
             return constructed
         if _shares_line_with_header(source, class_node):
             source = _body_on_its_own_line(source, class_node)
-            class_node = _class_named(parse_rendered_python(path, source), class_name)
+            class_node = _class_named(parse_rendered_python(path, source), class_name, path)
             assert class_node is not None
     body = class_node.body if class_node else tree.body
     lines = source_lines(source)
@@ -394,7 +394,9 @@ def _replace_functions(
     edits: list[tuple[int, int, list[str]]] = []
     remaining = dict(functions)
     for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in remaining:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in functions:
+            if node.name not in remaining:
+                raise ValueError(f"{path}:{node.lineno}: duplicate definition of compiler-owned method {node.name!r}")
             rendered = remaining.pop(node.name)
             indent = indentation(node.lineno)
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]) - 1
@@ -422,8 +424,11 @@ def _replace_functions(
     return rendered_source
 
 
-def _class_named(tree: ast.Module, class_name: str) -> ast.ClassDef | None:
-    return next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name), None)
+def _class_named(tree: ast.Module, class_name: str, path: str) -> ast.ClassDef | None:
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name]
+    if len(classes) > 1:
+        raise ValueError(f"{path}:{classes[1].lineno}: duplicate definition of handler class {class_name!r}")
+    return classes[0] if classes else None
 
 
 def _shares_line_with_header(source: str, class_node: ast.ClassDef) -> bool:

@@ -12,6 +12,8 @@ import yaml
 from mozaiksai.core.runtime.app.page_schema import _CHILD_CONFIG_MODELS, _TOP_LEVEL_CONFIG_MODELS
 from mozaiksai.core.workflow.context.frozen import detach
 
+from .module_action_inventory import canonical_read_action_id
+from .module_read_grants import ReadGrantAction, ReviewedPageReadGrants
 from .page_data_bindings import iter_data_bound_sections
 
 PAGE_ACTION_FIELDS = ("action", "submit_action", "cancel_action", "plan_action", "add_on_action")
@@ -136,6 +138,7 @@ def design_page_write_actions(page: dict[str, Any], *, form_actions: set[tuple[s
 
 def _sections(
     sections: Any, modal_ancestors: tuple[str, ...] = (), inherited_data: bool = False,
+    *, selection_endpoint: str | None = None,
 ) -> Iterator[tuple[dict[str, Any], tuple[str, ...], bool]]:
     for section in sections if isinstance(sections, list) else []:
         if not isinstance(section, dict) or not isinstance(section.get("config"), dict):
@@ -144,9 +147,10 @@ def _sections(
         if section.get("primitive") == "Modal":
             ancestors += (str(section.get("id") or ""),)
         config = section["config"]
-        has_data = bool(config.get("api_endpoint")) or inherited_data
+        endpoint = config.get("api_endpoint")
+        has_data = (selection_endpoint is None or endpoint == selection_endpoint) if endpoint else inherited_data
         yield section, ancestors, has_data
-        yield from _sections(config.get("children"), ancestors, has_data)
+        yield from _sections(config.get("children"), ancestors, has_data, selection_endpoint=selection_endpoint)
 
 
 def page_workflow_binding_errors(
@@ -265,55 +269,134 @@ def _control_selection(
     return inherited
 
 
-def reachable_page_action_keys(
-    pages: list[Any], *, include_reads: bool = True, require_selected_row_prefill: bool = False,
-) -> set[str]:
-    """Collect reachable controls; reviewed edits can also require a row to prefill the form."""
-    keys: set[str] = set()
-
-    def add(endpoint: Any) -> None:
-        if isinstance(endpoint, str) and endpoint.startswith("/api/modules/"):
-            parts = endpoint.split("/")
-            if len(parts) == 5:
-                keys.add(f"{parts[3]}/{parts[4]}")
-
+def _reachable_page_controls(
+    pages: list[Any], *, include_reads: bool, require_selected_row_prefill: bool, selection_endpoint: str | None = None,
+) -> Iterator[tuple[Any, dict[str, Any], str, dict[str, Any], int]]:
     for page in pages:
         if not isinstance(page, dict):
             continue
         sections = list(_sections(page.get("sections")))
-        opened: dict[str, int] = {}
-        visited: dict[int, int] = {}
+        source_sections = {id(section) for section, _, bound in _sections(
+            page.get("sections"), selection_endpoint=selection_endpoint,
+        ) if bound} if selection_endpoint else set()
+        # A modal receives the actual opener's selected_rows on every open.
+        # Preserve distinct inherited states: the best path alone cannot prove all are safe.
+        opened: dict[str, set[int]] = {
+            str(section["id"]): {0} for section, _, _ in sections
+            if section.get("primitive") == "Modal" and section["config"].get("open") is True
+        }
+        visited: set[tuple[int, int]] = set()
         while True:
-            changed = False
+            size = len(visited)
             for index, (section, ancestors, has_data) in enumerate(sections):
                 if any(modal not in opened for modal in ancestors):
                     continue
-                inherited = opened[ancestors[-1]] if ancestors else 0
-                if visited.get(index, -1) >= inherited:
-                    continue
-                visited[index] = inherited
-                changed = True
-                config = section["config"]
-                if include_reads:
-                    add(config.get("api_endpoint"))
-                for action_field, action in _actions(config):
-                    selection = _control_selection(
-                        section, action_field, action, has_data=has_data, inherited=inherited,
-                        require_selected_row_prefill=require_selected_row_prefill,
-                    )
-                    if selection is None:
+                inherited_states = tuple(opened[ancestors[-1]]) if ancestors else (0,)
+                for inherited in inherited_states:
+                    if (index, inherited) in visited:
                         continue
-                    payload = _action_payload(action)
-                    if action.get("action_type") in {"submit", "delete"}:
-                        if not _unbound_form_values(section, action_field, action) and selection >= _payload_selection(payload):
-                            add(action.get("href"))
-                    elif action.get("action_type") == "event" and action.get("event_type") == "ui.modal.open":
-                        modal = payload.get("modal_id")
-                        if isinstance(modal, str):
-                            opened[modal] = max(opened.get(modal, -1), selection)
-            if not changed:
+                    visited.add((index, inherited))
+                    config = section["config"]
+                    if include_reads:
+                        yield config.get("api_endpoint"), section, "api_endpoint", {}, inherited
+                    for action_field, action in _actions(config):
+                        selection = _control_selection(
+                            section, action_field, action, has_data=has_data, inherited=inherited,
+                            require_selected_row_prefill=require_selected_row_prefill and not selection_endpoint,
+                        )
+                        if selection is None:
+                            continue
+                        if selection_endpoint:
+                            # Tables replace the inherited rows, even when opened
+                            # inside a selected modal. Toolbar actions also run with zero rows.
+                            if section.get("primitive") == "PricingCatalog" or (
+                                section.get("primitive") in {"DataTable", "ResourceTable"}
+                                and (id(section) not in source_sections or not action.get("requires_selection"))
+                            ):
+                                selection = 0
+                        payload = _action_payload(action)
+                        if action.get("action_type") in {"submit", "delete"}:
+                            if not _unbound_form_values(section, action_field, action) and (
+                                selection_endpoint or selection >= _payload_selection(payload)
+                            ):
+                                yield action.get("href"), section, action_field, action, selection
+                        elif action.get("action_type") == "event" and action.get("event_type") == "ui.modal.open":
+                            modal = payload.get("modal_id")
+                            if isinstance(modal, str):
+                                opened.setdefault(modal, set()).add(selection)
+            if len(visited) == size:
                 break
-    return keys
+
+
+def reachable_page_action_keys(
+    pages: list[Any], *, include_reads: bool = True, require_selected_row_prefill: bool = False,
+) -> set[str]:
+    """Collect reachable controls; reviewed edits can also require a row to prefill the form."""
+    return {endpoint.removeprefix("/api/modules/") for endpoint, *_ in _reachable_page_controls(
+        pages, include_reads=include_reads, require_selected_row_prefill=require_selected_row_prefill,
+    ) if isinstance(endpoint, str) and endpoint.startswith("/api/modules/") and len(endpoint.split("/")) == 5}
+
+
+def _bound_grant_payload(section: dict[str, Any], field: str, action: dict[str, Any], grant: ReadGrantAction) -> bool:
+    payload = _action_payload(action)
+    record = payload.get(grant.record_key)
+    row_tokens = {f"{{{source}.{grant.record_key}}}" for source in ("selected_row", "row", "selected_rows.0")}
+    if not isinstance(record, str) or record not in row_tokens:
+        return False
+    if not grant.assign:
+        return set(payload) == {grant.record_key}
+    if set(payload) != {grant.record_key, "reader_user_id"} or section.get("primitive") != "Form" or field != "submit_action":
+        return False
+    recipient = payload["reader_user_id"]
+    for input_field in section["config"].get("fields") or []:
+        if not isinstance(input_field, dict):
+            continue
+        name = input_field.get("name")
+        if not name or recipient not in (f"{{form.{name}}}", f"{{values.{name}}}"):
+            continue
+        if input_field.get("type") in {"text", "email", "textarea", "password"}:
+            return True
+        if input_field.get("type") == "select" and any(
+            isinstance(option, dict) and isinstance(option.get("value"), str) and option["value"].strip()
+            for option in input_field.get("options") or []
+        ):
+            return True
+    return False
+
+
+def validate_page_read_grants(
+    document: dict[str, Any], route: str, placements: ReviewedPageReadGrants, path: str,
+) -> None:
+    """Require usable selected-record controls for the route's reviewed native grants."""
+    approved = placements.by_route.get(route, {})
+    known = {f"/api/modules/{key}" for key in placements.known_actions}
+    emitted: dict[str, set[int]] = {}
+    failures = []
+    for section, _, _ in _sections(document.get("sections")):
+        for _, action in _actions(section["config"]):
+            href = action.get("href")
+            if isinstance(href, str) and href in known and action.get("action_type") in {"submit", "delete"}:
+                key = href.removeprefix("/api/modules/")
+                if key not in approved:
+                    failures.append(f"native record-sharing control {key} is not reviewed on route {route!r}")
+                emitted.setdefault(key, set()).add(id(action))
+    for key, grant in approved.items():
+        module, _ = key.split("/")
+        source = f"/api/modules/{module}/{canonical_read_action_id(grant.collection, 'list')}"
+        bound: set[int] = set()
+        unsafe: set[int] = set()
+        for endpoint, section, field, action, selected in _reachable_page_controls(
+            [document], include_reads=False, require_selected_row_prefill=True, selection_endpoint=source,
+        ):
+            if endpoint == f"/api/modules/{key}":
+                usable = selected and _bound_grant_payload(section, field, action, grant)
+                (bound if usable else unsafe).add(id(action))
+        if not bound or unsafe or emitted.get(key, set()) - bound:
+            recipient = " and reader_user_id from an editable field on the submitting Form" if grant.assign else ""
+            failures.append(f"{key} requires a reachable control with {grant.record_key} from a selected row of "
+                            f"{source}{recipient}")
+    if failures:
+        raise ValueError(f"{path}: " + "; ".join(failures))
 
 
 def planned_page_writes(pages: list[dict[str, Any]], context: Any = None) -> dict[str, set[str]]:
@@ -337,10 +420,11 @@ def planned_page_writes(pages: list[dict[str, Any]], context: Any = None) -> dic
 
 def validate_required_page_writes(
     content: str, route: str, expected_by_route: dict[str, set[str]], path: str, *, identity_validated: bool = False,
+    read_grants: ReviewedPageReadGrants | None = None,
 ) -> None:
     """Compare a materialized page with the reviewed writes for its approved route."""
     expected = expected_by_route.get(route)
-    if not expected:
+    if not expected and not (read_grants and read_grants.known_actions):
         return
     if not identity_validated:
         # Exact export snapshots can contain overlays applied after worker admission.
@@ -348,6 +432,10 @@ def validate_required_page_writes(
 
         validate_planned_page(content, {"route": route}, path)
     document = yaml.safe_load(content)
+    if read_grants and read_grants.known_actions:
+        validate_page_read_grants(document, route, read_grants, path)
+    if not expected:
+        return
     endpoints = {f"/api/modules/{key}" for key in expected}
     for section, modals, _ in _sections(document.get("sections") if isinstance(document, dict) else None):
         config = section["config"]

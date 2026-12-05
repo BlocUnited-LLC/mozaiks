@@ -102,6 +102,7 @@ class ControlPlaneArtifactRoutingManifest(BaseModel):
     routes: ControlPlaneArtifactChangeRoutesManifest
     branding_routes: dict[BrandingIntent, ControlPlaneChangeRouteManifest] = Field(default_factory=dict)
     workflow_revision_route: ControlPlaneChangeRouteManifest | None = None
+    app_contract_revision_route: ControlPlaneChangeRouteManifest | None = None
 
     @field_validator("build_family")
     @classmethod

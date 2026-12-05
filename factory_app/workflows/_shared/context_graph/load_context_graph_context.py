@@ -108,6 +108,7 @@ async def load_context_graph_context(context_variables: Any = None) -> dict[str,
                     run_build_binding=binding,
                 ),
                 run_build_binding=binding,
+                refinement_model=binding.refinement_model,
             )
             if assessment is not None:
                 advisory = assessment.model_dump(mode="json", exclude_none=True)

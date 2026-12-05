@@ -54,7 +54,8 @@ from .module_action_inventory import (
     collection_has_canonical_writes,
     entity_identifier,
 )
-from .page_action_bindings import reachable_page_action_keys
+from .module_read_grants import ReadGrantAction, ReviewedPageReadGrants
+from .page_action_bindings import reachable_page_action_keys, validate_page_read_grants
 from .page_data_bindings import iter_data_bound_sections, schema_at_path, section_metrics
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,7 @@ def _existing_modal(sections: Any, matches: Callable[[Mapping[str, Any]], bool])
 
 def _action_modal(
     *, module_id: str, action_id: str, action: Mapping[str, Any], identifier: str, entity: str, edit: bool,
-    title: str | None = None,
+    title: str | None = None, submit_label: str | None = None,
 ) -> dict[str, Any] | None:
     fields = _form_fields(action_input_fields(action), identifier if edit else None)
     if fields is None:
@@ -287,11 +288,12 @@ def _action_modal(
     heading = title or f"{'Edit' if edit else 'Create'} {entity}"
     payload = [{"key": identifier, "value": "{selected_row." + identifier + "}"}] if edit else []
     payload.extend({"key": field["name"], "value": "{form." + field["name"] + "}"} for field in fields)
+    submit_label = submit_label or ("Save" if edit else "Create")
     form_config: dict[str, Any] = {
         "fields": fields, "layout": "vertical", "columns": 1,
-        "submit_label": "Save" if edit else "Create",
+        "submit_label": submit_label,
         "submit_action": {
-            "id": f"submit-{action_id}", "label": "Save" if edit else "Create", "variant": "primary",
+            "id": f"submit-{action_id}", "label": submit_label, "variant": "primary",
             "action_type": "submit", "href": f"/api/modules/{module_id}/{action_id}", "payload": payload,
             "requires_selection": False, "closes_modal": True,
         },
@@ -580,6 +582,89 @@ def entity_label_identifier(entity: str) -> str:
         return entity
 
 
+def _construct_read_grant(
+    document: dict[str, Any], key: str, grant: ReadGrantAction, contracts: Mapping[str, Mapping[str, Any]],
+    notes: list[str], approved_gate: str | None,
+) -> None:
+    module, name = key.split("/")
+    action = contracts.get(key)
+    expected_inputs = {grant.record_key, "reader_user_id"} if grant.assign else {grant.record_key}
+    fields = action_input_fields(action) if action else {}
+    if (not action or not _user_facing(action) or action.get("api_surface") in {"public", "public_readonly"}
+            or action.get("entitlement_gate") != approved_gate or action.get("permissions") not in (None, [], [f"{grant.collection}.{name}"])
+            or set(fields) != expected_inputs or any(field["type"] != "string" or not field["required"] for field in fields.values())):
+        raise ValueError(f"{key}: reviewed sharing control requires its authenticated native module action and inputs")
+    list_key = f"{module}/{canonical_read_action_id(grant.collection, 'list')}"
+    tables = [section for section in document.get("sections") or [] if section.get("primitive") in _TABLE_PRIMITIVES
+              and section["config"].get("api_endpoint") == f"/api/modules/{list_key}"]
+    if not tables:
+        raise ValueError(f"{key}: place one reachable {list_key} table on the page outside a modal for selected-record sharing")
+    outputs = (contracts.get(list_key) or {}).get("output_schema")
+    for table in tables:
+        config = table["config"]
+        rows = schema_at_path(outputs, config["data_key"]) if config.get("data_key") else outputs
+        row_key = schema_at_path(rows.get("items"), grant.record_key) if isinstance(rows, dict) else None
+        if not row_key or _scalar_type(row_key.get("type")) != "string" or config.get("selection") not in (None, "none", "single"):
+            raise ValueError(f"{key}: sharing requires a single selected row of {list_key} carrying {grant.record_key}")
+    endpoint = f"/api/modules/{key}"
+    route = document.get("route", "")
+    if key in reachable_page_action_keys([document], include_reads=False):
+        try:
+            validate_page_read_grants(document, route, ReviewedPageReadGrants(frozenset({key}), {route: {key: grant}}), route)
+        except ValueError:
+            pass  # Try the determined repairs below; the admission gate verifies the result.
+        else:
+            return  # Keep the page author's existing, fully functional interaction.
+    if len(tables) != 1:
+        raise ValueError(f"{key}: multiple {list_key} tables make placement of the sharing control ambiguous")
+    table = tables[0]
+    config = table["config"]
+    # Replace only direct submissions of this operation whose inputs have a
+    # determined native binding. Custom payloads and other interactions stay authored.
+    for section in document["sections"][:]:
+        if section is not table and section.get("primitive") != "ActionButton":
+            continue
+        actions = section["config"].get("actions") or []
+        count = len(actions)
+        for candidate in actions[:]:
+            if candidate.get("href") != endpoint or candidate.get("action_type") != "submit":
+                continue
+            payload = candidate.get("payload") or {}
+            if isinstance(payload, list):
+                payload = {item["key"]: item.get("value") for item in payload}
+            if (not isinstance(payload, dict) or set(payload) - expected_inputs
+                    or payload.get(grant.record_key) not in (None, "", "{selected_row." + grant.record_key + "}")):
+                raise ValueError(f"{key}: authored sharing payload conflicts with selected-record management")
+            if grant.assign and payload.get("reader_user_id") not in (None, ""):
+                raise ValueError(f"{key}: collect reader_user_id on the submitting Form")
+            if (not grant.assign and section is table and payload.get(grant.record_key)
+                    and candidate.get("requires_selection")):
+                continue
+            actions.remove(candidate)
+            notes.append(f"{key}: replaced direct submission with its selected-record control")
+        if section.get("primitive") == "ActionButton" and count and not actions:
+            document["sections"].remove(section)
+    _enable_selection(config, str(table.get("id")), notes)
+    if grant.assign:
+        modal, reason, _ = _ensure_modal(
+            document, module_id=module, action_id=name, action=action, identifier=grant.record_key,
+            entity=grant.collection, edit=True, title="Share access", submit_label="Share",
+        )
+        if modal is None:
+            raise ValueError(f"{key}: {reason}")
+        if _add_opener(config, _opener(modal_id=modal, action_id=name, label="Share", edit=True, base=None), modal):
+            notes.append(f"{key}: added sharing form for the selected record")
+    elif not any(a.get("href") == endpoint for a in config.get("actions") or []):
+        if not isinstance(config.get("actions"), list):
+            config["actions"] = []
+        config["actions"].append({
+            "id": name, "label": "Revoke access", "variant": "secondary", "action_type": "submit",
+            "href": endpoint, "requires_selection": True,
+            "payload": {grant.record_key: "{selected_row." + grant.record_key + "}"},
+        })
+        notes.append(f"{key}: added revoke for the selected record")
+
+
 def construct_page_bindings(
     document: Any,
     contracts: Mapping[str, Mapping[str, Any]],
@@ -587,6 +672,7 @@ def construct_page_bindings(
     data_contract: Any = None,
     design_surface_map: Any = None,
     workflow_names: set[str] | None = None,
+    read_grants: ReviewedPageReadGrants | None = None,
     page: str = "page",
 ) -> list[str]:
     """Write the determined bindings into ``document`` and return one note per change."""
@@ -752,6 +838,9 @@ def construct_page_bindings(
                 canonical_ids=canonical_ids, canonical=canonical, identifier=identifier, entity=entity,
                 notes=notes, refused=refused,
             )
+    if read_grants:
+        for key, grant in read_grants.by_route.get(document.get("route", ""), {}).items():
+            _construct_read_grant(document, key, grant, contracts, notes, read_grants.entitlement_gates.get(key))
     for note in notes:
         logger.info("[pages] %s: constructed %s", page, note)
     for note in refused:

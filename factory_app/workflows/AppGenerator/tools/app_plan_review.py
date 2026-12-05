@@ -35,6 +35,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
     _dedupe_preserving_order,
     _ensure_context_selected_capability_packs,
     _facade_pack_descriptor,
+    _module_contract_paths,
     _normalized_owned_paths,
     _pack_facades,
     _pack_id_from_descriptor,
@@ -65,7 +66,9 @@ from mozaiksai.core.runtime.app.paths import (
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
-from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+from mozaiksai.core.workflow.generator_support.code_files import (
+    planned_page_path,
+)
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_design_page_roles,
     resolve_reviewed_page_writes,
@@ -80,6 +83,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pinned_result_action_schemas,
     pinned_result_workflows,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     reachable_page_action_keys,
 )
@@ -673,11 +677,12 @@ def _repair_selected_pack_inventory(plan: dict[str, Any], context: Any) -> list[
 def _missing_revision_page_tasks(
     plan: dict[str, Any], context: Any, retained_asks: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, list[str]]:
-    """Bind only reviewed interactions missing from the inherited page to a page worker."""
+    """Assign reviewed section changes and missing executable controls to their page owner."""
     if not context.get("design_docs_build_artifact"):
         return {}
     reviewed = resolve_reviewed_page_writes(context)
-    if not reviewed:
+    changed_routes = set(context.get("revision_changed_page_routes") or [])
+    if not reviewed and not changed_routes:
         return {}
     planned = {page["route"]: page for page in plan.get("pages") or []}
     approved = {page["route"]: page for page in _approved_page_inventory(context)}
@@ -688,10 +693,13 @@ def _missing_revision_page_tasks(
     }
     pack_paths = pack_owned_output_paths(context)
     missing: dict[str, list[str]] = {}
-    for route, actions in reviewed.items():
+    for route in sorted(reviewed.keys() | changed_routes):
+        actions = reviewed.get(route, [])
         if route not in approved:
             raise ValueError(f"The reviewed page interaction at {route!r} requires its approved ExperienceSpec page")
         path = planned_page_path(approved[route])
+        if route in changed_routes and (route not in planned or path in pack_paths):
+            raise ValueError(f"Reviewed section changes require an app-owned planned page at {route!r} ({path})")
         if path in owned:
             continue
         content = files.get(path)
@@ -708,7 +716,7 @@ def _missing_revision_page_tasks(
         ) else set()
         required = {f"{action['module_id']}/{action['action_id']}" for action in actions}
         absent = sorted(required - reachable)
-        if not absent:
+        if not absent and route not in changed_routes:
             continue
         if route not in planned or path in pack_paths:
             raise ValueError(f"Reviewed writes {absent} require an app-owned planned page at {route!r} ({path})")
@@ -744,17 +752,20 @@ def _repair_coverage(
         task_ids = {str(task.get("task_id")) for task in tasks}
         for path, actions in uncovered_pages.items():
             task_id = _available_task_id(f"page_bundle.{Path(path).stem}", task_ids)
+            task_ids.add(task_id)
+            controls = f" Expose reachable controls for {', '.join(actions)}." if actions else ""
             plan["build_tasks"].append({
                 "task_id": task_id, "task_type": "page_bundle", "capability_pack_id": None,
                 "surface_id": "page_bundle", "surface_kind": "ui_only", "initial_agent": _CANONICAL_INITIAL_AGENTS["page_bundle"],
                 "execution_target": "AppGenerator", "description": f"Implement the reviewed interactions on {path}.",
-                "initial_message": f"Update {path} to expose reachable controls for {', '.join(actions)}. "
-                                   "Use its source in generated_files. Preserve its sections, actions and page metadata, "
-                                   "including meta.ask_context, and bind the new controls to their module contracts.",
+                "initial_message": f"Apply the reviewed section changes for {path} from the current ExperienceSpec.{controls} "
+                                   "Use its source in generated_files. Preserve unrelated sections, actions and page metadata, "
+                                   "including meta.ask_context. Bind new controls to declared module actions.",
                 "owned_paths": [path], "depends_on": [],
             })
-            repairs.append(f"{task_id}: assigned {path} for reviewed writes {actions}")
+            repairs.append(f"{task_id}: assigned {path} for reviewed section changes or writes {actions}")
         repairs.extend(_repair_revision_result_module_coverage(plan, context))
+        repairs.extend(_repair_revision_action_tasks(plan, context))
         return repairs
     if context.get("brownfield_build_path"):
         return repairs
@@ -904,24 +915,8 @@ def _repair_coverage(
         repairs.extend(_assign_module_paths(tasks, pack, required))
 
     contract = detach(context.get("data_contract"))
-    if contract and not any("data/contract.json" in _normalized_owned_paths(task) for task in tasks):
-        persistence_tasks = [task for task in tasks if task.get("task_type") == "persistence_contract"]
-        if persistence_tasks:
-            persistence_tasks[0]["owned_paths"] = [
-                *(persistence_tasks[0].get("owned_paths") or []), "data/contract.json",
-            ]
-            repairs.append(f"{persistence_tasks[0]['task_id']}: added approved data/contract.json")
-        else:
-            tasks.append({
-                "task_id": _available_task_id("data_contract", {str(task.get("task_id")) for task in tasks}),
-                "task_type": "persistence_contract", "capability_pack_id": None,
-                "surface_id": "data_contract", "surface_kind": "module",
-                "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
-                "description": "Serialize the approved DesignDocs data contract.",
-                "initial_message": "The approved data_contract is final. Code serializes data/contract.json; emit empty database_files and code_files.",
-                "owned_paths": ["data/contract.json"], "depends_on": [],
-            })
-            repairs.append("constructed persistence_contract owner for approved data/contract.json")
+    if contract:
+        repairs.extend(_assign_persistence_contract(tasks))
     plan["build_tasks"] = tasks
     repairs.extend(_repair_module_task_dependencies(plan, context))
     return repairs
@@ -1024,12 +1019,75 @@ def _repair_revision_result_module_coverage(plan: dict[str, Any], context: Any) 
     return repairs
 
 
-def validate_revision_result_module_coverage(plan: dict[str, Any], context: Any) -> None:
-    # Empty/unverified projections never mutate the plan. Only copy plans with pending gaps.
-    candidate = deepcopy(plan) if context.get("revision_result_module_coverage") else plan
+def _assign_persistence_contract(tasks: list[dict[str, Any]]) -> list[str]:
+    path = "data/contract.json"
+    owners = [task for task in tasks if path in _normalized_owned_paths(task)]
+    if owners:
+        if any(task.get("task_type") != "persistence_contract" for task in owners):
+            raise ValueError(f"{path} belongs to the persistence_contract serializer")
+        return []
+    for task in tasks:
+        if task.get("task_type") == "persistence_contract":
+            task["owned_paths"] = [*(task.get("owned_paths") or []), path]
+            return [f"{task['task_id']}: added approved {path}"]
+    tasks.append({
+        "task_id": _available_task_id("data_contract", {str(task.get("task_id")) for task in tasks}),
+        "task_type": "persistence_contract", "capability_pack_id": None,
+        "surface_id": "data_contract", "surface_kind": "module",
+        "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
+        "description": "Serialize the approved DesignDocs data contract.",
+        "initial_message": "The approved data_contract is final. Code serializes data/contract.json; emit empty database_files and code_files.",
+        "owned_paths": [path], "depends_on": [],
+    })
+    return [f"constructed persistence_contract owner for approved {path}"]
+
+
+def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[str]:
+    """A newly approved module action needs a manifest writer and a dispatch implementation."""
+    additions = context.get("revision_added_module_actions") or {}
+    if not additions:
+        return []
+    if not revision_baseline_required(context) or context.get("revision_scope") != "feature":
+        raise ValueError("Added module actions require an accepted feature revision")
+    approved = all_module_actions(context)
+    pack_paths, facades = pack_owned_output_paths(context), pack_facade_directories(context)
+    needs = {}
+    repairs = []
+    for module, actions in additions.items():
+        packs = [pack for pack in plan.get("capability_packs") or []
+                 if pack.get("surface_id") == module and _pack_id_from_descriptor(pack) == module
+                 and pack.get("surface_kind") == "module" and pack.get("capability_source") == "generated_module"]
+        if len(packs) != 1 or not actions or set(actions).difference(approved.get(module, [])):
+            raise ValueError(f"{module}: new actions {list(actions)} require their reviewed, app-owned module")
+        required = _authored_module_paths(packs[0], context, pack_paths, facades)
+        repairs.extend(_assign_module_paths(plan["build_tasks"], packs[0], required, revision=True))
+        # A typed module contract declares reviewed actions in module.yaml. A
+        # same-named real companion (for example, settings.yaml) retains its role.
+        aliases = {f"modules/{module}/contracts/{action}.yaml" for action in actions
+                   if f"contracts/{action}.yaml" not in _module_contract_paths()}
+        for task in plan["build_tasks"]:
+            if task.get("task_type") == "module_contract" and task.get("capability_pack_id") == module:
+                paths = task["owned_paths"]
+                if removed := [path for path in paths if normalize_app_path(path) in aliases and is_safe_app_path(path)]:
+                    task["owned_paths"] = [path for path in paths if path not in removed]
+                    repairs.append(f"{module}: declared actions belong in module.yaml, released {removed}")
+        collections = [collection for owner, kind, collection in iter_data_contract_collections(detach(context.get("data_contract")))
+                       if kind == "module" and owner == module]
+        if set(actions).intersection(reviewed_read_grant_actions(module, collections, context.get("design_surface_map"), {})):
+            repairs.extend(_assign_persistence_contract(plan["build_tasks"]))
+        needs[module] = {kind for kind, paths in required.items() if paths}
+    repairs.extend(_repair_module_task_dependencies(plan, context, revision_needs=needs))
+    repairs.extend(_repair_page_contract_dependencies(plan, context, modules=set(needs)))
+    return repairs
+
+
+def validate_revision_module_coverage(plan: dict[str, Any], context: Any) -> None:
+    pending = context.get("revision_result_module_coverage") or context.get("revision_added_module_actions")
+    candidate = deepcopy(plan) if pending else plan
     missing = _repair_revision_result_module_coverage(candidate, context)
+    missing.extend(_repair_revision_action_tasks(candidate, context))
     if missing:
-        raise ValueError(f"Incomplete reviewed workflow result task ownership or dependency links: {missing}")
+        raise ValueError(f"Incomplete reviewed module task ownership or dependency links: {missing}")
 
 
 def _assign_module_paths(
@@ -2367,9 +2425,9 @@ def validate_plan_coverage(plan: dict[str, Any], context: Any) -> None:
             + "; ".join(f"{task_id} owns {paths}" for task_id, paths in sorted(pack_owned.items()))
         )
     if revision_baseline_required(context):
-        validate_revision_result_module_coverage(plan, context)
-        if missing_writes := _missing_revision_page_tasks(plan, context):
-            raise ValueError(f"Missing page_bundle task ownership for reviewed page writes: {missing_writes}")
+        validate_revision_module_coverage(plan, context)
+        if uncovered := _missing_revision_page_tasks(plan, context):
+            raise ValueError(f"Missing page_bundle task ownership for reviewed pages: {sorted(uncovered)}")
         return
     if context.get("brownfield_build_path"):
         return

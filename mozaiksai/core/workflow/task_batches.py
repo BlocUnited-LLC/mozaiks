@@ -20,6 +20,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
 )
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.validation.functional_generated_app import module_handler_diagnostics
 from mozaiksai.core.workflow.context.authority import (
     CALLER_INPUT_WRITER,
     ContextAuthorityPolicy,
@@ -29,6 +30,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
     resolve_design_access_policy,
+    reviewed_page_read_grants,
 )
 
 from .dependency_graph import deterministic_topological_order
@@ -1099,6 +1101,27 @@ async def _execute_one_batch(
 _VALIDATION_FEEDBACK_LIMIT = 16000
 
 
+def _service_repair_display(rejected_output: str) -> str:
+    """Project a saved ServiceOutput for display without modifying its recovery evidence."""
+    candidate = json.loads(rejected_output)
+    files = candidate.get("python_files")
+    if isinstance(files, list) and "code_files" not in candidate and all(
+        isinstance(entry, dict) and isinstance(entry.get("content"), str) for entry in files
+    ):
+        sources = [entry.pop("content") for entry in files]
+        sections = [
+            "The file metadata is JSON. Each content field follows as literal Python source. "
+            "Return complete source strings in ServiceOutput, encoding them once.",
+            json.dumps(candidate, ensure_ascii=False, separators=(",", ":")),
+        ]
+        sections.extend(f"python_files[{index}].content\n{source}" for index, source in enumerate(sources))
+        rejected_output = "\n\n".join(sections)
+    if len(rejected_output) > _VALIDATION_FEEDBACK_LIMIT:
+        marker = "\n[Rejected output display truncated]"
+        return rejected_output[:_VALIDATION_FEEDBACK_LIMIT - len(marker)] + marker
+    return rejected_output
+
+
 def _validation_feedback(last_error: str, rejected_output: str | None) -> str:
     """Append the previous rejection, and the rejected candidate, to a retry prompt."""
     feedback = (
@@ -1183,11 +1206,19 @@ async def _run_one_task(
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
-    if workflow_name == "AppGenerator" and task.get("task_type") == "module_contract":
+    retained_service_module = None
+    if workflow_name == "AppGenerator" and task.get("task_type") in {"module_contract", "business_services"}:
+        module_id = str(task.get("capability_pack_id") or "")
+        is_service = task["task_type"] == "business_services"
         retained_prompt, retained_ask_callers = await retained_custom_action_context(
-            base_context, str(task.get("capability_pack_id") or ""), all_task_items,
+            base_context, module_id, all_task_items, for_service=is_service,
         )
         scoped_prompt += retained_prompt
+        if is_service and retained_prompt and any(
+            path in (task.get("owned_paths") or ())
+            for path in (f"modules/{module_id}/backend/handler.py", f"modules/{module_id}/backend/base_handler.py")
+        ):
+            retained_service_module = module_id
 
     if fresh_agents_per_task:
         if agents_factory is None:
@@ -1259,6 +1290,23 @@ async def _run_one_task(
                 )
                 run_source_choice = run_reviewed_module_choice
     elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
+          and task.get("task_type") == "business_services"):
+        from functools import partial
+
+        from factory_app.workflows.AppGenerator.tools.reviewed_module_choice import (
+            run_reviewed_file_choice,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_service_choice import (
+            SERVICE_CHOICE_PROMPT,
+            reviewed_service_offer,
+        )
+
+        service_offer = await reviewed_service_offer(task, base_context, task_context)
+        if service_offer is not None:
+            source_candidate, offered_files, source_offer = service_offer
+            run_source_choice = partial(run_reviewed_file_choice, model_name="ReviewedModuleChoice",
+                                        prompt_projection=SERVICE_CHOICE_PROMPT, author_decision="author_module")
+    elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
           and task.get("task_type") == "page_bundle"):
         from functools import partial
 
@@ -1325,7 +1373,10 @@ async def _run_one_task(
                     base_context, str(task.get("capability_pack_id") or ""), {read.page for read in read_repair.reads.values()},
                 )
             elif last_error:
-                attempt_prompt += _validation_feedback(last_error, rejected_output)
+                display = rejected_output
+                if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
+                    display = _service_repair_display(display)
+                attempt_prompt += _validation_feedback(last_error, display)
             if before_attempt:
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:
@@ -1475,24 +1526,19 @@ async def _run_one_task(
                     validate_scoped_service_repositories(
                         read_sources, revision_paths.intersection(canonical_file_map),
                     )
-                elif sources := scoped_module_implementation_sources(read_sources, task.get("owned_paths") or []):
-                    reads = materialize_module_read_implementations(
-                        sources, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                    )
-                    canonical_file_map.update(reads)
-                    canonical_file_map.update(materialize_module_write_implementations(
-                        {**sources, **reads}, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                        access_policy=authored_access_policy,
-                        design_surface_map=task_context.get("design_surface_map"),
+                else:
+                    canonical_file_map.update(materialize_task_service_implementations(
+                        read_sources, task.get("owned_paths") or [], task_context,
+                        subscription_contract=subscription_contract, access_policy=authored_access_policy,
                     ))
                 canonical_file_map = _apply_task_entitlement_gates(
                     canonical_file_map, task_context=task_context, base_context=base_context,
                     subscription_contract=subscription_contract, result_schemas=result_schemas,
                 )
+                if retained_service_module:
+                    failures = module_handler_diagnostics({**read_sources, **canonical_file_map}, retained_service_module)
+                    if failures:
+                        raise ValueError("\n".join(failure.message for failure in failures))
                 module_contract = output.get("module_contract")
                 if isinstance(module_contract, dict) and isinstance(module_contract.get("module_yaml"), dict):
                     manifest_path = f"modules/{module_contract.get('module_id')}/module.yaml"
@@ -1593,6 +1639,22 @@ async def _run_one_task(
         },
     )
     return output
+
+
+def materialize_task_service_implementations(
+    files: dict[str, str], owned_paths: list[str], context: dict[str, Any], *,
+    subscription_contract: dict[str, Any] | None, access_policy: dict[str, Any] | None,
+) -> dict[str, str]:
+    sources = scoped_module_implementation_sources(files, owned_paths)
+    if not sources:
+        return {}
+    args: dict[str, Any] = dict(app_build_plan=context.get("app_build_plan"), data_contract=context.get("data_contract"),
+                                owned_paths=owned_paths, subscription_contract=subscription_contract)
+    reads = materialize_module_read_implementations(sources, **args)
+    writes = materialize_module_write_implementations(
+        {**sources, **reads}, **args, access_policy=access_policy, design_surface_map=context.get("design_surface_map"),
+    )
+    return {**reads, **writes}
 
 
 def _apply_task_entitlement_gates(
@@ -1808,6 +1870,7 @@ def _normalize_owned_page_files_from_plan(
         ]
 
     required_writes = planned_page_writes(pages, plan_context)
+    read_grants = reviewed_page_read_grants(plan_context)
     planned_by_stem: dict[str, dict[str, Any]] = {}
     for page in pages:
         for stem in _page_stems(page):
@@ -1839,10 +1902,11 @@ def _normalize_owned_page_files_from_plan(
                 file_map[path] = normalize_planned_page_content(
                     file_map[path], path=path, modules=modules, reject_api_endpoints=reject_api_endpoints,
                     workflow_names=workflows, workflow_sequences=sequences,
-                    data_contract=data_contract, design_surface_map=surface_map,
+                    data_contract=data_contract, design_surface_map=surface_map, read_grants=read_grants,
                 )
             validate_planned_page(file_map[path], planned, path)
-            validate_required_page_writes(file_map[path], planned["route"], required_writes, path, identity_validated=True)
+            validate_required_page_writes(file_map[path], planned["route"], required_writes, path,
+                                          identity_validated=True, read_grants=read_grants)
         except ValueError as exc:
             message = str(exc)
             failures.append(message if message.startswith(f"{path}:") else f"{path}: {message}")

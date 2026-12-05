@@ -16,7 +16,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
 from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     _clear_plan,
     _missing_revision_page_tasks,
-    validate_revision_result_module_coverage,
+    validate_revision_module_coverage,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
@@ -54,8 +54,12 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
 
     existing_items = data.get("app_task_batch_items")
     try:
-        validate_revision_result_module_coverage(plan, data)
-        if data.get("revision_result_module_coverage") and existing_items and (
+        validate_revision_module_coverage(plan, data)
+        changed_pages = data.get("revision_changed_page_routes")
+        if changed_pages and _missing_revision_page_tasks(plan, data):
+            discard_executable_plan(context_variables)
+            return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
+        if (changed_pages or data.get("revision_result_module_coverage") or data.get("revision_added_module_actions")) and existing_items and (
             not data.get("app_plan_ready")
             or existing_items != [batch_item_for_plan_task(task) for task in plan["build_tasks"]]
         ):
@@ -90,7 +94,8 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
         if isinstance(page, dict) and "retained_ask_context" in page
     }
     retained_asks: dict[str, list[dict[str, Any]]] = {}
-    if revision_baseline_required(data) and data.get("design_docs_build_artifact") and resolve_reviewed_page_writes(data):
+    if (revision_baseline_required(data) and data.get("design_docs_build_artifact")
+            and (changed_pages or resolve_reviewed_page_writes(data))):
         # A plan without its dispatch rows cannot prove that an unmarked page was
         # an explicit coordinated edit. Recover additive duties from the accepted
         # source, or leave AppPlanAgent to produce a fresh review.
@@ -104,7 +109,10 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
         }
         if not set(missing) <= page_paths:
             return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
-    if marked != retained_asks.keys() or (marked and not data.get("app_plan_ready")):
+    # The accepted-source feature projection independently rebinds these pages,
+    # even when the original planner already supplied their workers.
+    bound = (data.get("retained_workflow_page_bindings") or {}).keys()
+    if marked - bound != retained_asks.keys() - bound or (marked and not data.get("app_plan_ready")):
         return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
     result = app_build_plan(AppBuildPlan=plan, context_variables=context_variables, _retained_page_asks=retained_asks)
     hydrated_items = _context_data(context_variables).get("app_task_batch_items")

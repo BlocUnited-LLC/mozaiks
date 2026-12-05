@@ -24,10 +24,11 @@ prompt_middleware:
 - agent: DesignDocsAgent
   filename: ../_shared/ui_surface_context.py
   function: inject_ui_surface_context
-# The newest input on a repair turn is the save rejection, not the agent's own
-# rejected bundle. AG2 appends this fresh to each model request and never
-# records it in conversation history.
+# Keep the requested behavior and owner correction visible alongside the latest
+# validation feedback. AG2 refreshes these inputs without adding them to history.
 statusbar_middleware:
 - agent: DesignDocsAgent
   variables:
+  - refinement_request
+  - design_docs_owner_feedback
   - design_docs_save_feedback
