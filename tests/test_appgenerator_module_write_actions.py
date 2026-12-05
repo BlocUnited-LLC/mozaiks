@@ -362,8 +362,12 @@ def test_authored_restricted_surfaces_on_owner_scoped_writes_are_kept_not_widene
 @pytest.mark.parametrize("surface", ["public", "public_readonly"])
 def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
     output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
-    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed"):
+    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed") as error:
         _closed(output, _contract())
+    # Live runs 21-25 (2026-12-04): a no-sign-in app's first plan declared create_note public and lost a
+    # repair round. A deployed AUTH_ANON_ACCESS=public app served a null-surface create to an anonymous visitor.
+    assert ("Keep api_surface null: it serves signed-in users, and in an app without sign-in "
+            "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
 
 
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
@@ -864,6 +868,54 @@ async def test_generated_writes_scope_stamp_and_hook_through_the_real_adapter(tm
     assert [row["task_id"] for row in (await handler.list_tasks(user_a))["items"]] == [second["item"]["task_id"]]
     with pytest.raises(PersistenceScopeError):
         await user_b.persistence.collection(MODULE, "tasks").insert_one({owner: "a", "task_id": "forged"})
+
+
+@pytest.mark.asyncio
+async def test_shared_reads_reach_the_runtime_filter_but_mutation_hooks_load_only_the_owner_record(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    files = _files(contract)
+    handler_module, service = _import_backend(tmp_path, monkeypatch, files, "shared_tasks")
+    handler = handler_module.TaskManagementHandler()
+    record = {"task_id": "row", "user_id": "author", "title": "Shared"}
+    collection = SimpleNamespace(
+        find_one=AsyncMock(side_effect=lambda query: record if query == {"task_id": "row"} else None),
+        count=AsyncMock(return_value=1), aggregate=AsyncMock(return_value=[record]),
+    )
+    ctx = SimpleNamespace(persistence=SimpleNamespace(
+        app_id="app", principal=PersistencePrincipal(user_id="reader"),
+        collection=lambda module, name: collection,
+    ))
+    assert (await handler.get_tasks(ctx, id="row"))["item"]["title"] == "Shared"
+    assert (await handler.list_tasks(ctx))["items"][0]["title"] == "Shared"
+    collection.count.assert_awaited_once_with({})
+    assert collection.aggregate.await_args.args[0][0] == {"$match": {}}
+    before = AsyncMock()
+    monkeypatch.setattr(service, "before_update_task", before, raising=False)
+    with pytest.raises(ModuleRecordNotFoundError):
+        await handler.update_task(ctx, task_id="row", title="Changed")
+    collection.find_one.assert_awaited_with({"task_id": "row", "user_id": "reader"})
+    before.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shared_and_owned_domain_id_collision_returns_the_written_row(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    _import_backend(tmp_path, monkeypatch, _files(contract), "shared_ids")
+    repo = importlib.import_module("shared_ids.repo")
+    raw = _RawCollection()
+    await raw.insert_one({"task_id": "same", "user_id": "teammate", "title": "Shared"})
+    ctx = _context(raw, "owner")
+    scoped = ctx.persistence.collection(MODULE, "tasks")
+    # The grantee's readable view contains both records. The normal mutation
+    # methods on this adapter still scope writes to its authenticated owner.
+    monkeypatch.setattr(scoped, "find_one", raw.find_one)
+    created = await repo.create_task(ctx, {"task_id": "same", "title": "Mine"})
+    assert created["user_id"] == "owner" and created["title"] == "Mine"
+    updated = await repo.update_task(ctx, "same", {"title": "Edited"})
+    assert updated["user_id"] == "owner" and updated["title"] == "Edited"
+    assert raw.rows[0]["title"] == "Shared"
 
 
 @pytest.mark.asyncio

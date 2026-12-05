@@ -154,6 +154,7 @@ def _collection_rows(files: dict[str, str | bytes], modules: dict[str, ModuleDef
         yield {
             "module": owner, "collection": shape["name"], "entity": shape["entity"], "scope": collection.get("scope"),
             "tenancy": collection["tenancy"], "owner_field": shape["owner_field"], "record_id_field": shape["id_field"],
+            **({"read_grant": collection["read_grant"]} if collection.get("read_grant") else {}),
             "fields": [{"name": f["name"], "type": f["type"], "required": bool(f.get("required")),
                         "nullable": bool(f.get("nullable"))} for f in shape["fields"]],
             "http_write_actions": writes,

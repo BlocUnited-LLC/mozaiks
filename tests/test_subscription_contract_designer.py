@@ -1045,6 +1045,50 @@ def _no_contract_output() -> dict:
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrong_parent", [False, True])
+async def test_app_contract_revision_subscription_uses_selected_concept_design_and_parent(monkeypatch, wrong_parent):
+    from factory_app.workflows._shared import revision_app_source
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core import artifacts
+    from mozaiksai.core.artifacts.models import BuildRecord
+    from tests.factory_export_fixture import draft_inputs
+
+    records, context = draft_inputs(app="app_test", user="user_1")
+    original = {"design_docs": "approved-design", "subscription_contract": "approved-subscription"}
+    source = BuildRecord(id="approved-app", app_id="app_test", build_family="app_bundle", build_key="app_bundle",
+                         version_number=1, lineage_root_id="approved-app", lifecycle_status="current", validation_status="passed",
+                         canonical_inputs_version=original, commit_metadata={"author_user_id": "user_1",
+                         "metadata": {"target_app_id": "app_test", "build_registry_id": "reg"}})
+    records[source.id] = source
+    design = records[context["design_docs_artifact_version_id"]]
+    design.parent_build_record_id = "other-design" if wrong_parent else original["design_docs"]
+    design.canonical_inputs_version = {"concept": "approved-concept"}
+    context.update(user_id="user_1", coding_participation="autonomous", structured_output=_no_contract_output(),
+                   change_intent={"requires_app_contract_revision": True}, workflow_sequence="design_revision",
+                   refinement_request_meta={"build_family": "app_bundle", "build_record_id": source.id,
+                                            "extra": {"canonical_inputs_version": dict(original)}})
+    store = SimpleNamespace(get_build_record=AsyncMock(side_effect=lambda *, app_id, build_record_id: records[build_record_id]))
+    monkeypatch.setattr(artifacts, "get_artifact_store", lambda: store)
+    monkeypatch.setattr(revision_app_source, "get_artifact_store", lambda: store)
+    monkeypatch.setattr(module, "subscription_design_context", AsyncMock(return_value=context))
+    persist = AsyncMock(return_value=SimpleNamespace(id="revised-subscription"))
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    if wrong_parent:
+        with pytest.raises(ValueError, match="did not descend"):
+            await module.save_subscription_contract(context)
+        persist.assert_not_awaited()
+    else:
+        assert (await module.save_subscription_contract(context))["success"]
+        saved = persist.await_args.kwargs
+        assert saved["draft_only"] and saved["resolve_current_parent"] is False
+        assert saved["parent_version_id"] == "approved-subscription"
+        assert saved["input_artifact_kinds"] == ()
+        assert saved["canonical_inputs_version"] == {"concept": "approved-concept", "design_docs": design.id}
+
+
 def _live_designer_context(*, blueprint: dict | None, monetization_enabled: bool, output: dict, chat_id: str | None = "chat_1"):
     """What the tool really receives: a bridge under an overlay, frozen on read."""
     from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge

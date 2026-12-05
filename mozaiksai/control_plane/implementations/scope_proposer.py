@@ -230,13 +230,7 @@ class ArtifactScopeProposer:
                 "Propose the narrowest safe file scope for this Mozaiks coding refinement.",
                 "Return JSON only.",
                 "payload_json:",
-                json.dumps(body, indent=2, sort_keys=True, default=str),
-                "",
-                "Return a JSON object with this exact shape:",
-                (
-                    '{"resolution":"scoped_files|clarify|workflow","selected_paths":["..."],'
-                    '"rationale":"...","confidence":0.0,"clarification_question":null,"signals":["..."]}'
-                ),
+                json.dumps(body, ensure_ascii=False, separators=(",", ":"), default=str),
             ]
         )
 

@@ -25,6 +25,7 @@ from .code_files import (
     planned_page_path,
     safe_relpath,
 )
+from .design_access_policy import reviewed_page_read_grants
 from .module_action_inventory import (
     ModuleActionIndex,
     all_module_actions,
@@ -33,11 +34,13 @@ from .module_action_inventory import (
     pack_module_templates,
     pack_owned_output_paths,
 )
+from .module_read_grants import ReviewedPageReadGrants
 from .page_action_bindings import (
     generated_workflow_names,
     generated_workflow_sequences,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
+    validate_page_read_grants,
 )
 from .page_binding_construction import construct_page_bindings
 from .page_data_bindings import (
@@ -639,6 +642,7 @@ def compile_page_data_sources(
     workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
+    read_grants: ReviewedPageReadGrants | None = None,
     path: str | None = None,
 ) -> int:
     """Compile explicit module/action pairs; never resolve identities from URLs.
@@ -708,10 +712,13 @@ def compile_page_data_sources(
     walk(document, str(document.get("name") or "page") if isinstance(document, dict) else "page")
     contracts = {f"{module_id}/{action_id}": action for module_id, actions in modules.items() for action_id, action in actions.items()}
     normalized = _materialize_table_response_keys(document, contracts)
+    route = document.get("route", "") if isinstance(document, dict) else ""
     constructed = construct_page_bindings(
         document, contracts, data_contract=data_contract, design_surface_map=design_surface_map,
-        workflow_names=workflow_names, page=label,
+        workflow_names=workflow_names, read_grants=read_grants, page=label,
     )
+    if read_grants and read_grants.known_actions and isinstance(document, dict):
+        validate_page_read_grants(document, route, read_grants, label)
     errors = page_data_binding_errors(document, contracts)
     errors.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
     errors.extend(page_refresh_binding_errors(document))
@@ -755,6 +762,7 @@ def compile_authored_page_files(
     data_contract = detach(context.get("data_contract"))
     surface_map = detach(context.get("design_surface_map"))
     compiled = dict(files)
+    read_grants = reviewed_page_read_grants(context) if any(_page_stem_from_path(path) for path in files) else None
     raise_failures = failures is None
     if failures is None:
         failures = []
@@ -778,7 +786,7 @@ def compile_authored_page_files(
             if compile_page_data_sources(
                 document, inventory, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
                 data_contract=None if admin else data_contract, design_surface_map=None if admin else surface_map,
-                path=path,
+                read_grants=None if admin else read_grants, path=path,
             ):
                 compiled[path] = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
         except ValueError as exc:
@@ -802,6 +810,7 @@ def normalize_planned_page_content(
     workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
+    read_grants: ReviewedPageReadGrants | None = None,
 ) -> str:
     """Return page YAML with table primitives corrected, or the original.
 
@@ -819,7 +828,7 @@ def normalize_planned_page_content(
     compiled = compile_page_data_sources(
         document, modules or {}, reject_api_endpoints=reject_api_endpoints, workflow_names=workflow_names,
         workflow_sequences=workflow_sequences,
-        data_contract=data_contract, design_surface_map=design_surface_map, path=path or None,
+        data_contract=data_contract, design_surface_map=design_surface_map, read_grants=read_grants, path=path or None,
     )
     renamed = _align_page_name(document, path)
     if not restructured and not compiled and not renamed:

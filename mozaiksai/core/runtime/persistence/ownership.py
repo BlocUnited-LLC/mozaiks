@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .adapter import PersistencePrincipal, PersistenceScopeError
+from .collection_writes import record_id_field
 from .intent_loader import (
     DataContract,
     DataContractLoadError,
@@ -21,6 +22,7 @@ from .workflow_result import _MARKER
 class CollectionOwnership:
     tenancy: str
     owner_field: str
+    read_grant_record_key: str | None = None
 
     def scope(self, principal: PersistencePrincipal | None) -> dict[str, str]:
         if principal is None or not isinstance(principal.user_id, str) or not principal.user_id.strip():
@@ -40,8 +42,14 @@ def collection_ownership(
         validate_collection_ownership(collection, f"data_contract {module_id}.{entity}", required=False)
         name = str(collection.get("name") or entity)
         tenancy, owner_field = collection.get("tenancy"), collection.get("owner_field")
+        grant_key = None
+        if collection.get("read_grant") == "verified_teammate":
+            fields = collection["fields"]
+            if any(not isinstance(field, dict) or not isinstance(field.get("name"), str) for field in fields):
+                raise DataContractLoadError(f"{module_id}.{entity}: read grants require named collection fields")
+            grant_key = record_id_field(collection, [field["name"] for field in fields])
         policy = (
-            CollectionOwnership(tenancy, owner_field)
+            CollectionOwnership(tenancy, owner_field, grant_key)
             if tenancy in {"per_user", "per_workspace"} and owner_field
             else None
         )

@@ -4039,7 +4039,8 @@ class WorkflowTriggerRequest(BaseModel):
 
     @field_validator("trigger_source")
     @classmethod
-    def _reject_internal_completion(cls, value: str) -> str:
+    def _normalize_public_source(cls, value: str) -> str:
+        value = value.strip().lower() or "chat"
         if value == "run_complete":
             raise ValueError("run_complete is reserved for server-owned journey advancement")
         return value
@@ -4075,6 +4076,7 @@ async def _select_retry_plan(
     lookup = {key: value for key, value in scope.items() if not isinstance(value, dict)}
     child_created = None
     chat_id = failed["_id"]
+    original: RetryPlanSource | None = None
     # A bounded _id lookup per native retry, never a scan for similar sessions.
     for _ in range(16):
         row = await sessions.find_one({"_id": chat_id, **lookup}, {
@@ -4085,14 +4087,29 @@ async def _select_retry_plan(
                 or not isinstance(row.get("failed_at"), datetime) or not isinstance(row.get("created_at"), datetime)
                 or row["created_at"] > row["failed_at"] or (child_created is not None and row["failed_at"] > child_created)):
             return None
-        # A reused plan originated in an earlier WAL; keep following native edges.
-        if row.get("app_plan_ready") and not row.get("retry_plan_source"):
-            return admitted_source(row)
+        marker = row.get("retry_plan_source")
+        if marker is None and row.get("app_plan_ready"):
+            source = admitted_source(row)
+            return source if original is None or original == source else None
         trigger = row.get("trigger_meta") or {}
         parent_id = trigger.get("retry_of_chat_id")
         if (not isinstance(parent_id, str) or trigger.get("trigger_source") != "manual"
                 or _retry_chat_id(scope["app_id"], scope["user_id"], parent_id, binding) != chat_id):
             return None
+        if marker is not None:
+            # A native retry whose pinned plan never reached the batch runner
+            # must return to ordinary planning on its next owner retry.
+            evidence = admitted_source(row)
+            if evidence is None:
+                return None
+            try:
+                pinned = RetryPlanSource.model_validate(marker)
+            except ValueError:
+                return None
+            if (pinned.plan_sha256 != evidence.plan_sha256 or pinned.dispatch_sha256 != evidence.dispatch_sha256
+                    or original is not None and pinned != original):
+                return None
+            original = pinned  # This retry's planner response belongs to the original WAL.
         child_created, chat_id = row["created_at"], parent_id
     return None
 
@@ -4153,6 +4170,7 @@ def _matches_failed_revision(snapshot: dict[str, Any], source: dict[str, Any], c
 
 async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str, Any], binding: RunBuildBinding) -> None:
     from factory_app.workflows._shared.workflow_integration import (
+        is_approved_empty_workflow_partition,
         read_verified_workflow_archive,
         workflow_integration_metadata_from_artifact,
         workflow_result_write_plans,
@@ -4163,12 +4181,22 @@ async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str
     review, selection = metadata.get("workflow_plan_review"), parent.get("PatternSelection")
     if (record.build_family != "workflow_bundle" or record.id != parent.get("artifact_version_id")
             or any(metadata.get(k) != v for k, v in binding.model_dump().items())
-            or parent.get("workflow_bundle_export_outcome") != "ready" or parent.get("workflow_bundle_validation_status") != "passed"
-            or parent.get("workflow_review_outcome") != "approved"
             or not isinstance(review, dict) or review.get("status") != "approved" or review != parent.get("workflow_plan_review")
             or not isinstance(selection, dict) or not isinstance(selection.get("workflows"), list)
             or not all(isinstance(w, dict) and isinstance(w.get("name"), str) for w in selection["workflows"])
             or review.get("selection_hash") != selection_fingerprint(selection)):
+        raise ValueError("The predecessor has no matching reviewed workflow export")
+    if not selection["workflows"]:
+        # The approved empty partition ends at plan review and produces no executable archive.
+        catalog = metadata.get("workflow_integration_metadata")
+        if (parent.get("workflow_review_outcome") != "no_workflows" or parent.get("workflow_bundle_validation_status") is not None
+                or parent.get("workflow_bundle_export_outcome") != "blocked" or metadata.get("artifact_path") is not None
+                or not isinstance(catalog, dict) or catalog.get("bundle_name") != record.build_key or selection.get("pack_name") != record.build_key
+                or not is_approved_empty_workflow_partition(record) or not workflow_integration_metadata_from_artifact(record)):
+            raise ValueError("The predecessor has no matching approved empty workflow partition")
+        return
+    if (parent.get("workflow_bundle_export_outcome") != "ready" or parent.get("workflow_bundle_validation_status") != "passed"
+            or parent.get("workflow_review_outcome") != "approved"):
         raise ValueError("The predecessor has no matching reviewed workflow export")
     await to_thread(read_verified_workflow_archive, record)
     catalog = workflow_integration_metadata_from_artifact(record)
@@ -4179,6 +4207,36 @@ async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str
     if (actual != expected or len(actual) != len(catalog["workflows"])
             or len(expected) != len(selection["workflows"])):
         raise ValueError("The workflow export differs from the reviewed result plan")
+
+
+async def _verify_pre_hydration_retry_pins(
+    sessions: Any, *, child: dict[str, Any], query: dict[str, Any], pins: dict[str, str],
+    app_id: str, user_id: str, binding: RunBuildBinding,
+) -> None:
+    """Follow only native retry edges back to the app and workflow pins recorded by hydration."""
+    for _ in range(16):
+        meta = child.get("trigger_meta")
+        if not isinstance(meta, dict):
+            break
+        prior_id = meta.get("retry_of_chat_id")
+        if (meta.get("trigger_source") != "manual" or not isinstance(prior_id, str)
+                or meta.get("build_record_id") != pins["revision_source_artifact_version_id"]
+                or child["_id"] != _retry_chat_id(app_id, user_id, prior_id, binding)):
+            break
+        prior = await sessions.find_one(
+            {**query, "_id": prior_id}, dict.fromkeys((*pins, "created_at", "failed_at", "trigger_meta"), 1),
+        )
+        if not prior:
+            break
+        started, failed, next_start = prior.get("created_at"), prior.get("failed_at"), child.get("created_at")
+        if (not all(isinstance(stamp, datetime) for stamp in (started, failed, next_start))
+                or not started <= failed <= next_start
+                or any(prior[key] != value for key, value in pins.items() if key in prior)):
+            break
+        if pins.keys() <= prior.keys():
+            return
+        child = prior
+    raise ValueError("Missing verified source pins for the app-stage retry")
 
 
 async def _verified_retry_predecessor(
@@ -4222,10 +4280,12 @@ async def _verified_retry_predecessor(
     workflow_handoff = (workflow_id == "AppGenerator" and journey.steps[position - 1].workflows == ["AgentGenerator"]
                         and change.build_family == "app_bundle")
     stage_artifact = change.build_record_id
+    pins: dict[str, str] = {}
     if workflow_handoff:
         request = source.get("refinement_request_meta") or {}
-        stage_artifact = TypeAdapter(BuildIdentity).validate_python(source.get("workflow_bundle_artifact_version_id"))
-        if (not source.get("journey_parent_chat_id") or source.get("revision_source_artifact_version_id") != change.build_record_id
+        stage_artifact = TypeAdapter(BuildIdentity).validate_python(source.get("artifact_version_id"))
+        pins = {"revision_source_artifact_version_id": change.build_record_id, "workflow_bundle_artifact_version_id": stage_artifact}
+        if (not source.get("journey_parent_chat_id") or any(source[key] != value for key, value in pins.items() if key in source)
                 or not isinstance(request, dict) or request.get("build_record_id") != change.build_record_id
                 or request.get("build_family") != change.build_family):
             raise ValueError("Saved app stage does not identify its original app and upstream workflow")
@@ -4259,11 +4319,15 @@ async def _verified_retry_predecessor(
                 or parent["completed_at"] > child["created_at"]):
             raise ValueError("The completed predecessor does not precede this stage")
         meta = child.get("trigger_meta") or {}
-        if meta.get("trigger_source") == "manual" and meta.get("retry_of_chat_id"):
-            prior = await sessions.find_one({**owned_build, **scope, "artifact_version_id": stage_artifact if is_workflow_parent else change.build_record_id,
-                                             "_id": meta["retry_of_chat_id"], "workflow_name": child["workflow_name"],
-                                             "journey_position": index + 1, "status": 2}, {"_id": 1})
-            if not prior:
+        prior_scope = {**owned_build, **scope, "artifact_version_id": expected_artifact, "workflow_name": child["workflow_name"],
+                       "journey_position": index + 1, "status": 2}
+        if is_workflow_parent and not pins.keys() <= child.keys():
+            await _verify_pre_hydration_retry_pins(
+                sessions, child=child, query={**prior_scope, "journey_parent_chat_id": parent["_id"]}, pins=pins,
+                app_id=app_id, user_id=user_id, binding=binding,
+            )
+        elif meta.get("trigger_source") == "manual" and meta.get("retry_of_chat_id"):
+            if not await sessions.find_one({**prior_scope, "_id": meta["retry_of_chat_id"]}, {"_id": 1}):
                 raise ValueError("Missing failed source for the saved stage retry")
         elif meta != {"trigger_source": "run_complete"}:
             raise ValueError("Workflow stage has no verified journey launch")
@@ -4325,8 +4389,24 @@ async def _verified_retry_predecessor(
     return root_meta, immediate_parent, projected_inputs
 
 
+async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, build_registry_id: str, store: Any) -> dict[str, Any]:
+    from factory_app.workflows._shared.document_revision import capture_app_design_revision_baseline
+
+    baseline = await capture_app_design_revision_baseline(
+        source, owner_user_id=user_id, build_registry_id=build_registry_id, artifact_store=store,
+    )
+    concept = baseline["context"]["concept_blueprint"]
+    return {
+        "document_revision_baseline": baseline,
+        "app_contract_concept": {
+            "record_id": baseline["inputs"]["concept"]["_id"], "blueprint": concept,
+            "overview": baseline["context"]["concept_overview"], "api_endpoints": concept.get("api_endpoints", []),
+        },
+    }
+
+
 async def _failed_workflow_retry_contribution(
-    body: WorkflowTriggerRequest, *, app_id: str, user_id: str,
+    body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
@@ -4413,6 +4493,10 @@ async def _failed_workflow_retry_contribution(
     metadata = _version_metadata(baseline)
     if metadata.get("build_registry_id") != binding.build_registry_id or metadata.get("target_app_id") != binding.target_app_id:
         raise ValueError("Selected retry baseline does not belong to the registered target")
+    await _require_refinement_evidence_approval(
+        request, principal=principal, host_app_id=app_id, owner_user_id=user_id,
+        target_app_id=binding.target_app_id, build_registry_id=binding.build_registry_id,
+    )
     try:
         await require_accepted_genesis_baseline(
             baseline, owner_user_id=user_id, execution_app_id=app_id,
@@ -4426,6 +4510,10 @@ async def _failed_workflow_retry_contribution(
     # generated output, validation, counters, or mutable workspace copy.
     extra = {"change_request_id": change_id, "revision_id": revision_id,
              "files_manifest": [entry.model_dump(mode="python") for entry in baseline.files_manifest]}
+    if change.change_intent.requires_app_contract_revision:
+        if request.extra.get("canonical_inputs_version") != baseline.canonical_inputs_version:
+            raise ValueError("The selected app inputs differ from the saved refinement request")
+        extra["canonical_inputs_version"] = dict(baseline.canonical_inputs_version)
     if metadata.get("workspace_dir"):
         extra.update(lifecycle_state="review", bundle_path=metadata["workspace_dir"])
     request = request.model_copy(update={"app_id": app_id, "user_id": user_id, "target_app_id": binding.target_app_id, "extra": extra})
@@ -4438,8 +4526,20 @@ async def _failed_workflow_retry_contribution(
         "revision_origin_workflow": request.requested_workflow_id or body.workflow_id,
         "workflow_sequence": journey_id, "screen": request.source_surface,
     }
+    if request.build_evidence:
+        seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
     if change.change_intent.branding_intent in {"visual_redesign", "new_logo"}:
         seed["parent_theme_config"] = await _saved_parent_theme(baseline)
+    if change.change_intent.requires_app_contract_revision:
+        from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+
+        try:
+            inputs = await _app_contract_revision_inputs(
+                baseline, user_id=user_id, build_registry_id=binding.build_registry_id, store=store,
+            )
+        except (ValueError, OSError, ContentNotFoundError) as exc:
+            raise ValueError("The selected app's saved design inputs could not be verified") from exc
+        seed.update(_project_launch_context(inputs, body.workflow_id))
     if extra.get("lifecycle_state"):
         seed["lifecycle_state"] = extra["lifecycle_state"]
     contribution = TriggerRoutingContribution(
@@ -5001,6 +5101,34 @@ async def _refuse_pack_code_from_an_unadmitted_baseline(
         )
 
 
+async def _require_refinement_evidence_approval(
+    request: RefinementRequest, *, principal: UserPrincipal, host_app_id: str, owner_user_id: str,
+    target_app_id: str, build_registry_id: str | None,
+) -> None:
+    """Bind the public request to the approval held by the authenticated host."""
+    if not request.build_evidence:
+        return
+    denied = "The approved evidence for this build is unavailable or has changed."
+    resolve = getattr(app.state, "resolve_refinement_evidence_approval", None)
+    if resolve is None or not build_registry_id:
+        raise HTTPException(status_code=409, detail=denied)
+    try:
+        approved = await resolve(
+            principal=principal, host_app_id=host_app_id, owner_user_id=owner_user_id,
+            target_app_id=target_app_id, build_registry_id=build_registry_id,
+            baseline_build_id=request.build_record_id, approval_id=request.evidence_approval_id,
+        )
+    except Exception as exc:
+        logger.warning("Refinement evidence lookup unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=409, detail=denied) from exc
+    if approved != {
+        "raw_user_request": request.raw_user_request,
+        "build_key": request.normalized_build_key(),
+        "build_evidence": [item.model_dump() for item in request.build_evidence],
+    }:
+        raise HTTPException(status_code=409, detail=denied)
+
+
 def _require_server_proposed_scope(pending: dict[str, Any], change: Any, request: RefinementRequest) -> None:
     """Bind a confirmation to the scope this endpoint proposed for the change request.
 
@@ -5058,7 +5186,7 @@ def _confirmed_refinement_decision(
         for field in (
             "app_id", "target_app_id", "user_id", "request_kind", "declared_change_class",
             "build_family", "build_key", "build_record_id", "raw_user_request",
-            "requested_workflow_id", "source_surface", "refinement_model",
+            "requested_workflow_id", "source_surface", "refinement_model", "evidence_approval_id", "build_evidence",
         )
     ):
         raise HTTPException(status_code=409, detail="The proposed scope belongs to a different request or artifact. Submit the change again.")
@@ -5116,7 +5244,7 @@ async def trigger_workflow(
     retry_contribution = None
     if body.retry_failed:
         try:
-            retry_contribution = await _failed_workflow_retry_contribution(body, app_id=app_id, user_id=user_id)
+            retry_contribution = await _failed_workflow_retry_contribution(body, principal=principal, app_id=app_id, user_id=user_id)
             if isinstance(retry_contribution, _DownstreamRetry):
                 result = await _launch_downstream_retry(retry_contribution, app_id=app_id, user_id=user_id)
                 return _workflow_trigger_response(result)
@@ -5157,7 +5285,8 @@ async def trigger_workflow(
         protected_context = {
             "run_build_binding", "build_registry_id", "build_id", "target_app_id",
             "artifact_root", "bundle_path", "lifecycle_state", "artifact_version_id",
-            "app_id", "user_id", "chat_id",
+            "app_id", "user_id", "chat_id", "refinement_request_meta", "build_evidence", "evidence_approval_id",
+            "document_revision_baseline", "revision_source_artifact_version_id", "app_contract_concept",
         }
         if protected_context.intersection(body.context_variables):
             raise HTTPException(status_code=400, detail="Refinement context cannot override saved build identity or paths")
@@ -5245,6 +5374,11 @@ async def trigger_workflow(
         ) if refinement_request.build_record_id else None
         if source_version is None or source_version.build_family != refinement_request.build_family:
             raise HTTPException(status_code=404, detail="Selected refinement artifact not found")
+        if refinement_request.build_evidence and (
+            body.context_variables or body.artifact_key not in {None, source_version.build_key}
+            or source_version.build_key != refinement_request.normalized_build_key()
+        ):
+            raise HTTPException(status_code=409, detail="A saved evidence approval cannot override its build inputs.")
         if refinement_request.source_surface == "project_document":
             if (body.context_variables or body.workflow_id or body.journey_id or settings_selection is not None
                     or body.source_chat_id or body.artifact_key not in {None, source_version.build_key}
@@ -5307,6 +5441,7 @@ async def trigger_workflow(
             safe_extra["settings_selection"] = settings_selection.model_dump()
         if document_origin is not None:
             safe_extra["document_origin"] = document_origin.model_dump()
+        if document_origin is not None or (source_version.build_family == "app_bundle" and source_version.canonical_inputs_version):
             safe_extra["canonical_inputs_version"] = dict(source_version.canonical_inputs_version)
         safe_extra["files_manifest"] = [entry.model_dump(mode="python") for entry in source_version.files_manifest]
         if metadata.get("workspace_dir"):
@@ -5326,6 +5461,14 @@ async def trigger_workflow(
             )
             if change is None or change.created_by_user_id != user_id:
                 raise HTTPException(status_code=404, detail="Refinement change request not found")
+            stored = getattr(change, "refinement_request", None)
+            if (getattr(stored, "evidence_approval_id", None) != refinement_request.evidence_approval_id
+                    or getattr(stored, "build_evidence", ()) != refinement_request.build_evidence):
+                raise HTTPException(status_code=409, detail="The evidence differs from the saved change request.")
+        await _require_refinement_evidence_approval(
+            refinement_request, principal=principal, host_app_id=app_id, owner_user_id=user_id,
+            target_app_id=artifact_app_id, build_registry_id=build_registry_id,
+        )
         if persisted_revision_id:
             snapshot = await session_router.get_session_snapshot(app_id=app_id, user_id=user_id)
             if not snapshot or snapshot.get("active_revision_id") != persisted_revision_id:
@@ -5459,6 +5602,7 @@ async def trigger_workflow(
             and not workflow_continuation
             and not branding_workflow
             and not refinement_decision.change_intent.requires_workflow_revision
+            and not refinement_decision.change_intent.requires_app_contract_revision
             and orchestration_control.contract_surface_enabled()
             and refinement_decision.change_intent.change_class.value in {"design", "feature"}
             and refinement_request.build_family == "app_bundle"
@@ -5469,6 +5613,13 @@ async def trigger_workflow(
                 status_code=409,
                 detail="This change needs a broader plan than the selected files allow. Narrow the request, or clear the file limit and submit it for a broader review. No files were changed.",
             )
+        if refinement_decision.change_intent.requires_app_contract_revision:
+            try:
+                refinement_decision.context_seed.update(await _app_contract_revision_inputs(
+                    source_version, user_id=user_id, build_registry_id=build_registry_id, store=get_artifact_store(),
+                ))
+            except (ValueError, OSError, ContentNotFoundError) as exc:
+                raise HTTPException(status_code=409, detail="The selected app's saved design inputs could not be verified") from exc
         if branding_workflow:
             saved_context_keys = {
                 "parent_theme_config", "parent_shell_config", "refinement_request",
@@ -5986,7 +6137,8 @@ async def trigger_workflow(
                 TriggerRoutingContribution(
                     workflow_id=refinement_decision.workflow_id,
                     journey_id=refinement_decision.workflow_sequence,
-                    require_exact_route=settings_selection is not None or document_origin is not None,
+                    require_exact_route=(settings_selection is not None or document_origin is not None
+                                         or refinement_decision.change_intent.requires_app_contract_revision),
                     context_seed=refinement_decision.context_seed,
                     explanation=refinement_decision.explanation,
                     is_full_restart=refinement_decision.is_full_restart,

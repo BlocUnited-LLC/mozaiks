@@ -22,14 +22,16 @@ _MAX_WALK_ITEMS = 4_000
 _MAX_SELECTED_PAGES = 8
 
 
-def _is_page_path(path: str) -> bool:
-    parts = PurePosixPath(path).parts
-    return (
-        path == str(PurePosixPath(path)) and "\\" not in path
-        and parts[:2] == ("ui", "pages")
-        and ((len(parts) == 3 and parts[2].endswith((".yaml", ".yml")))
-             or (len(parts) == 4 and parts[3] in {"page.yaml", "page.yml"}))
-    )
+def declarative_page_name(path: str) -> str | None:
+    relative = PurePosixPath(path)
+    parts = relative.parts
+    if path != str(relative) or "\\" in path or ".." in parts or parts[:2] != ("ui", "pages"):
+        return None
+    if len(parts) == 3 and relative.suffix in {".yaml", ".yml"}:
+        return relative.stem
+    if len(parts) == 4 and relative.name in {"page.yaml", "page.yml"}:
+        return relative.parent.name
+    return None
 
 
 def _page_document(content: str) -> dict[str, Any] | None:
@@ -70,7 +72,7 @@ def selected_file_contracts(
             continue
         if path == APP_AUTH_CONFIG_PATH:
             contracts[path] = AppAuthContract.model_json_schema()
-        elif _is_page_path(path):
+        elif declarative_page_name(path):
             pages += 1
             if pages > _MAX_SELECTED_PAGES:
                 contracts[path] = {"source_document_available": False,
@@ -95,7 +97,7 @@ def server_page_bindings(*, file_map: dict[str, str], selected_paths: list[str])
     """Describe validated server-table module references as read-only context."""
     result: list[dict[str, Any]] = []
     for path in dict.fromkeys(selected_paths):
-        if not _is_page_path(path) or path not in file_map:
+        if not declarative_page_name(path) or path not in file_map:
             continue
         raw = _page_document(file_map[path])
         if raw is None:

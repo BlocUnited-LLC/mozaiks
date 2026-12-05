@@ -15,6 +15,37 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A generated app's list search can cover only the fields the product asks
+  for. A data-contract collection may declare `search_fields` (for example
+  `["title"]`); the list search matches only those, and still matches every
+  text field when none are declared. A refinement such as "search notes by
+  title" is routed as a design change so the contract can change.
+- When a generated app's get action misses a record it just created, runtime
+  validation now names the field the canonical get looks records up by, and
+  why, instead of only suggesting a fixture. AppGenerator states that key to
+  the service author up front.
+- A generated app's canonical get finds a record by the same key its update
+  and delete use: `search_by` when the data contract sets one, else the record
+  id its canonical create assigns (`<entity>_id`, else `id`). Before, such a
+  collection with no `search_by` was looked up by Mongo `_id`, which the app
+  never shows. A page can now offer edit and delete on it without a unique
+  index. A collection without a canonical create (written by a workflow) still
+  uses Mongo `_id`, the only key every record carries.
+- A generated app without sign-in no longer ships pages nobody can open. Pages
+  require sign-in unless they say otherwise, so a page that left it out showed a
+  blank preview. AppGenerator now makes such pages public, tells the page author
+  the app has no sign-in, and refuses a page that explicitly requires sign-in.
+- AppGenerator no longer plans module records on a page section that can only
+  show static content. Plan review refuses a data binding on a primitive such
+  as Timeline and names the primitives that load records, so a generated app
+  shows what it saves.
+- Factory assigns a module manifest and backend writer when a revision adds an
+  approved action. Final validation names any reviewed actions missing from the bundle.
+- Agents on Gemini no longer leave optional fields out of their structured
+  output. Gemini now receives the same every-key-required schema as OpenAI, so
+  a field such as AgentGenerator's no-workflow rationale arrives as a value or
+  `null` instead of missing, which had failed builds of apps without AI
+  workflows.
 - AppGenerator can plan and build apps on the default Gemini model. Gemini
   rejected the structured-output schemas of four AppGenerator agents (app plan,
   app schema, module contracts, controllers) as too complex, so no app could be
@@ -22,6 +53,11 @@ This project follows a practical pre-1.0 changelog format:
   Agents can now declare `prompted_schema_providers` in `agents.yaml`, and
   those four declare `google`. They use AG2's prompted schema transport on
   Gemini and keep native schemas on other providers.
+- Studio's link to another app branding or subscription settings edit awaiting
+  a decision opens the host's declared route for that page, when its only
+  parameter is the app id. A host that keeps an app's subscription plans at
+  another path than `/apps/:appId/billing` is followed there. Project (building)
+  edits and hosts without such a route keep the framework default.
 - Generated app validation accepts the shared auth facade across LF, CRLF and
   CR line endings while preserving source bytes and rejecting code changes.
 - AgentGenerator guidance distinguishes concurrent bundle generation from
@@ -186,6 +222,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- Private records can opt in to one read-only teammate per record. The owner can
+  replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP
   service. Self-hosted operators and managed hosts set the same `SMTP_*` names,
   which the generated env examples and deployment manifest now list. The pack's

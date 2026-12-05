@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidenceBinding
 from mozaiksai.core.session.build_binding import RefinementModel
 
 
@@ -73,7 +74,7 @@ class ArtifactCommitMetadata(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class RefinementRequestPayload(BaseModel):
+class RefinementRequestPayload(RefinementEvidenceBinding):
     model_config = ConfigDict(extra="forbid")
 
     request_kind: str = "refinement"
@@ -81,7 +82,6 @@ class RefinementRequestPayload(BaseModel):
     declared_change_class: ChangeClassification | None = None
     build_family: str
     build_key: str | None = None
-    build_record_id: str | None = None
     raw_user_request: str = ""
     source_surface: str | None = None
     app_id: str | None = None
@@ -97,6 +97,7 @@ class ChangeIntentDoc(BaseModel):
     change_class: ChangeClassification
     branding_intent: BrandingIntent | None = None
     requires_workflow_revision: bool = False
+    requires_app_contract_revision: bool = False
     source: str = "declared"
     signals: list[str] = Field(default_factory=list)
     rationale: str

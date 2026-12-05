@@ -151,7 +151,7 @@ async def test_both_subscription_routes_keep_exact_baseline_at_allocation(settin
     from mozaiksai.hosts import studio
 
     build, harness = settings_trigger
-    intent = SimpleNamespace(branding_intent=None, requires_workflow_revision=False, change_class=SimpleNamespace(value="patch"), model_dump=lambda **_: {})
+    intent = SimpleNamespace(branding_intent=None, requires_workflow_revision=False, requires_app_contract_revision=False, change_class=SimpleNamespace(value="patch"), model_dump=lambda **_: {})
     harness.route_refinement_request.return_value = SimpleNamespace(
         is_full_restart=False, workflow_sequence=sequence, workflow_id="SubscriptionContractDesigner", change_intent=intent,
         context_seed={}, impact_set=SimpleNamespace(model_dump=lambda **_: {}), explanation="Bounded subscription edit",
@@ -262,7 +262,7 @@ async def test_branding_color_proposer_cannot_expand_beyond_saved_theme(settings
         "raw_user_request": "Change the primary color.", "source_surface": "branding_settings",
     }, "coding_request": {}}
     harness.coding_enabled = lambda: True
-    intent = SimpleNamespace(branding_intent="theme_color_patch", requires_workflow_revision=False, change_class=SimpleNamespace(value="patch"))
+    intent = SimpleNamespace(branding_intent="theme_color_patch", requires_workflow_revision=False, requires_app_contract_revision=False, change_class=SimpleNamespace(value="patch"))
     harness.route_refinement_request.return_value = SimpleNamespace(
         is_full_restart=False, workflow_sequence="app_revision", workflow_id="AppGenerator", change_intent=intent, context_seed={},
     )

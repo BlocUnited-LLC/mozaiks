@@ -279,7 +279,12 @@ models:
 Schema transport is selected separately from this acceptance contract:
 
 - `LLM_STRUCTURED_OUTPUT_MODE=native` is the default and keeps the existing
-  provider-native schema preparation.
+  provider-native schema preparation. OpenAI, Azure and Gemini receive the
+  wire projection from `get_provider_response_model`, which requires every
+  property (a nullable field must still be present, as `null`). Gemini decodes
+  against the schema and otherwise leaves optional properties out: PatternAgent
+  dropped `pack_partition_reason` in 10 of 15 samples. Anthropic and Ollama
+  receive the declared model.
 - `LLM_STRUCTURED_OUTPUT_MODE=prompted` uses AG2's
   [PromptedSchema](https://docs.ag2.ai/docs/user-guide/structured_output/).
   AG2 includes the same declared model's JSON schema in the system prompt and

@@ -112,6 +112,28 @@ def _agent_variables(workflow_id: str, agent_name: str) -> set[str]:
     return set((agents.get(agent_name) or {}).get("variables") or [])
 
 
+@pytest.mark.parametrize("workflow_id", (*BUILD_SEQUENCE_WORKFLOWS, "AppReview"))
+def test_refinement_request_metadata_is_trusted_across_the_factory_journey(workflow_id, monkeypatch):
+    from mozaiksai.core.session.launcher import validate_context_for_workflow
+    from mozaiksai.core.workflow.context.authority import ContextAuthorityError
+    from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+    metadata = {"refinement_request_meta": {"build_evidence": [{"observation": "saved observation"}]}}
+    config = {"context_variables": _load_context_variables(workflow_id)}
+    monkeypatch.setattr(workflow_manager, "get_config", lambda workflow: config)
+    policy = build_context_authority_policy(workflow_name=workflow_id, definitions=config["context_variables"]["definitions"])
+    for writer in ("caller_input", "live_user_context", "context_bridge", "tool_writeback", "structured_output"):
+        with pytest.raises(ContextAuthorityError):
+            policy.require_can_write("refinement_request_meta", writer_id=writer)
+    with pytest.raises(ContextAuthorityError):
+        validate_context_for_workflow(workflow_id, metadata, writer_id="caller_input")
+    assert validate_context_for_workflow(workflow_id, metadata, writer_id="transition_router") == metadata
+    assert _project_launch_context(metadata, workflow_id) == metadata
+    assert policy.filter_for_replay(metadata, writer_id="persisted_replay") == metadata
+    assert policy.can_write("refinement_request_meta", writer_id="deterministic_tool") == (workflow_id == "AppReview")
+
+
 def test_appgenerator_tool_state_writes_are_declared_and_authorized():
     definitions = _definitions("AppGenerator")
     policy = build_context_authority_policy(workflow_name="AppGenerator", definitions=definitions)

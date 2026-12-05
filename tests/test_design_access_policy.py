@@ -76,6 +76,27 @@ def _approved_context(monkeypatch, persistence):
     return context, summary
 
 
+def test_action_button_requires_a_callable_write_before_design_approval(monkeypatch, persistence):
+    context = ownership._context(managed=False)
+    ui = _approve(monkeypatch, persistence)
+    bundle = _bundle()
+    page = bundle["experience_spec"]["pages"][0]
+    write = {"label": "Edit", "action_type": "submit", "data_source": {"module_id": "reports", "action_id": "update_report"}}
+    section = {"id": "edit", "primitive": "ActionButton", "intent": "Edit the report", "config_hint": json.dumps(write)}
+    page["sections"].append(section)
+
+    rejected = inventory._save(context, bundle)
+    assert rejected["outcome"] == "revise"
+    assert f"{page['route']} section 'edit'" in rejected["error"] and "actions[]" in rejected["error"]
+    ui.assert_not_awaited()
+    persistence[2].assert_not_awaited()
+
+    section["config_hint"] = json.dumps({"actions": [write]})
+    accepted = inventory._save(context, bundle)
+    assert accepted["outcome"] == "saved", accepted
+    ui.assert_awaited_once()
+
+
 def test_design_model_preserves_typed_access_policy():
     models, _ = load_workflow_structured_outputs("DesignDocs")
     bundle = _bundle()
@@ -166,7 +187,7 @@ def test_unknown_read_feedback_reaches_next_declared_prompt_without_authorizing(
     # The feedback is the repair turn's newest input (statusbar), not a prompt context value.
     middleware = yaml.safe_load((workflow_dir / "middleware.yaml").read_text(encoding="utf-8"))
     statusbar = {entry["agent"]: entry["variables"] for entry in middleware["statusbar_middleware"]}
-    assert statusbar["DesignDocsAgent"] == ["design_docs_save_feedback"]
+    assert statusbar["DesignDocsAgent"] == ["refinement_request", "design_docs_owner_feedback", "design_docs_save_feedback"]
     runner._context_bridge = context
     runner._context_exposures = []
     runner._context_variables = [key for key in variables if key not in statusbar["DesignDocsAgent"]]
@@ -286,6 +307,39 @@ def test_explicit_module_writes_require_review_and_bind_the_saved_contract(monke
     else:
         del altered["module_writes"]
     context.set("design_docs_artifact", _record(modified))
+    with pytest.raises(ValueError, match="review does not match"):
+        resolve_design_access_policy(context)
+
+
+def test_single_teammate_read_grant_requires_review_and_survives_design_materialization(monkeypatch, persistence):
+    bundle = _bundle()
+    bundle["access_policy"] = {"roles": [], "grants": []}
+    collection = bundle["data_contract"]["surfaces"][0]["collections"][0]
+    collection.update(tenancy="per_user", owner_field="author", read_grant="verified_teammate")
+    collection["fields"].append({**collection["fields"][0], "name": "author"})
+    models, _ = load_workflow_structured_outputs("DesignDocs")
+    schema = models["DataContractCollection"]
+    assert schema.model_validate(collection).model_dump(mode="json")["read_grant"] == "verified_teammate"
+    private = {key: value for key, value in collection.items() if key != "read_grant"}
+    assert schema.model_validate(private).read_grant is None
+    with pytest.raises(ValueError):
+        schema.model_validate({**collection, "read_grant": "public"})
+
+    async def review(_tool, payload, **_kwargs):
+        assert any("reports.reports" in line and "one verified teammate" in line for line in payload["checkpoints"])
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr(save_design_doc, "use_ui_tool", AsyncMock(side_effect=review))
+    context = ownership._context(managed=False)
+    result = inventory._save(context, bundle)
+    assert result["outcome"] == "saved", result
+    summary = persistence[2].await_args.kwargs["summary_payload"]
+    saved = summary["data_contract"]["surfaces"][0]["collections"][0]
+    assert saved["read_grant"] == "verified_teammate"
+    context.set("design_docs_artifact", _record(summary))
+    assert resolve_design_access_policy(context) == bundle["access_policy"]
+    del saved["read_grant"]
+    context.set("design_docs_artifact", _record(summary))
     with pytest.raises(ValueError, match="review does not match"):
         resolve_design_access_policy(context)
 
@@ -447,6 +501,42 @@ def test_owner_correction_does_not_allow_an_extra_structural_failure(monkeypatch
     ui.assert_awaited_once()
     persistence[1].assert_not_called()
     persistence[2].assert_not_awaited()
+
+
+def test_owner_request_and_correction_reach_the_next_model_call_after_a_structural_rejection(monkeypatch, persistence):
+    import json
+
+    from ag2 import Agent
+
+    from mozaiksai.core.workflow.execution.middleware import build_statusbar_middleware
+    from tests.test_statusbar_middleware import _Provider
+
+    context = ownership._context(managed=False)
+    request = "Let me share my report with one teammate."
+    correction = "Let me edit my own report and remove the teammate's access."
+    context.set("refinement_request", request)
+    _approve(monkeypatch, persistence, action="request_changes", overrides={"rationale": correction})
+    assert inventory._save(context, _bundle())["outcome"] == "review_changes"
+    invalid = _bundle()
+    invalid["access_policy"]["grants"][0]["actions"] = ["create_report"]
+    rejected = inventory._save(context, invalid)
+    assert rejected["outcome"] == "revise"
+    assert context.get("design_docs_owner_feedback") == correction
+
+    config = yaml.safe_load((inventory.ROOT / "factory_app/workflows/DesignDocs/middleware.yaml").read_text(encoding="utf-8"))
+    variables = next(entry["variables"] for entry in config["statusbar_middleware"] if entry["agent"] == "DesignDocsAgent")
+    provider = _Provider()
+    agent = Agent("DesignDocsAgent", prompt="Propose a revised design.", config=provider, middleware=[
+        build_statusbar_middleware(context_bridge=context, variables=variables),
+    ])
+    asyncio.run(agent.ask("Continue."))
+    last_input = json.dumps(provider.calls[0]["messages"][-1])
+    for item in (request, correction, "omits canonical write grants"):
+        assert item in last_input
+    assert context.get("access_policy") is None
+    _approve(monkeypatch, persistence)
+    assert inventory._save(context, _bundle())["outcome"] == "saved"
+    assert context.get("design_docs_owner_feedback") == ""
 
 
 @pytest.mark.parametrize("overrides", [{"review_id": "old-review"}, {"approved": True}, {"approved": "false"}])

@@ -18,6 +18,7 @@ from pydantic import (
 
 from mozaiksai.control_plane.config import RefinementModel
 from mozaiksai.core.artifacts.models import BrandingIntent
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidenceBinding
 from mozaiksai.core.session.model import SessionLifecycle, TriggerInput
 from mozaiksai.core.session.trigger_routing import TriggerRoutingContribution
 from mozaiksai.core.usage.context import AuxiliaryUsageContext
@@ -248,7 +249,7 @@ class ArtifactKind(StrEnum):
     CONCEPT = "concept"
 
 
-class RefinementRequest(BaseModel):
+class RefinementRequest(RefinementEvidenceBinding):
     model_config = ConfigDict(extra="forbid")
 
     request_kind: str = "refinement"
@@ -256,7 +257,6 @@ class RefinementRequest(BaseModel):
     declared_change_class: ChangeClass | None = None
     build_family: str
     build_key: str | None = None
-    build_record_id: str | None = None
     raw_user_request: str = ""
     source_surface: str | None = None
     app_id: str | None = None
@@ -271,6 +271,9 @@ class RefinementRequest(BaseModel):
         payload = cast(dict[str, Any], handler(self))
         if self.refinement_model is None:
             payload.pop("refinement_model", None)
+        if not self.build_evidence:
+            payload.pop("build_evidence", None)
+            payload.pop("evidence_approval_id", None)
         return payload
 
     @property
@@ -335,6 +338,8 @@ class RefinementRequest(BaseModel):
                 self.raw_user_request,
             ]
         )
+        if self.build_evidence:
+            seed += f"|{self.evidence_approval_id}|" + "|".join(item.sha256 for item in self.build_evidence)
         digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         return f"ref_{digest}"
 
@@ -345,6 +350,7 @@ class ChangeIntent(BaseModel):
     change_class: ChangeClass
     branding_intent: BrandingIntent | None = None
     requires_workflow_revision: bool = False
+    requires_app_contract_revision: bool = False
     source: str = "llm"
     signals: list[str] = Field(default_factory=list)
     rationale: str
@@ -396,15 +402,26 @@ class ArtifactRoutePolicy:
     core: ControlPlaneChangeRouteManifest
     branding_routes: dict[BrandingIntent, ControlPlaneChangeRouteManifest] = field(default_factory=dict)
     workflow_revision_route: ControlPlaneChangeRouteManifest | None = None
+    app_contract_revision_route: ControlPlaneChangeRouteManifest | None = None
 
     def route_for(
         self, change_class: ChangeClass, *, branding_intent: BrandingIntent | None = None,
-        requires_workflow_revision: bool = False,
+        requires_workflow_revision: bool = False, requires_app_contract_revision: bool = False,
+        source_inputs: dict[str, str] | None = None,
     ) -> ControlPlaneChangeRouteManifest:
-        if requires_workflow_revision and change_class != ChangeClass.CORE:
+        # Both generated contracts pin their authorizing design. A new design
+        # invalidates that pair even when its subscription declares no billing.
+        rebuild_dependents = requires_app_contract_revision and bool(
+            {"subscription_contract", "workflow_bundle"}.intersection(source_inputs or {})
+        )
+        if (requires_workflow_revision or rebuild_dependents) and change_class != ChangeClass.CORE:
             if self.workflow_revision_route is None:
                 raise ValueError("The app refinement pack must declare a workflow_revision_route for this change")
             return self.workflow_revision_route
+        if requires_app_contract_revision and change_class != ChangeClass.CORE:
+            if self.app_contract_revision_route is None:
+                raise ValueError("The app refinement pack must declare an app_contract_revision_route for this change")
+            return self.app_contract_revision_route
         if (
             change_class in (ChangeClass.PATCH, ChangeClass.DESIGN)
             and branding_intent is not None
@@ -449,6 +466,7 @@ class RefinementTriggerRouteResolver:
             core=policy.routes.core,
             branding_routes=policy.branding_routes,
             workflow_revision_route=policy.workflow_revision_route,
+            app_contract_revision_route=policy.app_contract_revision_route,
         )
 
     def _families_for_route(self, route: ControlPlaneChangeRouteManifest, build_family: str) -> list[str]:
@@ -1421,7 +1439,12 @@ class RefinementTriggerRouteResolver:
             and request.build_family == "app_bundle"
             and change_class != ChangeClass.CORE
         )
-        if requires_workflow_revision:
+        requires_app_contract_revision = (
+            getattr(classification, "requires_app_contract_revision", False) is True
+            and request.build_family == "app_bundle"
+            and change_class != ChangeClass.CORE
+        )
+        if requires_workflow_revision or requires_app_contract_revision:
             change_class = ChangeClass.FEATURE
             branding_intent = None
         elif change_class not in (ChangeClass.PATCH, ChangeClass.DESIGN) or branding_intent not in policy.branding_routes:
@@ -1430,7 +1453,11 @@ class RefinementTriggerRouteResolver:
             change_class = ChangeClass.PATCH
         else:
             change_class = ChangeClass.DESIGN
-        route = policy.route_for(change_class, branding_intent=branding_intent, requires_workflow_revision=requires_workflow_revision)
+        route = policy.route_for(
+            change_class, branding_intent=branding_intent, requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         families = set(self._families_for_route(route, request.build_family))
         label = self._artifact_label(request.build_family, policy)
 
@@ -1471,6 +1498,7 @@ class RefinementTriggerRouteResolver:
             change_class=change_class,
             branding_intent=branding_intent,
             requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
             source=source,
             signals=signals,
             rationale=rationale,
@@ -1484,8 +1512,12 @@ class RefinementTriggerRouteResolver:
 
     async def _derive_impact_set(self, request: RefinementRequest, intent: ChangeIntent) -> ImpactSet:
         policy = self._policy_for(request.build_family)
-        route = policy.route_for(intent.change_class, branding_intent=intent.branding_intent,
-                                 requires_workflow_revision=intent.requires_workflow_revision)
+        route = policy.route_for(
+            intent.change_class, branding_intent=intent.branding_intent,
+            requires_workflow_revision=intent.requires_workflow_revision,
+            requires_app_contract_revision=intent.requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         families = self._families_for_route(route, request.build_family)
         label = self._artifact_label(request.build_family, policy)
         workflow_id = self._route_workflow_id(route)
@@ -1528,8 +1560,12 @@ class RefinementTriggerRouteResolver:
         impact_set: ImpactSet,
     ) -> RefinementRoutingDecision:
         policy = self._policy_for(request.build_family)
-        route = policy.route_for(change_intent.change_class, branding_intent=change_intent.branding_intent,
-                                 requires_workflow_revision=change_intent.requires_workflow_revision)
+        route = policy.route_for(
+            change_intent.change_class, branding_intent=change_intent.branding_intent,
+            requires_workflow_revision=change_intent.requires_workflow_revision,
+            requires_app_contract_revision=change_intent.requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         label = self._artifact_label(request.build_family, policy)
         workflow_id = self._route_workflow_id(route)
 
@@ -1703,6 +1739,8 @@ class RefinementTriggerRouteResolver:
             "app_context_required": True,
         }
         context_seed.update(await self._current_app_context_seed(request))
+        if request.build_evidence:
+            context_seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
         if request.build_record_id:
             context_seed["build_record_id"] = request.build_record_id
             context_seed["artifact_version_id"] = request.build_record_id

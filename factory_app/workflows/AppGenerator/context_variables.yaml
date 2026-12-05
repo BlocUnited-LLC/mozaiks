@@ -1,4 +1,12 @@
 definitions:
+  app_contract_concept:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Selected concept projections carried from Studio's verified app-contract revision. The source record and concept values stay fixed across its downstream stages.
+    source: {type: state, default: null}
   workflow_registry:
     type: object
     authority_class: closed_writer_quality_state
@@ -272,9 +280,39 @@ definitions:
     source:
       type: state
       default: null
+  revision_journey_catalog_source:
+    type: object
+    description: Journey catalog from the verified immutable app bundle, before the run overlays edits. A null document records verified absence.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: null
   retained_feature_login:
     type: object
     description: Prior sign-in policy verified against the accepted compilation and auth manifest for a scoped feature revision.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: {}
+  revision_changed_page_routes:
+    type: array
+    description: Declarative page routes with section changes between the accepted app's design and its reviewed child.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: []
+  revision_added_module_actions:
+    type: object
+    description: Reviewed action IDs absent from the accepted app's authored module manifests.
     authority_class: closed_writer_quality_state
     writer_ids: [lifecycle_tool, deterministic_tool]
     model_visible: false
@@ -294,7 +332,7 @@ definitions:
       default: null
   retained_workflow_page_bindings:
     type: object
-    description: Accepted page controls and Ask references retained for an indirectly affected workflow feature.
+    description: Accepted controls and approved Ask reads retained on additive workflow or record-sharing page revisions.
     authority_class: closed_writer_quality_state
     writer_ids: [lifecycle_tool, deterministic_tool]
     model_visible: false
@@ -360,10 +398,13 @@ definitions:
       default: null
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
     description: >
       Full typed RefinementRequest payload persisted by the control plane.
-      Useful when downstream agents need artifact ids, source surface, or other
-      request metadata beyond the raw refinement text.
+      Identifies the selected artifact and source surface. When an owner has
+      approved supporting evidence, build_evidence contains their exact
+      observations and acceptance checks for the scoped revision.
     source:
       type: state
       default: null
@@ -646,6 +687,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: overview}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -659,6 +701,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: api_endpoints}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -672,6 +715,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: blueprint}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:

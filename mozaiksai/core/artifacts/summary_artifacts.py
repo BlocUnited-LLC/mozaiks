@@ -130,6 +130,7 @@ async def persist_summary_artifact(
     revision_mode: bool = False,
     draft_only: bool = False,
     parent_version_id: str | None = None,
+    resolve_current_parent: bool = True,
     canonical_inputs_version: Mapping[str, str] | None = None,
     input_artifact_kinds: Iterable[str] | None = None,
     artifact_store: BuildRecordStore | None = None,
@@ -146,7 +147,7 @@ async def persist_summary_artifact(
 
     store = artifact_store or get_artifact_store()
     resolved_parent_version_id = str(parent_version_id or "").strip() or None
-    if not resolved_parent_version_id:
+    if not resolved_parent_version_id and resolve_current_parent:
         prior_versions = await store.list_build_records(
             app_id=resolved_app_id,
             build_family=resolved_artifact_kind,

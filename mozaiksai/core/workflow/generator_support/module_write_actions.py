@@ -73,6 +73,10 @@ from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _replace_functions,
     close_module_read_actions,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import (
+    close_read_grant_events,
+    reviewed_read_grant_actions,
+)
 from mozaiksai.resources import resolve_factory_app_root
 
 logger = logging.getLogger(__name__)
@@ -140,7 +144,7 @@ def collection_record_shape(module_id: str, collection: Mapping[str, Any]) -> di
         "name": name, "entity": entity, "identifier": identifier, "class_name": _pascal(identifier),
         "constant": identifier.upper(), "fields": fields, "field_names": names,
         "id_field": id_field, "search_by": collection.get("search_by"), "owner_field": owner_field,
-        "timestamps": timestamps, "writable": writable,
+        "timestamps": timestamps, "writable": writable, "read_grant": collection.get("read_grant"),
         "operations": canonical_write_operations(collection), "write_policy": policy,
         "request_fields": [field for field in writable if field["json_type"] is not None],
     }
@@ -447,8 +451,10 @@ def _apply_prior_access(
     if surface in _ANONYMOUS_SURFACES:
         raise ValueError(
             f"{module_id}: canonical write {action_id!r} on collection {collection['name']!r} declares "
-            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Use api_surface null "
-            "for authenticated writes, or declare a separately named custom mutation with that surface."
+            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Keep api_surface null: "
+            "it serves signed-in users, and in an app without sign-in (app.json.authRequired false) every "
+            "visitor reaches it as the anonymous user. Otherwise declare a separately named custom mutation "
+            "with that surface."
         )
     if surface in _RESTRICTED_SURFACES:
         action["api_surface"] = surface  # Authored runtime-only exposure is kept, never widened.
@@ -922,6 +928,15 @@ def close_module_actions(
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
     role_permissions = role_grants.get(module_id, {})
+    grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+    declarations = manifest.setdefault("actions", [])
+    for name, grant in grants.items():
+        matches = [action for action in declarations if action.get("id") == name]
+        if len(matches) > 1:
+            raise ValueError(f"{module_id}: duplicate read grant action {name!r}")
+        if not matches:
+            declarations.append({"id": name})
+        grant.close_declaration(matches[0] if matches else declarations[-1])
     apply_module_role_permissions(manifest, role_permissions)
     try:
         _close_manifest_writes(
@@ -976,6 +991,7 @@ def close_module_actions(
         shapes=_built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions),
         aliases=canonical_write_event_aliases(contract), design_surface_map=design_surface_map,
     )
+    close_read_grant_events(grants, closed["module_yaml"]["actions"], events)
     if events is not None or closed.get("events_yaml") is not None:
         closed["events_yaml"] = events
     return output
@@ -1453,7 +1469,7 @@ def _write_functions(
             + (
                 f"    await collection.insert_one(document)\n"
                 f"    record = await collection.find_one({{{id_field!r}: document[{id_field!r}]}})\n"
-                if id_field != "_id" else
+                if id_field != "_id" and not shape["read_grant"] else
                 "    result = await collection.insert_one(document)\n"
                 "    record = await collection.find_one({'_id': result.inserted_id})\n"
             )
@@ -1495,10 +1511,7 @@ def _write_functions(
             "        result = await collection.update_one(filters, {'$set': update})\n"
             "        if result.matched_count == 0:\n"
             "            raise ModuleRecordNotFoundError('Record not found')\n"
-            "    record = await collection.find_one(filters)\n"
-            "    if record is None:\n"
-            "        raise ModuleRecordNotFoundError('Record not found')\n"
-            "    return record\n"
+            + f"    return await {load_method}(ctx, id)\n"
         )
     else:
         handler = (
@@ -1530,11 +1543,16 @@ def _write_functions(
 
 
 def _load_function(module_id: str, shape: dict[str, Any]) -> str:
-    """Render the repo function that addresses one record by its generated id."""
+    """Load an owner's write target before invoking any mutation hook."""
     id_field = shape["id_field"]
     lookup = "_id_filter(id)" if id_field == "_id" else f"{{{id_field!r}: id}}"
+    scope_import = ""
+    if shape["read_grant"] == "verified_teammate":
+        scope_import = "    from .policy import scoped_query\n"
+        lookup = f"scoped_query(ctx, {lookup}, entity_name={shape['name']!r})"
     return (
         f"async def load_{shape['identifier']}(ctx, id):\n"
+        f"{scope_import}"
         f"    collection = ctx.persistence.collection({module_id!r}, {shape['name']!r})\n"
         f"    record = await collection.find_one({lookup})\n"
         "    if record is None:\n"
@@ -1595,6 +1613,12 @@ def materialize_module_write_implementations(
         emits = {action["id"]: list(action.get("emits") or []) for action in actions}
         read_ids = _canonical_read_ids(module_id, plan, contract)
         functions: list[dict[str, str]] = [{}, {}, {}]
+        grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+        for name, grant in grants.items():
+            if name not in declared:
+                raise ValueError(f"{module_id}: construct {name!r} in module.yaml before its implementation")
+            for layer, source in zip(functions, grant.implementations(module_id, emits[name]), strict=True):
+                layer[name] = source
         write_events: dict[str, str] = {}
         canonical_events: set[str] = set()
         if collections:
@@ -1685,6 +1709,9 @@ def module_write_implementation_ownership(
     ).get(module_id, {})
     actions = manifest.get("actions") or []
     read_ids = _canonical_read_ids(module_id, plan, contract)
+    result["code_owned"].extend(reviewed_read_grant_actions(
+        module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest,
+    ))
     for collection in _write_collections(module_id, plan, contract):
         authored = _uses_authored_writes(
             module_id, collection, actions, read_ids,

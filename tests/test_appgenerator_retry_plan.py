@@ -100,6 +100,39 @@ async def test_source_selected_only_from_corroborated_native_retry_chain(source,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attempt", ["not_admitted", "no_worker_receipt", "different_dispatch", "different_origin", "admitted"])
+async def test_owner_retry_reuses_only_a_previously_admitted_native_plan(source, attempt):
+    prior, _, _, marker = source
+    binding = RunBuildBinding.model_validate(prior["run_build_binding"])
+    scope = {key: prior[key] for key in ("app_id", "user_id", "workflow_name", "status", "run_build_binding",
+                                         "revision_source_artifact_version_id", "design_docs_artifact_version_id")}
+    now = datetime.now(UTC)
+    prior.update(created_at=now, failed_at=now)
+    child_id = studio._retry_chat_id("host", "user", prior["_id"], binding)
+    child = {
+        **deepcopy(prior), "_id": child_id, "ag2_stream_id": str(stream_id_for_run("host", child_id)),
+        "created_at": now + timedelta(minutes=1), "failed_at": now + timedelta(minutes=2),
+        "trigger_meta": {"trigger_source": "manual", "retry_of_chat_id": prior["_id"]},
+        "retry_plan_source": marker.model_dump(),
+    }
+    if attempt == "not_admitted":
+        for key in ("app_plan_ready", "app_plan_attempts", "app_plan_outcome", "app_build_plan",
+                    "app_task_batch_items", "app_task_batch_results"):
+            child.pop(key)
+    elif attempt == "no_worker_receipt":
+        child.pop("app_task_batch_results")
+    elif attempt == "different_dispatch":
+        child["retry_plan_source"]["dispatch_sha256"] = "e" * 64
+    elif attempt == "different_origin":
+        child["retry_plan_source"]["chat_id"] = "other-source"
+    sessions = _MemoryCollection()
+    sessions._docs.update({prior["_id"]: prior, child_id: child})
+    assert await studio._select_retry_plan(sessions, failed=child, scope=scope, binding=binding) == (
+        marker if attempt == "admitted" else None
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", [None, "no-marker", "scope", "tampered-dispatch", "changed-turn",
                                    "ambiguous-turn", "old-results", "changed-design"])
 async def test_retry_reviews_original_ag2_turn_against_new_inputs_and_never_replays_results(source, monkeypatch, fault):

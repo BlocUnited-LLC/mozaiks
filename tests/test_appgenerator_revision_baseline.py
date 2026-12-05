@@ -203,6 +203,26 @@ async def test_pack_selector_cannot_relabel_an_accepted_generated_module_after_i
     assert "no recorded pack inventory" in agent.system_message and '"pack_id"' not in agent.system_message
 
 
+async def test_journey_revision_uses_bound_archive_before_current_run_edits(baseline):
+    from factory_app.workflows.AppGenerator.tools.app_journey_catalog import (
+        render_app_journey_catalog,
+    )
+
+    row = {"journey_id": "open", "task": "Open an item", "starting_state": "Signed in", "success_criterion": "Opened"}
+    second = {**row, "journey_id": "save", "task": "Save it"}
+    doc = json.dumps({"app_id": baseline.artifact.app_id, "journeys": [row, second]})
+    _replace_archive(baseline, {"config/journeys.json": doc})
+    baseline.context["generated_files"] = {"config/journeys.json": json.dumps({
+        "app_id": baseline.artifact.app_id, "journeys": [row],
+    })}
+    await revision.hydrate_app_revision_context(baseline.context)
+    assert baseline.context["revision_journey_catalog_source"] == {"source_id": baseline.artifact.id, "document": doc}
+    rendered = render_app_journey_catalog([{**row, "task": "Find an item"}], baseline.context,
+                                          current=baseline.context["generated_files"]["config/journeys.json"])
+    saved = json.loads(rendered)
+    assert [journey["task"] for journey in saved["journeys"]] == ["Find an item", "Save it"]
+
+
 def _replace_archive(baseline, additions):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -712,6 +732,13 @@ async def test_assembly_reads_verified_theme_without_writing_lifecycle_input(bas
     assert json.loads(files["brand/theme_config.json"]) == expected
 
 
+def _assembled_page(page, files):
+    """An authored page of an app without sign-in is assembled public (materialize_public_page_auth)."""
+    if "app.json" not in files or json.loads(files["app.json"]).get("authRequired") is True:
+        return page
+    return {**page, "meta": {"requiresAuth": False}}
+
+
 @pytest.mark.asyncio
 async def test_scoped_assembly_hydrates_verified_archive_and_preserves_baseline(baseline):
     page = {
@@ -729,7 +756,7 @@ async def test_scoped_assembly_hydrates_verified_archive_and_preserves_baseline(
     result = await assemble_app_tasks(context_variables=context)
     files = {entry["filename"]: entry["content"] for entry in result["code_files"]}
     assert baseline.content.get_bundle.await_args_list == [call("immutable-archive"), call("immutable-archive")]
-    assert yaml.safe_load(files["ui/pages/records.yaml"]) == page
+    assert yaml.safe_load(files["ui/pages/records.yaml"]) == _assembled_page(page, files)
     for path in baseline.files.keys() - {"ui/pages/records.yaml", "app.json"}:
         assert files[path] == baseline.files[path]
     expected_manifest = {**json.loads(baseline.files["app.json"]), "admins": []}
@@ -1119,7 +1146,7 @@ async def test_design_revision_actual_assembly_selects_only_implementation_basel
     result = await assemble_app_tasks(context_variables=context)
     assert result.get("status") != "failed", result
     files = {entry["filename"]: entry["content"] for entry in result["code_files"]}
-    assert yaml.safe_load(files["ui/pages/records.yaml"]) == page
+    assert yaml.safe_load(files["ui/pages/records.yaml"]) == _assembled_page(page, files)
     assert ("modules/records/backend/handler.py" in files) is has_bundle
     assert context.get("run_build_binding")["build_id"] == "new-build"
     assert context.get("artifact_version_id") == "design_1"
@@ -1665,6 +1692,17 @@ async def test_revision_acceptance_binds_source_hashes_and_tombstones(baseline, 
         unreadable = await app_validation.run_app_bundle_acceptance_gate(files=files, context_variables=context)
         assert unreadable["passed"] is False
         assert unreadable["workflow_integration"]["failed_tests"][0]["test"] == "workflow_integration_source"
+    else:
+        context.set("deleted_files", [])
+        context.set("revision_scope", "feature")
+        context.set("revision_added_module_actions", {})
+        context.set("design_surface_map", {"surfaces": [{
+            "owner": "app", "surface_kind": "module", "surface_id": "support_tickets",
+            "owned_mutations": ["archive_ticket"],
+        }]})
+        undeclared = await app_validation.run_app_bundle_acceptance_gate(files=files, context_variables=context)
+        assert undeclared["passed"] is False
+        assert "modules/support_tickets/module.yaml: missing reviewed actions ['archive_ticket']" in undeclared["bundle_scan"]["errors"]
 
 
 @pytest.mark.asyncio
