@@ -54,3 +54,5 @@ export {
 
 export { default as OnboardingTour } from './components/OnboardingTour.jsx';
 export { parseOnboardingConfigSource } from './lib/onboardingConfig.js';
+
+export { InAppFeedback } from './components/InAppFeedback.jsx';

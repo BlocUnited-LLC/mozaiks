@@ -26,6 +26,7 @@ async def get_context_graph_catalog(
         graph=loaded["graph"],
         raw_user_request=tool_context.raw_user_request,
         file_map=loaded["file_map"],
+        for_scope_selection=tool_context.checkpoint == "scope_requested",
     )
     catalog.update(
         {

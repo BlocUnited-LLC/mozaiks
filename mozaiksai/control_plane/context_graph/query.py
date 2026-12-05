@@ -47,6 +47,7 @@ def build_context_graph_catalog(
     file_map: dict[str, str] | None = None,
     max_nodes: int = 20,
     max_edges: int = 30,
+    for_scope_selection: bool = False,
 ) -> dict[str, Any]:
     """Return a compact graph-aware catalog for scope selection."""
     keywords = _keywords(raw_user_request)
@@ -70,7 +71,11 @@ def build_context_graph_catalog(
         if item["node_type"] == GraphNodeType.FILE.value and (item["metadata"].get("path") or item["label"])
     ][:12]
 
-    return {
+    if for_scope_selection:
+        max_nodes = min(max_nodes, 8)
+        max_edges = min(max_edges, 8)
+    edge_seeds = ranked_nodes[:max_nodes] if for_scope_selection else ranked_nodes
+    catalog: dict[str, Any] = {
         "present": True,
         "graph_id": graph.graph_id,
         "app_id": graph.app_id,
@@ -81,17 +86,34 @@ def build_context_graph_catalog(
         "node_counts": dict(sorted(node_counts.items())),
         "edge_counts": dict(sorted(edge_counts.items())),
         "file_count": len(file_paths),
-        "file_tree": file_paths[:160],
         "request_keywords": keywords,
         "candidate_files": candidate_files,
         "matched_nodes": ranked_nodes[:max_nodes],
-        "matched_edges": _related_edge_hints(graph=graph, node_ids=[item["node_id"] for item in ranked_nodes], max_edges=max_edges),
-        "semantic_annotation_candidates": build_semantic_annotation_request(
-            graph=graph,
-            selected_node_ids=[item["node_id"] for item in ranked_nodes],
-            max_items=12,
-        )["items"],
+        "matched_edges": _related_edge_hints(
+            graph=graph, node_ids=[item["node_id"] for item in edge_seeds], max_edges=max_edges,
+        ),
     }
+    if for_scope_selection:
+        # The workspace tool supplies the file tree. Scope needs the owning path
+        # and contract role of a match, not the node's full ingestion metadata.
+        catalog["matched_nodes"] = [
+            {
+                "node_id": node["node_id"], "node_type": node["node_type"], "label": node["label"],
+                "path": node["metadata"].get("path"), "contract_role": node["metadata"].get("contract_role"),
+            }
+            for node in catalog["matched_nodes"]
+        ]
+        catalog["matched_edges"] = [
+            {key: edge[key] for key in ("source_node_id", "target_node_id", "edge_type")}
+            for edge in catalog["matched_edges"]
+        ]
+        return catalog
+
+    catalog["file_tree"] = file_paths[:160]
+    catalog["semantic_annotation_candidates"] = build_semantic_annotation_request(
+        graph=graph, selected_node_ids=[item["node_id"] for item in ranked_nodes], max_items=12,
+    )["items"]
+    return catalog
 
 
 def build_context_graph_scope(

@@ -80,6 +80,7 @@ class LLMChangeClassifier:
             control_plane = control_plane.model_copy(update={"model_override": refinement_model})
         llm_config = control_plane.resolve_capability_llm_config("classifier")
 
+        settings = (extra or {}).get("settings_selection")
         user_prompt = self._build_user_prompt(
             build_family=build_family,
             raw_user_request=raw_user_request,
@@ -100,7 +101,7 @@ class LLMChangeClassifier:
                 requested_workflow_id=requested_workflow_id,
                 extra=extra or {},
             ),
-            extra=extra or {},
+            settings_kind=settings.get("kind") if isinstance(settings, dict) else None,
         )
 
         result = await self._agent_runner.run(
@@ -194,7 +195,7 @@ class LLMChangeClassifier:
         app_id: str | None,
         requested_workflow_id: str | None,
         control_plane_context: dict[str, Any],
-        extra: dict[str, Any],
+        settings_kind: str | None = None,
     ) -> str:
         lines = [
             "Classify this Mozaiks refinement request.",
@@ -208,9 +209,9 @@ class LLMChangeClassifier:
         ]
         if control_plane_context:
             lines.append("refinement_context_json:")
-            lines.append(json.dumps(control_plane_context, indent=2, sort_keys=True, default=str))
-        if extra:
-            lines.append(f"extra_context: {extra}")
+            lines.append(json.dumps(control_plane_context, separators=(",", ":"), default=str, ensure_ascii=False))
+        if isinstance(settings_kind, str) and settings_kind:
+            lines.append(f"selected_settings_kind: {settings_kind[:128]}")
         return "\n".join(lines)
 
 

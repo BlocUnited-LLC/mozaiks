@@ -18,6 +18,7 @@ from pydantic import (
 
 from mozaiksai.control_plane.config import RefinementModel
 from mozaiksai.core.artifacts.models import BrandingIntent
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidenceBinding
 from mozaiksai.core.session.model import SessionLifecycle, TriggerInput
 from mozaiksai.core.session.trigger_routing import TriggerRoutingContribution
 from mozaiksai.core.usage.context import AuxiliaryUsageContext
@@ -248,7 +249,7 @@ class ArtifactKind(StrEnum):
     CONCEPT = "concept"
 
 
-class RefinementRequest(BaseModel):
+class RefinementRequest(RefinementEvidenceBinding):
     model_config = ConfigDict(extra="forbid")
 
     request_kind: str = "refinement"
@@ -256,7 +257,6 @@ class RefinementRequest(BaseModel):
     declared_change_class: ChangeClass | None = None
     build_family: str
     build_key: str | None = None
-    build_record_id: str | None = None
     raw_user_request: str = ""
     source_surface: str | None = None
     app_id: str | None = None
@@ -271,6 +271,9 @@ class RefinementRequest(BaseModel):
         payload = cast(dict[str, Any], handler(self))
         if self.refinement_model is None:
             payload.pop("refinement_model", None)
+        if not self.build_evidence:
+            payload.pop("build_evidence", None)
+            payload.pop("evidence_approval_id", None)
         return payload
 
     @property
@@ -335,6 +338,8 @@ class RefinementRequest(BaseModel):
                 self.raw_user_request,
             ]
         )
+        if self.build_evidence:
+            seed += f"|{self.evidence_approval_id}|" + "|".join(item.sha256 for item in self.build_evidence)
         digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         return f"ref_{digest}"
 
@@ -1703,6 +1708,8 @@ class RefinementTriggerRouteResolver:
             "app_context_required": True,
         }
         context_seed.update(await self._current_app_context_seed(request))
+        if request.build_evidence:
+            context_seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
         if request.build_record_id:
             context_seed["build_record_id"] = request.build_record_id
             context_seed["artifact_version_id"] = request.build_record_id

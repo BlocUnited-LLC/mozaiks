@@ -964,12 +964,30 @@ async def test_page_bundle_task_preserves_valid_worker_sections_and_plan_identit
                             },
                             {"schema_version": "mozaiks.app_page.v1", "name": "Settings", "route": "/settings", "title": "Settings", "page_type": "settings", "layout": "full-width", "sections": [{"id": "settings-header", "primitive": "PageHeader", "config": {"title": "Queue Settings"}}]},
                         ],
+                        "journeys": [{
+                            "journey_id": "inspect-ticket", "task": "Find a ticket",
+                            "starting_state": "Signed in", "success_criterion": "The ticket opens",
+                            "audiences": [{"id": "assignee", "label": "Assignee", "description": "Reviews an assigned ticket."}],
+                        }],
                         "agent_message": "Generated pages.",
                     }
                 )
             )
 
     context = {
+        "app_id": "host",
+        "build_mode": "revision",
+        "run_build_binding": {
+            "target_app_id": "support", "build_id": "build-one", "build_registry_id": "registry", "phase": "refinement",
+        },
+        "revision_source_artifact_version_id": "original-support",
+        "revision_journey_catalog_source": {
+            "source_id": "original-support",
+            "document": json.dumps({"app_id": "support", "journeys": [
+                {"journey_id": "inspect-ticket", "task": "Inspect", "starting_state": "Signed in", "success_criterion": "Open"},
+                {"journey_id": "reply", "task": "Reply", "starting_state": "Open", "success_criterion": "Saved"},
+            ]}),
+        },
         "generated_files": {"modules/tickets/module.yaml": yaml.safe_dump({
             "module": {"id": "tickets"}, "actions": [{"id": "list_tickets", "output_schema": {
                 "type": "object", "properties": {
@@ -1015,7 +1033,7 @@ async def test_page_bundle_task_preserves_valid_worker_sections_and_plan_identit
                 "task_type": "page_bundle",
                 "initial_agent": "WorkerAgent",
                 "initial_message": "Build pages.",
-                "owned_paths": ["app.json", "ui/pages/tickets.yaml", "ui/pages/settings.yaml"],
+                "owned_paths": ["app.json", "ui/pages/tickets.yaml", "ui/pages/settings.yaml", "config/journeys.json"],
             },
         ],
     }
@@ -1034,6 +1052,12 @@ async def test_page_bundle_task_preserves_valid_worker_sections_and_plan_identit
     file_map = {entry["filename"]: entry["content"] for entry in code_files}
     assert set(file_map) >= {"provenance.yaml", "ui/pages/tickets.yaml", "ui/pages/settings.yaml"}
     assert "2026-09-12T00:00:00" in file_map["provenance.yaml"]
+    catalog = json.loads(file_map["config/journeys.json"])
+    assert catalog["app_id"] == "support"
+    assert [row["journey_id"] for row in catalog["journeys"]] == ["inspect-ticket", "reply"]
+    assert catalog["journeys"][0]["task"] == "Find a ticket"
+    assert catalog["journeys"][1]["task"] == "Reply"
+    assert catalog["journeys"][0]["audiences"][0]["id"] == "assignee"
     assert output["_page_materialization_source"] == "app_schema_output"
     assert output["_page_materialized_paths"] == [
         "ui/pages/tickets.yaml",

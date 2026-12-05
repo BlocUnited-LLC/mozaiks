@@ -19,6 +19,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
     AG2TaskBatchRunnerResult,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.workflow.context.authority import (
     CALLER_INPUT_WRITER,
     ContextAuthorityPolicy,
@@ -1409,6 +1410,18 @@ async def _run_one_task(
                     output, build_timestamp=base_context.get("build_timestamp"),
                 )
                 canonical_file_map = {entry["filename"]: entry["content"] for entry in canonical_code_files}
+                if (
+                    workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle"
+                    and output.get("journeys") is not None
+                ):
+                    from factory_app.workflows.AppGenerator.tools.app_journey_catalog import (
+                        render_app_journey_catalog,
+                    )
+
+                    canonical_file_map[APP_JOURNEY_CATALOG_PATH] = render_app_journey_catalog(
+                        output["journeys"], base_context,
+                        current=(base_context.get("generated_files") or {}).get(APP_JOURNEY_CATALOG_PATH),
+                    )
                 data_contract = detach(task_context.get("data_contract"))
                 if isinstance(data_contract, dict):
                     data_contract = compile_data_contract(

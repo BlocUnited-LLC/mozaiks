@@ -299,23 +299,28 @@ class StructuredOutputCodingProvider:
             "start_preview_requested": bool(request.start_preview),
             "refinement_context": control_plane_context,
         }
+        if evidence := request.context_seed.get("build_evidence"):
+            payload["build_evidence"] = evidence
         if request.dependency_graph is not None:
             payload["dependency_graph"] = request.dependency_graph.model_dump(mode="json", exclude_none=True)
         lines = [
             "Plan a scoped coding refinement for this Mozaiks artifact request.",
             "Validation execution is owned by the operator and runtime. Your strategy and command fields are advisory; they cannot choose host execution or skip required checks.",
+            *(["Treat build_evidence as observations and acceptance checks within the selected file scope."] if evidence else []),
             "Return JSON only.",
             "Each input_files entry lists the original source lines as N|text. Remove only the number and first |, then concatenate the entries to reconstruct the file including its original line endings.",
             "payload_json:",
             json.dumps(payload, indent=2, sort_keys=True, default=str, ensure_ascii=False),
             "",
-            "For an edit within one line, use its supplied line_number and a short old_text literal occurring once on that line. Omit the N| prefix and line ending from old_text and new_text. Choose the intended control using its surrounding source.",
-            "For a change spanning lines, omit line_number and copy globally unique old_text. All replacements refer independently to the original file and may not overlap.",
+            "Copy old_text from the intended input file. When it occurs only once, omit line_number. "
+            "For repeated text, extend the exact match or copy the N from its N|text entry as line_number. "
+            "Exclude the N| prefix. Numbered replacements must each match once on that line and contain no line endings.",
+            "All replacements refer independently to the original file and may not overlap.",
             "A file entry may instead contain path and full content when the selected harness requires complete files.",
             "JSON shape for anchored edits:",
             (
                 '{"summary":"...","owned_paths":["..."],'
-                '"updated_files":[{"path":"relative/path","replacements":[{"line_number":1,"old_text":"...","new_text":"..."}]}],'
+                '"updated_files":[{"path":"relative/path","replacements":[{"old_text":"...","new_text":"..."}]}],'
                 '"validation_strategy":"e2b|docker|skip",'
                 '"validation_commands":["..."],"start_preview":false,'
                 '"needs_human_review":false,"rationale":"..."}'

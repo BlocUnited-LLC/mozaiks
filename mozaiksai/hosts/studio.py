@@ -4039,7 +4039,8 @@ class WorkflowTriggerRequest(BaseModel):
 
     @field_validator("trigger_source")
     @classmethod
-    def _reject_internal_completion(cls, value: str) -> str:
+    def _normalize_public_source(cls, value: str) -> str:
+        value = value.strip().lower() or "chat"
         if value == "run_complete":
             raise ValueError("run_complete is reserved for server-owned journey advancement")
         return value
@@ -4326,7 +4327,7 @@ async def _verified_retry_predecessor(
 
 
 async def _failed_workflow_retry_contribution(
-    body: WorkflowTriggerRequest, *, app_id: str, user_id: str,
+    body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
@@ -4413,6 +4414,10 @@ async def _failed_workflow_retry_contribution(
     metadata = _version_metadata(baseline)
     if metadata.get("build_registry_id") != binding.build_registry_id or metadata.get("target_app_id") != binding.target_app_id:
         raise ValueError("Selected retry baseline does not belong to the registered target")
+    await _require_refinement_evidence_approval(
+        request, principal=principal, host_app_id=app_id, owner_user_id=user_id,
+        target_app_id=binding.target_app_id, build_registry_id=binding.build_registry_id,
+    )
     try:
         await require_accepted_genesis_baseline(
             baseline, owner_user_id=user_id, execution_app_id=app_id,
@@ -4438,6 +4443,8 @@ async def _failed_workflow_retry_contribution(
         "revision_origin_workflow": request.requested_workflow_id or body.workflow_id,
         "workflow_sequence": journey_id, "screen": request.source_surface,
     }
+    if request.build_evidence:
+        seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
     if change.change_intent.branding_intent in {"visual_redesign", "new_logo"}:
         seed["parent_theme_config"] = await _saved_parent_theme(baseline)
     if extra.get("lifecycle_state"):
@@ -5001,6 +5008,34 @@ async def _refuse_pack_code_from_an_unadmitted_baseline(
         )
 
 
+async def _require_refinement_evidence_approval(
+    request: RefinementRequest, *, principal: UserPrincipal, host_app_id: str, owner_user_id: str,
+    target_app_id: str, build_registry_id: str | None,
+) -> None:
+    """Bind the public request to the approval held by the authenticated host."""
+    if not request.build_evidence:
+        return
+    denied = "The approved evidence for this build is unavailable or has changed."
+    resolve = getattr(app.state, "resolve_refinement_evidence_approval", None)
+    if resolve is None or not build_registry_id:
+        raise HTTPException(status_code=409, detail=denied)
+    try:
+        approved = await resolve(
+            principal=principal, host_app_id=host_app_id, owner_user_id=owner_user_id,
+            target_app_id=target_app_id, build_registry_id=build_registry_id,
+            baseline_build_id=request.build_record_id, approval_id=request.evidence_approval_id,
+        )
+    except Exception as exc:
+        logger.warning("Refinement evidence lookup unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=409, detail=denied) from exc
+    if approved != {
+        "raw_user_request": request.raw_user_request,
+        "build_key": request.normalized_build_key(),
+        "build_evidence": [item.model_dump() for item in request.build_evidence],
+    }:
+        raise HTTPException(status_code=409, detail=denied)
+
+
 def _require_server_proposed_scope(pending: dict[str, Any], change: Any, request: RefinementRequest) -> None:
     """Bind a confirmation to the scope this endpoint proposed for the change request.
 
@@ -5058,7 +5093,7 @@ def _confirmed_refinement_decision(
         for field in (
             "app_id", "target_app_id", "user_id", "request_kind", "declared_change_class",
             "build_family", "build_key", "build_record_id", "raw_user_request",
-            "requested_workflow_id", "source_surface", "refinement_model",
+            "requested_workflow_id", "source_surface", "refinement_model", "evidence_approval_id", "build_evidence",
         )
     ):
         raise HTTPException(status_code=409, detail="The proposed scope belongs to a different request or artifact. Submit the change again.")
@@ -5116,7 +5151,7 @@ async def trigger_workflow(
     retry_contribution = None
     if body.retry_failed:
         try:
-            retry_contribution = await _failed_workflow_retry_contribution(body, app_id=app_id, user_id=user_id)
+            retry_contribution = await _failed_workflow_retry_contribution(body, principal=principal, app_id=app_id, user_id=user_id)
             if isinstance(retry_contribution, _DownstreamRetry):
                 result = await _launch_downstream_retry(retry_contribution, app_id=app_id, user_id=user_id)
                 return _workflow_trigger_response(result)
@@ -5157,7 +5192,7 @@ async def trigger_workflow(
         protected_context = {
             "run_build_binding", "build_registry_id", "build_id", "target_app_id",
             "artifact_root", "bundle_path", "lifecycle_state", "artifact_version_id",
-            "app_id", "user_id", "chat_id",
+            "app_id", "user_id", "chat_id", "refinement_request_meta", "build_evidence", "evidence_approval_id",
         }
         if protected_context.intersection(body.context_variables):
             raise HTTPException(status_code=400, detail="Refinement context cannot override saved build identity or paths")
@@ -5245,6 +5280,11 @@ async def trigger_workflow(
         ) if refinement_request.build_record_id else None
         if source_version is None or source_version.build_family != refinement_request.build_family:
             raise HTTPException(status_code=404, detail="Selected refinement artifact not found")
+        if refinement_request.build_evidence and (
+            body.context_variables or body.artifact_key not in {None, source_version.build_key}
+            or source_version.build_key != refinement_request.normalized_build_key()
+        ):
+            raise HTTPException(status_code=409, detail="A saved evidence approval cannot override its build inputs.")
         if refinement_request.source_surface == "project_document":
             if (body.context_variables or body.workflow_id or body.journey_id or settings_selection is not None
                     or body.source_chat_id or body.artifact_key not in {None, source_version.build_key}
@@ -5326,6 +5366,14 @@ async def trigger_workflow(
             )
             if change is None or change.created_by_user_id != user_id:
                 raise HTTPException(status_code=404, detail="Refinement change request not found")
+            stored = getattr(change, "refinement_request", None)
+            if (getattr(stored, "evidence_approval_id", None) != refinement_request.evidence_approval_id
+                    or getattr(stored, "build_evidence", ()) != refinement_request.build_evidence):
+                raise HTTPException(status_code=409, detail="The evidence differs from the saved change request.")
+        await _require_refinement_evidence_approval(
+            refinement_request, principal=principal, host_app_id=app_id, owner_user_id=user_id,
+            target_app_id=artifact_app_id, build_registry_id=build_registry_id,
+        )
         if persisted_revision_id:
             snapshot = await session_router.get_session_snapshot(app_id=app_id, user_id=user_id)
             if not snapshot or snapshot.get("active_revision_id") != persisted_revision_id:

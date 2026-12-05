@@ -593,6 +593,40 @@ async def test_brand_workflow_retry_reopens_pinned_current_build_without_invalid
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_evidence_workflow_retry_rechecks_saved_approval(retry, monkeypatch, revoked):
+    from fastapi import HTTPException
+
+    from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidence
+
+    fields = dict(schema_version="mozaiks.refinement_evidence.v1", source="discovery",
+                  source_id="task:1", baseline_build_id="baseline", observation="The result was unclear.",
+                  acceptance_check="Show the confirmed result.")
+    packet = {**fields, "sha256": RefinementEvidence.digest(fields)}
+    request = retry.change.refinement_request
+    retry.change.refinement_request = type(request).model_validate({
+        **request.model_dump(), "evidence_approval_id": "study:1", "build_evidence": [packet],
+    })
+    approved = {"raw_user_request": REQUEST, "build_key": "app_bundle", "build_evidence": [packet]}
+    resolve = AsyncMock(return_value=None if revoked else approved)
+    monkeypatch.setattr(studio.app.state, "resolve_refinement_evidence_approval", resolve, raising=False)
+    before = deepcopy(retry.pm._default._docs)
+    if revoked:
+        with pytest.raises(HTTPException) as exc:
+            await launch(retry)
+        assert exc.value.status_code == 409
+        assert retry.pm._default._docs == before
+    else:
+        result = await launch(retry)
+        saved = retry.pm._default._docs[result["chat_id"]]["refinement_request_meta"]
+        assert saved["evidence_approval_id"] == "study:1"
+        assert list(saved["build_evidence"]) == [packet]
+    resolve.assert_awaited_once_with(principal=retry.principal, host_app_id="host", owner_user_id="owner",
+                                     target_app_id="target", build_registry_id=BINDING["build_registry_id"],
+                                     baseline_build_id="baseline", approval_id="study:1")
+
+
+@pytest.mark.asyncio
 async def test_refinement_retry_uses_saved_request_and_baseline_with_fresh_execution_state(retry):
     before = deepcopy(retry.pm._default._docs)
     result = await launch(retry)
@@ -849,7 +883,7 @@ async def test_retry_journey_drift_is_rejected_before_router_state_mutation(retr
     before_state = deepcopy({name: coll._docs for name, coll in retry.pm._named.items()})
     contribution = await studio._failed_workflow_retry_contribution(
         studio.WorkflowTriggerRequest(workflow_id="AppGenerator", trigger_source="manual", source_chat_id="failed"),
-        app_id="host", user_id="owner",
+        app_id="host", user_id="owner", principal=retry.principal,
     )
     with pytest.raises(ValueError, match="exact route"):
         await studio.get_session_router().for_target("target").route_trigger(
