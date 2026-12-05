@@ -147,6 +147,32 @@ def test_every_live_draft_is_ready_with_one_approved_page_task(chat, attempt):
     assert not [path for path in owned if path.startswith("app/")]
 
 
+def test_review_dispatches_the_optional_journey_catalog_to_its_page_task():
+    plan = _draft("5cd39d67", "2")
+    page = _task(plan, "pt_page_bundle_billing_portal")
+    page["owned_paths"].append("config/journeys.json")
+    result, context = _review("5cd39d67", plan)
+    assert result["outcome"] == "ready", result
+    items = detach(context.get("app_task_batch_items"))
+    assert [item["task_id"] for item in items if "config/journeys.json" in item["owned_paths"]] == [page["task_id"]]
+
+
+@pytest.mark.parametrize("owner", ["another_page", "module"])
+def test_review_rejects_journey_catalog_ownership_outside_one_page_task(owner):
+    plan = _draft("5cd39d67", "2")
+    page = _task(plan, "pt_page_bundle_billing_portal")
+    if owner == "another_page":
+        page["owned_paths"].append("config/journeys.json")
+        plan["build_tasks"].append({**deepcopy(page), "task_id": "other_journey_task",
+                                    "owned_paths": ["config/journeys.json"]})
+    else:
+        _task(plan, "pt_module_customer_registry")["owned_paths"].append("config/journeys.json")
+    result, context = _review("5cd39d67", plan)
+    assert result["outcome"] == "needs_revision", result
+    assert "config/journeys.json" in result["error"]
+    assert not context.get("app_task_batch_items")
+
+
 @pytest.mark.parametrize("attempt", ["1", "2", "3"])
 def test_the_persistence_serializer_waits_on_no_module_task(attempt):
     _result, context = _review("5cd39d67", _draft("5cd39d67", attempt))
