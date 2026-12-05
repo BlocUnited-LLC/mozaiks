@@ -130,6 +130,9 @@ record and the original app record serve different purposes. The failed app
 stage must identify both. Studio verifies the workflow archive digest, its
 generating session, its approved result plan, and the design and subscription
 records that produced it. The original app stays bound to the change request.
+A reviewed selection of zero workflows produces an empty integration catalog.
+Studio verifies the same owner decision, selection hash and input records, then
+checks that AgentGenerator recorded the empty outcome without an archive or registry.
 A workflow export citing a different version of those inputs cannot start an
 app-stage retry.
 

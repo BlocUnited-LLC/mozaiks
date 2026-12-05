@@ -4154,6 +4154,7 @@ def _matches_failed_revision(snapshot: dict[str, Any], source: dict[str, Any], c
 
 async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str, Any], binding: RunBuildBinding) -> None:
     from factory_app.workflows._shared.workflow_integration import (
+        is_approved_empty_workflow_partition,
         read_verified_workflow_archive,
         workflow_integration_metadata_from_artifact,
         workflow_result_write_plans,
@@ -4164,12 +4165,22 @@ async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str
     review, selection = metadata.get("workflow_plan_review"), parent.get("PatternSelection")
     if (record.build_family != "workflow_bundle" or record.id != parent.get("artifact_version_id")
             or any(metadata.get(k) != v for k, v in binding.model_dump().items())
-            or parent.get("workflow_bundle_export_outcome") != "ready" or parent.get("workflow_bundle_validation_status") != "passed"
-            or parent.get("workflow_review_outcome") != "approved"
             or not isinstance(review, dict) or review.get("status") != "approved" or review != parent.get("workflow_plan_review")
             or not isinstance(selection, dict) or not isinstance(selection.get("workflows"), list)
             or not all(isinstance(w, dict) and isinstance(w.get("name"), str) for w in selection["workflows"])
             or review.get("selection_hash") != selection_fingerprint(selection)):
+        raise ValueError("The predecessor has no matching reviewed workflow export")
+    if not selection["workflows"]:
+        # The approved empty partition ends at plan review and produces no executable archive.
+        catalog = metadata.get("workflow_integration_metadata")
+        if (parent.get("workflow_review_outcome") != "no_workflows" or parent.get("workflow_bundle_validation_status") is not None
+                or parent.get("workflow_bundle_export_outcome") != "blocked" or metadata.get("artifact_path") is not None
+                or not isinstance(catalog, dict) or catalog.get("bundle_name") != record.build_key or selection.get("pack_name") != record.build_key
+                or not is_approved_empty_workflow_partition(record) or not workflow_integration_metadata_from_artifact(record)):
+            raise ValueError("The predecessor has no matching approved empty workflow partition")
+        return
+    if (parent.get("workflow_bundle_export_outcome") != "ready" or parent.get("workflow_bundle_validation_status") != "passed"
+            or parent.get("workflow_review_outcome") != "approved"):
         raise ValueError("The predecessor has no matching reviewed workflow export")
     await to_thread(read_verified_workflow_archive, record)
     catalog = workflow_integration_metadata_from_artifact(record)

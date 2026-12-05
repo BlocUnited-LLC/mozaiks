@@ -297,13 +297,17 @@ async def test_same_request_finishes_an_interrupted_downstream_publication(downs
     assert docs[chat]["journey_parent_chat_id"] == "subscription" and docs[chat]["journey_position"] == 2
 
 
-@pytest.mark.parametrize("fault", [None, "app_source", "workflow_pin", "input_version", "review",
-                                   "catalog_differs", "archive", "wrong_build"])
-async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, fault):
+@pytest.mark.parametrize(("empty", "fault"), [
+    *((False, fault) for fault in (None, "app_source", "workflow_pin", "input_version", "review",
+                                    "catalog_differs", "archive", "wrong_build")),
+    *((True, fault) for fault in (None, "input_version", "review", "wrong_build", "unapproved",
+                                   "review_outcome", "executed", "file", "path", "registry", "catalog", "name", "wrong_catalog_source")),
+])
+async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_source(downstream, tmp_path, empty, fault):
     from factory_app.workflows.AgentGenerator.tools.pattern_selection import selection_fingerprint
 
     r = downstream
-    selection = {"workflows": [{"name": "RecordAssistant"}]}
+    selection = {"workflows": [] if empty else [{"name": "RecordAssistant"}], "pack_name": "RecordAssistant"}
     review = {"status": "approved", "review_id": "owner-review", "selection_hash": selection_fingerprint(selection)}
     parent = {**deepcopy(r.source), "_id": "generator", "status": 1, "journey_parent_chat_id": "subscription",
               "completed_at": r.source["created_at"] + timedelta(seconds=1), "artifact_version_id": "workflow-v2",
@@ -331,6 +335,14 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
                                                                                      "capability_id": "record-assistant"}]}}},
     )
     r.outputs["generator"] = [record]
+    meta = record.commit_metadata.metadata
+    if empty:
+        parent.update(workflow_review_outcome="no_workflows", workflow_bundle_export_outcome="blocked", workflow_bundle_validation_status=None)
+        if fault != "file":
+            record.files_manifest = []
+        meta.update(artifact_path=None, workflow_registry=None, workflow_registry_sha256=None,
+                    workflow_integration_metadata={"bundle_name": "RecordAssistant", "workflows": [], "primary_workflow": None})
+        archive.unlink()
     if fault == "app_source":
         r.source["refinement_request_meta"]["build_record_id"] = "other-app-version"
     elif fault == "workflow_pin":
@@ -345,6 +357,22 @@ async def test_app_stage_retry_requires_its_reviewed_export_and_distinct_app_sou
         archive.write_bytes(b"changed")
     elif fault == "wrong_build":
         record.commit_metadata.metadata["build_id"] = "other-build"
+    elif fault == "unapproved":
+        parent["workflow_plan_review"]["status"] = meta["workflow_plan_review"]["status"] = "not_required"
+    elif fault == "review_outcome":
+        parent["workflow_review_outcome"] = "approved"
+    elif fault == "executed":
+        parent["workflow_bundle_validation_status"] = "failed"
+    elif fault == "path":
+        meta["artifact_path"] = str(archive)
+    elif fault == "registry":
+        meta["workflow_registry"] = {"workflows": []}
+    elif fault == "catalog":
+        meta["workflow_integration_metadata"] = {"workflows": [{"workflow_name": "Unreviewed"}]}
+    elif fault == "name":
+        meta["workflow_integration_metadata"]["bundle_name"] = "AnotherPack"
+    elif fault == "wrong_catalog_source":
+        meta["workflow_integration_metadata"]["source_artifact_version_id"] = "another-record"
     if fault:
         with pytest.raises(HTTPException) as exc:
             await launch(r, workflow_id="AppGenerator")
