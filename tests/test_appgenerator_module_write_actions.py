@@ -362,8 +362,12 @@ def test_authored_restricted_surfaces_on_owner_scoped_writes_are_kept_not_widene
 @pytest.mark.parametrize("surface", ["public", "public_readonly"])
 def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
     output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
-    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed"):
+    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed") as error:
         _closed(output, _contract())
+    # Live runs 21-25 (2026-12-04): a no-sign-in app's first plan declared create_note public and lost a
+    # repair round. A deployed AUTH_ANON_ACCESS=public app served a null-surface create to an anonymous visitor.
+    assert ("Keep api_surface null: it serves signed-in users, and in an app without sign-in "
+            "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
 
 
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
