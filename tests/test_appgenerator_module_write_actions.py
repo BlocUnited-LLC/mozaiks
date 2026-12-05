@@ -370,6 +370,48 @@ def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
             "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
 
 
+@pytest.mark.parametrize("plan_extra, access_policy, refusal", [
+    ({"auth_strategy": "public"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "basic-login"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "role-based", "roles": ["editor"]}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_mode": "public_self_signup"}, None, "anonymous canonical writes are never constructed"),
+    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []},
+     "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "not-a-strategy"}, None, "auth_strategy must be public, basic-login"),
+])
+def test_an_anonymous_surface_on_an_app_wide_write_is_refused_in_every_app(plan_extra, access_policy, refusal):
+    """F18 is prevented up front ([APP SIGN-IN] for the module author), never by rewriting the surface.
+
+    Whether an app ends up with sign-in also depends on the app manifest and
+    on reusable packs, which the write closure cannot see, so it always refuses.
+    """
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
+    with pytest.raises(ValueError, match=refusal):
+        close_module_actions(
+            output, app_build_plan={**_plan(), **plan_extra}, data_contract=_contract("app_wide"),
+            access_policy=access_policy,
+        )
+
+
+@pytest.mark.parametrize("plan, contract, policy, expected", [
+    ({"auth_strategy": "public"}, "app_wide", None, True),
+    ({"auth_strategy": None}, None, {"roles": [], "grants": []}, True),
+    ({}, "app_wide", None, False),
+    ({"auth_strategy": "basic-login"}, "app_wide", None, False),
+    ({"auth_strategy": "public", "roles": ["editor"]}, "app_wide", None, False),
+    ({"auth_strategy": "public", "auth_mode": "invite_only"}, "app_wide", None, False),
+    ({"auth_strategy": "public"}, "per_user", None, False),
+    ({"auth_strategy": "public"}, "app_wide", {"roles": [{"role_id": "member"}], "grants": []}, False),
+    ({"auth_strategy": "public"}, "app_wide", ["not", "a", "policy"], False),
+])
+def test_an_app_has_no_sign_in_only_when_every_input_the_auth_scaffold_reads_agrees(plan, contract, policy, expected):
+    from mozaiksai.core.workflow.generator_support.code_files import app_has_no_sign_in
+
+    plan = {**_plan(), **plan} if plan else {}
+    data_contract = None if contract is None else _contract(contract)
+    assert app_has_no_sign_in(plan, data_contract, policy) is expected
+
+
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
     output = _output([{"id": "create_task", "handler_method": "create_task", "permissions": ["task.create"]}])
     with pytest.raises(ValueError) as excinfo:
@@ -664,6 +706,76 @@ def test_model_authored_canonical_crud_is_replaced_and_hooks_are_kept():
     assert "async def complete_task" in files[f"{BACKEND}/handler.py"]
     assert "'stale'" not in files[f"{BACKEND}/service.py"] and "'stale'" not in files[f"{BACKEND}/repo.py"]
     assert "async def before_create_task" in files[f"{BACKEND}/service.py"]
+
+
+def test_placeholder_hooks_return_none_explicitly_and_real_hooks_are_kept():
+    # Live run 28a (2026-12-05): an after_create hook that only held `pass`
+    # failed the runtime-code gate and its repair was lost. A hook returning
+    # None changes nothing, so the placeholder becomes that explicit return.
+    import ast
+
+    from factory_app.workflows.AppGenerator.tools.app_validation import (
+        _backend_pass_statement_failures,
+    )
+
+    authored = {
+        f"{BACKEND}/service.py": (
+            "async def after_create_task(ctx, record):\n    pass\n\n\n"
+            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    ...\n\n"
+            "async def after_delete_task(ctx, record): pass\n\n"
+            "async def before_create_task(ctx, values):\n    return {**values, 'title': values['title'].strip()}\n\n"
+            "async def after_update_task(ctx, record, changes):\n    await ctx.emit('task.touched', record)\n\n"
+            "def helper():\n    pass\n"
+        ),
+    }
+    path = f"{BACKEND}/service.py"
+    service = _files(model_files=authored)[path]
+    tree = ast.parse(service)
+    hooks = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    for name in ("after_create_task", "before_update_task", "after_delete_task"):
+        last = hooks[name].body[-1]
+        assert isinstance(last, ast.Return) and isinstance(last.value, ast.Constant) and last.value.value is None
+        assert not any(isinstance(node, ast.Pass) for node in ast.walk(hooks[name]))
+    assert ast.get_docstring(hooks["before_update_task"]) == "Nothing to adjust."
+    assert "async def before_create_task" in service and "async def after_update_task" in service
+    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to normalize.
+    flagged = [failure["error"] for failure in _backend_pass_statement_failures(path, tree)]
+    assert len(flagged) == 1 and "function 'helper'" in flagged[0]
+
+
+@pytest.mark.parametrize("caller", [
+    "async def notify(ctx, record):\n    return await after_create_task(ctx, record)\n",
+    "async def notify(ctx, record):\n    return await globals().get('after_create_task')(ctx, record)\n",
+])
+def test_a_placeholder_hook_stays_callable_by_any_caller(caller):
+    """Codex review of #1194: removing a no-op hook broke a direct await, an import from another
+    module, and an authored globals().get call. The hook now always stays."""
+    import asyncio
+
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "async def after_create_task(ctx, record):\n    pass\n\n\n" + caller
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert "pass" not in normalized
+    namespace: dict = {}
+    exec(compile(normalized, "service.py", "exec"), namespace)  # noqa: S102 - the test's own fixed source
+    assert asyncio.run(namespace["notify"](None, {"task_id": "t1"})) is None
+    assert normalize_placeholder_write_hooks(f"{BACKEND}/service.py", "x = (", ["task"]) == "x = ("
+
+
+def test_placeholder_hook_rewrite_counts_lines_as_python_does():
+    """Codex review of #1194 at 538cbbc4b: str.splitlines also splits at a form feed in a comment,
+    which shifted the rewrite onto the wrong line and produced an IndentationError."""
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "# notes\f continued\nasync def after_create_task(ctx, record):\n    pass\n\n\nVALUE = 1\n"
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert normalized == "# notes\f continued\nasync def after_create_task(ctx, record):\n    return None\n\n\nVALUE = 1\n"
+    compile(normalized, "service.py", "exec")
 
 
 class _Cursor:

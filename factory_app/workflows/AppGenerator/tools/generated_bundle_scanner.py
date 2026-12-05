@@ -1696,15 +1696,20 @@ def _scan_route_manifest_consistency(files_map: dict[str, str]) -> list[str]:
 
 def _scan_reviewed_page_roles(files_map: dict[str, str], context: Any) -> list[str]:
     """Use the same bound DesignDocs review as assembly for full-bundle admission."""
+    page_paths = [
+        path for path in files_map
+        if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
+    ]
     try:
-        pages = [
-            yaml.safe_load(content) for path, content in files_map.items()
-            if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
-        ]
+        loaded = {path: yaml.safe_load(files_map[path]) for path in [*page_paths, APP_AUTH_CONFIG_PATH] if path in files_map}
+    except Exception as exc:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+        return [f"Reviewed page role restrictions: invalid YAML: {exc!r}"]
+    try:
+        pages = [loaded[path] for path in page_paths]
         manifest = json.loads(files_map.get("ui/route_manifest.json", "{}"))
         routes = manifest.get("pages") or []
         if APP_AUTH_CONFIG_PATH in files_map:
-            contract = validate_app_auth_contract(yaml.safe_load(files_map[APP_AUTH_CONFIG_PATH]))
+            contract = validate_app_auth_contract(loaded[APP_AUTH_CONFIG_PATH])
             # Only the exact shared auth page identities may extend the reviewed
             # app inventory. An arbitrary component at /login is still an app page.
             canonical_auth = {entry["path"]: entry for entry in app_auth_route_entries(contract)}

@@ -35,6 +35,29 @@ This project follows a practical pre-1.0 changelog format:
   require sign-in unless they say otherwise, so a page that left it out showed a
   blank preview. AppGenerator now makes such pages public, tells the page author
   the app has no sign-in, and refuses a page that explicitly requires sign-in.
+- A repaired page is no longer discarded when the repair uses the page's
+  display label as its name. Assembly names a page after its file (`notes`);
+  a repair that sent `Notes` kept both copies, and their shared route
+  rejected every such repair. The repaired page now replaces the assembled
+  page with the same name or route and takes its file name.
+- A write hook whose body is only `pass` or `...` no longer fails the build:
+  the generated service gives it the explicit `return None` it already
+  returned. The hook stays, so every caller still finds it, and a hook
+  returning None changes nothing.
+- A repair whose output was rejected at save gets one retry that names the
+  rejection, when budget remains and no untried task is waiting. Before, one
+  stray token in an unrelated file blocked the task for the rest of the run.
+- Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
+  beside a live table on a list or dashboard page, which the bundle scan
+  would later refuse, and tells the planner to use the table's empty copy.
+- The module author is told up front when an app has no sign-in: leave the
+  built-in create, update and delete actions without an `api_surface`, since
+  every visitor already reaches them as the anonymous user. Marking them
+  `public` cost a repair round in most no-sign-in builds, and is still
+  refused. The hint, like the page author's, is given only when every input
+  that decides sign-in agrees, and never when a reusable pack is selected.
+- A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
+  reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

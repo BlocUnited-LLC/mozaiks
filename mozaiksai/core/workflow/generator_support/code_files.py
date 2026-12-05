@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Any
@@ -411,6 +412,29 @@ def data_contract_requires_auth(data_contract: Any) -> bool:
         collection.get("tenancy") in {"per_user", "per_workspace"}
         for _, _, collection in iter_data_contract_collections(data_contract, require_complete_ownership=False)
     )
+
+
+def app_has_no_sign_in(app_build_plan: Any, data_contract: Any, access_policy: Any = None) -> bool:
+    """Whether the approved inputs leave the app without sign-in (app.json.authRequired false).
+
+    Mirrors the auth scaffold's final decision: an auth strategy that needs
+    login, an auth_mode, an owned collection or a role in the reviewed access
+    policy each give the app sign-in. An empty plan, an invalid strategy or an
+    unreadable access policy is never taken as "no sign-in".
+    """
+    plan = app_build_plan
+    if not isinstance(plan, Mapping) or not plan or plan.get("auth_mode") is not None:
+        return False
+    try:
+        if auth_required_from_strategy(
+            plan.get("auth_strategy"), roles=plan.get("roles"), field="app_build_plan.auth_strategy",
+        ):
+            return False
+    except ValueError:
+        return False
+    if access_policy is not None and (not isinstance(access_policy, Mapping) or access_policy.get("roles")):
+        return False
+    return not data_contract_requires_auth(data_contract)
 
 
 def materialize_collection_auth(

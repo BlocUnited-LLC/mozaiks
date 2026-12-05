@@ -67,6 +67,7 @@ from mozaiksai.core.workflow.generator_support.module_authored_code import (
     parse_rendered_python,
     prune_repository,
     reconcile_emit_literals,
+    source_lines,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _owned_collections,
@@ -1361,6 +1362,55 @@ def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None
             )
 
 
+def _docstring_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    first = node.body[0] if node.body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        return [first]
+    return []
+
+
+def _placeholder_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only an optional docstring plus ``pass`` or ``...``, with at least one of those."""
+    body = node.body[len(_docstring_node(node)):]
+    return bool(body) and all(
+        isinstance(statement, ast.Pass)
+        or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+            and statement.value.value is Ellipsis)
+        for statement in body
+    )
+
+
+def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[str]) -> str:
+    """Give a write hook whose body is only ``pass`` or ``...`` the explicit ``return None`` it already returns.
+
+    A before hook returning None leaves the payload unchanged and an after
+    hook's result is ignored, so behaviour is identical. Generated runtime code
+    may not contain ``pass`` (live run 28a, 2026-12-05, failed on an
+    ``after_create_note`` holding only ``pass``, and its repair was then lost
+    to an unrelated rejection). The hook is kept, so any caller (a direct
+    await, an import from another module, a lookup) still finds it.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source  # Hook validation and the implementation gate report it.
+    lines = source_lines(source)  # The line breaks ast counts; str.splitlines also splits at form feeds.
+    rewritten: list[str] = []
+    for node in reversed(tree.body):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+            continue
+        match = _HOOK_NAME.match(node.name)
+        if match is None or match[3] not in identifiers or not _placeholder_body(node) or node.end_lineno is None:
+            continue
+        node.body = [*_docstring_node(node), ast.Return(value=ast.Constant(value=None))]
+        lines[node.lineno - 1:node.end_lineno] = [ast.unparse(node) + "\n"]
+        rewritten.append(node.name)
+    if not rewritten:
+        return source
+    logger.info("[write hooks] %s: hooks holding only a placeholder now return None: %s", path, sorted(rewritten))
+    return "".join(lines)
+
+
 def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rendered_schemas: str) -> None:
     available = rendered_schema_names(rendered_schemas, path=f"modules/{module_id}/backend/schemas.py")
     for filename in ("handler.py", "service.py", "repo.py"):
@@ -1666,6 +1716,9 @@ def materialize_module_write_implementations(
             sources[target] = _replace_functions(
                 files.get(target, ""), functions[index], path=target, class_name=class_name,
             )
+        service_path = f"modules/{module_id}/backend/service.py"
+        if collections and service_path in sources and (allowed is None or service_path in allowed):
+            sources[service_path] = normalize_placeholder_write_hooks(service_path, sources[service_path], identifiers)
         events_source = files.get(f"modules/{module_id}/contracts/events.yaml")
         events_document = yaml.safe_load(events_source) if events_source else None
         declared_events = {

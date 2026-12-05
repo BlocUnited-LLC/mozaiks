@@ -1198,6 +1198,70 @@ def test_independent_owned_repair_can_use_budget_after_another_target_blocks(fir
     assert any(item.get("block_reason") for item in second["diagnostics"] if item["path"] == models)
 
 
+def test_a_rejected_repair_gets_one_retry_that_names_the_rejection():
+    # Live run 28a (2026-12-05): ServiceAgent fixed service.py but a stray
+    # token in repo.py rejected the whole candidate. Nothing was saved, so the
+    # errors were unchanged, and the task was blocked without ever learning why.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+    failures = {"passed": False, "diagnostics": [{"path": service, "error": "after_create_ticket contains pass"}]}
+
+    first = prepare_bundle_repair(failures, context, max_attempts=3)
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "rejected", "error": "repo.py:48: invalid syntax"}
+    context.set("bundle_repair_result", state)
+    retry = prepare_bundle_repair(failures, context, max_attempts=3)
+
+    assert first["target_agent"] == retry["target_agent"] == "ServiceAgent"
+    assert retry["status"] == "needs_revision" and retry["attempt"] == 2
+    assert retry["active"]["previous_rejection"] == "repo.py:48: invalid syntax"
+    assert "was rejected and nothing was saved" in retry["repair_request"]
+    assert "repo.py:48: invalid syntax" in retry["repair_request"]
+    assert "after_create_ticket contains pass" in retry["repair_request"]
+
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "rejected", "error": "repo.py:48: invalid syntax"}
+    context.set("bundle_repair_result", state)
+    blocked = prepare_bundle_repair(failures, context, max_attempts=3)
+
+    assert blocked["status"] == "blocked" and blocked["no_progress"] is True
+    assert blocked["diagnostics"][0]["block_reason"] == "interrupted_or_no_progress"
+
+
+def test_an_untried_task_goes_before_a_retry_and_the_retry_waits_for_budget():
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    models = "modules/support/backend/schemas.py"
+    service = "modules/support/backend/handler.py"
+    _accept_tasks(context, {}, {
+        "a_models": ("ModelAgent", [models]),
+        "b_services": ("ServiceAgent", [service]),
+    })
+    failures = {"passed": False, "diagnostics": [
+        {"path": models, "error": "Invalid model output"},
+        {"path": service, "error": "Missing handler class"},
+    ]}
+    prepare_bundle_repair(failures, context, max_attempts=3)
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "rejected", "error": "schemas.py: bad import"}
+    context.set("bundle_repair_result", state)
+
+    second = prepare_bundle_repair(failures, context, max_attempts=3)
+    assert second["target_agent"] == "ServiceAgent"
+    assert {item["path"]: item.get("block_reason") for item in second["diagnostics"]}[models] == "rejected_retry_pending"
+
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "responded"}
+    context.set("bundle_repair_result", state)
+    third = prepare_bundle_repair({"passed": False, "diagnostics": [failures["diagnostics"][0]]}, context, max_attempts=3)
+    assert third["target_agent"] == "ModelAgent"
+    assert third["active"]["previous_rejection"] == "schemas.py: bad import"
+
+
 def test_missing_accepted_task_evidence_blocks_an_apparently_repairable_file():
     from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 

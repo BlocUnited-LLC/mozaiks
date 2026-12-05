@@ -874,6 +874,11 @@ copy the old implementation wholesale. The reader bounds archive size, file
 count, and individual file size; a source exceeding these limits blocks the
 revision rather than silently dropping files.
 Auth scaffolding remains deterministic Factory materialization outside build tasks.
+Prompt guidance that tells an author the app has no sign-in
+(`app_has_no_sign_in_for_context`) is given only when the approved plan's strategy,
+roles and `auth_mode`, the owned collections and the reviewed roles all agree, and
+never when a reusable pack is selected; the write compiler still refuses an
+anonymous `api_surface` on a canonical write in every app.
 `validate_app_bundle_from_request` invokes `save_auth_scaffold` before every
 acceptance check, including user-reply and repair re-entry. It uses the admitted
 `app.json` and route manifest, including accepted repairs, and idempotently adds
@@ -1674,9 +1679,11 @@ the outcome; `app_task_recovery_status` projects completed/partial progress back
 to assembly. Unknown root diagnostics are never reconstructed.
 
 Accepted tasks may receive a scoped artifact correction. The same two-proposal
-budget covers all artifact diagnostics. A repeated, rejected, or interrupted
-lane stays blocked while an independent eligible owner can use a remaining
-proposal. Each save validates the entire candidate before applying any change;
+budget covers all artifact diagnostics. A saved proposal that leaves the same
+diagnostics (no progress), an interrupted proposal, or a second rejected one
+blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
+retry whose request names the rejection, after every untried eligible owner has
+used the budget first. Each save validates the entire candidate before applying any change;
 foreign writes/deletions are rejected, and unrelated accepted output is preserved.
 Canonical optional-path rules cannot override another explicit task owner.
 

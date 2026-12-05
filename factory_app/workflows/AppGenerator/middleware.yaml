@@ -5,6 +5,9 @@ prompt_middleware:
 - agent: ConfigMiddlewareAgent
   filename: ../_shared/design_access_policy.py
   function: inject_design_access_policy
+- agent: ConfigMiddlewareAgent
+  filename: ../_shared/design_access_policy.py
+  function: inject_app_sign_in
 - agent: ServiceAgent
   filename: ../_shared/design_access_policy.py
   function: inject_design_access_policy

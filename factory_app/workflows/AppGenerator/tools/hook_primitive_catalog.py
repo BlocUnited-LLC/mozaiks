@@ -5,12 +5,8 @@ from typing import Any
 
 import yaml
 
+from factory_app.workflows._shared.design_access_policy import app_has_no_sign_in_for_context
 from factory_app.workflows._shared.hook_utils import update_agent_section
-from mozaiksai.core.workflow.context.frozen import detach
-from mozaiksai.core.workflow.generator_support.code_files import (
-    auth_required_from_strategy,
-    data_contract_requires_auth,
-)
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
     workflow_names_from_context,
@@ -23,18 +19,6 @@ logger = logging.getLogger(__name__)
 _HEADER = "[SHIPPED PAGE PRIMITIVES]"
 _SURFACE_HEADER = "[UI SURFACE TAXONOMY]"
 _SIGN_IN_HEADER = "[APP SIGN-IN]"
-
-
-def _app_has_no_sign_in(context: Any) -> bool:
-    """Whether the approved plan and data contract give the app no sign-in, as app.json will record."""
-    plan = detach(context.get("app_build_plan"))
-    if not isinstance(plan, dict) or not plan:
-        return False
-    try:
-        requires = auth_required_from_strategy(plan.get("auth_strategy"), roles=plan.get("roles"))
-    except ValueError:
-        return False  # Plan review reports an invalid auth strategy.
-    return not requires and not data_contract_requires_auth(detach(context.get("data_contract")))
 
 
 def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None:
@@ -90,7 +74,7 @@ def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None
                 "An empty list means every create/edit interaction must use a typed module action.\n"
                 + yaml.safe_dump(sorted(workflow_names_from_context(context, for_page_launch=True)))
             ))
-            if _app_has_no_sign_in(context):
+            if app_has_no_sign_in_for_context(context):
                 update_agent_section(agent, _SIGN_IN_HEADER, (
                     "This app has no sign-in. Every page you write must declare meta: {requiresAuth: false}. "
                     "A page that omits it requires sign-in by default, so nobody could ever open it, "

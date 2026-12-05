@@ -447,8 +447,9 @@ async def test_the_carried_contract_guard_refuses_the_repair_save_its_diagnostic
     run's revision hydration loads before any agent reasons and that a failed
     assembly leaves in place; it never depends on this process's memory of the
     source. Nothing is written, the reassembly fails with the same reason, the
-    repair loop then blocks the run with it, and what validation and export
-    admit still holds the app's surface.
+    one retry a rejected repair gets is refused the same way, the repair loop
+    then blocks the run with it, and what validation and export admit still
+    holds the app's surface.
     """
     from factory_app.workflows.AppGenerator.tools import code_file_utils
     from factory_app.workflows.AppGenerator.tools.app_validation import _assembly_failure
@@ -484,9 +485,19 @@ async def test_the_carried_contract_guard_refuses_the_repair_save_its_diagnostic
     assert refused.get("status") == "rejected", refused
     assert "holds app-owned data: surface 'projects'" in refused["error"]
     assert "data/contract.json" not in {item["filename"] for item in context.get("code_files") or []}
-    # The reassembly fails explicitly with the guard's reason, and the repair loop blocks the run with it.
+    # The reassembly fails explicitly with the guard's reason. The rejected repair gets one retry
+    # that names the rejection; the guard refuses that save too, and the repair loop blocks the run.
     again = await assemble_app_tasks(context_variables=context)
     assert not again["success"] and "holds app-owned data: surface 'projects'" in again["error"], again
+    retry = _assembly_failure(context, prepare_recovery=True)["bundle_repair"]
+    assert retry["status"] == "needs_revision", retry
+    assert "holds app-owned data: surface 'projects'" in retry["active"]["previous_rejection"]
+    context.set("structured_output", {"code_files": code_files})
+    refused_again = save_generated_code(context)
+    assert refused_again.get("status") == "rejected", refused_again
+    assert "data/contract.json" not in {item["filename"] for item in context.get("code_files") or []}
+    still = await assemble_app_tasks(context_variables=context)
+    assert not still["success"] and "holds app-owned data: surface 'projects'" in still["error"], still
     blocked = _assembly_failure(context, prepare_recovery=True)["bundle_repair"]
     assert blocked["status"] == "blocked" and blocked["active"] is None, blocked
     assert blocked["history"][-1]["status"] == "rejected"
