@@ -192,7 +192,8 @@ Contract-surface regeneration uses that same worker finalizer and audit writer.
 After admitting an app-bundle plan, the worker asks the dependency-graph agent
 once about its affected paths using the Studio run binding. Each surface receives
 the same bounded relationships, source record ID and digest from the verified
-saved build when available. The graph specialist and coding worker also receive
+saved build when available. AppGenerator and AgentGenerator use the refinement
+provider recorded in that binding for their graph assessment. The graph specialist and coding worker also receive
 `source_build_id` from that artifact's commit metadata when its producing build
 is known. Older artifacts can still supply their verified digest and edges. Earlier surface edits are reflected in the supplied
 file contents. Only the current surface's admitted paths can be written.
@@ -675,6 +676,32 @@ so an app that previously had no workflow can review the new workflow surface.
 AgentGenerator then works from that design and AppGenerator wires its events
 and actions through the existing design revision sequence. Studio skips
 app-only surface regeneration for that route.
+
+A new business action or a change to which people may read or modify a record
+sets `requires_app_contract_revision`. The app-bundle policy selects
+`app_contract_revision_route` (`app_surface_revision`), retaining the feature
+scope while DesignDocs updates the selected app's contracts. When the selected
+app already pins a subscription or workflow bundle, those artifacts depend on
+the original design. The harness selects the existing `design_revision` sequence
+to regenerate those contracts from the revised design. Their concept inputs
+come from the selected design's saved concept snapshot throughout the journey. AppGenerator
+plans from the revised design against the selected app archive. Existing-action
+presentation and implementation changes can use targeted regeneration. For a
+declarative page, AG2 checks the returned file against the runtime page schema.
+A response containing only sections gets the missing-field diagnostics during
+the worker's bounded correction turn. Studio validates the resulting bundle
+before it can be accepted. A
+request confined to explicit files must be resubmitted without that limit
+before Studio can start a broader design revision. A request that also changes
+an AI workflow uses `workflow_revision_route`.
+
+When the owner retries a failed app-contract revision, Studio compares the
+saved request's input IDs to the selected build and reconstructs the stage's
+inputs from those records. DesignDocs receives the selected design's access
+policy and concept. Downstream stages receive the selected concept and their
+verified predecessor's outputs. Missing records or changed input IDs stop the
+retry before it launches a workflow.
+
 A change to the approved product concept still starts at ValueEngine.
 
 Stale build records do not change the class or the route. Staleness is

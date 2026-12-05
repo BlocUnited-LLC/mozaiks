@@ -41,6 +41,14 @@ def validate_collection_ownership(collection: dict[str, Any], path: str, *, requ
     if (required or "entity" in collection) and not _is_non_empty_string(collection.get("entity")):
         raise DataContractLoadError(f"{path}.entity must name an explicit surface primary_entities entry")
     tenancy = collection.get("tenancy")
+    grant = collection.get("read_grant")
+    if grant is not None and (
+        grant != "verified_teammate" or tenancy != "per_user" or scope != "app"
+        or not _OWNERSHIP_FIELDS.issubset(collection) or not _is_non_empty_string(collection.get("owner_field"))
+    ):
+        raise DataContractLoadError(
+            f"{path}.read_grant requires 'verified_teammate' on a complete app-scoped per_user collection"
+        )
     if (required or "tenancy" in collection) and (not isinstance(tenancy, str) or tenancy not in {"per_user", "per_workspace", "app_wide"}):
         raise DataContractLoadError(
             f"{path}.tenancy must be one of ['per_user', 'per_workspace', 'app_wide']; "

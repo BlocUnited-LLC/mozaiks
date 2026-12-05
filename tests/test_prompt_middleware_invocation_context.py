@@ -94,3 +94,59 @@ def test_prompt_hooks_receive_task_scoped_variables_without_mutating_workflow_st
     assert captured_context["current_build_task"] == task_context["current_build_task"]
     assert "unlisted_value" not in captured_context
     assert workflow_context.snapshot() == {"workflow_value": "root", "current_build_task": None}
+
+
+def test_planner_receives_owners_for_reviewed_native_sharing_on_the_first_model_call(tmp_path, monkeypatch):
+    from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+        inject_cookie_cutter_contracts_context,
+    )
+    from mozaiksai.core.workflow.generator_support.design_access_policy import (
+        access_policy_sha256,
+        collection_read_grants,
+        explicit_module_writes,
+    )
+    from tests.test_revision_result_module_coverage import _case, _design
+
+    root = Path(__file__).resolve().parents[1] / "factory_app"
+    monkeypatch.setenv("MOZAIKS_WORKFLOWS_PATH", str(root / "workflows"))
+    monkeypatch.setenv("MOZAIKS_BUILD_CONTEXT_PATH", str(root / "build_context"))
+    ctx, source = _case(tmp_path)
+    data, surfaces = ctx["data_contract"], ctx["design_surface_map"]
+    data["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    added = ["grant_task_read", "revoke_task_read"]
+    surfaces["surfaces"][0]["owned_mutations"].extend(added)
+    _design(ctx, data, surfaces)
+    experience = {"pages": [{"route": "/tasks", "name": "Tasks", "ui_surface": "declarative_page"}]}
+    summary = ctx["design_docs_build_artifact"]["commit_metadata"]["metadata"]["summary_payload"]
+    summary["experience_spec"] = experience
+    summary["access_policy_review"]["policy_sha256"] = access_policy_sha256(
+        summary["access_policy"], experience, read_grants=collection_read_grants(data), module_writes=explicit_module_writes(data),
+    )
+    ctx.update(revision_source_artifact_version_id="selected", revision_added_module_actions={"tasks": added},
+               revision_changed_page_routes=["/tasks"], experience_spec=experience, generated_files=source,
+               refinement_request_meta={"build_family": "app_bundle", "build_record_id": "selected"},
+               upstream_workflow_bundle_artifact_version_id=ctx["workflow_bundle_artifact_version_id"],
+               retained_feature_login={"source_artifact_version_id": "selected", "auth_strategy": "basic-login",
+                                       "auth_mode": "brokered_oidc"})
+    source["modules/tasks/backend/base_handler.py"] = "class SelectedBase: pass\n"
+
+    async def outbound(state):
+        hook = MozaiksPromptMiddleware(None, None, middleware_functions=[inject_cookie_cutter_contracts_context],
+                                       agent_name="AppPlanAgent", base_system_message="Plan the approved app.",
+                                       context_bridge=ContextVariablesBridge(state))
+        async def receive(_events, run):
+            return run.prompt[0]
+        run = SimpleNamespace(variables={"revision_added_module_actions": {"wrong": ["grant_secrets_read"]}}, dependencies={}, prompt=[])
+        return await hook.on_llm_call(receive, [], run)
+
+    before = asyncio.run(outbound({**ctx, "revision_added_module_actions": {"tasks": ["create_task"]}}))
+    sent = asyncio.run(outbound(ctx))
+    assert "Reviewed private record sharing" not in before and "grant_secrets_read" not in sent
+    assert "Reviewed private record sharing for tasks" in sent and "grant_task_read on collection tasks" in sent
+    assert "grant_task_read, revoke_task_read in modules/tasks/module.yaml" in sent
+    assert "modules/tasks/contracts/events.yaml" in sent and "modules/tasks/contracts/grant_task_read.yaml" not in sent
+    assert "one persistence_contract (DatabaseAgent)" in sent and "owning data/contract.json" in sent
+    assert "hidden record metadata" in sent and "separately reviewed migration" in sent
+    assert all(f"modules/tasks/backend/{name}.py" in sent for name in ("handler", "base_handler", "service", "policy", "repo", "account_data_handler", "schemas"))
+    assert "page_bundle (AppSchemaAgent) owns ui/pages/tasks.yaml" in sent
+    assert '"auth_mode": "brokered_oidc", "auth_strategy": "basic-login", "roles": []' in sent

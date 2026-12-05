@@ -274,7 +274,7 @@ async def test_page_worker_next_authorized_context_replaces_prior_request(monkey
         "surface_map": {"surfaces": []}, "data_contract": {
             "version": "1", "surfaces": [], "policies": {"default_scope_field": "app_id", "allow_destructive_migrations": False},
         },
-    }, ["Approved task workspace", "APPROVED_THEME_ID", REQUEST, "accepted-revision-v1"]),
+    }, ["Approved task workspace", "APPROVED_THEME_ID", "accepted-revision-v1"]),
     ("AgentGenerator", "WorkflowBundleBuilderAgent", {
         "workflow_name": "TaskReview", "agent_message": "Scripted workflow context witness.",
         "pattern_id": 1, "pattern_name": "Pipeline", "outcome_plans": [], "files": [],
@@ -291,8 +291,13 @@ async def test_canonical_design_planning_and_workflow_workers_reach_scripted_pro
     prompt = provider.calls[0]["prompt"]
     for value in required:
         assert value in prompt
+    messages = json.dumps(provider.calls[0]["messages"])
+    if workflow == "DesignDocs":
+        # The statusbar projects the current request on each model call.
+        assert REQUEST not in prompt
+        assert messages.count(f"REFINEMENT_REQUEST: {REQUEST}") == 1
     for excluded in (PRIVATE, UNRELATED, "SYNTHETIC_SECRET_SENTINEL"):
-        assert excluded not in json.dumps(provider.calls[0]["messages"])
+        assert excluded not in messages
     assert agent._mozaiks_context_bridge.snapshot() == before
     _receipt(tmp_path / "worker-context.json", workflow, name, provider, [result])
 

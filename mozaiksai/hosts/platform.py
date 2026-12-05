@@ -1909,6 +1909,12 @@ async def _ensure_account_profile(
                 "username": username,
                 "roles": list(principal.roles or []),
                 "provider": principal.provider,
+                "verified_workspace": (
+                    {"tenant_id": principal.tenant_id, "workspace_id": principal.workspace_id}
+                    if principal.is_authenticated and principal.user_id == user_id
+                    and app_id == (principal.app_id or _resolve_default_app_id())
+                    and principal.tenant_id and principal.workspace_id else None
+                ),
                 "last_login_at": now,
                 "updated_at": now,
             },

@@ -89,6 +89,56 @@ async def test_standalone_subscription_without_a_selected_design_keeps_its_own_p
     latest.assert_awaited_once_with(app_id="app", artifact_kinds=["design_docs"], artifact_store=store)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "source-inputs", "design-parent", "missing-subscription", "subscription-design", "subscription-parent"])
+async def test_app_contract_revision_exports_only_selected_or_rebuilt_inputs(monkeypatch, tmp_path, fault):
+    records, context = draft_inputs()
+    original = {"design_docs": "original-design", "subscription_contract": "original-subscription",
+                "workflow_bundle": "original-workflows", "theme_capture": "original-theme"}
+    source = BuildRecord(id="selected-app", app_id="app", build_family="app_bundle", build_key="app_bundle",
+                         version_number=3, lineage_root_id="app-root", lifecycle_status="current", validation_status="passed",
+                         canonical_inputs_version=original, commit_metadata={"author_user_id": "owner",
+                         "metadata": {"target_app_id": "app", "build_registry_id": "reg"}})
+    records[source.id] = source
+    context.update(user_id="owner", build_mode="revision", workflow_sequence="design_revision",
+                   change_intent={"requires_app_contract_revision": True}, artifact_version_id="some-other-cursor",
+                   refinement_request_meta={"build_family": "app_bundle", "build_record_id": source.id,
+                                            "extra": {"canonical_inputs_version": dict(original)}})
+    records[context["design_docs_artifact_version_id"]].parent_build_record_id = original["design_docs"]
+    records[context["subscription_contract_artifact_version_id"]].parent_build_record_id = original["subscription_contract"]
+    if fault == "source-inputs":
+        context["refinement_request_meta"]["extra"]["canonical_inputs_version"]["theme_capture"] = "other-theme"
+    elif fault == "design-parent":
+        records[context["design_docs_artifact_version_id"]].parent_build_record_id = "other-design"
+    elif fault == "missing-subscription":
+        context.pop("subscription_contract_artifact_version_id")
+    elif fault == "subscription-parent":
+        records[context["subscription_contract_artifact_version_id"]].parent_build_record_id = "other-subscription"
+    elif fault == "subscription-design":
+        records[context["subscription_contract_artifact_version_id"]].canonical_inputs_version["design_docs"] = "other-design"
+    monkeypatch.setenv("MOZAIKS_WORKFLOWS_PATH", str(ROOT))
+    store = AsyncMock()
+    store.get_build_record.side_effect = lambda *, app_id, build_record_id: records.get(build_record_id)
+    latest = AsyncMock(side_effect=AssertionError("Contract revisions may not select unrelated current inputs"))
+    monkeypatch.setattr("mozaiksai.core.artifacts.resolve_latest_artifact_version_refs", latest)
+    kwargs = dict(app_id="app", user_id="owner", artifact_store=store)
+    if fault:
+        with pytest.raises(ValueError):
+            await export_input_versions(context, workflow="AppGenerator", additional_families=("theme_capture",), **kwargs)
+    else:
+        assert await export_input_versions(context, workflow="AppGenerator", additional_families=("theme_capture",), **kwargs) == {
+            "theme_capture": "original-theme", "design_docs": "draft-design_docs", "subscription_contract": "draft-subscription_contract"}
+        archive = tmp_path / "workflows.zip"
+        archive.write_bytes(b"generated workflows")
+        await _register_workflow_bundle_artifact_version(workflow_name="AgentGenerator", chat_id="chat", bundle_name="bundle",
+                                                       context_variables=context, zip_path=archive, **kwargs)
+        saved = store.create_build_record.await_args.kwargs
+        assert saved["parent_build_record_id"] == original["workflow_bundle"]
+        assert saved["lifecycle_status"] == "draft"
+        assert saved["canonical_inputs_version"] == {"design_docs": "draft-design_docs", "subscription_contract": "draft-subscription_contract"}
+    latest.assert_not_awaited()
+
+
 def test_workflow_archive_digest_and_file_existence(tmp_path):
     archive = tmp_path / "pack.zip"
     data = b"recorded bytes"

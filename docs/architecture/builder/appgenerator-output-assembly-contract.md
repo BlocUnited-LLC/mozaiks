@@ -46,6 +46,11 @@ serializes the typed files into the internal `code_files` representation used by
 task admission, assembly, repair persistence and export. File ownership, Python
 validation and contained runtime acceptance still apply to those exact files.
 
+On a business-services retry, the worker sees the rejected file metadata once
+and the Python contents as multiline text. The candidate display is capped at
+16,000 characters and marks truncation. Recovery retains the full typed
+candidate, and the replacement passes the usual file ownership and Python checks.
+
 The injected write-ownership inventory uses the same compiler decision as
 materialization. It names code-owned CRUD methods to omit and protected app-wide
 writes whose accepted input contracts require authored handler, service and repo
@@ -188,6 +193,9 @@ action `href` hints from section `config_hint` mappings, including nested
 presentation hints. Navigation `href` values remain intact. DesignDocs supplies
 presentation intent without endpoint URLs. Typed `data_source` references remain
 authoritative; invalid references identify the page and section in feedback.
+For a declarative `ActionButton`, each write belongs in an `actions[]` entry
+with its own `data_source`. DesignDocs asks for a correction before approval
+if a candidate puts the module reference on the button group itself.
 Generated files remain subject to the existing binding and wiring checks for
 endpoint strings and unresolved references. No module is guessed from a URL or
 page name.
@@ -279,8 +287,8 @@ modal that stays unopened.
 
 The collection is the approved data-contract collection whose canonical list
 read the table binds; its identifier is the `search_by` field the canonical
-get read looks up, else a declared `id` field, else the field of a unique
-single-field index. Mutation shape candidates are the surface map's
+get read looks up, else the record id its canonical create assigns
+(`<entity>_id`, else `id`), else the field of a unique single-field index. Mutation shape candidates are the surface map's
 `owned_mutations` together with the collection's canonical writes
 (`create_<entity>`, `update_<entity>`, `delete_<entity>`, which code compiles
 for a module-written collection whether or not the design repeats them), and
@@ -298,6 +306,19 @@ carry their own ids (`open-<action>`), so they never collide with an authored
 action id. A constructed form's explicit `{form.<field>}` payload entries are
 served by the page renderer with the coerced field value's own type, so a
 number field reaches the action as a JSON number.
+
+A reviewed management control for a `verified_teammate` collection places
+Share on its app-owned page. It selects a row from that collection's list and
+opens a form for the teammate's account ID. When both native operations are
+approved and this is the only reviewed management control, the same table also
+offers Revoke access. Separate explicit placements stay on their reviewed
+routes. Paid actions require explicit placement and keep the subscription's
+compiled gate. A page cannot introduce a native sharing action with no approved
+placement. Every opener of a sharing dialog must carry a selected row from the
+reviewed collection, including nested modal paths. Structured action references
+and page roles determine placement. An ambiguous or hidden list requires page
+repair. The runtime checks ownership for both actions and verifies the
+recipient's tenancy before granting access.
 
 ### Rejection and pack-owned outputs
 
@@ -343,6 +364,11 @@ When revising an existing custom action, the module-contract worker receives
 its accepted action declaration from the verified source bundle. The prompt
 names required nullable response members and gives their typed property flags.
 A nullable value and an omitted response key are different API contracts.
+
+The service worker receives the handler names and bounded implementation
+excerpts for custom actions retained from the selected source. When it owns
+the handler or base handler, task admission checks the compiled module against
+its current action declarations, including methods inherited from a base class.
 
 The approved business-services task keeps the final backend inventory in
 `owned_paths`. At AG2 dispatch, Factory moves each canonical module
@@ -672,6 +698,10 @@ See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 AppPlanAgent clears stale plan/task state before validating a replacement.
 For a feature revision that preserves a verified login policy, its first model
 request includes the accepted sign-in strategy, mode and empty role list.
+When the selected app already uses brokered OIDC and the proposed mode is
+null, Factory keeps its verified strategy and provider for either role-free
+sign-in label. Explicit provider, signup and role changes still require the
+corresponding reviewed scope.
 The file-contract prompt names the reviewed result module's schema and migration
 owners and identifies the business-services owner of per-user account handlers.
 Completed or partial batches advance to assembly; successfully assembled partial
@@ -774,7 +804,7 @@ blank id, or would close a dependency cycle is left to those checks.
 Selected pack inventory is resolved before coverage construction.
 Canonical worker mapping and selected subscription, refinement, and split-admin
 task file requirements are also shared with validation. Explicit approved action
-names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to a declared `id`, then Mongo `_id`. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
+names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to the record id canonical create assigns, the same key update and delete address; a collection without canonical create falls back to Mongo `_id`, the only key every record carries. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
 Subscription providers must be explicit or already selected, and facade/client
 dependencies follow registered bindings rather than task prose.
 Section hints bind only to actions that exist. A `sections_hint[].data_source`
@@ -907,6 +937,37 @@ regex intent, and unexposed-field isolation. It does not prove that generated
 code implements the instructions. Generated-app acceptance must still probe
 later-page records, literal matching, and foreign/no-op mutations with event
 observation.
+
+For a feature revision, Factory compares the approved app-owned module actions
+with the declarations in the accepted source archive. If an action is missing,
+the reviewed plan assigns `modules/{module}/module.yaml` to a `module_contract`
+task. For a persistent module, the plan also assigns its schemas and repository
+to their usual owners. The backend task and affected page tasks depend on the
+manifest. The contract worker receives the full approved action inventory,
+including the actions the revision retains. DesignDocs and the data contract
+supply action IDs. The interview describes the work to the user.
+
+When a feature revises the accepted app's design, Factory compares the
+ordered sections of each declarative page with the exact DesignDocs input
+recorded on the accepted app. Factory loads both design records by ID, verifies
+their summary manifests, and checks that the reviewed summary used at launch
+matches the stored child record. New or changed sections require a page worker
+for that route, including when a layout or modal has no executable action
+reference. The worker binds controls to the reviewed module manifests. A
+saved plan that omits the page writer must return to plan review before dispatch.
+
+For an approved addition of single-teammate read access to a private collection,
+ServiceAgent can review a compilation of its accepted backend. Factory loads the
+selected archive, checks the admitted manifest and schemas, and runs the same
+read and write compilers used for worker admission. The offer binds the original
+request, source build and archive digest, dependency graph, changed functions
+and resulting file hashes. The worker may select those exact files or author
+the task. Changed custom action contracts, permission gates, and work beyond the
+native compilers require ordinary authoring.
+
+When the service task also owns the module's account-data handler, Factory
+checks the accepted file against the prior collection contract and includes
+the handler rendered from the reviewed contract in the proposed file hashes.
 
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,

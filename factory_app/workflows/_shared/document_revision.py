@@ -92,24 +92,68 @@ async def capture_document_revision_baseline(
     return _validate(baseline).model_dump(mode="json", by_alias=True)
 
 
+async def capture_app_design_revision_baseline(
+    app: BuildRecord, *, owner_user_id: str, build_registry_id: str, artifact_store: Any,
+) -> dict[str, Any]:
+    """Restore the accepted app's design and its recorded inputs for contract changes."""
+    from factory_app.workflows._shared.revision_app_source import is_accepted_revision_source
+
+    metadata = app.commit_metadata.metadata
+    design_id = app.canonical_inputs_version.get("design_docs")
+    if (not design_id or not is_accepted_revision_source(app) or app.commit_metadata.author_user_id != owner_user_id
+            or metadata.get("target_app_id") != app.app_id or metadata.get("build_registry_id") != build_registry_id):
+        raise ValueError("Expected an accepted app and its design from this owner's build")
+    document = await artifact_store.get_build_record(app_id=app.app_id, build_record_id=design_id)
+    if document is None or document.id != design_id or document.app_id != app.app_id:
+        raise ValueError("The accepted app's recorded design is unavailable")
+    # Both dependent outputs will be regenerated. Their recorded parents must
+    # belong to this design before their ids can be used as the new lineage.
+    for family, producer in (("subscription_contract", "SubscriptionContractDesigner"), ("workflow_bundle", "AgentGenerator")):
+        record_id = app.canonical_inputs_version.get(family)
+        if not record_id:
+            continue
+        record = await artifact_store.get_build_record(app_id=app.app_id, build_record_id=record_id)
+        if (record is None or record.id != record_id or record.app_id != app.app_id or record.build_family != family
+                or record.commit_metadata.author_user_id != owner_user_id or record.source_workflow != producer
+                or record.lifecycle_status in {"archived", "deleted"} or record.canonical_inputs_version.get("design_docs") != document.id):
+            raise ValueError(f"The selected app's {family} does not belong to its recorded design")
+        if family == "subscription_contract":
+            verified_summary_payload(record)
+            concept_id = record.canonical_inputs_version.get("concept")
+            if concept_id and concept_id != document.canonical_inputs_version.get("concept"):
+                raise ValueError("The selected subscription belongs to a different concept")
+        elif record.canonical_inputs_version.get("subscription_contract") != app.canonical_inputs_version.get("subscription_contract"):
+            raise ValueError("The selected workflow bundle belongs to a different subscription")
+    return await capture_document_revision_baseline(
+        document, owner_user_id=owner_user_id, build_registry_id=build_registry_id, artifact_store=artifact_store,
+    )
+
+
 def document_revision_baseline(context: Any) -> DocumentRevisionBaseline | None:
     data = context_to_dict(context)
     raw = data.get("document_revision_baseline")
+    request = data.get("refinement_request_meta") or {}
+    if not isinstance(request, dict):
+        raise ValueError("Invalid document revision request")
+    app_contract_revision = (data.get("workflow_sequence") in {"app_surface_revision", "design_revision"}
+                             and request.get("build_family") == "app_bundle"
+                             and (data.get("change_intent") or {}).get("requires_app_contract_revision") is True)
     if raw is None:
-        request = data.get("refinement_request_meta")
-        if (isinstance(request, dict) and request.get("build_family") == "design_docs"
+        if app_contract_revision or (request.get("build_family") == "design_docs"
                 and isinstance(request.get("extra"), dict) and request["extra"].get("document_origin")):
             raise ValueError("Selected document revision is missing its admitted input snapshot")
         return None
     baseline = _validate(raw)
     binding = RunBuildBinding.model_validate(data.get("run_build_binding"))
-    request = data.get("refinement_request_meta")
+    document_id = request.get("build_record_id") if request.get("build_family") == "design_docs" else None
+    if app_contract_revision:
+        # Studio takes these refs from the selected app record, before invalidation.
+        document_id = (request.get("extra", {}).get("canonical_inputs_version") or {}).get("design_docs")
     if (binding.phase != "refinement" or binding.target_app_id != baseline.target_app_id
             or binding.build_registry_id != baseline.build_registry_id
             or data.get("user_id") != baseline.owner_user_id
             or data.get("workflow_sequence") not in {"design_patch", "design_revision", "app_surface_revision"}
-            or not isinstance(request, dict) or request.get("build_family") != "design_docs"
-            or request.get("build_record_id") != baseline.document.id):
+            or document_id != baseline.document.id):
         raise ValueError("Selected document snapshot belongs to a different request")
     return baseline
 
@@ -133,7 +177,13 @@ def _context_projection(document: BuildRecord, inputs: dict[str, BuildRecord]) -
 
 def document_revision_context(context: Any) -> dict[str, Any] | None:
     baseline = document_revision_baseline(context)
-    return dict(baseline.context) if baseline else None
+    if baseline is None:
+        return None
+    selected = dict(baseline.context)
+    policy = verified_summary_payload(baseline.document).get("access_policy")
+    if policy is not None:
+        selected["access_policy"] = policy
+    return selected
 
 
 def inject_document_revision_context(agent: Any, messages: list[dict[str, Any]]) -> None:
