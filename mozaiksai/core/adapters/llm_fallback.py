@@ -21,7 +21,6 @@
 #   LLM_FALLBACK_API_KEYS        comma-separated api keys, parallel to models
 #   LLM_FALLBACK_BASE_URLS       comma-separated base URLs, parallel to models
 #   LLM_TEMPERATURE              optional shared temperature (provider default)
-#   LLM_TIMEOUT_SECONDS          shared request timeout (120)
 #   LLM_FALLBACK_ENABLED         set to "false" to omit additional entries (true)
 #
 # Provider-specific API key env vars (resolved when LLM_PRIMARY_API_KEY is unset):
@@ -163,6 +162,9 @@ def _env_list(key: str) -> list[str]:
 
 DEFAULT_LLM_API_TYPE = "google"
 DEFAULT_LLM_MODEL = "gemini-3.8-flash"
+# A call that does not stream waits for the whole reply. Live builds' longest
+# model calls took about 200 s; this bound leaves room above that.
+DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
 DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL, "openai": "gpt-5-nano"}
 
 MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
@@ -370,6 +372,8 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     streaming_raw = llm_config.get("streaming")
     streaming = False if streaming_raw is None else bool(streaming_raw)
     timeout = llm_config.get("timeout")
+    if timeout is None and not streaming:
+        timeout = DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 
     if api_type != "google" and (entry.get("thinking_level") is not None or llm_config.get("thinking_level") is not None):
         raise ValueError("thinking_level is only supported by the Gemini model configuration")
