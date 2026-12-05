@@ -109,7 +109,10 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
         }
         if not set(missing) <= page_paths:
             return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
-    if marked != retained_asks.keys() or (marked and not data.get("app_plan_ready")):
+    # The accepted-source feature projection independently rebinds these pages,
+    # even when the original planner already supplied their workers.
+    bound = (data.get("retained_workflow_page_bindings") or {}).keys()
+    if marked - bound != retained_asks.keys() - bound or (marked and not data.get("app_plan_ready")):
         return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
     result = app_build_plan(AppBuildPlan=plan, context_variables=context_variables, _retained_page_asks=retained_asks)
     hydrated_items = _context_data(context_variables).get("app_task_batch_items")

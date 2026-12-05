@@ -932,6 +932,15 @@ for that route, including when a layout or modal has no executable action
 reference. The worker binds controls to the reviewed module manifests. A
 saved plan that omits the page writer must return to plan review before dispatch.
 
+For an approved addition of single-teammate read access to a private collection,
+ServiceAgent can review a compilation of its accepted backend. Factory loads the
+selected archive, checks the admitted manifest and schemas, and runs the same
+read and write compilers used for worker admission. The offer binds the original
+request, source build and archive digest, dependency graph, changed functions
+and resulting file hashes. The worker may select those exact files or author
+the task. Changed custom action contracts, permission gates, and work beyond the
+native compilers require ordinary authoring.
+
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,
 not a required output: a module with no events still emits no manifest, as with

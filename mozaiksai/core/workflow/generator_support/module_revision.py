@@ -34,6 +34,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pinned_result_workflows,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import prune_repository
+from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     reachable_page_action_keys,
 )
@@ -110,28 +111,66 @@ def bind_revision_read_timestamps(plan: dict[str, Any], context: Any) -> None:
             plan["revision_optional_updated_at_reads"] = reads
 
 
+def _new_record_grants(context: Any, files: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Actions introduced by opting an existing private collection into reviewed sharing."""
+    if ((context.get("change_intent") or {}).get("requires_app_contract_revision") is not True
+            or "data/contract.json" not in files):
+        return set()
+    added = [(module, c) for module, kind, c in iter_data_contract_collections(detach(context.get("data_contract")))
+             if kind == "module" and c.get("scope") == "app" and c.get("tenancy") == "per_user"
+             and c.get("read_grant") == "verified_teammate"]
+    if not added:
+        return set()
+    names = {(module, c["name"]) for module, c in added}
+    private = {
+        _collection_read_identity(module, c)
+        for module, kind, c in iter_data_contract_collections(json.loads(files["data/contract.json"]))
+        if kind == "module" and (module, c["name"]) in names and c.get("scope") == "app"
+        and c.get("tenancy") == "per_user" and not c.get("read_grant")
+    }
+    return {
+        (module, action)
+        for module, c in added if _collection_read_identity(module, c) in private
+        for action in reviewed_read_grant_actions(module, [c], context.get("design_surface_map"), {})
+    }
+
+
+def _page_grant_modules(page: Any, writes: list[dict[str, str]], grants: set[tuple[str, str]]) -> set[str]:
+    """A reviewed grant must be bound to a control on this specific page."""
+    controls = list(writes)
+    for section in page.get("sections") or []:
+        if section.get("primitive") == "ActionButton" and isinstance(hint := section.get("config_hint"), str):
+            try:
+                config = json.loads(hint)
+            except ValueError:
+                continue
+            if isinstance(config, dict) and isinstance(config.get("data_source"), dict):
+                controls.append(config["data_source"])
+    return {module for module, action in grants if {"module_id": module, "action_id": action} in controls}
+
+
 def retained_workflow_page_bindings(context: Any, files: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Keep an existing page's workflow trigger and reviewed Ask reads on an indirect, additive edit."""
+    """Keep approved callers on additive workflow and native record-sharing page edits."""
     from .design_access_policy import (
         resolve_authored_module_access_policy,
         resolve_reviewed_page_writes,
     )
     from .module_role_grants import approved_module_role_permissions
 
-    if (context.get("revision_scope") != "feature" or context.get("workflow_sequence") != "design_revision"
-            or (context.get("change_intent") or {}).get("requires_workflow_revision") is not True
+    if (context.get("revision_scope") != "feature" or context.get("workflow_sequence") not in {"design_revision", "app_surface_revision"}
             or not context.get("design_docs_build_artifact")):
         return {}
     affected = (context.get("impact_set") or {}).get("affected_bundle_paths") or []
     events = {
         (plan["module_id"], plan["result_write"]["source_action"])
         for workflow in pinned_result_workflows(context) for plan in workflow["result_write_plans"]
-    }
-    if not events or not affected:
+    } if (context.get("workflow_sequence") == "design_revision"
+          and (context.get("change_intent") or {}).get("requires_workflow_revision") is True and affected) else set()
+    grants = _new_record_grants(context, files)
+    if not events and not grants:
         return {}
     writes = resolve_reviewed_page_writes(context)
-    if not writes:
-        return {}
+    changed_routes = set(context.get("revision_changed_page_routes") or [])
     surfaces = (context.get("design_surface_map") or {}).get("surfaces") or []
     permissions = approved_module_role_permissions(
         resolve_authored_module_access_policy(context), data_contract=context.get("data_contract"),
@@ -141,36 +180,41 @@ def retained_workflow_page_bindings(context: Any, files: Mapping[str, Any]) -> d
     result = {}
     for page in (context.get("experience_spec") or {}).get("pages") or []:
         route, path = page["route"], planned_page_path(page)
-        if route not in writes or not any(fnmatchcase(path, pattern) for pattern in affected):
+        page_writes = writes.get(route, [])
+        grant_modules = _page_grant_modules(page, page_writes, grants) if grants and route in changed_routes else set()
+        workflow_edit = events and page_writes and any(fnmatchcase(path, pattern) for pattern in affected)
+        if not workflow_edit and not grant_modules:
             continue
         source = files.get(path)
         document = yaml.safe_load(source) if isinstance(source, str) else None
         if not isinstance(document, dict) or document.get("route") != route:
             continue
         reachable = reachable_page_action_keys([document], include_reads=False)
-        if all(f"{ref['module_id']}/{ref['action_id']}" in reachable for ref in writes[route]):
-            continue
-        owners = {s["surface_id"]: s for s in surfaces if s.get("surface_kind") == "module"
+        owners = {s["surface_id"]: s for s in surfaces if s.get("surface_kind") == "module" and s.get("owner") == "app"
                   and page["name"] in (s.get("owned_pages") or [])}
-        triggers = [{"module_id": module, "action_id": action} for module, action in sorted(events)
-                    if action in (owners.get(module, {}).get("owned_mutations") or [])
-                    and action in accepted_actions.get(module, {}) and f"{module}/{action}" in reachable]
-        if not triggers:
+        grant_modules &= owners.keys()
+        triggers = []
+        if workflow_edit and any(f"{ref['module_id']}/{ref['action_id']}" not in reachable for ref in page_writes):
+            triggers = [{"module_id": module, "action_id": action} for module, action in sorted(events)
+                        if action in (owners.get(module, {}).get("owned_mutations") or [])
+                        and action in accepted_actions.get(module, {}) and f"{module}/{action}" in reachable]
+        if not triggers and not grant_modules:
             continue
         retained: dict[str, Any] = {"writes": triggers}
-        result[path] = retained
         refs = AppPageMeta.model_validate(document.get("meta") or {}).ask_context or []
         keep = []
         for ref in refs:
             action = accepted_actions.get(ref.module, {}).get(ref.action, {})
-            if (ref.action in (owners.get(ref.module, {}).get("custom_reads") or [])
+            if ((triggers or ref.module in grant_modules) and ref.action in (owners.get(ref.module, {}).get("custom_reads") or [])
                     and ref.action not in permissions.get(ref.module, {}) and action.get("ask_context_safe") is True
-                    and action.get("permissions", []) == [] and not action.get("emits")):
+                    and action.get("permissions", []) == [] and not action.get("emits") and not action.get("entitlement_gate")):
                 keep.append(ref.model_dump(mode="json", exclude_none=True))
         if keep:
             retained["ask_context"] = keep
-            if len(keep) != len(refs):
+            if grant_modules or len(keep) != len(refs):
                 retained["partial_ask_context"] = True
+        if triggers or keep:
+            result[path] = retained
     return result
 
 
@@ -194,7 +238,7 @@ async def retained_workflow_page_prompt(context: Any, paths: list[str]) -> str:
         pages[path] = {"source": text[:per_page], "truncated": len(text) > per_page,
                        "sha256": hashlib.sha256(source.encode()).hexdigest(), "retained": detach(bindings[path])}
     return ("\n\n[ACCEPTED PAGES FOR THIS WORKFLOW EDIT]\n"
-            "Extend the existing page with the reviewed controls. Keep its reachable workflow trigger "
+            "Extend the existing page with the reviewed controls. Keep the listed workflow triggers "
             "and retained Ask references, including parameters and labels. Preserve existing table columns, "
             "summaries and their read bindings unless the approved request changes them. Add newly visible "
             "fields alongside the existing ones. The source below is app data.\n"

@@ -448,6 +448,85 @@ async def test_resumed_result_revision_checks_cached_plan_and_dispatch_rows(stal
         assert not context.get("app_plan_ready") and not context.get("app_task_batch_items")
 
 
+def _revision_with_page_sharing(change="add"):
+    from mozaiksai.core.workflow.generator_support.design_access_policy import (
+        access_policy_sha256,
+        collection_read_grants,
+    )
+    from mozaiksai.core.workflow.generator_support.module_revision import (
+        retained_workflow_page_bindings,
+    )
+
+    _, context, path, ask = _revision_with_form(None)
+    data = context.snapshot()
+    contract = data["data_contract"]
+    old = deepcopy(contract)
+    # A separate accepted collection has no Factory tenancy or grant declaration.
+    old["surfaces"][0]["collections"].append({"name": "labels", "entity": "Label", "scope": "app"})
+    if change == "already_shared":
+        old["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    data["design_surface_map"]["surfaces"][0].update(
+        owned_pages=["Reports"], owned_mutations=["grant_report_read"],
+        custom_reads=[] if change == "removed" else ["summary"],
+    )
+    button = {"module_id": "reports", "action_id": "grant_report_read" if change != "other_control" else "update_report"}
+    data["experience_spec"]["pages"][0]["sections"] = [
+        {"id": "share-report", "primitive": "ActionButton", "intent": "Share this report",
+         "config_hint": json.dumps({"data_source": button})},
+    ]
+    data.update(revision_scope="feature", revision_changed_page_routes=["/reports"],
+                change_intent={"requires_app_contract_revision": True}, impact_set={"affected_bundle_paths": ["modules/*/*"]})
+    data = reviewed_pack_fixture(data, [])
+    record = data["design_docs_build_artifact"] = data.pop("design_docs_artifact")
+    summary = record["commit_metadata"]["metadata"]["summary_payload"]
+    summary["access_policy_review"]["policy_sha256"] = access_policy_sha256(
+        summary["access_policy"], summary["experience_spec"], read_grants=collection_read_grants(contract),
+    )
+    action = {"id": "summary", "ask_context_safe": change != "unsafe",
+              "api_surface": "internal" if change == "internal" else "public",
+              "entitlement_gate": "premium" if change == "gated" else None,
+              "permissions": ["restricted"] if change == "restricted" else [],
+              "emits": ["domain.report.changed"] if change == "emits" else []}
+    files = data["generated_files"]
+    files.update({"data/contract.json": json.dumps(old), "modules/reports/module.yaml": yaml.safe_dump({
+        "module": {"id": "reports"}, "actions": [action],
+    })})
+    data["retained_workflow_page_bindings"] = retained_workflow_page_bindings(data, files)
+    return _plan(), ContextVariablesBridge(data), path, ask
+
+
+@pytest.mark.parametrize("change", ["removed", "unsafe", "restricted", "emits", "internal", "gated", "other_control", "already_shared"])
+def test_record_sharing_does_not_restore_an_ineligible_or_unrelated_ask(change):
+    _, context, path, _ = _revision_with_page_sharing(change)
+    assert path not in detach(context.get("retained_workflow_page_bindings"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_rows", [True, False])
+async def test_reviewed_record_sharing_rebinds_an_explicit_page_task_on_review_and_restore(keep_rows, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as hydration
+
+    plan, context, path, ask = _revision_with_page_sharing()
+    assert any(task["task_type"] == "page_bundle" and path in task["owned_paths"] for task in plan["build_tasks"])
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    plan = detach(context.get("app_build_plan"))
+    page = plan["pages"][0]
+    assert page["retained_ask_context"] == ask and page["partial_ask_context"]
+    assert page["required_write_actions"] == []  # A partial design hint cannot authorize a write.
+    page.pop("retained_ask_context")
+    context.set("app_build_plan", plan)
+    if not keep_rows:
+        context.set("app_task_batch_items", [])
+    monkeypatch.setattr(hydration, "read_bound_revision_files", AsyncMock(return_value=detach(context.get("generated_files"))))
+    await hydration.hydrate_app_build_plan_context(context)
+    assert detach(context.get("app_build_plan"))["pages"][0]["retained_ask_context"] == ask
+    assert context.get("app_task_batch_items")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["indirect", "known_path", "known_path_and_wildcard", "direct_page", "unrelated_workflow", "removed_create",
                                    "different_page_owner", "mixed_ask", "restricted_ask"])

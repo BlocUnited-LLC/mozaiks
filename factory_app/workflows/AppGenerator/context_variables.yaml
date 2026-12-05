@@ -332,7 +332,7 @@ definitions:
       default: null
   retained_workflow_page_bindings:
     type: object
-    description: Accepted page controls and Ask references retained for an indirectly affected workflow feature.
+    description: Accepted controls and approved Ask reads retained on additive workflow or record-sharing page revisions.
     authority_class: closed_writer_quality_state
     writer_ids: [lifecycle_tool, deterministic_tool]
     model_visible: false

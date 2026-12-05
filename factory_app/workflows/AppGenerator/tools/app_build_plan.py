@@ -1403,7 +1403,7 @@ def _apply_reviewed_page_writes(
                     "Revise the approved DesignDocs action reference."
                 )
         page["required_write_actions"] = required
-        if required and retained:
+        if retained:
             if "ask_context" in retained:
                 page["retained_ask_context"] = retained["ask_context"]
                 if retained.get("partial_ask_context"):

@@ -998,6 +998,14 @@ with the selected teammate's authenticated account ID. The owner can replace the
 reader or pass `None` to revoke access. An absent or null declaration keeps
 the default private behavior. The approved page, action and data contracts still
 govern which operations the app exposes.
+
+When a feature adds sharing to an existing private collection, Factory retains
+an accepted page's Ask reference only if the reviewed page binds that module's
+grant action and the module still declares the read. The accepted read must
+be public, Ask-safe, side-effect free, and free of role or entitlement gates.
+A partial design hint can identify the sharing control for this check. Write
+authority still comes from the reviewed action and data contracts.
+
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal
 operations and safe aggregation, without raw database introspection or
