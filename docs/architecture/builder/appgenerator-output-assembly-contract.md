@@ -945,6 +945,10 @@ and resulting file hashes. The worker may select those exact files or author
 the task. Changed custom action contracts, permission gates, and work beyond the
 native compilers require ordinary authoring.
 
+When the service task also owns the module's account-data handler, Factory
+checks the accepted file against the prior collection contract and includes
+the handler rendered from the reviewed contract in the proposed file hashes.
+
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,
 not a required output: a module with no events still emits no manifest, as with

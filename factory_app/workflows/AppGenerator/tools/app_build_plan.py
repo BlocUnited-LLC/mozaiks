@@ -24,6 +24,7 @@ from mozaiksai.core.runtime.app.paths import (
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
+    _MODULE_CONTRACT_OUTPUT_PATHS,
     auth_required_from_strategy,
     planned_page_path,
 )
@@ -1883,6 +1884,12 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                     "and optional runtime_extensions.yaml only. Use `data_models` and "
                     "`business_services` tasks for backend Python."
                 )
+            if task_type == "module_contract":
+                unknown = [path for path in owned_paths if path.replace("\\", "/").removeprefix(module_prefix)
+                           not in _MODULE_CONTRACT_OUTPUT_PATHS.values()]
+                if unknown:
+                    raise ValueError(f"Build task '{task_id}' owns unsupported module contract files {unknown}. "
+                                     "Declare actions in module.yaml and use only typed companion manifests.")
 
             if task_type == "data_models":
                 expected = f"{module_prefix}backend/schemas.py"

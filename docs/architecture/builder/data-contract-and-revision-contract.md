@@ -1005,6 +1005,9 @@ grant action and the module still declares the read. The accepted read must
 be public, Ask-safe, side-effect free, and free of role or entitlement gates.
 A partial design hint can identify the sharing control for this check. Write
 authority still comes from the reviewed action and data contracts.
+Newly reviewed grant or revoke actions belong in `module.yaml`. The
+`persistence_contract` task serializes the approved `data/contract.json`
+before its module model and service consumers run.
 
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal

@@ -502,6 +502,46 @@ def test_record_sharing_does_not_restore_an_ineligible_or_unrelated_ask(change):
     assert path not in detach(context.get("retained_workflow_page_bindings"))
 
 
+@pytest.mark.parametrize("extra", ["", "invented", "wrong_owner"])
+def test_reviewed_native_action_paths_and_persistence_serializer(extra):
+    from mozaiksai.core.workflow.generator_support.code_files import materialize_data_contract
+
+    plan, context, _, _ = _revision_with_page_sharing()
+    action = "grant_report_read"
+    context.set("revision_added_module_actions", {"reports": [action]})
+    module = next(t for t in plan["build_tasks"] if t["task_type"] == "module_contract")
+    assert all(t["task_type"] != "persistence_contract" for t in plan["build_tasks"])
+    alias = f"modules/reports/contracts/{action}.yaml"
+    companion = "modules/reports/contracts/settings.yaml"
+    module["owned_paths"].extend([alias, companion])
+    if extra == "invented":
+        module["owned_paths"].append("modules/reports/contracts/unreviewed_read.yaml")
+    if extra == "wrong_owner":
+        next(t for t in plan["build_tasks"] if t["task_type"] == "page_bundle")["owned_paths"].append("data/contract.json")
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    if extra:
+        assert result["outcome"] == "needs_revision", result
+        assert ("unsupported module contract files" if extra == "invented" else "belongs to the persistence_contract") in result["error"]
+        assert not context.get("app_task_batch_items")
+        return
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    tasks = {task["task_type"]: task for task in cached["build_tasks"]}
+    writer = tasks["module_contract"]
+    assert alias not in writer["owned_paths"]
+    assert {companion, "modules/reports/module.yaml"} <= set(writer["owned_paths"])
+    serializer = tasks["persistence_contract"]
+    assert serializer["initial_agent"] == "DatabaseAgent"
+    assert serializer["owned_paths"] == ["data/contract.json"] and not serializer["capability_pack_id"]
+    assert all(serializer["task_id"] in tasks[kind]["depends_on"] for kind in ("data_models", "business_services"))
+    contract = materialize_data_contract({}, data_contract=detach(context.get("data_contract")), owned_paths=serializer["owned_paths"])
+    collection = json.loads(contract["data/contract.json"])["surfaces"][0]["collections"][0]
+    assert collection["read_grant"] == "verified_teammate"
+    writer["owned_paths"].append(alias)
+    with pytest.raises(ValueError, match="Incomplete reviewed module task ownership"):
+        validate_plan_coverage(cached, context)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("keep_rows", [True, False])
 async def test_reviewed_record_sharing_rebinds_an_explicit_page_task_on_review_and_restore(keep_rows, monkeypatch):

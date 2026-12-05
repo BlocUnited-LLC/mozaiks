@@ -65,7 +65,10 @@ from mozaiksai.core.runtime.app.paths import (
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
-from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+from mozaiksai.core.workflow.generator_support.code_files import (
+    _MODULE_CONTRACT_OUTPUT_PATHS,
+    planned_page_path,
+)
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_design_page_roles,
     resolve_reviewed_page_writes,
@@ -80,6 +83,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pinned_result_action_schemas,
     pinned_result_workflows,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     reachable_page_action_keys,
 )
@@ -911,24 +915,8 @@ def _repair_coverage(
         repairs.extend(_assign_module_paths(tasks, pack, required))
 
     contract = detach(context.get("data_contract"))
-    if contract and not any("data/contract.json" in _normalized_owned_paths(task) for task in tasks):
-        persistence_tasks = [task for task in tasks if task.get("task_type") == "persistence_contract"]
-        if persistence_tasks:
-            persistence_tasks[0]["owned_paths"] = [
-                *(persistence_tasks[0].get("owned_paths") or []), "data/contract.json",
-            ]
-            repairs.append(f"{persistence_tasks[0]['task_id']}: added approved data/contract.json")
-        else:
-            tasks.append({
-                "task_id": _available_task_id("data_contract", {str(task.get("task_id")) for task in tasks}),
-                "task_type": "persistence_contract", "capability_pack_id": None,
-                "surface_id": "data_contract", "surface_kind": "module",
-                "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
-                "description": "Serialize the approved DesignDocs data contract.",
-                "initial_message": "The approved data_contract is final. Code serializes data/contract.json; emit empty database_files and code_files.",
-                "owned_paths": ["data/contract.json"], "depends_on": [],
-            })
-            repairs.append("constructed persistence_contract owner for approved data/contract.json")
+    if contract:
+        repairs.extend(_assign_persistence_contract(tasks))
     plan["build_tasks"] = tasks
     repairs.extend(_repair_module_task_dependencies(plan, context))
     return repairs
@@ -1031,6 +1019,29 @@ def _repair_revision_result_module_coverage(plan: dict[str, Any], context: Any) 
     return repairs
 
 
+def _assign_persistence_contract(tasks: list[dict[str, Any]]) -> list[str]:
+    path = "data/contract.json"
+    owners = [task for task in tasks if path in _normalized_owned_paths(task)]
+    if owners:
+        if any(task.get("task_type") != "persistence_contract" for task in owners):
+            raise ValueError(f"{path} belongs to the persistence_contract serializer")
+        return []
+    for task in tasks:
+        if task.get("task_type") == "persistence_contract":
+            task["owned_paths"] = [*(task.get("owned_paths") or []), path]
+            return [f"{task['task_id']}: added approved {path}"]
+    tasks.append({
+        "task_id": _available_task_id("data_contract", {str(task.get("task_id")) for task in tasks}),
+        "task_type": "persistence_contract", "capability_pack_id": None,
+        "surface_id": "data_contract", "surface_kind": "module",
+        "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
+        "description": "Serialize the approved DesignDocs data contract.",
+        "initial_message": "The approved data_contract is final. Code serializes data/contract.json; emit empty database_files and code_files.",
+        "owned_paths": [path], "depends_on": [],
+    })
+    return [f"constructed persistence_contract owner for approved {path}"]
+
+
 def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[str]:
     """A newly approved module action needs a manifest writer and a dispatch implementation."""
     additions = context.get("revision_added_module_actions") or {}
@@ -1050,6 +1061,20 @@ def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[st
             raise ValueError(f"{module}: new actions {list(actions)} require their reviewed, app-owned module")
         required = _authored_module_paths(packs[0], context, pack_paths, facades)
         repairs.extend(_assign_module_paths(plan["build_tasks"], packs[0], required, revision=True))
+        # A typed module contract declares reviewed actions in module.yaml. A
+        # same-named real companion (for example, settings.yaml) retains its role.
+        aliases = {f"modules/{module}/contracts/{action}.yaml" for action in actions
+                   if f"contracts/{action}.yaml" not in _MODULE_CONTRACT_OUTPUT_PATHS.values()}
+        for task in plan["build_tasks"]:
+            if task.get("task_type") == "module_contract" and task.get("capability_pack_id") == module:
+                paths = task["owned_paths"]
+                if removed := [path for path in paths if normalize_app_path(path) in aliases and is_safe_app_path(path)]:
+                    task["owned_paths"] = [path for path in paths if path not in removed]
+                    repairs.append(f"{module}: declared actions belong in module.yaml, released {removed}")
+        collections = [collection for owner, kind, collection in iter_data_contract_collections(detach(context.get("data_contract")))
+                       if kind == "module" and owner == module]
+        if set(actions).intersection(reviewed_read_grant_actions(module, collections, context.get("design_surface_map"), {})):
+            repairs.extend(_assign_persistence_contract(plan["build_tasks"]))
         needs[module] = {kind for kind, paths in required.items() if paths}
     repairs.extend(_repair_module_task_dependencies(plan, context, revision_needs=needs))
     repairs.extend(_repair_page_contract_dependencies(plan, context, modules=set(needs)))
