@@ -1100,6 +1100,27 @@ async def _execute_one_batch(
 _VALIDATION_FEEDBACK_LIMIT = 16000
 
 
+def _service_repair_display(rejected_output: str) -> str:
+    """Project a saved ServiceOutput for display without modifying its recovery evidence."""
+    candidate = json.loads(rejected_output)
+    files = candidate.get("python_files")
+    if isinstance(files, list) and "code_files" not in candidate and all(
+        isinstance(entry, dict) and isinstance(entry.get("content"), str) for entry in files
+    ):
+        sources = [entry.pop("content") for entry in files]
+        sections = [
+            "The file metadata is JSON. Each content field follows as literal Python source. "
+            "Return complete source strings in ServiceOutput, encoding them once.",
+            json.dumps(candidate, ensure_ascii=False, separators=(",", ":")),
+        ]
+        sections.extend(f"python_files[{index}].content\n{source}" for index, source in enumerate(sources))
+        rejected_output = "\n\n".join(sections)
+    if len(rejected_output) > _VALIDATION_FEEDBACK_LIMIT:
+        marker = "\n[Rejected output display truncated]"
+        return rejected_output[:_VALIDATION_FEEDBACK_LIMIT - len(marker)] + marker
+    return rejected_output
+
+
 def _validation_feedback(last_error: str, rejected_output: str | None) -> str:
     """Append the previous rejection, and the rejected candidate, to a retry prompt."""
     feedback = (
@@ -1334,7 +1355,10 @@ async def _run_one_task(
                     base_context, str(task.get("capability_pack_id") or ""), {read.page for read in read_repair.reads.values()},
                 )
             elif last_error:
-                attempt_prompt += _validation_feedback(last_error, rejected_output)
+                display = rejected_output
+                if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
+                    display = _service_repair_display(display)
+                attempt_prompt += _validation_feedback(last_error, display)
             if before_attempt:
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:

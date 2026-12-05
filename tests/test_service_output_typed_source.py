@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -98,7 +99,8 @@ def test_scoped_handler_compiles_with_its_admitted_companions_among_stock_module
     assert context.snapshot()["generated_files"] == files
 
 
-async def _admit_typed_service(monkeypatch, output, *, owned_paths=None, context=None, prompts=None):
+async def _admit_typed_service(monkeypatch, output, *, owned_paths=None, context=None, prompts=None,
+                               agent=None, prior_failure=None):
     task = {
         "task_id": "report_services", "task_type": "business_services", "initial_agent": "ServiceAgent",
         "initial_message": "Implement the report helper.", "owned_paths": owned_paths or [SERVICE_PATH],
@@ -111,15 +113,54 @@ async def _admit_typed_service(monkeypatch, output, *, owned_paths=None, context
             prompts.append(_request.prompt)
         return AG2TaskBatchRunnerResult(status=RunStatus.COMPLETED, output=deepcopy(output))
 
-    monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", run)
+    if agent is None:
+        monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", run)
+        agent = object()
     config = task_batches.load_task_batches_config("AppGenerator", workflows_root=WORKFLOWS)
     assert config is not None
     return await task_batches._run_one_task(
         workflow_name="AppGenerator", batch=config.batches[0], task=task, all_task_items=[task],
-        base_context=context, completed_task_outputs={}, current_batch_outputs={}, agents={"ServiceAgent": object()},
+        base_context=context, completed_task_outputs={}, current_batch_outputs={}, agents={"ServiceAgent": agent},
         chat_id="typed-service", app_id="typed-service", user_id="owner", semaphore=asyncio.Semaphore(1),
         fresh_agents_per_task=False, agents_factory=None, context_authority_policy=None,
+        prior_failure=prior_failure, recovery_episode=prior_failure is not None,
     )
+
+
+@pytest.mark.asyncio
+async def test_service_repair_shows_literal_source_and_retains_checkpoint(monkeypatch):
+    from tests.test_ui_worker_context_acceptance import _agent
+
+    source = 'def marker():\r\n    return r"\\n"\r\n'
+    broken = source + "INCOMPLETE = (\n"
+    candidate = _payload()
+    candidate["python_files"][0]["content"] = broken
+    agent, provider, _, _ = await _agent(monkeypatch, "AppGenerator", "ServiceAgent", {}, candidate)
+    with pytest.raises(task_batches._TaskRejected) as rejected:
+        await _admit_typed_service(monkeypatch, candidate, agent=agent)
+    evidence = rejected.value.evidence
+    assert evidence["rejected_output"] == candidate
+
+    fixed = deepcopy(candidate)
+    fixed["python_files"][0]["content"] = source
+    provider.output = fixed
+    admitted = await _admit_typed_service(monkeypatch, fixed, agent=agent, prior_failure=evidence)
+    assert extract_code_file_map_from_payload(admitted) == {SERVICE_PATH: source}
+    first, retry = [next(message["content"] for message in call["messages"]
+                         if "[TASK BATCH CONTEXT]" in message["content"]) for call in provider.calls]
+    assert "[REJECTED TASK OUTPUT]" not in first
+    display = retry.split("[REJECTED TASK OUTPUT]\n", 1)[1]
+    assert display.count(SERVICE_PATH) == 1 and display.count(candidate["agent_message"]) == 1
+    assert f"python_files[0].content\n{broken}" in display
+    assert evidence["rejected_output"]["python_files"][0]["content"] == broken
+
+
+def test_service_repair_caps_the_display_of_large_rejections():
+    candidate = _payload()
+    candidate["python_files"][0]["content"] = "# padding\n" * 5000
+    shown = task_batches._service_repair_display(json.dumps(candidate))
+    assert len(shown) <= task_batches._VALIDATION_FEEDBACK_LIMIT
+    assert shown.endswith("[Rejected output display truncated]")
 
 
 @pytest.mark.asyncio

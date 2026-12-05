@@ -46,6 +46,11 @@ serializes the typed files into the internal `code_files` representation used by
 task admission, assembly, repair persistence and export. File ownership, Python
 validation and contained runtime acceptance still apply to those exact files.
 
+On a business-services retry, the worker sees the rejected file metadata once
+and the Python contents as multiline text. The candidate display is capped at
+16,000 characters and marks truncation. Recovery retains the full typed
+candidate, and the replacement passes the usual file ownership and Python checks.
+
 The injected write-ownership inventory uses the same compiler decision as
 materialization. It names code-owned CRUD methods to omit and protected app-wide
 writes whose accepted input contracts require authored handler, service and repo
