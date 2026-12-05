@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- An app whose reviewed data contract lists the exact fields a role-protected
+  write accepts (`lifecycle.module_writes`) no longer fails at the end of
+  AppGenerator over that write's request. When a module contract declared a
+  narrower request than the reviewed one, the mismatch surfaced only at
+  assembly, after every task had run, and no automatic repair could reach it.
+  The module contract task now refuses such a request straight away, naming
+  the exact approved request, while the task can still be retried.
 - An app that selects the notifications pack, or another pack whose modules
   have names other than the pack's own (messaging, social), no longer fails
   AppGenerator plan review. The pack's own plan row was read as an app module,

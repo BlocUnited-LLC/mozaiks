@@ -126,3 +126,18 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
         if missing:
             raise DataContractFieldError(f"{location}.create omits required fields {sorted(missing)}; allow them or declare a default")
     return operations
+
+
+def approved_write_request(collection: Mapping[str, Any], operation: str) -> dict[str, Any] | None:
+    """The exact client request an explicit ``lifecycle.module_writes`` approves for one operation.
+
+    None when the collection declares no module_writes, or does not allow this
+    operation. The module loader admits a canonical write only with this
+    request, so the generator checks authored writes against the same value.
+    """
+    operations = canonical_write_fields(collection)
+    if operations is None or operation not in operations:
+        return None
+    fields = collection["fields"]
+    identity = record_id_field(collection, [field["name"] for field in fields])
+    return canonical_write_input_schema(operation, fields, operations[operation], identity)
