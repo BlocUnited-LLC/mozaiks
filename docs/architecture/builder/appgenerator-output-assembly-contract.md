@@ -874,13 +874,11 @@ copy the old implementation wholesale. The reader bounds archive size, file
 count, and individual file size; a source exceeding these limits blocks the
 revision rather than silently dropping files.
 Auth scaffolding remains deterministic Factory materialization outside build tasks.
-`app.json.authRequired` starts from the manifest's `auth_strategy` and roles, which
-`save_app_schema` requires to equal the approved `app_build_plan`'s, so the
-manifest cannot add or drop the sign-in the owner approved. Owned collections,
-reviewed roles and an `auth_mode` then turn sign-in on. Prompt guidance that tells
-an author the app has no sign-in is given only when all of these agree and no
-reusable pack is selected; the write compiler still refuses an anonymous
-`api_surface` on a canonical write in every app.
+Prompt guidance that tells an author the app has no sign-in
+(`app_has_no_sign_in_for_context`) is given only when the approved plan's strategy,
+roles and `auth_mode`, the owned collections and the reviewed roles all agree, and
+never when a reusable pack is selected; the write compiler still refuses an
+anonymous `api_surface` on a canonical write in every app.
 `validate_app_bundle_from_request` invokes `save_auth_scaffold` before every
 acceptance check, including user-reply and repair re-entry. It uses the admitted
 `app.json` and route manifest, including accepted repairs, and idempotently adds

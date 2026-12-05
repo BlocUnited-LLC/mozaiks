@@ -50,9 +50,6 @@ This project follows a practical pre-1.0 changelog format:
   `public` cost a repair round in most no-sign-in builds, and is still
   refused. The hint, like the page author's, is given only when every input
   that decides sign-in agrees, and never when a reusable pack is selected.
-- The app manifest must copy the approved plan's `auth_strategy` and roles.
-  `app.json` takes its sign-in from the manifest, so before this a manifest
-  could drop the sign-in an owner approved, or add one the plan never had.
 - A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
   reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only

@@ -1349,28 +1349,6 @@ def _persist_to_filesystem(
     return written
 
 
-def _require_approved_sign_in(manifest: dict[str, Any], plan: Any) -> None:
-    """The manifest copies the approved plan's sign-in decision; app.json.authRequired follows the manifest.
-
-    Without this, a manifest could drop the sign-in an owner approved, or add
-    one the plan and every downstream check (page and module guidance) were
-    told the app does not have.
-    """
-    if not isinstance(plan, dict) or not plan:
-        return
-
-    def decided(source: dict[str, Any]) -> tuple[str, list[str]]:
-        return (str(source.get("auth_strategy") or "public"), sorted({str(role) for role in source.get("roles") or []}))
-
-    approved, written = decided(plan), decided(manifest)
-    if written != approved:
-        raise ValueError(
-            f"manifest.auth_strategy {written[0]!r} with roles {written[1]!r} differs from the approved "
-            f"app_build_plan ({approved[0]!r} with roles {approved[1]!r}). Copy auth_strategy and roles from "
-            "app_build_plan: the approved plan decides whether the app has sign-in."
-        )
-
-
 def save_app_schema(
     *,
     agent_message: Annotated[
@@ -1452,7 +1430,6 @@ def save_app_schema(
         auth_required_from_strategy(
             manifest_dict.get("auth_strategy"), roles=manifest_dict.get("roles")
         )
-        _require_approved_sign_in(manifest_dict, _context_get(context_variables, "app_build_plan"))
 
         raw_page_list = _normalize_list(_to_plain(pages))
         for page in raw_page_list:

@@ -1150,10 +1150,9 @@ async def test_an_auth_route_binding_error_raised_by_reassembly_routes_to_the_ro
         "pages": {"code_files": contribution("task:pages", board)["files"]},
         "shell": {"manifest": {"app_name": "Board", "default_route": "/board", "auth_strategy": "basic-login"}, "pages": []},
     }, app_task_batch_items=[pages, *planned_tasks("shell")], app_build_plan={
-        # The approved plan has the sign-in the shell manifest declares; save_app_schema requires them to match.
-        **selected["app_build_plan"], "auth_strategy": "basic-login", "build_tasks": [pages, *planned_tasks("shell")],
-        "pages": [{"name": "board", "route": "/board", "ui_surface": "custom_react_page"}],
-    })
+        **selected["app_build_plan"], "build_tasks": [pages, *planned_tasks("shell")], "pages": [
+        {"name": "board", "route": "/board", "ui_surface": "custom_react_page"},
+    ]})
     result = await assemble_app_tasks(context_variables=context)
     assert result["success"], result
     # A repair that also declares the sign-in route behind sign-in, then the reassembly validation runs.
