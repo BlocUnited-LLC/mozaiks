@@ -25,11 +25,8 @@ from tests.test_app_plan_page_data_source_inventory import (
 from tests.test_app_plan_task_identity_repair import _live_plan
 from tests.test_continuous_deterministic_materialization import _load_models
 
-# pack id -> the module its templates ship, and the files a task still authors there
-PACKS = {
-    "notifications": ("notification_settings", ["modules/notification_settings/backend/policy.py"]),
-    "messaging": ("messages", []),
-}
+# pack id -> the module its templates ship complete
+PACKS = {"notifications": "notification_settings", "messaging": "messages"}
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +36,7 @@ def _load_factory_contracts():
 
 def _pack_build(pack_id):
     """The live task-management plan, with one pack reviewed as DesignDocs composes it."""
-    module_id = PACKS[pack_id][0]
+    module_id = PACKS[pack_id]
     plan, context = _live_plan(monetized=False, repeated_ids=False)
     values = context.snapshot()
     design = deepcopy(values["design_surface_map"])
@@ -71,7 +68,7 @@ def _authored(cached, module_id):
 def test_the_pack_row_never_becomes_a_module_to_author(pack_id, surface):
     # Run 29's first plan named the module surface with the pack's id; its third
     # kept the pack's own surface and left the module surface out.
-    module_id, authored = PACKS[pack_id]
+    module_id = PACKS[pack_id]
     plan, context = _pack_build(pack_id)
     surface_id = module_id if surface == "module" else pack_id
     plan["capability_packs"].append(_row(plan, capability_pack_id=pack_id, surface_id=surface_id))
@@ -86,8 +83,8 @@ def test_the_pack_row_never_becomes_a_module_to_author(pack_id, surface):
     assert rows[pack_id]["digest"]  # the reviewed pack identity survives, pinned
     assert rows[module_id]["surface_id"] == module_id
     assert _authored(cached, pack_id) == []
-    # The pack's templates ship its module; a task authors only what they leave out.
-    assert _authored(cached, module_id) == authored
+    # The pack's templates ship its module complete; no task authors a file in it.
+    assert _authored(cached, module_id) == []
 
 
 def test_a_module_that_borrows_the_pack_surface_is_still_mislabelled():
