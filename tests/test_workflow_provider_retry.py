@@ -204,9 +204,14 @@ def _checkpoint_agent(profile: dict) -> Agent:
     )
 
 
-def test_a_call_that_does_not_stream_is_always_bounded() -> None:
+@pytest.mark.parametrize("with_client", [False, True])
+def test_a_call_that_does_not_stream_is_always_bounded(with_client) -> None:
     # A checkpoint profile names no timeout; the workflow config path passes 600.
-    agent = _checkpoint_agent({"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"})
+    # Only Gemini uses a supplied http_client, so it cannot excuse another provider.
+    profile = {"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"}
+    if with_client:
+        profile["http_client"] = httpx.AsyncClient(timeout=47)
+    agent = _checkpoint_agent(profile)
     assert (agent.config.streaming, agent.config.timeout) == (False, 600)
     # A streamed call keeps the provider's own default, as before.
     assert llm_config_to_ag2_config(_openai_llm_config(streaming=True)).timeout != 600
@@ -233,10 +238,12 @@ async def test_a_caller_supplied_gemini_client_keeps_its_own_timeout() -> None:
 
 
 @pytest.mark.asyncio
-async def test_anthropic_large_output_budget_reaches_the_provider_without_streaming() -> None:
-    # Review of this change at 55b82d7c9, and again at 2fed2d2e7 for checkpoint
-    # profiles: with streaming off and no timeout, the Anthropic SDK refused a
-    # 32000-token budget before any HTTP request.
+@pytest.mark.parametrize("with_client", [False, True])
+async def test_anthropic_large_output_budget_reaches_the_provider_without_streaming(with_client) -> None:
+    # Review of this change at 55b82d7c9, at 2fed2d2e7 for checkpoint profiles,
+    # and at 42b9797af for a profile carrying an http_client: with streaming off
+    # and no timeout, the Anthropic SDK refused a 32000-token budget before any
+    # HTTP request.
     pytest.importorskip("anthropic")
     requests: list[dict] = []
 
@@ -248,9 +255,10 @@ async def test_anthropic_large_output_budget_reaches_the_provider_without_stream
             "usage": {"input_tokens": 3, "output_tokens": 1},
         })
 
-    model_config = _checkpoint_agent({
-        "api_type": "anthropic", "model": "claude-test", "api_key": "test-key", "max_tokens": 32000,
-    }).config
+    profile = {"api_type": "anthropic", "model": "claude-test", "api_key": "test-key", "max_tokens": 32000}
+    if with_client:
+        profile["http_client"] = httpx.AsyncClient(timeout=47)
+    model_config = _checkpoint_agent(profile).config
     assert (model_config.streaming, model_config.timeout) == (False, 600)
     agent = Agent("Builder", prompt="Build it.", config=model_config.copy(
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),

@@ -373,8 +373,10 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     streaming_raw = llm_config.get("streaming")
     streaming = False if streaming_raw is None else bool(streaming_raw)
     timeout = llm_config.get("timeout")
-    # A caller-supplied http_client carries its own timeout.
-    if timeout is None and not streaming and llm_config.get("http_client") is None:
+    # Only the Gemini branch uses a caller-supplied http_client, which then
+    # carries its own timeout; every other provider ignores it.
+    uses_supplied_client = api_type == "google" and llm_config.get("http_client") is not None
+    if timeout is None and not streaming and not uses_supplied_client:
         timeout = DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 
     if api_type != "google" and (entry.get("thinking_level") is not None or llm_config.get("thinking_level") is not None):
