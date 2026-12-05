@@ -223,6 +223,61 @@ def test_role_permissions_never_admit_anonymous_canonical_writes(surface, author
         close_module_actions(candidate, **_arguments())
 
 
+def _with_module_writes(args):
+    """The same collection with a reviewed lifecycle.module_writes, as DesignDocs approves it."""
+    collection = args["data_contract"]["surfaces"][0]["collections"][0]
+    collection["lifecycle"] = {**(collection.get("lifecycle") or {}), "write_mode": "module_action", "module_writes": [
+        # Like run 31's borrower_user_id, the requester is a listed client field.
+        {"operation": "create", "fields": [*CLIENT_FIELDS, "requester_user_id"]},
+        {"operation": "update", "fields": [name for name in CLIENT_FIELDS if name != "tool_id"]},
+        {"operation": "delete", "fields": []},
+    ]}
+    return args, collection
+
+
+def _approved_requests(candidate, collection):
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    for operation, action_id in zip(("create", "update", "delete"), WRITES, strict=True):
+        _actions(candidate)[action_id]["input_schema"] = approved_write_request(collection, operation)
+    return candidate
+
+
+def test_reviewed_module_writes_fix_an_authored_request_at_the_contract_task():
+    # Run 31 (2026-12-05) authored create_tool_loan without two fields its reviewed
+    # module_writes listed. The module loader refused it at assembly, after every task,
+    # where no repair reaches; the contract task now refuses it while it can be retried.
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    create = _actions(candidate)[WRITES[0]]["input_schema"]
+    # The worker treated the requester as server-supplied and left it out.
+    create["properties"].pop("requester_user_id")
+    create["required"] = [name for name in create.get("required", []) if name != "requester_user_id"]
+
+    with pytest.raises(ValueError) as refused:
+        close_module_actions(candidate, **args)
+
+    message = str(refused.value)
+    assert f"{MODULE}/{WRITES[0]}: the reviewed lifecycle.module_writes for collection 'borrow_requests'" in message
+    assert "fixes this request exactly" in message
+    assert "'requester_user_id'" in message  # the exact approved request is named
+
+
+def test_authored_writes_matching_reviewed_module_writes_close_and_load():
+    from mozaiksai.core.runtime.app.module_loader import (
+        ModuleDefinition,
+        validate_collection_write_actions,
+    )
+
+    args, collection = _with_module_writes(_arguments())
+    closed = close_module_actions(_approved_requests(_candidate(), collection), **args)
+
+    manifest = deepcopy(closed["module_contract"]["module_yaml"])
+    for action in manifest["actions"]:
+        action.setdefault("description", action["id"])  # the fixture's custom action omits one
+    validate_collection_write_actions(ModuleDefinition.model_validate(manifest), args["data_contract"])
+
+
 @pytest.mark.parametrize("attack", ["missing_action", "missing_output", "unknown_field", "changed_type", "weaken_required",
                                     "update_missing_id", "delete_missing_id", "open_object", "changed_enum"])
 def test_authored_role_contracts_reject_incomplete_or_widened_requests(attack):
