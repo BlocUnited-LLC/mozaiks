@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -17,6 +18,10 @@ from mozaiksai.core.workflow.generator_support.code_files import extract_code_fi
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     access_policy_sha256,
     collection_read_grants,
+)
+from mozaiksai.core.workflow.generator_support.module_account_data import (
+    account_data_handler_path,
+    materialize_task_module_account_handlers,
 )
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     materialize_module_schemas,
@@ -102,10 +107,31 @@ def reviewed_service(monkeypatch):
     return dispatched, context, dependencies
 
 
+def _assign_service_path(task, context, path):
+    for owner in (task, task["current_build_task"], context["app_build_plan"]["build_tasks"][0]):
+        owner["owned_paths"].append(path)
+
+
+def _assign_accepted_account_handler(task, context):
+    path = account_data_handler_path(MODULE)
+    _assign_service_path(task, context, path)
+    _, baseline = service.read_revision_source.return_value
+    accepted = materialize_task_module_account_handlers(
+        {}, task=task, app_build_plan=context["app_build_plan"], data_contract=json.loads(baseline["data/contract.json"]),
+    )
+    baseline[path] = context["generated_files"][path] = accepted[path]
+    return path
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["use_compiled", "author_module"])
-async def test_reviewed_sharing_enters_the_service_worker_and_uses_normal_file_admission(reviewed_service, monkeypatch, decision):
+@pytest.mark.parametrize("owns_account_handler", [False, True])
+async def test_reviewed_sharing_enters_the_service_worker_and_uses_normal_file_admission(
+    reviewed_service, monkeypatch, decision, owns_account_handler,
+):
     task, context, dependencies = reviewed_service
+    if owns_account_handler:
+        _assign_accepted_account_handler(task, context)
     offers = []
     async def reply(request):
         if request.response_model is None:
@@ -138,11 +164,19 @@ async def test_reviewed_sharing_enters_the_service_worker_and_uses_normal_file_a
     assert set(files) == set(task["owned_paths"])
     assert "return {'count': None}" in files[BACKEND + "/service.py"]
     assert "set_read_grantee" in files[BACKEND + "/repo.py"]
+    if owns_account_handler:
+        rendered = materialize_task_module_account_handlers(
+            {}, task=task, app_build_plan=context["app_build_plan"], data_contract=context["data_contract"],
+        )
+        path = account_data_handler_path(MODULE)
+        assert files[path] == rendered[path]
+        assert offer["compiled_sha256"][path] == hashlib.sha256(rendered[path].encode()).hexdigest()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", [
     "custom_access", "custom_schema", "native_input", "entitlement", "custom_addition", "missing_sibling", "changed_source",
+    "custom_account_handler", "unrecognized_helper",
 ])
 async def test_incompatible_sharing_keeps_ordinary_service_authoring(reviewed_service, fault):
     task, context, deps = reviewed_service
@@ -162,6 +196,15 @@ async def test_incompatible_sharing_keeps_ordinary_service_authoring(reviewed_se
         manifest["actions"].append({**action, "id": "email_summary"})
     elif fault == "missing_sibling":
         del deps["models"]
+    elif fault == "custom_account_handler":
+        path = _assign_accepted_account_handler(task, context)
+        _, baseline = service.read_revision_source.return_value
+        baseline[path] = context["generated_files"][path] = "# App-specific account handling\n" + baseline[path]
+    elif fault == "unrecognized_helper":
+        path = BACKEND + "/other_handler.py"
+        _assign_service_path(task, context, path)
+        _, baseline = service.read_revision_source.return_value
+        baseline[path] = context["generated_files"][path] = "class OtherHandler:\n    pass\n"
     else:
         context["generated_files"][BACKEND + "/service.py"] += "# newer work\n"
     emitted["content"] = yaml.safe_dump(manifest)

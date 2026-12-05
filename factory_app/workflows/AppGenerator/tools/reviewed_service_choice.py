@@ -33,6 +33,10 @@ from mozaiksai.core.workflow.generator_support.code_files import (
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_design_access_policy,
 )
+from mozaiksai.core.workflow.generator_support.module_account_data import (
+    account_data_handler_path,
+    materialize_task_module_account_handlers,
+)
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
     pack_owned_output_paths,
@@ -173,7 +177,9 @@ def _compile_offer(
     manifest_path = root + "module.yaml"
     paths = set(task.get("owned_paths") or [])
     authored = {root + "backend/" + name + ".py" for name in ("handler", "base_handler", "service", "repo")}
-    if not authored <= paths or paths - authored - {root + "backend/policy.py"} or paths & pack_owned_output_paths(context):
+    account_handler = account_data_handler_path(module)
+    if (not authored <= paths or paths - authored - {root + "backend/policy.py", account_handler}
+            or paths & pack_owned_output_paths(context)):
         return None
     source_build = record.commit_metadata.metadata.get("build_id")
     if not source_build or not isinstance(baseline.get(manifest_path), str) or not isinstance(baseline.get("data/contract.json"), str):
@@ -204,6 +210,10 @@ def _compile_offer(
             or set(context.get("deleted_files") or []) & module_files):
         return None
     prior_data = json.loads(baseline["data/contract.json"])
+    if account_handler in paths:
+        prior_handlers = materialize_task_module_account_handlers({}, task=task, app_build_plan=plan, data_contract=prior_data)
+        if prior_handlers.get(account_handler) != baseline[account_handler]:
+            return None
     before = [c for owner, kind, c in iter_data_contract_collections(prior_data) if (owner, kind) == (module, "module")]
     collection = collections[0]
     if len(before) != 1 or before[0].get("read_grant") or any(
@@ -231,9 +241,9 @@ def _compile_offer(
     candidate = {"code_files": [{"filename": path, "content": text} for path, text in sorted(source.items())]}
     existing = {path: text for path, text in baseline.items() if isinstance(text, str)}
     compiled = dict(source)
-    compiled.update(materialize_task_module_policies({}, task=task, data_contract=compile_data_contract(
-        data, subscription_contract=subscription, context_variables=context,
-    )))
+    compiled_data = compile_data_contract(data, subscription_contract=subscription, context_variables=task_context)
+    compiled.update(materialize_task_module_policies(compiled, task=task, data_contract=compiled_data))
+    compiled.update(materialize_task_module_account_handlers(compiled, task=task, app_build_plan=plan, data_contract=compiled_data))
     inputs = {**existing, **dependencies, **compiled}
     compiled.update(materialize_task_service_implementations(
         inputs, list(paths), task_context, subscription_contract=subscription, access_policy=policy,
