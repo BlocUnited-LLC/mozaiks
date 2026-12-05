@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -84,6 +85,31 @@ def test_grant_requires_the_specific_reviewed_action_and_opted_in_collection():
         compiled_files([REVOKE])
     _, files = compiled_files([], opted_in=False, candidate=False)
     assert "set_read_grantee" not in files[f"{BACKEND}/repo.py"]
+
+
+@pytest.mark.parametrize("layer", ["handler", "service", "repo"])
+def test_compiler_rejects_two_definitions_of_the_same_owned_method(layer):
+    args, files = compiled_files()
+    path = f"{BACKEND}/{layer}.py"
+    source = files[path]
+    original = next(
+        node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == GRANT
+    )
+    assert original.end_lineno is not None
+    lines = source.splitlines(keepends=True)
+    duplicate = lines[original.lineno - 1:original.end_lineno]
+    lines[original.end_lineno:original.end_lineno] = ["\n", *duplicate]
+    files[path] = "".join(lines)
+    with pytest.raises(ValueError, match=f"duplicate definition of compiler-owned method '{GRANT}'"):
+        materialize_module_write_implementations(files, **args)
+
+
+def test_compiler_rejects_duplicate_handler_class():
+    args, files = compiled_files()
+    path = f"{BACKEND}/handler.py"
+    files[path] += "\nclass TaskManagementHandler:\n    pass\n"
+    with pytest.raises(ValueError, match="duplicate definition of handler class 'TaskManagementHandler'"):
+        materialize_module_write_implementations(files, **args)
 
 
 def test_grant_preserves_reviewed_action_permissions_and_subscription_gate():
