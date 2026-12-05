@@ -319,6 +319,7 @@ _KNOWN_DEFERRED = frozenset(
         "owner_field",
         "entity",
         "search_by",
+        "search_fields",
         "section_id_hint",
         "sections",
         "service_scope",

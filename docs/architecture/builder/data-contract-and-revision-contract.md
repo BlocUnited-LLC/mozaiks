@@ -349,6 +349,10 @@ Canonical get resolves `search_by`, then the record id canonical create assigns
 (`<entity>_id`, else `id`), the same key update and delete address. A collection
 without canonical create (workflow- or platform-written) resolves Mongo `_id`,
 because a declared id field there may be missing or repeated.
+`search_fields` names the declared string fields the canonical list search
+matches; null searches every string field. DesignDocs owns it with the rest of
+the contract, so a refinement that changes what a search covers is classified
+as a design change and revisits DesignDocs before AppGenerator.
 List/get responses retain Mongo `_id` as a string when it supplies either the
 generated record identity or the get lookup, alongside the declared fields.
 When a revision introduces a managed `updated_at` timestamp, Factory checks the

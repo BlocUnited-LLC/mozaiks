@@ -273,6 +273,14 @@ models:
           be a user-entered natural key; it is never the generated record id.
           Code generates `<entity>_id` when that field is declared, otherwise
           `id`, otherwise Mongo `_id`, and clients never supply it.
+      search_fields:
+        type: optional_list
+        items: str
+        description: >
+          Null, or the declared string fields the collection's list search
+          matches. Null searches every string field. Set it when the product
+          asks to search by particular fields, for example ["title"] for
+          "search notes by title".
       lifecycle:
         type: DataContractLifecycle
         description: Write and migration rules for this collection.
