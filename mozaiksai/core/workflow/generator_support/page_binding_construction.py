@@ -45,6 +45,7 @@ from mozaiksai.core.runtime.persistence.intent_loader import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
+from .data_contract_fields import generated_record_key
 from .module_action_inventory import (
     CANONICAL_WRITE_OPERATIONS,
     canonical_read_action_id,
@@ -79,13 +80,14 @@ def record_identity_field(
 ) -> str | None:
     """Name the declared field that identifies one record of the collection.
 
-    The canonical get read looks a record up by ``search_by`` (or a declared
-    ``id``); failing both, a unique single-field index is the contract's own
-    statement that the field identifies a record; failing that, the canonical
-    update write addresses the record by its one required input.
+    The canonical get read looks a record up by ``search_by``, else the id
+    canonical create assigns (``generated_record_key``); failing both, a unique
+    single-field index is the contract's own statement that the field
+    identifies a record; failing that, the canonical update write addresses the
+    record by its one required input.
     """
     declared = collection_fields(collection)
-    lookup = collection.get("search_by") or ("id" if "id" in declared else None)
+    lookup = collection.get("search_by") or generated_record_key(collection)
     if isinstance(lookup, str) and lookup in declared:
         return lookup
     unique = [

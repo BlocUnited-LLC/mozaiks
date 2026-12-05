@@ -79,3 +79,8 @@ manually. App-specific rules or skills should be added only when this workspace
 has concrete app behavior to document, such as a real module, workflow, page,
 integration, or deployment surface.
 <!-- END MOZAIKS MANAGED: agent-guidance -->
+
+## App Recipes
+
+When working on a Store, read the [Store recipe](../.agents/app-recipes/store.md)
+for pack selection, optional workflows, customization points, and test evidence.

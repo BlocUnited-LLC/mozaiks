@@ -98,10 +98,32 @@ def _examples(kind: str) -> list[str]:
     }[kind]
 
 
+def generated_record_key(collection: Mapping[str, Any]) -> str:
+    """The key every record of the collection is guaranteed to carry.
+
+    Canonical create assigns the record id (``record_id_field``: the declared
+    ``<entity>_id``, else ``id``) and update/delete address it. Without a
+    canonical create, a declared id field is written by whoever writes the
+    record (a workflow, an internal action) and may be missing or repeated, so
+    only Mongo ``_id`` is guaranteed.
+    """
+    lifecycle = collection.get("lifecycle")
+    if isinstance(lifecycle, Mapping) and lifecycle.get("write_mode") == "module_action":
+        operations = canonical_write_fields(collection)
+        if operations is None or "create" in operations:
+            return record_id_field(collection, sorted(field["name"] for field in collection.get("fields") or []))
+    return "_id"
+
+
 def read_lookup_field(collection: Mapping[str, Any]) -> str:
-    """The canonical get input addresses search_by, then declared id, then Mongo _id."""
+    """The canonical get input addresses search_by, else the generated record key.
+
+    The generated record key is the id canonical create assigns and update/delete
+    address, else Mongo ``_id`` (:func:`generated_record_key`), so a get finds a
+    record by the same key the app already holds.
+    """
     names = {field["name"] for field in collection.get("fields") or []}
-    lookup = collection.get("search_by") or ("id" if "id" in names else "_id")
+    lookup = collection.get("search_by") or generated_record_key(collection)
     if lookup != "_id" and lookup not in names:
         raise DataContractFieldError(
             f"collection {collection.get('name')!r} search_by {lookup!r} must name a declared field"
@@ -264,6 +286,7 @@ __all__ = [
     "STRUCTURED_FIELD_TYPES",
     "canonical_write_fields",
     "field_type",
+    "generated_record_key",
     "is_managed_timestamp",
     "normalize_structured_defaults",
     "parse_default",

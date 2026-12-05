@@ -20,6 +20,21 @@ This project follows a practical pre-1.0 changelog format:
   `["title"]`); the list search matches only those, and still matches every
   text field when none are declared. A refinement such as "search notes by
   title" is routed as a design change so the contract can change.
+- When a generated app's get action misses a record it just created, runtime
+  validation now names the field the canonical get looks records up by, and
+  why, instead of only suggesting a fixture. AppGenerator states that key to
+  the service author up front.
+- A generated app's canonical get finds a record by the same key its update
+  and delete use: `search_by` when the data contract sets one, else the record
+  id its canonical create assigns (`<entity>_id`, else `id`). Before, such a
+  collection with no `search_by` was looked up by Mongo `_id`, which the app
+  never shows. A page can now offer edit and delete on it without a unique
+  index. A collection without a canonical create (written by a workflow) still
+  uses Mongo `_id`, the only key every record carries.
+- A generated app without sign-in no longer ships pages nobody can open. Pages
+  require sign-in unless they say otherwise, so a page that left it out showed a
+  blank preview. AppGenerator now makes such pages public, tells the page author
+  the app has no sign-in, and refuses a page that explicitly requires sign-in.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

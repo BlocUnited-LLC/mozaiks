@@ -447,8 +447,10 @@ def _apply_prior_access(
     if surface in _ANONYMOUS_SURFACES:
         raise ValueError(
             f"{module_id}: canonical write {action_id!r} on collection {collection['name']!r} declares "
-            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Use api_surface null "
-            "for authenticated writes, or declare a separately named custom mutation with that surface."
+            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Keep api_surface null: "
+            "it serves signed-in users, and in an app without sign-in (app.json.authRequired false) every "
+            "visitor reaches it as the anonymous user. Otherwise declare a separately named custom mutation "
+            "with that surface."
         )
     if surface in _RESTRICTED_SURFACES:
         action["api_surface"] = surface  # Authored runtime-only exposure is kept, never widened.
