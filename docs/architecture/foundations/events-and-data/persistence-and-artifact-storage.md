@@ -343,7 +343,7 @@ The runtime checks the reader's current signed or host-verified identity on
 each find, list, count and aggregation. All mutations still require the owner.
 Replacing the reader or passing `None` revokes the previous grant. Grants stay
 on the original row, so a permitted reader sees subsequent owner edits.
-If legacy records repeat an owner's logical record ID, assignment fails and
+If two records have the same owner and logical record ID, assignment fails and
 revocation clears that owner's grants for the ambiguous ID.
 
 Auth-disabled local, development, and test hosts use an explicit logged

@@ -41,13 +41,12 @@ async def set_read_grantee(target: MongoPersistenceCollection, record_id: str, r
     if key == "_id" and ObjectId.is_valid(record_id):
         selector[key] = {"$in": [record_id, ObjectId(record_id)]}
     if reader_user_id is None:
-        # A legacy duplicate must never strand an earlier grant. Clearing the
-        # owner's matching grants only narrows access, even for an ambiguous key.
+        # Clear every matching grant so a duplicate record ID cannot prevent revocation.
         cleared = await target._collection.update_many(
             target._scoped_query(selector), {"$unset": {GRANTEE_PATH: ""}}, **target._options,
         )
         return bool(cleared.matched_count)
-    # Legacy app-defined IDs can collide. Only an unambiguous owned row can be granted.
+    # An assignment must identify exactly one record belonging to this owner.
     cursor = target._collection.find(target._scoped_query(selector), {"_id": 1}, **target._options)
     rows = await cursor.limit(2).to_list(length=2)
     if len(rows) != 1:
