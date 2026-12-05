@@ -188,6 +188,9 @@ action `href` hints from section `config_hint` mappings, including nested
 presentation hints. Navigation `href` values remain intact. DesignDocs supplies
 presentation intent without endpoint URLs. Typed `data_source` references remain
 authoritative; invalid references identify the page and section in feedback.
+For a declarative `ActionButton`, each write belongs in an `actions[]` entry
+with its own `data_source`. DesignDocs asks for a correction before approval
+if a candidate puts the module reference on the button group itself.
 Generated files remain subject to the existing binding and wiring checks for
 endpoint strings and unresolved references. No module is guessed from a URL or
 page name.

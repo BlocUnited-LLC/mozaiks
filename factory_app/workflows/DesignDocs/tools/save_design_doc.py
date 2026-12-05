@@ -915,6 +915,18 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
                 raise ValueError(
                     f"experience_spec.pages[{idx}].sections[{sidx}] requires primitive and intent"
                 )
+            hint = section.get("config_hint")
+            if ui_surface != "declarative_page" or section["primitive"] != "ActionButton" or not isinstance(hint, str):
+                continue
+            try:
+                config = json.loads(hint)
+            except ValueError:
+                continue  # A presentation hint with no structured binding can be resolved by the page worker.
+            if isinstance(config, dict) and "data_source" in config:
+                raise ValueError(
+                    f"{page['route']} section {section.get('id')!r}: put each ActionButton module write in "
+                    "actions[] with a label, action_type and its own data_source containing module_id and action_id."
+                )
     return {
         "navigation_model": navigation_model,
         "brand_direction": brand_direction,

@@ -76,6 +76,27 @@ def _approved_context(monkeypatch, persistence):
     return context, summary
 
 
+def test_action_button_requires_a_callable_write_before_design_approval(monkeypatch, persistence):
+    context = ownership._context(managed=False)
+    ui = _approve(monkeypatch, persistence)
+    bundle = _bundle()
+    page = bundle["experience_spec"]["pages"][0]
+    write = {"label": "Edit", "action_type": "submit", "data_source": {"module_id": "reports", "action_id": "update_report"}}
+    section = {"id": "edit", "primitive": "ActionButton", "intent": "Edit the report", "config_hint": json.dumps(write)}
+    page["sections"].append(section)
+
+    rejected = inventory._save(context, bundle)
+    assert rejected["outcome"] == "revise"
+    assert f"{page['route']} section 'edit'" in rejected["error"] and "actions[]" in rejected["error"]
+    ui.assert_not_awaited()
+    persistence[2].assert_not_awaited()
+
+    section["config_hint"] = json.dumps({"actions": [write]})
+    accepted = inventory._save(context, bundle)
+    assert accepted["outcome"] == "saved", accepted
+    ui.assert_awaited_once()
+
+
 def test_design_model_preserves_typed_access_policy():
     models, _ = load_workflow_structured_outputs("DesignDocs")
     bundle = _bundle()
