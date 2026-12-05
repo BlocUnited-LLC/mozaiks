@@ -171,6 +171,10 @@ def bind_retained_feature_login(plan: dict[str, Any], context: Any) -> None:
             or resolve_design_access_policy(context) != {"roles": [], "grants": []}):
         return
     strategies = {None, "public", retained["auth_strategy"]}
+    # A null mode retains the existing provider. Both role-free sign-in labels
+    # require login, and a brokered provider is already configured in this app.
+    if plan.get("auth_mode") is None and retained["auth_mode"] == "brokered_oidc":
+        strategies.update(("basic-login", "third-party"))
     modes = {None, "private_workspace", retained["auth_mode"]}
     if plan.get("roles") or plan.get("auth_strategy") not in strategies or plan.get("auth_mode") not in modes:
         raise ValueError(

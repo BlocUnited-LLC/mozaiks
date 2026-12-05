@@ -685,6 +685,10 @@ See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 AppPlanAgent clears stale plan/task state before validating a replacement.
 For a feature revision that preserves a verified login policy, its first model
 request includes the accepted sign-in strategy, mode and empty role list.
+When the selected app already uses brokered OIDC and the proposed mode is
+null, Factory keeps its verified strategy and provider for either role-free
+sign-in label. Explicit provider, signup and role changes still require the
+corresponding reviewed scope.
 The file-contract prompt names the reviewed result module's schema and migration
 owners and identifies the business-services owner of per-user account handlers.
 Completed or partial batches advance to assembly; successfully assembled partial
