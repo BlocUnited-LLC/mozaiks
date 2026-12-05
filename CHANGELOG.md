@@ -21,6 +21,18 @@ This project follows a practical pre-1.0 changelog format:
   owned mutations and role grants accept only the bare id. A live tool-lending
   build spent its last two design repairs on that and failed. The prompt now
   lists each module's actions by bare id under the module's heading.
+- One busy or dropped provider call no longer ends a workflow stage. Every
+  workflow agent that calls a model locally now retries transient provider
+  failures, not only agents with a response schema. Provider calls no longer
+  stream by default: no Mozaiks consumer reads provider chunks, and a call that
+  has streamed cannot be retried. A live build lost DesignDocs to Gemini
+  `503 UNAVAILABLE` ("high demand") sent 78 seconds into a streamed reply; the
+  same error on a complete response is retried. A Gemini, OpenAI or Anthropic
+  call that does not stream now always has a timeout: the configured one, a
+  supplied Gemini HTTP client's, or 600 seconds. Anthropic now receives it, so a
+  large output budget no longer needs streaming. Set `streaming: true` in the
+  LLM config to opt back in.
+
 - An app that selects the notifications pack now assembles. Its plan carries
   a row for the pack's `notification_settings` module, and assembly compiled
   canonical reads, writes and `schemas.py` over the pack's own module, so the
@@ -773,6 +785,7 @@ This project follows a practical pre-1.0 changelog format:
   design step repeated the same omission until its repair attempts ran out.
   When a design save is refused, the retry now opens with the exact reason,
   instead of leaving it as one value at the end of a long prompt.
+
 - App Studio cancels abandoned data loads during navigation and development
   StrictMode replay, preventing duplicate detail requests while keeping refresh available.
 

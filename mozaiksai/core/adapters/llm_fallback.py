@@ -21,7 +21,6 @@
 #   LLM_FALLBACK_API_KEYS        comma-separated api keys, parallel to models
 #   LLM_FALLBACK_BASE_URLS       comma-separated base URLs, parallel to models
 #   LLM_TEMPERATURE              optional shared temperature (provider default)
-#   LLM_TIMEOUT_SECONDS          shared request timeout (120)
 #   LLM_FALLBACK_ENABLED         set to "false" to omit additional entries (true)
 #
 # Provider-specific API key env vars (resolved when LLM_PRIMARY_API_KEY is unset):
@@ -163,6 +162,10 @@ def _env_list(key: str) -> list[str]:
 
 DEFAULT_LLM_API_TYPE = "google"
 DEFAULT_LLM_MODEL = "gemini-3.8-flash"
+# A call that does not stream receives nothing until its reply is complete, so
+# the read timeout bounds that wait. Live builds' longest model calls took about
+# 200 s; this leaves room above that.
+DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
 DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL, "openai": "gpt-5-nano"}
 
 MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
@@ -353,6 +356,10 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     Explicit output/retry limits use the provider's native AG2 field names.
     Provider-entry values override shared defaults. Unsupported, ambiguous,
     or invalid limit declarations fail before constructing a provider client.
+
+    Provider calls do not stream unless ``streaming`` is set: no Mozaiks
+    consumer reads provider chunks, and AG2's ``RetryMiddleware`` cannot repeat
+    a call that already published one.
     """
     config_list = llm_config.get("config_list") or []
     if not config_list:
@@ -364,8 +371,13 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     base_url = entry.get("base_url") or None
     temperature = llm_config.get("temperature")
     streaming_raw = llm_config.get("streaming")
-    streaming = True if streaming_raw is None else bool(streaming_raw)
+    streaming = False if streaming_raw is None else bool(streaming_raw)
     timeout = llm_config.get("timeout")
+    # Only the Gemini branch uses a caller-supplied http_client, which then
+    # carries its own timeout; every other provider ignores it.
+    uses_supplied_client = api_type == "google" and llm_config.get("http_client") is not None
+    if timeout is None and not streaming and not uses_supplied_client:
+        timeout = DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 
     if api_type != "google" and (entry.get("thinking_level") is not None or llm_config.get("thinking_level") is not None):
         raise ValueError("thinking_level is only supported by the Gemini model configuration")
@@ -420,6 +432,9 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "api_key": api_key,
             "base_url": base_url,
             "streaming": streaming,
+            # The Anthropic SDK refuses a non-streaming call whose output budget
+            # could outlast its default timeout unless a timeout is given.
+            "timeout": timeout,
             **_model_call_limits(llm_config, entry, ("max_tokens", "max_retries")),
         }
         return AnthropicConfig(**kwargs)
