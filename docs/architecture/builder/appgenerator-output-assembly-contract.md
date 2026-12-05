@@ -920,7 +920,9 @@ supply action IDs. The interview describes the work to the user.
 
 When a feature revises the accepted app's design, Factory compares the
 ordered sections of each declarative page with the exact DesignDocs input
-recorded on the accepted app. New or changed sections require a page worker
+recorded on the accepted app. Factory loads both design records by ID, verifies
+their summary manifests, and checks that the reviewed summary used at launch
+matches the stored child record. New or changed sections require a page worker
 for that route, including when a layout or modal has no executable action
 reference. The worker binds controls to the reviewed module manifests. A
 saved plan that omits the page writer must return to plan review before dispatch.

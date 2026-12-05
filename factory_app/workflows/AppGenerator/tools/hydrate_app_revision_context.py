@@ -23,7 +23,10 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.store import get_artifact_store
-from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
+from mozaiksai.core.artifacts.summary_artifacts import (
+    extract_summary_payload,
+    verified_summary_payload,
+)
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH
@@ -198,21 +201,31 @@ async def changed_revision_page_routes(context: Any, app: BuildRecord) -> list[s
     if (context.get("revision_scope") != "feature"
             or (context.get("change_intent") or {}).get("requires_app_contract_revision") is not True):
         return []
-    current = BuildRecord.model_validate(detach(context.get("design_docs_build_artifact")))
-    parent_id = app.canonical_inputs_version.get("design_docs")
-    if (not parent_id or current.parent_build_record_id != parent_id or current.app_id != app.app_id
-            or current.build_family != "design_docs" or current.build_key != "design_docs"
-            or current.source_workflow != "DesignDocs" or current.commit_metadata.author_user_id != context.get("user_id")):
-        raise ValueError("Feature page planning requires the reviewed child of the accepted app's pinned design")
+    projected = detach(context.get("design_docs_build_artifact"))
+    if not isinstance(projected, dict) or not isinstance(current_id := projected.get("_id"), str) or not current_id:
+        raise ValueError("Feature page planning requires the reviewed DesignDocs record ID")
     resolve_design_access_policy(context)
-    parent = await get_artifact_store().get_build_record(app_id=app.app_id, build_record_id=parent_id)
+    store = get_artifact_store()
+    current = await store.get_build_record(app_id=app.app_id, build_record_id=current_id)
+    parent_id = app.canonical_inputs_version.get("design_docs")
+    if (not parent_id or current is None or current.id != current_id
+            or current.parent_build_record_id != parent_id or current.app_id != app.app_id
+            or current.build_family != "design_docs" or current.build_key != "design_docs"
+            or current.source_workflow != "DesignDocs" or current.commit_metadata.author_user_id != context.get("user_id")
+            or current.lifecycle_status.value not in {"current", "draft"}):
+        raise ValueError("Feature page planning requires the reviewed child of the accepted app's pinned design")
+    summary = verified_summary_payload(current)
+    if (summary != extract_summary_payload(projected)
+            or projected["commit_metadata"].get("author_user_id") != current.commit_metadata.author_user_id):
+        raise ValueError("Reviewed DesignDocs projection does not match its stored record")
+    parent = await store.get_build_record(app_id=app.app_id, build_record_id=parent_id)
     if (parent is None or parent.id != parent_id or parent.app_id != app.app_id or parent.build_family != "design_docs"
             or parent.build_key != "design_docs" or parent.source_workflow != "DesignDocs"
             or parent.commit_metadata.author_user_id != context.get("user_id")
             or parent.lifecycle_status.value not in {"current", "draft", "superseded"}):
         raise ValueError("Accepted app's pinned DesignDocs record is unavailable for page planning")
     old = verified_summary_payload(parent)["experience_spec"]["pages"]
-    new = verified_summary_payload(current)["experience_spec"]["pages"]
+    new = summary["experience_spec"]["pages"]
     old_pages = {page["route"]: page for page in old}
     return sorted(page["route"] for page in new if page["ui_surface"] == "declarative_page" and (
         (previous := old_pages.get(page["route"])) is None or previous.get("ui_surface") != "declarative_page"

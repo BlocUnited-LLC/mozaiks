@@ -191,7 +191,7 @@ def _revision_waiting_for_module():
 @pytest.mark.asyncio
 async def test_reviewed_section_change_owns_existing_page_even_without_an_executable_design_binding(monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, call
 
     from factory_app.workflows.AppGenerator.tools import app_plan_review
     from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as restore
@@ -224,13 +224,29 @@ async def test_reviewed_section_change_owns_existing_page_even_without_an_execut
         record.app_id = app_id
         record.commit_metadata.author_user_id = owner
     current.parent_build_record_id = parent.id
+    variables = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/context_variables.yaml").read_text(encoding="utf-8"))
+    fields = variables["definitions"]["design_docs_build_artifact"]["source"]["fields"]
+    record_data = current.model_dump(mode="json", by_alias=True)
+    projected = {key: record_data[key] for key in fields}
+    assert "files_manifest" not in projected
     data.update(revision_scope="feature", change_intent={"requires_app_contract_revision": True},
-                design_docs_build_artifact=current.model_dump(mode="json", by_alias=True), experience_spec=spec)
+                design_docs_build_artifact=projected, experience_spec=spec)
     app = SimpleNamespace(app_id=app_id, canonical_inputs_version={"design_docs": parent.id})
-    store = SimpleNamespace(get_build_record=AsyncMock(return_value=parent))
+    records = {record.id: record for record in (parent, current)}
+    store = SimpleNamespace(get_build_record=AsyncMock(side_effect=lambda *, app_id, build_record_id: records.get(build_record_id)))
     monkeypatch.setattr(hydration, "get_artifact_store", lambda: store)
     assert await hydration.changed_revision_page_routes(data, app) == ["/reports"]
-    store.get_build_record.assert_awaited_once_with(app_id=app_id, build_record_id=parent.id)
+    assert store.get_build_record.await_args_list == [call(app_id=app_id, build_record_id=key) for key in (current.id, parent.id)]
+    projected_summary = projected["commit_metadata"]["metadata"]["summary_payload"]
+    projected_summary["unreviewed_extra"] = 1
+    with pytest.raises(ValueError, match="projection does not match"):
+        await hydration.changed_revision_page_routes(data, app)
+    del projected_summary["unreviewed_extra"]
+    manifest = current.files_manifest[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(manifest, "sha256", "0" * 64)
+        with pytest.raises(ValueError, match="does not match the build record manifest"):
+            await hydration.changed_revision_page_routes(data, app)
     app.canonical_inputs_version["design_docs"] = "another-design"
     with pytest.raises(ValueError, match="pinned design"):
         await hydration.changed_revision_page_routes(data, app)
