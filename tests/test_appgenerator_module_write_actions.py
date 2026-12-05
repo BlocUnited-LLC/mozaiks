@@ -708,47 +708,61 @@ def test_model_authored_canonical_crud_is_replaced_and_hooks_are_kept():
     assert "async def before_create_task" in files[f"{BACKEND}/service.py"]
 
 
-def test_hooks_that_do_nothing_are_removed_and_real_hooks_are_kept():
+def test_placeholder_hooks_return_none_explicitly_and_real_hooks_are_kept():
     # Live run 28a (2026-12-05): an after_create hook that only held `pass`
-    # failed the runtime-code gate and its repair was lost. The canonical
-    # service looks hooks up with globals().get, so removing it changes nothing.
+    # failed the runtime-code gate and its repair was lost. A hook returning
+    # None changes nothing, so the placeholder becomes that explicit return.
+    import ast
+
+    from factory_app.workflows.AppGenerator.tools.app_validation import (
+        _backend_pass_statement_failures,
+    )
+
     authored = {
         f"{BACKEND}/service.py": (
             "async def after_create_task(ctx, record):\n    pass\n\n\n"
-            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    return None\n\n"
-            "async def after_delete_task(ctx, record):\n    ...\n\n"
+            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    ...\n\n"
+            "async def after_delete_task(ctx, record): pass\n\n"
             "async def before_create_task(ctx, values):\n    return {**values, 'title': values['title'].strip()}\n\n"
             "async def after_update_task(ctx, record, changes):\n    await ctx.emit('task.touched', record)\n\n"
             "def helper():\n    pass\n"
         ),
     }
-    service = _files(model_files=authored)[f"{BACKEND}/service.py"]
-    for removed in ("after_create_task", "before_update_task", "after_delete_task"):
-        assert f"def {removed}(" not in service
-    assert "async def before_create_task" in service and "async def after_update_task" in service
-    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to drop.
-
-
-@pytest.mark.parametrize("reference", [
-    "async def notify(ctx, record):\n    await after_create_task(ctx, record)\n",
-    "async def notify(ctx, record):\n    hook = getattr(__import__(__name__), 'after_create_task')\n    return hook\n",
-    "__all__ = ['after_create_task']\n",
-])
-def test_a_no_op_hook_that_module_code_names_is_kept(reference):
-    """Codex review of #1194 at 0600b817c: an authored write that awaits its no-op hook directly
-    raised NameError once the hook was removed."""
-    from mozaiksai.core.workflow.generator_support.module_write_actions import drop_noop_write_hooks
-
     path = f"{BACKEND}/service.py"
-    source = "async def after_create_task(ctx, record):\n    return None\n\n\n" + reference
-    assert drop_noop_write_hooks(path, source, ["task"]) == source
-    handler = f"{BACKEND}/handler.py"
-    imported = {handler: "from .service import after_create_task\n"}
-    lone = "async def after_create_task(ctx, record):\n    return None\n"
-    assert drop_noop_write_hooks(path, lone, ["task"], imported) == lone
-    assert drop_noop_write_hooks(path, lone, ["task"], {handler: "x = ("}) == lone  # unparseable: nothing is proven unused
-    rendered = "async def create_task(ctx, values):\n    hook = globals().get('after_create_task')\n    return hook\n"
-    assert "after_create_task(ctx, record)" not in drop_noop_write_hooks(path, lone + "\n\n" + rendered, ["task"])
+    service = _files(model_files=authored)[path]
+    tree = ast.parse(service)
+    hooks = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    for name in ("after_create_task", "before_update_task", "after_delete_task"):
+        last = hooks[name].body[-1]
+        assert isinstance(last, ast.Return) and isinstance(last.value, ast.Constant) and last.value.value is None
+        assert not any(isinstance(node, ast.Pass) for node in ast.walk(hooks[name]))
+    assert ast.get_docstring(hooks["before_update_task"]) == "Nothing to adjust."
+    assert "async def before_create_task" in service and "async def after_update_task" in service
+    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to normalize.
+    flagged = [failure["error"] for failure in _backend_pass_statement_failures(path, tree)]
+    assert len(flagged) == 1 and "function 'helper'" in flagged[0]
+
+
+@pytest.mark.parametrize("caller", [
+    "async def notify(ctx, record):\n    return await after_create_task(ctx, record)\n",
+    "async def notify(ctx, record):\n    return await globals().get('after_create_task')(ctx, record)\n",
+])
+def test_a_placeholder_hook_stays_callable_by_any_caller(caller):
+    """Codex review of #1194: removing a no-op hook broke a direct await, an import from another
+    module, and an authored globals().get call. The hook now always stays."""
+    import asyncio
+
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "async def after_create_task(ctx, record):\n    pass\n\n\n" + caller
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert "pass" not in normalized
+    namespace: dict = {}
+    exec(compile(normalized, "service.py", "exec"), namespace)  # noqa: S102 - the test's own fixed source
+    assert asyncio.run(namespace["notify"](None, {"task_id": "t1"})) is None
+    assert normalize_placeholder_write_hooks(f"{BACKEND}/service.py", "x = (", ["task"]) == "x = ("
 
 
 class _Cursor:

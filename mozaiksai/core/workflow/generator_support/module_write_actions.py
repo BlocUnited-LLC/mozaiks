@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 import yaml
@@ -1361,92 +1361,52 @@ def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None
             )
 
 
-def _does_nothing(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    body = list(node.body)
-    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-            and isinstance(body[0].value.value, str):
-        body = body[1:]  # docstring
-    return all(
+def _docstring_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    first = node.body[0] if node.body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        return [first]
+    return []
+
+
+def _placeholder_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only an optional docstring plus ``pass`` or ``...``, with at least one of those."""
+    body = node.body[len(_docstring_node(node)):]
+    return bool(body) and all(
         isinstance(statement, ast.Pass)
         or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
             and statement.value.value is Ellipsis)
-        or (isinstance(statement, ast.Return)
-            and (statement.value is None
-                 or (isinstance(statement.value, ast.Constant) and statement.value.value is None)))
         for statement in body
     )
 
 
-def _hook_references(sources: Iterable[str]) -> set[str] | None:
-    """Every name the module's code refers to, except the canonical ``globals().get`` hook lookup.
+def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[str]) -> str:
+    """Give a write hook whose body is only ``pass`` or ``...`` the explicit ``return None`` it already returns.
 
-    A direct call, an import, an attribute or any other string naming a hook
-    needs that hook to exist; ``globals().get("<hook>")`` treats it as optional.
-    None means a source could not be parsed, so no hook can be shown unused.
-    """
-    names: set[str] = set()
-    for source in sources:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return None
-        optional = {
-            id(node.args[0]) for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
-            and isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "globals" and node.args
-        }
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name):
-                names.add(node.id)
-            elif isinstance(node, ast.Attribute):
-                names.add(node.attr)
-            elif isinstance(node, ast.alias):
-                names.update(filter(None, (node.name.rsplit(".", 1)[-1], node.asname)))
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in optional:
-                names.add(node.value)
-    return names
-
-
-def drop_noop_write_hooks(
-    path: str, source: str, identifiers: list[str], module_sources: Mapping[str, str] | None = None,
-) -> str:
-    """Remove unreferenced write hooks whose body does nothing; the rendered service skips an absent hook.
-
-    The canonical service looks each hook up with ``globals().get`` and treats
-    a ``None`` result as unchanged, so a hook that only passes behaves exactly
-    like no hook. Generated runtime code may not contain ``pass``, though, and
-    live run 28a (2026-12-05) failed on an ``after_create_note`` that held
-    only ``pass``; its repair was then lost to an unrelated rejection. A hook
-    other module code names (an authored protected write that awaits it
-    directly, say) is kept: removing it would raise NameError at runtime.
+    A before hook returning None leaves the payload unchanged and an after
+    hook's result is ignored, so behaviour is identical. Generated runtime code
+    may not contain ``pass`` (live run 28a, 2026-12-05, failed on an
+    ``after_create_note`` holding only ``pass``, and its repair was then lost
+    to an unrelated rejection). The hook is kept, so any caller (a direct
+    await, an import from another module, a lookup) still finds it.
     """
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return source  # Hook validation and the implementation gate report it.
-    references = _hook_references({**(module_sources or {}), path: source}.values())
-    if references is None:
-        return source
     lines = source.splitlines(keepends=True)
-    removed: list[str] = []
+    rewritten: list[str] = []
     for node in reversed(tree.body):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
             continue
         match = _HOOK_NAME.match(node.name)
-        if (
-            match is None or match[3] not in identifiers or not _does_nothing(node) or node.end_lineno is None
-            or node.name in references
-        ):
+        if match is None or match[3] not in identifiers or not _placeholder_body(node) or node.end_lineno is None:
             continue
-        end = node.end_lineno
-        while end < len(lines) and not lines[end].strip():
-            end += 1
-        del lines[node.lineno - 1:end]
-        removed.append(node.name)
-    if not removed:
+        node.body = [*_docstring_node(node), ast.Return(value=ast.Constant(value=None))]
+        lines[node.lineno - 1:node.end_lineno] = [ast.unparse(node) + "\n"]
+        rewritten.append(node.name)
+    if not rewritten:
         return source
-    logger.info("[write hooks] %s: removed hooks that do nothing: %s", path, sorted(removed))
+    logger.info("[write hooks] %s: hooks holding only a placeholder now return None: %s", path, sorted(rewritten))
     return "".join(lines)
 
 
@@ -1757,7 +1717,7 @@ def materialize_module_write_implementations(
             )
         service_path = f"modules/{module_id}/backend/service.py"
         if collections and service_path in sources and (allowed is None or service_path in allowed):
-            sources[service_path] = drop_noop_write_hooks(service_path, sources[service_path], identifiers, sources)
+            sources[service_path] = normalize_placeholder_write_hooks(service_path, sources[service_path], identifiers)
         events_source = files.get(f"modules/{module_id}/contracts/events.yaml")
         events_document = yaml.safe_load(events_source) if events_source else None
         declared_events = {

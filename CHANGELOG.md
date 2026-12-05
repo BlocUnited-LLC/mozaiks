@@ -35,9 +35,10 @@ This project follows a practical pre-1.0 changelog format:
   a repair that sent `Notes` kept both copies, and their shared route
   rejected every such repair. The repaired page now replaces the assembled
   page with the same name or route and takes its file name.
-- A write hook that does nothing (`pass`, `...`, a docstring, `return None`)
-  is removed from a generated service instead of failing the build. The
-  service already skips a missing hook, so behaviour is unchanged.
+- A write hook whose body is only `pass` or `...` no longer fails the build:
+  the generated service gives it the explicit `return None` it already
+  returned. The hook stays, so every caller still finds it, and a hook
+  returning None changes nothing.
 - A repair whose output was rejected at save gets one retry that names the
   rejection, when budget remains and no untried task is waiting. Before, one
   stray token in an unrelated file blocked the task for the rest of the run.
