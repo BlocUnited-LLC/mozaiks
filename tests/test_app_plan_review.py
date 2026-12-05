@@ -189,6 +189,75 @@ def _revision_waiting_for_module():
 
 
 @pytest.mark.asyncio
+async def test_reviewed_section_change_owns_existing_page_even_without_an_executable_design_binding(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from factory_app.workflows.AppGenerator.tools import app_plan_review
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_revision_context as hydration
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+    from mozaiksai.core.workflow.generator_support.design_access_policy import access_policy_sha256
+    from tests.test_document_revision_baseline import _record
+
+    plan, context, path, _ = _revision_with_form(None)
+    data = context.snapshot()
+    app_id = data["run_build_binding"]["target_app_id"]
+    owner = data["user_id"] = "fixture-owner"
+    current_receipt = data["design_docs_build_artifact"]["commit_metadata"]["metadata"]["summary_payload"]
+    previous = deepcopy(current_receipt)
+    changes = [{"primitive": "Modal", "id": "edit-report", "intent": "Edit a report",
+                "config_hint": '{"title": "Edit", "size": "md"}'}]
+    original = previous["experience_spec"]["pages"][0]
+    original["sections"] = [{"primitive": "PageHeader", "intent": "Reports", "config_hint": '{"title":"Reports"}'}]
+    spec = deepcopy(previous["experience_spec"])
+    spec["pages"][0]["sections"] += changes
+    spec["pages"].append({"name": "Archive", "route": "/archive", "ui_surface": "declarative_page",
+                          "sections": [{"primitive": "PageHeader", "intent": "Archive", "config_hint": '{ "title" : "Archive" }'}]})
+    previous["experience_spec"]["pages"].append(deepcopy(spec["pages"][-1]))
+    previous["experience_spec"]["pages"][-1]["sections"][0]["config_hint"] = '{"title":"Archive"}'
+    current_receipt["experience_spec"] = spec
+    current_receipt["access_policy_review"]["policy_sha256"] = access_policy_sha256(current_receipt["access_policy"], spec)
+    parent = _record("design_docs", "prior-design", previous, status="superseded")
+    current = _record("design_docs", "new-design", current_receipt)
+    for record in (parent, current):
+        record.app_id = app_id
+        record.commit_metadata.author_user_id = owner
+    current.parent_build_record_id = parent.id
+    data.update(revision_scope="feature", change_intent={"requires_app_contract_revision": True},
+                design_docs_build_artifact=current.model_dump(mode="json", by_alias=True), experience_spec=spec)
+    app = SimpleNamespace(app_id=app_id, canonical_inputs_version={"design_docs": parent.id})
+    store = SimpleNamespace(get_build_record=AsyncMock(return_value=parent))
+    monkeypatch.setattr(hydration, "get_artifact_store", lambda: store)
+    assert await hydration.changed_revision_page_routes(data, app) == ["/reports"]
+    store.get_build_record.assert_awaited_once_with(app_id=app_id, build_record_id=parent.id)
+    app.canonical_inputs_version["design_docs"] = "another-design"
+    with pytest.raises(ValueError, match="pinned design"):
+        await hydration.changed_revision_page_routes(data, app)
+    plan["pages"].append({**deepcopy(plan["pages"][0]), "name": "Archive", "route": "/archive"})
+    app.canonical_inputs_version["design_docs"] = parent.id
+    data["revision_changed_page_routes"] = await hydration.changed_revision_page_routes(data, app)
+    context = ContextVariablesBridge(data)
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    [writer] = [task for task in cached["build_tasks"] if task["task_type"] == "page_bundle"]
+    assert writer["initial_agent"] == "AppSchemaAgent" and writer["owned_paths"] == [path]
+    assert cached["pages"][0]["required_write_actions"] == []
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+    cached["build_tasks"].remove(writer)
+    context.set("app_build_plan", cached)
+    context.set("app_task_batch_items", [item for item in detach(context.get("app_task_batch_items"))
+                                         if item["task_id"] != writer["task_id"]])
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "revision_page_plan_requires_review"
+    assert not context.get("app_task_batch_items")
+    monkeypatch.setattr(app_plan_review, "pack_owned_output_paths", lambda _: {path})
+    with pytest.raises(ValueError, match="app-owned planned page"):
+        validate_plan_coverage(cached, context)
+
+
+@pytest.mark.asyncio
 async def test_new_reviewed_action_assigns_its_manifest_and_implementation_before_callers():
     from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
         hydrate_app_build_plan_context,

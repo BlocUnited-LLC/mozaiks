@@ -22,6 +22,8 @@ from factory_app.workflows._shared.workflow_integration import (
     hydrate_workflow_integration_context_from_latest_artifact,
 )
 from mozaiksai.core.artifacts.models import BuildRecord
+from mozaiksai.core.artifacts.store import get_artifact_store
+from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH
@@ -176,6 +178,48 @@ def bind_retained_feature_login(plan: dict[str, Any], context: Any) -> None:
     plan.update(auth_strategy=retained["auth_strategy"], auth_mode=retained["auth_mode"])
 
 
+def _page_sections(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compare reviewed section order and content independently of JSON hint formatting."""
+    sections = []
+    for section in page.get("sections") or []:
+        copy = dict(section)
+        hint = copy.get("config_hint")
+        if isinstance(hint, str):
+            try:
+                copy["config_hint"] = json.loads(hint)
+            except ValueError:
+                pass  # Prose hints remain design content and grant no action authority.
+        sections.append(copy)
+    return sections
+
+
+async def changed_revision_page_routes(context: Any, app: BuildRecord) -> list[str]:
+    """Compare the accepted app's pinned design with the reviewed child for this feature."""
+    if (context.get("revision_scope") != "feature"
+            or (context.get("change_intent") or {}).get("requires_app_contract_revision") is not True):
+        return []
+    current = BuildRecord.model_validate(detach(context.get("design_docs_build_artifact")))
+    parent_id = app.canonical_inputs_version.get("design_docs")
+    if (not parent_id or current.parent_build_record_id != parent_id or current.app_id != app.app_id
+            or current.build_family != "design_docs" or current.build_key != "design_docs"
+            or current.source_workflow != "DesignDocs" or current.commit_metadata.author_user_id != context.get("user_id")):
+        raise ValueError("Feature page planning requires the reviewed child of the accepted app's pinned design")
+    resolve_design_access_policy(context)
+    parent = await get_artifact_store().get_build_record(app_id=app.app_id, build_record_id=parent_id)
+    if (parent is None or parent.id != parent_id or parent.app_id != app.app_id or parent.build_family != "design_docs"
+            or parent.build_key != "design_docs" or parent.source_workflow != "DesignDocs"
+            or parent.commit_metadata.author_user_id != context.get("user_id")
+            or parent.lifecycle_status.value not in {"current", "draft", "superseded"}):
+        raise ValueError("Accepted app's pinned DesignDocs record is unavailable for page planning")
+    old = verified_summary_payload(parent)["experience_spec"]["pages"]
+    new = verified_summary_payload(current)["experience_spec"]["pages"]
+    old_pages = {page["route"]: page for page in old}
+    return sorted(page["route"] for page in new if page["ui_surface"] == "declarative_page" and (
+        (previous := old_pages.get(page["route"])) is None or previous.get("ui_surface") != "declarative_page"
+        or _page_sections(previous) != _page_sections(page)
+    ))
+
+
 def missing_revision_module_actions(context: Any, files: Mapping[str, str | bytes]) -> dict[str, list[str]]:
     """Compare authored module manifests with the feature's reviewed action inventory."""
     if not revision_baseline_required(context) or context.get("revision_scope") != "feature":
@@ -207,6 +251,7 @@ async def hydrate_revision_files(
         return {"status": "skipped", "reason": "not_revision"}
     _set(context_variables, "revision_result_module_coverage", None)
     _set(context_variables, "revision_added_module_actions", {})
+    _set(context_variables, "revision_changed_page_routes", [])
     _set(context_variables, "revision_optional_updated_at_reads", {})
     _set(context_variables, "retained_workflow_page_bindings", {})
     _set(context_variables, "retained_feature_login", {})
@@ -246,6 +291,7 @@ async def hydrate_revision_files(
     if initialize_theme and uses_revision_source_theme(context_variables):
         _set(context_variables, "captured_theme_config", read_revision_theme(files))
     if is_accepted_revision_source(artifact):
+        _set(context_variables, "revision_changed_page_routes", await changed_revision_page_routes(context_variables, artifact))
         coverage = revision_result_module_coverage(context_variables, files)
         _set(context_variables, "revision_result_module_coverage", coverage)
         _set(context_variables, "revision_added_module_actions", missing_revision_module_actions(context_variables, files))

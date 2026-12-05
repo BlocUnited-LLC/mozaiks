@@ -55,7 +55,11 @@ async def hydrate_app_build_plan_context(context_variables: Any = None) -> dict[
     existing_items = data.get("app_task_batch_items")
     try:
         validate_revision_module_coverage(plan, data)
-        if (data.get("revision_result_module_coverage") or data.get("revision_added_module_actions")) and existing_items and (
+        changed_pages = data.get("revision_changed_page_routes")
+        if changed_pages and _missing_revision_page_tasks(plan, data):
+            discard_executable_plan(context_variables)
+            return {"status": "skipped", "reason": "revision_page_plan_requires_review"}
+        if (changed_pages or data.get("revision_result_module_coverage") or data.get("revision_added_module_actions")) and existing_items and (
             not data.get("app_plan_ready")
             or existing_items != [batch_item_for_plan_task(task) for task in plan["build_tasks"]]
         ):

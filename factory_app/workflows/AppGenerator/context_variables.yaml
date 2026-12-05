@@ -300,6 +300,16 @@ definitions:
     source:
       type: state
       default: {}
+  revision_changed_page_routes:
+    type: array
+    description: Declarative page routes with section changes between the accepted app's design and its reviewed child.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: []
   revision_added_module_actions:
     type: object
     description: Reviewed action IDs absent from the accepted app's authored module manifests.

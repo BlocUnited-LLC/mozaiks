@@ -673,11 +673,12 @@ def _repair_selected_pack_inventory(plan: dict[str, Any], context: Any) -> list[
 def _missing_revision_page_tasks(
     plan: dict[str, Any], context: Any, retained_asks: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, list[str]]:
-    """Bind only reviewed interactions missing from the inherited page to a page worker."""
+    """Assign reviewed section changes and missing executable controls to their page owner."""
     if not context.get("design_docs_build_artifact"):
         return {}
     reviewed = resolve_reviewed_page_writes(context)
-    if not reviewed:
+    changed_routes = set(context.get("revision_changed_page_routes") or [])
+    if not reviewed and not changed_routes:
         return {}
     planned = {page["route"]: page for page in plan.get("pages") or []}
     approved = {page["route"]: page for page in _approved_page_inventory(context)}
@@ -688,10 +689,13 @@ def _missing_revision_page_tasks(
     }
     pack_paths = pack_owned_output_paths(context)
     missing: dict[str, list[str]] = {}
-    for route, actions in reviewed.items():
+    for route in sorted(reviewed.keys() | changed_routes):
+        actions = reviewed.get(route, [])
         if route not in approved:
             raise ValueError(f"The reviewed page interaction at {route!r} requires its approved ExperienceSpec page")
         path = planned_page_path(approved[route])
+        if route in changed_routes and (route not in planned or path in pack_paths):
+            raise ValueError(f"Reviewed section changes require an app-owned planned page at {route!r} ({path})")
         if path in owned:
             continue
         content = files.get(path)
@@ -708,11 +712,11 @@ def _missing_revision_page_tasks(
         ) else set()
         required = {f"{action['module_id']}/{action['action_id']}" for action in actions}
         absent = sorted(required - reachable)
-        if not absent:
+        if not absent and route not in changed_routes:
             continue
         if route not in planned or path in pack_paths:
             raise ValueError(f"Reviewed writes {absent} require an app-owned planned page at {route!r} ({path})")
-        if retained_asks is not None and isinstance(document, dict) and document.get("route") == route:
+        if actions and retained_asks is not None and isinstance(document, dict) and document.get("route") == route:
             meta = AppPageMeta.model_validate(document.get("meta") or {})
             retained_asks[path] = [ref.model_dump(mode="json", exclude_none=True) for ref in meta.ask_context or []]
         missing[path] = absent
@@ -744,16 +748,18 @@ def _repair_coverage(
         task_ids = {str(task.get("task_id")) for task in tasks}
         for path, actions in uncovered_pages.items():
             task_id = _available_task_id(f"page_bundle.{Path(path).stem}", task_ids)
+            task_ids.add(task_id)
+            controls = f" Expose reachable controls for {', '.join(actions)}." if actions else ""
             plan["build_tasks"].append({
                 "task_id": task_id, "task_type": "page_bundle", "capability_pack_id": None,
                 "surface_id": "page_bundle", "surface_kind": "ui_only", "initial_agent": _CANONICAL_INITIAL_AGENTS["page_bundle"],
                 "execution_target": "AppGenerator", "description": f"Implement the reviewed interactions on {path}.",
-                "initial_message": f"Update {path} to expose reachable controls for {', '.join(actions)}. "
-                                   "Use its source in generated_files. Preserve its sections, actions and page metadata, "
-                                   "including meta.ask_context, and bind the new controls to their module contracts.",
+                "initial_message": f"Apply the reviewed section changes for {path} from the current ExperienceSpec.{controls} "
+                                   "Use its source in generated_files. Preserve unrelated sections, actions and page metadata, "
+                                   "including meta.ask_context. Bind new controls to declared module actions.",
                 "owned_paths": [path], "depends_on": [],
             })
-            repairs.append(f"{task_id}: assigned {path} for reviewed writes {actions}")
+            repairs.append(f"{task_id}: assigned {path} for reviewed section changes or writes {actions}")
         repairs.extend(_repair_revision_result_module_coverage(plan, context))
         repairs.extend(_repair_revision_action_tasks(plan, context))
         return repairs
@@ -2395,8 +2401,8 @@ def validate_plan_coverage(plan: dict[str, Any], context: Any) -> None:
         )
     if revision_baseline_required(context):
         validate_revision_module_coverage(plan, context)
-        if missing_writes := _missing_revision_page_tasks(plan, context):
-            raise ValueError(f"Missing page_bundle task ownership for reviewed page writes: {missing_writes}")
+        if uncovered := _missing_revision_page_tasks(plan, context):
+            raise ValueError(f"Missing page_bundle task ownership for reviewed pages: {sorted(uncovered)}")
         return
     if context.get("brownfield_build_path"):
         return

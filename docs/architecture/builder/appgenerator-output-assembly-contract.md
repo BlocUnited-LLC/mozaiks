@@ -347,6 +347,11 @@ its accepted action declaration from the verified source bundle. The prompt
 names required nullable response members and gives their typed property flags.
 A nullable value and an omitted response key are different API contracts.
 
+The service worker receives the handler names and bounded implementation
+excerpts for custom actions retained from the selected source. When it owns
+the handler or base handler, task admission checks the compiled module against
+its current action declarations, including methods inherited from a base class.
+
 The approved business-services task keeps the final backend inventory in
 `owned_paths`. At AG2 dispatch, Factory moves each canonical module
 `backend/policy.py` from the worker's `owned_paths` into its
@@ -912,6 +917,13 @@ to their usual owners. The backend task and affected page tasks depend on the
 manifest. The contract worker receives the full approved action inventory,
 including the actions the revision retains. DesignDocs and the data contract
 supply action IDs. The interview describes the work to the user.
+
+When a feature revises the accepted app's design, Factory compares the
+ordered sections of each declarative page with the exact DesignDocs input
+recorded on the accepted app. New or changed sections require a page worker
+for that route, including when a layout or modal has no executable action
+reference. The worker binds controls to the reviewed module manifests. A
+saved plan that omits the page writer must return to plan review before dispatch.
 
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,
