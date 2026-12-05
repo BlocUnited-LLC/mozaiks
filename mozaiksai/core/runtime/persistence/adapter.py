@@ -156,6 +156,10 @@ class PersistenceCollection(Protocol):
     async def insert_one(self, document: Document) -> Any:
         ...
 
+    async def set_read_grantee(self, record_id: str, reader_user_id: str | None) -> bool:
+        """Replace one verified teammate's read grant on an owned record, or revoke with None."""
+        ...
+
     async def update_one(
         self,
         query: Query,

@@ -983,8 +983,13 @@ revokes it. Auth-disabled development uses an explicit logged development
 principal rather than treating request scope as authenticated claims.
 Aggregations cannot introduce
 foreign collection rows or write output, and admin permissions do not disable
-ownership. Cross-owner functionality is unavailable through module persistence
-until an explicit declared and auditable runtime access contract is implemented.
+ownership. To let an owner share one original record for reading, an app-owned
+`per_user` collection declares `read_grant: verified_teammate`. Its reviewed
+module action calls `collection.set_read_grantee(record_id, reader_user_id)`
+with the selected teammate's authenticated account ID. The owner can replace the
+reader or pass `None` to revoke access. An absent or null declaration keeps
+the default private behavior. The approved page, action and data contracts still
+govern which operations the app exposes.
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal
 operations and safe aggregation, without raw database introspection or
