@@ -4326,6 +4326,22 @@ async def _verified_retry_predecessor(
     return root_meta, immediate_parent, projected_inputs
 
 
+async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, build_registry_id: str, store: Any) -> dict[str, Any]:
+    from factory_app.workflows._shared.document_revision import capture_app_design_revision_baseline
+
+    baseline = await capture_app_design_revision_baseline(
+        source, owner_user_id=user_id, build_registry_id=build_registry_id, artifact_store=store,
+    )
+    concept = baseline["context"]["concept_blueprint"]
+    return {
+        "document_revision_baseline": baseline,
+        "app_contract_concept": {
+            "record_id": baseline["inputs"]["concept"]["_id"], "blueprint": concept,
+            "overview": baseline["context"]["concept_overview"], "api_endpoints": concept.get("api_endpoints", []),
+        },
+    }
+
+
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
@@ -4431,6 +4447,10 @@ async def _failed_workflow_retry_contribution(
     # generated output, validation, counters, or mutable workspace copy.
     extra = {"change_request_id": change_id, "revision_id": revision_id,
              "files_manifest": [entry.model_dump(mode="python") for entry in baseline.files_manifest]}
+    if change.change_intent.requires_app_contract_revision:
+        if request.extra.get("canonical_inputs_version") != baseline.canonical_inputs_version:
+            raise ValueError("The selected app inputs differ from the saved refinement request")
+        extra["canonical_inputs_version"] = dict(baseline.canonical_inputs_version)
     if metadata.get("workspace_dir"):
         extra.update(lifecycle_state="review", bundle_path=metadata["workspace_dir"])
     request = request.model_copy(update={"app_id": app_id, "user_id": user_id, "target_app_id": binding.target_app_id, "extra": extra})
@@ -4447,6 +4467,16 @@ async def _failed_workflow_retry_contribution(
         seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
     if change.change_intent.branding_intent in {"visual_redesign", "new_logo"}:
         seed["parent_theme_config"] = await _saved_parent_theme(baseline)
+    if change.change_intent.requires_app_contract_revision:
+        from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+
+        try:
+            inputs = await _app_contract_revision_inputs(
+                baseline, user_id=user_id, build_registry_id=binding.build_registry_id, store=store,
+            )
+        except (ValueError, OSError, ContentNotFoundError) as exc:
+            raise ValueError("The selected app's saved design inputs could not be verified") from exc
+        seed.update(_project_launch_context(inputs, body.workflow_id))
     if extra.get("lifecycle_state"):
         seed["lifecycle_state"] = extra["lifecycle_state"]
     contribution = TriggerRoutingContribution(
@@ -5521,20 +5551,10 @@ async def trigger_workflow(
                 detail="This change needs a broader plan than the selected files allow. Narrow the request, or clear the file limit and submit it for a broader review. No files were changed.",
             )
         if refinement_decision.change_intent.requires_app_contract_revision:
-            from factory_app.workflows._shared.document_revision import (
-                capture_app_design_revision_baseline,
-            )
-
             try:
-                baseline = await capture_app_design_revision_baseline(
-                    source_version, owner_user_id=user_id, build_registry_id=build_registry_id, artifact_store=get_artifact_store(),
-                )
-                refinement_decision.context_seed["document_revision_baseline"] = baseline
-                concept = baseline["context"]["concept_blueprint"]
-                refinement_decision.context_seed["app_contract_concept"] = {
-                    "record_id": baseline["inputs"]["concept"]["_id"], "blueprint": concept,
-                    "overview": baseline["context"]["concept_overview"], "api_endpoints": concept.get("api_endpoints", []),
-                }
+                refinement_decision.context_seed.update(await _app_contract_revision_inputs(
+                    source_version, user_id=user_id, build_registry_id=build_registry_id, store=get_artifact_store(),
+                ))
             except (ValueError, OSError, ContentNotFoundError) as exc:
                 raise HTTPException(status_code=409, detail="The selected app's saved design inputs could not be verified") from exc
         if branding_workflow:

@@ -690,6 +690,13 @@ request confined to explicit files must be resubmitted without that limit
 before Studio can start a broader design revision. A request that also changes
 an AI workflow uses `workflow_revision_route`.
 
+When the owner retries a failed app-contract revision, Studio compares the
+saved request's input IDs to the selected build and reconstructs the stage's
+inputs from those records. DesignDocs receives the selected design's access
+policy and concept. Downstream stages receive the selected concept and their
+verified predecessor's outputs. Missing records or changed input IDs stop the
+retry before it launches a workflow.
+
 A change to the approved product concept still starts at ValueEngine.
 
 Stale build records do not change the class or the route. Staleness is

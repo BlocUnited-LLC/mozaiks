@@ -177,7 +177,13 @@ def _context_projection(document: BuildRecord, inputs: dict[str, BuildRecord]) -
 
 def document_revision_context(context: Any) -> dict[str, Any] | None:
     baseline = document_revision_baseline(context)
-    return dict(baseline.context) if baseline else None
+    if baseline is None:
+        return None
+    selected = dict(baseline.context)
+    policy = verified_summary_payload(baseline.document).get("access_policy")
+    if policy is not None:
+        selected["access_policy"] = policy
+    return selected
 
 
 def inject_document_revision_context(agent: Any, messages: list[dict[str, Any]]) -> None:

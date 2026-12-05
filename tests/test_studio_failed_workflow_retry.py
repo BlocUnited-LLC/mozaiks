@@ -627,6 +627,68 @@ async def test_evidence_workflow_retry_rechecks_saved_approval(retry, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "changed_pins", "missing_concept"])
+async def test_app_contract_retry_rebuilds_selected_design_inputs_from_verified_records(retry, fault):
+    from factory_app.workflows._shared.document_revision import (
+        document_revision_baseline,
+        inject_document_revision_context,
+    )
+    from mozaiksai.control_plane.contracts import build_acceptance_evidence
+    from mozaiksai.core.artifacts import ChangeClassification
+    from mozaiksai.core.artifacts.models import BuildRecordValidationStatus
+    from tests.test_document_revision_baseline import _record
+
+    journey, workflow = "app_surface_revision", "DesignDocs"
+    retry.source.update(workflow_name=workflow, document_revision_baseline=None, app_contract_concept=None)
+    retry.source["trigger_meta"].update(workflow_sequence=journey, journey_id=journey, change_class="feature")
+    retry.change.classification = retry.change.change_intent.change_class = ChangeClassification.FEATURE
+    retry.change.change_intent.requires_app_contract_revision = True
+    retry.change.impact_set.workflow_sequence = journey
+    retry.change.router_decision.update(workflow_id=workflow, workflow_sequence=journey)
+
+    concept = _record("concept", "selected-concept", {"concept_overview": "Selected notes concept"})
+    policy = {"roles": [{"role_id": "editor", "label": "Editor", "description": "Edit own notes."}],
+              "grants": [{"role_id": "editor", "collection": "notes", "actions": ["update_note"]}]}
+    design = _record("design_docs", "selected-design", {"access_policy": policy}, inputs={"concept": concept.id})
+    for row in (design, concept):
+        row.app_id = retry.baseline.app_id
+        row.commit_metadata.author_user_id = retry.principal.user_id
+    retry.baseline.validation_status = BuildRecordValidationStatus.PASSED
+    retry.baseline.commit_metadata.metadata["acceptance"] = build_acceptance_evidence(
+        retry.baseline, accepted_by=retry.principal.user_id, accepted_at=datetime.now(UTC).isoformat(), transition="studio_accept",
+    )
+    retry.baseline.canonical_inputs_version = {"design_docs": design.id}
+    retry.change.refinement_request.extra["canonical_inputs_version"] = {
+        "design_docs": "different-design" if fault == "changed_pins" else design.id,
+    }
+    records = {r.id: r for r in (retry.baseline, design, concept)}
+    if fault == "missing_concept":
+        del records[concept.id]
+    retry.store.get_build_record.side_effect = lambda *, app_id, build_record_id: records.get(build_record_id)
+
+    if fault:
+        before = set(retry.pm._default._docs)
+        with pytest.raises(HTTPException) as err:
+            await launch(retry, workflow_id=workflow)
+        assert err.value.status_code == 400
+        assert set(retry.pm._default._docs) == before
+        return
+    result = await launch(retry, workflow_id=workflow)
+    fresh = retry.pm._default._docs[result["chat_id"]]
+    snapshot = document_revision_baseline(fresh)
+    assert snapshot.document.id == design.id
+    assert snapshot.inputs["concept"].id == concept.id
+    assert snapshot.context["concept_overview"] == "Selected notes concept"
+    assert fresh["app_contract_concept"]["record_id"] == concept.id
+    assert fresh["refinement_request_meta"]["extra"]["canonical_inputs_version"] == retry.baseline.canonical_inputs_version
+    agent = SimpleNamespace(context_variables=fresh, _system_message="")
+    inject_document_revision_context(agent, [])
+    prompt_input = json.loads(agent._system_message.splitlines()[-1])
+    assert prompt_input["access_policy"] == policy
+    assert prompt_input["concept_overview"] == "Selected notes concept"
+
+
+@pytest.mark.asyncio
 async def test_refinement_retry_uses_saved_request_and_baseline_with_fresh_execution_state(retry):
     before = deepcopy(retry.pm._default._docs)
     result = await launch(retry)
