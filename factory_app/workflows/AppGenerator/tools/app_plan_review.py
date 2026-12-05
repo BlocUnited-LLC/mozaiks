@@ -81,6 +81,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
     pack_facade_directories,
     pack_owned_output_paths,
+    pack_owned_outputs,
     pinned_result_action_schemas,
     pinned_result_workflows,
 )
@@ -289,8 +290,12 @@ def _repair_plan(plan: dict[str, Any], context: Any) -> list[str]:
     #    Only when every pack already maps to an approved surface. A pack
     #    pointing somewhere unapproved is a mislabelled module, not a missing
     #    one, and synthesizing here would duplicate it under two identities.
+    #    A selected pack's own row is an owner-reviewed source, not a mislabelled
+    #    module: run 29 kept the notifications pack row beside a facade surface it
+    #    left out, and refusing here cost the run.
+    selected_ids = {_pack_id_from_descriptor(row) for row in selected_pack_rows(context)} - {""}
     every_pack_is_approved = all(
-        pack.get("surface_id") in approved
+        pack.get("surface_id") in approved or pack.get("surface_id") in selected_ids
         for pack in packs
         if pack.get("surface_kind") == "module"
     )
@@ -554,10 +559,44 @@ def _authored_module_paths(
     pack: dict[str, Any], context: Any, pack_paths: frozenset[str], facades: Sequence[PackFacadeDirectory],
 ) -> dict[str, set[str]]:
     """The required module files a task authors: those no selected pack ships or holds in its facade module."""
+    pack_only = _names_selected_pack_only(pack, context, pack_paths, facades)
     return {
-        kind: {path for path in paths if not _pack_owns(path, pack_paths, facades)}
+        kind: set() if pack_only else {path for path in paths if not _pack_owns(path, pack_paths, facades)}
         for kind, paths in _required_module_paths(pack, context).items()
     }
+
+
+def _names_selected_pack_only(
+    pack: dict[str, Any], context: Any, pack_paths: frozenset[str], facades: Sequence[PackFacadeDirectory],
+) -> bool:
+    """Whether this capability row is a selected pack's identity rather than a module directory.
+
+    A pack's id need not name a module it ships: messaging ships
+    ``modules/messages/``, notifications ships ``modules/notification_settings/``
+    and social ships three modules of other names. The plan still carries the
+    pack's own row, its reviewed id, version and digest, and plan review adds it
+    when the planner left it out. Read as a module, that row demands authored
+    files under ``modules/<pack id>/``, a module no design approved and no pack
+    ships. Run 29 (2026-12-05) lost AppGenerator that way: review repaired the
+    plan to a valid one, then the notifications pack row came back and failed
+    coverage, and the next two attempts chased the phantom module.
+
+    The row stays a module when the approved design names an app-owned module of
+    that id, or when the pack ships or fronts that directory.
+    """
+    pack_id = _pack_id_from_descriptor(pack)
+    if not pack_id or pack_id not in {_pack_id_from_descriptor(row) for row in selected_pack_rows(context)}:
+        return False
+    design = detach(context.get("design_surface_map")) or {}
+    if any(
+        surface.get("surface_id") == pack_id and surface.get("owner") == "app" and surface.get("surface_kind") == "module"
+        for surface in design.get("surfaces") or []
+    ):
+        return False
+    directory = f"modules/{pack_id}"
+    return not any(path.startswith(f"{directory}/") for path in pack_paths) and not any(
+        facade.path == directory for facade in facades
+    )
 
 
 def _pack_owns(path: str, pack_paths: frozenset[str], facades: Sequence[PackFacadeDirectory]) -> bool:
@@ -2475,6 +2514,23 @@ def validate_plan_coverage(plan: dict[str, Any], context: Any) -> None:
             continue
         module_id = _pack_id_from_descriptor(pack)
         module_tasks = [task for task in tasks if task.get("capability_pack_id") == module_id]
+        if _names_selected_pack_only(pack, context, pack_paths, facades):
+            building = sorted(
+                str(task.get("task_id")) for task in tasks
+                if task.get("capability_pack_id") == module_id
+                or any(path.startswith(f"modules/{module_id}/") for path in _normalized_owned_paths(task))
+            )
+            if building:
+                shipped = sorted({
+                    path.split("/")[1] for path, output in pack_owned_outputs(context).items()
+                    if output.pack_id == module_id and path.startswith("modules/")
+                })
+                errors.append(
+                    f"{module_id!r} is the selected {module_id} pack, not a module: it ships modules {shipped} "
+                    f"from its templates and no approved surface is named {module_id!r}. Remove the tasks that "
+                    f"build modules/{module_id}/ ({building}); plan the approved surfaces those modules realize."
+                )
+            continue
         required = _authored_module_paths(pack, context, pack_paths, facades)
         for kind, paths in required.items():
             owned = {path for task in module_tasks if task.get("task_type") == kind for path in _normalized_owned_paths(task)}

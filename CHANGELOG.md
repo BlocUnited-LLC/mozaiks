@@ -15,6 +15,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- An app that selects the notifications pack, or another pack whose modules
+  have names other than the pack's own (messaging, social), no longer fails
+  AppGenerator plan review. The pack's own plan row was read as an app module,
+  so review demanded hand-written files for a module nobody approved, such as
+  `modules/notifications/`. The row now stays the pack's reviewed identity. A
+  task that tries to build such a module is refused with the modules the pack
+  actually ships. A plan that keeps the pack's row no longer stops review from
+  adding an approved app module the planner left out.
 - A generated app's list search can cover only the fields the product asks
   for. A data-contract collection may declare `search_fields` (for example
   `["title"]`); the list search matches only those, and still matches every
