@@ -27,6 +27,14 @@ This project follows a practical pre-1.0 changelog format:
   large output budget no longer needs streaming. Set `streaming: true` in the
   LLM config to opt back in.
 
+- An app that selects the notifications pack now assembles. Its plan carries
+  a row for the pack's `notification_settings` module, and assembly compiled
+  canonical reads, writes and `schemas.py` over the pack's own module, so the
+  pack's `service.py` imported helpers that no longer existed and the build
+  failed at the last step. The pack now ships the module complete (notifications
+  0.1.17 adds its `policy.py` and declares its package marker), so assembly
+  leaves it exactly as the pack ships it, as it already did for messaging,
+  social, files, support, commerce and content.
 - An app whose reviewed data contract lists the exact fields a role-protected
   write accepts (`lifecycle.module_writes`) no longer fails at the end of
   AppGenerator over that write's request. When a module contract declared a
