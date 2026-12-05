@@ -15,8 +15,6 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
-- Factory assigns a module manifest and backend writer when a revision adds an
-  approved action. Final validation names any reviewed actions missing from the bundle.
 - A generated app without sign-in no longer ships pages nobody can open. Pages
   require sign-in unless they say otherwise, so a page that left it out showed a
   blank preview. AppGenerator now makes such pages public, tells the page author
@@ -25,6 +23,8 @@ This project follows a practical pre-1.0 changelog format:
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app
   shows what it saves.
+- Factory assigns a module manifest and backend writer when a revision adds an
+  approved action. Final validation names any reviewed actions missing from the bundle.
 - Agents on Gemini no longer leave optional fields out of their structured
   output. Gemini now receives the same every-key-required schema as OpenAI, so
   a field such as AgentGenerator's no-workflow rationale arrives as a value or
