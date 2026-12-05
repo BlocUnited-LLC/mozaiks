@@ -36,6 +36,14 @@ workflow re-entry. It is not owned by ordinary workflow-local AG2 handoffs.
 
 ## Current Implementation Boundary
 
+For an app-owned `per_user` collection with `read_grant: verified_teammate`,
+Factory compiles each exact `grant_<entity>_read` or `revoke_<entity>_read`
+mutation listed on the reviewed module surface. Grant accepts the record key
+and `reader_user_id`. Revoke accepts the record key. The signed owner receives
+`{"granted": true}` or `{"revoked": true}` after the native persistence setter
+matches the record. Each associated event carries the record key. The runtime
+owns recipient state and checks workspace membership.
+
 This contract is implemented today as generator guidance, staged app artifacts,
 runtime `ctx.persistence` injection, data contract loading, index application,
 and additive migration application.

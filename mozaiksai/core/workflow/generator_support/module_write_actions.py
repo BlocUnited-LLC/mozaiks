@@ -73,6 +73,10 @@ from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _replace_functions,
     close_module_read_actions,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import (
+    close_read_grant_events,
+    reviewed_read_grant_actions,
+)
 from mozaiksai.resources import resolve_factory_app_root
 
 logger = logging.getLogger(__name__)
@@ -922,6 +926,15 @@ def close_module_actions(
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
     role_permissions = role_grants.get(module_id, {})
+    grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+    declarations = manifest.setdefault("actions", [])
+    for name, grant in grants.items():
+        matches = [action for action in declarations if action.get("id") == name]
+        if len(matches) > 1:
+            raise ValueError(f"{module_id}: duplicate read grant action {name!r}")
+        if not matches:
+            declarations.append({"id": name})
+        grant.close_declaration(matches[0] if matches else declarations[-1])
     apply_module_role_permissions(manifest, role_permissions)
     try:
         _close_manifest_writes(
@@ -976,6 +989,7 @@ def close_module_actions(
         shapes=_built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions),
         aliases=canonical_write_event_aliases(contract), design_surface_map=design_surface_map,
     )
+    close_read_grant_events(grants, closed["module_yaml"]["actions"], events)
     if events is not None or closed.get("events_yaml") is not None:
         closed["events_yaml"] = events
     return output
@@ -1597,6 +1611,12 @@ def materialize_module_write_implementations(
         emits = {action["id"]: list(action.get("emits") or []) for action in actions}
         read_ids = _canonical_read_ids(module_id, plan, contract)
         functions: list[dict[str, str]] = [{}, {}, {}]
+        grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+        for name, grant in grants.items():
+            if name not in declared:
+                raise ValueError(f"{module_id}: construct {name!r} in module.yaml before its implementation")
+            for layer, source in zip(functions, grant.implementations(module_id, emits[name]), strict=True):
+                layer[name] = source
         write_events: dict[str, str] = {}
         canonical_events: set[str] = set()
         if collections:
@@ -1687,6 +1707,9 @@ def module_write_implementation_ownership(
     ).get(module_id, {})
     actions = manifest.get("actions") or []
     read_ids = _canonical_read_ids(module_id, plan, contract)
+    result["code_owned"].extend(reviewed_read_grant_actions(
+        module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest,
+    ))
     for collection in _write_collections(module_id, plan, contract):
         authored = _uses_authored_writes(
             module_id, collection, actions, read_ids,

@@ -134,7 +134,9 @@ agents:
       read it, declare read_grant: verified_teammate on the existing per_user
       collection. This runtime grant already stores the recipient and handles
       replacement and revocation. Use the owning module's owned_mutations and
-      reachable page controls to assign or remove it. The selected teammate is
+      reachable page controls to assign or remove it. Declare grant_<entity>_read
+      and revoke_<entity>_read (only the operations requested). The grant takes
+      the record key and reader_user_id; revoke takes only the record key. The selected teammate is
       identified by their authenticated account ID. Keep a requested owner edit
       in the same collection's lifecycle.module_writes with the editable fields.
       Model this grant once. A separate collection of access rows, a recipient
