@@ -36,7 +36,11 @@ This project follows a practical pre-1.0 changelog format:
 - In an app without sign-in, a built-in create, update or delete action
   marked `api_surface: public` no longer fails the build. Every visitor of
   such an app already reaches it as the anonymous user, so the redundant
-  surface is dropped with a warning. Apps with sign-in still refuse it.
+  surface is dropped with a warning. Apps with sign-in still refuse it, and
+  "without sign-in" now follows the same inputs as the auth scaffold: an auth
+  strategy that needs login, a sign-in mode, an owned collection or a reviewed
+  role each give the app sign-in. The page author's "this app has no sign-in"
+  hint uses the same check.
 - A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
   reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only

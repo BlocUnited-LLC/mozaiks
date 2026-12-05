@@ -139,13 +139,14 @@ def test_dependency_inventory_and_prompt_preserve_output_fields_and_paid_actions
     assert "[]" in agent.system_message
 
 
-@pytest.mark.parametrize(("auth_strategy", "tenancy", "told"), [
-    ("public", "app_wide", True),
-    (None, None, True),
-    ("public", "per_user", False),
-    ("basic-login", "app_wide", False),
+@pytest.mark.parametrize(("auth_strategy", "tenancy", "told", "auth_mode"), [
+    ("public", "app_wide", True, None),
+    (None, None, True, None),
+    ("public", "per_user", False, None),
+    ("basic-login", "app_wide", False, None),
+    ("public", "app_wide", False, "public_self_signup"),
 ])
-def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy, told):
+def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy, told, auth_mode):
     """Live run 20 (2026-12-04): a no-sign-in app's page omitted meta.requiresAuth and could not open."""
     contract = None if tenancy is None else {"version": "1", "shared_collections": [], "surfaces": [{
         "surface_id": "notes", "surface_kind": "module", "collections": [{
@@ -156,7 +157,8 @@ def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy,
         }],
     }]}
     context = ContextVariablesBridge({
-        "app_build_plan": {"auth_strategy": auth_strategy, "roles": []}, "data_contract": contract,
+        "app_build_plan": {"auth_strategy": auth_strategy, "roles": [], "auth_mode": auth_mode},
+        "data_contract": contract,
     })
     agent = SimpleNamespace(name="AppSchemaAgent", system_message="", context_variables=context)
     agent.update_system_message = lambda message: setattr(agent, "system_message", message)

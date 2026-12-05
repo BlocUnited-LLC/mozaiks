@@ -7,9 +7,9 @@ import yaml
 
 from factory_app.workflows._shared.hook_utils import update_agent_section
 from mozaiksai.core.workflow.context.frozen import detach
-from mozaiksai.core.workflow.generator_support.code_files import (
-    auth_required_from_strategy,
-    data_contract_requires_auth,
+from mozaiksai.core.workflow.generator_support.code_files import app_has_no_sign_in
+from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    resolve_design_access_policy,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
@@ -26,15 +26,14 @@ _SIGN_IN_HEADER = "[APP SIGN-IN]"
 
 
 def _app_has_no_sign_in(context: Any) -> bool:
-    """Whether the approved plan and data contract give the app no sign-in, as app.json will record."""
-    plan = detach(context.get("app_build_plan"))
-    if not isinstance(plan, dict) or not plan:
-        return False
+    """Whether the approved inputs give the app no sign-in, as the auth scaffold will record in app.json."""
     try:
-        requires = auth_required_from_strategy(plan.get("auth_strategy"), roles=plan.get("roles"))
+        policy = resolve_design_access_policy(context)
     except ValueError:
-        return False  # Plan review reports an invalid auth strategy.
-    return not requires and not data_contract_requires_auth(detach(context.get("data_contract")))
+        return False  # An unresolved design review is not evidence of an app without sign-in.
+    return app_has_no_sign_in(
+        detach(context.get("app_build_plan")), detach(context.get("data_contract")), policy,
+    )
 
 
 def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None:

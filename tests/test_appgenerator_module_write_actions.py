@@ -396,6 +396,39 @@ def test_an_anonymous_surface_on_a_write_still_fails_closed_unless_the_app_clear
         _closed(output, _contract("app_wide"), plan={**_plan(), **plan_auth})
 
 
+@pytest.mark.parametrize("plan_extra, access_policy", [
+    ({"auth_mode": "public_self_signup"}, None),
+    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []}),
+])
+def test_a_sign_in_mode_or_a_reviewed_role_keeps_the_anonymous_write_refusal(plan_extra, access_policy):
+    """The auth scaffold turns sign-in on for either, so the surface would ask for anonymous writes."""
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
+    with pytest.raises(ValueError, match="anonymous canonical writes are never constructed"):
+        close_module_actions(
+            output, app_build_plan={**_plan(), **plan_extra}, data_contract=_contract("app_wide"),
+            access_policy=access_policy,
+        )
+
+
+@pytest.mark.parametrize("plan, contract, policy, expected", [
+    ({"auth_strategy": "public"}, "app_wide", None, True),
+    ({"auth_strategy": None}, None, {"roles": [], "grants": []}, True),
+    ({}, "app_wide", None, False),
+    ({"auth_strategy": "basic-login"}, "app_wide", None, False),
+    ({"auth_strategy": "public", "roles": ["editor"]}, "app_wide", None, False),
+    ({"auth_strategy": "public", "auth_mode": "invite_only"}, "app_wide", None, False),
+    ({"auth_strategy": "public"}, "per_user", None, False),
+    ({"auth_strategy": "public"}, "app_wide", {"roles": [{"role_id": "member"}], "grants": []}, False),
+    ({"auth_strategy": "public"}, "app_wide", ["not", "a", "policy"], False),
+])
+def test_an_app_has_no_sign_in_only_when_every_input_the_auth_scaffold_reads_agrees(plan, contract, policy, expected):
+    from mozaiksai.core.workflow.generator_support.code_files import app_has_no_sign_in
+
+    plan = {**_plan(), **plan} if plan else {}
+    data_contract = None if contract is None else _contract(contract)
+    assert app_has_no_sign_in(plan, data_contract, policy) is expected
+
+
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
     output = _output([{"id": "create_task", "handler_method": "create_task", "permissions": ["task.create"]}])
     with pytest.raises(ValueError) as excinfo:

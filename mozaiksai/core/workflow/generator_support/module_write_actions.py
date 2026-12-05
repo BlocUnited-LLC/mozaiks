@@ -36,6 +36,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     _FILE_ENTRY_LANES,
     _materialize_schema_contract,
     _unwrap_output_envelope,
+    app_has_no_sign_in,
     auth_required_from_strategy,
     data_contract_requires_auth,
     extract_code_file_map_from_payload,
@@ -510,23 +511,6 @@ def _drop_stripped_permission_declarations(
     )
 
 
-def _app_has_no_sign_in(plan: dict[str, Any], contract: Any) -> bool:
-    """Whether the approved plan and data contract give the app no sign-in (app.json.authRequired false).
-
-    An empty plan or an invalid auth strategy is not taken as "no sign-in":
-    the anonymous-surface refusal then stands, and plan review reports the strategy.
-    """
-    if not plan:
-        return False
-    try:
-        requires = auth_required_from_strategy(
-            plan.get("auth_strategy"), roles=plan.get("roles"), field="app_build_plan.auth_strategy",
-        )
-    except ValueError:
-        return False
-    return not requires and not data_contract_requires_auth(detach(contract))
-
-
 def _drop_anonymous_write_surfaces(
     module_id: str, collection: dict[str, Any], existing: Mapping[str, dict[str, Any]], write_ids: list[str],
 ) -> None:
@@ -553,7 +537,7 @@ def _drop_anonymous_write_surfaces(
 def _close_manifest_writes(
     module_id: str, manifest: dict[str, Any], plan: dict[str, Any], contract: Any, *,
     subscription_contract: Any, granted: frozenset[str], companions: Mapping[str, Any],
-    role_permissions: Mapping[str, str],
+    role_permissions: Mapping[str, str], no_sign_in: bool,
 ) -> None:
     collections = _write_collections(module_id, plan, contract)
     if not collections:
@@ -561,7 +545,6 @@ def _close_manifest_writes(
     actions = manifest.setdefault("actions", [])
     existing = {action["id"]: action for action in actions if action.get("id")}
     read_ids = _canonical_read_ids(module_id, plan, contract)
-    no_sign_in = _app_has_no_sign_in(plan, contract)
     stripped: set[str] = set()
     for collection in collections:
         shape = collection_record_shape(module_id, collection)
@@ -972,6 +955,7 @@ def close_module_actions(
         _close_manifest_writes(
             module_id, manifest, plan, contract, subscription_contract=subscription_contract, granted=granted,
             companions=companions, role_permissions=role_permissions,
+            no_sign_in=app_has_no_sign_in(plan, contract, detach(access_policy)),
         )
     except ValueError as write_error:
         # Read closure is diagnostic only: it cannot make a rejected write admissible.
