@@ -27,6 +27,7 @@ from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, normalize_app
 from mozaiksai.core.runtime.app.result_schema import result_object_schema
 from mozaiksai.core.runtime.persistence.collection_writes import (
     SCOPE_FIELDS,
+    approved_write_request,
     canonical_write_fields,
     canonical_write_input_schema,
 )
@@ -582,6 +583,26 @@ def _close_manifest_writes(
                     f"(declared grants={sorted(granted)!r}); ServiceAgent implements them. Otherwise declare "
                     "per_user or per_workspace tenancy so code constructs owner-scoped writes."
                 )
+            # A reviewed lifecycle.module_writes fixes each request exactly, and the module
+            # loader refuses anything else. Run 31 (2026-12-05) kept an authored
+            # create_tool_loan that left out two listed fields; assembly refused it after
+            # every task had run, where no repair could reach it. Refuse it here instead,
+            # while the module contract task can still be retried with this message.
+            for operation, action_id in zip(operations, write_ids, strict=True):
+                approved = approved_write_request(collection, operation)
+                if approved is None:
+                    continue
+                request = _materialize_schema_contract(
+                    existing[action_id].get("input_schema") or {}, closed_request=True,
+                    where=f"{module_id}/{action_id}.input_schema",
+                )
+                if import_closed_contract_schema(request) != import_closed_contract_schema(approved):
+                    raise ValueError(
+                        f"{module_id}/{action_id}: the reviewed lifecycle.module_writes for collection "
+                        f"{collection['name']!r} fixes this request exactly. Declare input_schema as {approved}: "
+                        "the same field names, types and required list. Keep this action's handler_method, "
+                        "permissions and api_surface; the service may still set any field the request leaves out."
+                    )
             continue  # Authored restricted app-wide writes are preserved as declared.
         for operation, action_id in zip(operations, write_ids, strict=True):
             action = _write_action(shape, operation)
