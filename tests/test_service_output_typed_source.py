@@ -98,14 +98,17 @@ def test_scoped_handler_compiles_with_its_admitted_companions_among_stock_module
     assert context.snapshot()["generated_files"] == files
 
 
-async def _admit_typed_service(monkeypatch, output):
+async def _admit_typed_service(monkeypatch, output, *, owned_paths=None, context=None, prompts=None):
     task = {
         "task_id": "report_services", "task_type": "business_services", "initial_agent": "ServiceAgent",
-        "initial_message": "Implement the report helper.", "owned_paths": [SERVICE_PATH], "depends_on": [],
+        "initial_message": "Implement the report helper.", "owned_paths": owned_paths or [SERVICE_PATH],
+        "capability_pack_id": "reports", "depends_on": [],
     }
-    context = {"app_build_plan": {"build_tasks": [task], "capability_packs": [], "pages": []}}
+    context = {**(context or {}), "app_build_plan": {"build_tasks": [task], "capability_packs": [], "pages": []}}
 
     async def run(_runner, _request):
+        if prompts is not None:
+            prompts.append(_request.prompt)
         return AG2TaskBatchRunnerResult(status=RunStatus.COMPLETED, output=deepcopy(output))
 
     monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", run)
@@ -117,6 +120,54 @@ async def _admit_typed_service(monkeypatch, output):
         chat_id="typed-service", app_id="typed-service", user_id="owner", semaphore=asyncio.Semaphore(1),
         fresh_agents_per_task=False, agents_factory=None, context_authority_policy=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retains_method", [True, False])
+async def test_feature_service_worker_retains_selected_custom_read(monkeypatch, retains_method):
+    from unittest.mock import AsyncMock
+
+    import yaml
+
+    from factory_app.workflows._shared import revision_app_source
+
+    manifest = "modules/reports/module.yaml"
+    handler = "modules/reports/backend/handler.py"
+    base = "modules/reports/backend/base_handler.py"
+    approved = {"id": "summary", "handler_method": "summarize_titles", "permissions": []}
+    selected = {
+        manifest: yaml.safe_dump({"module": {"id": "reports", "handler": "backend.handler:Reports"},
+                                  "actions": [approved, {"id": "retired_action", "handler_method": "retired_action"}]}),
+        base: "class BaseReports:\n    async def summarize_titles(self, ctx):\n        return ['source title']\n",
+        handler: "from .base_handler import BaseReports\nclass Reports(BaseReports):\n    pass\n",
+    }
+    read = AsyncMock(return_value=(None, selected))
+    monkeypatch.setattr(revision_app_source, "read_revision_source", read)
+    effective = {**selected, manifest: yaml.safe_dump({
+        "module": {"id": "reports", "handler": "backend.handler:Reports"},
+        "actions": [{**approved, "permissions": ["reviewed_role"]}],
+    })}
+    context = {
+        "build_mode": "revision", "workflow_sequence": "design_revision",
+        "revision_source_artifact_version_id": "selected-app", "generated_files": effective,
+        "design_surface_map": {"surfaces": [{"owner": "app", "surface_id": "reports", "surface_kind": "module",
+                                             "custom_reads": ["summary"]}]},
+    }
+    output = {"code_files": [
+        {"filename": handler, "content": selected[handler]},
+        {"filename": base, "content": selected[base] if retains_method else "class BaseReports:\n    pass\n"},
+    ]}
+    prompts = []
+    run = _admit_typed_service(monkeypatch, output, owned_paths=[handler, base], context=context, prompts=prompts)
+    if retains_method:
+        result = await run
+        assert extract_code_file_map_from_payload(result)[base] == selected[base]
+    else:
+        with pytest.raises(task_batches._TaskRejected, match="does not implement it"):
+            await run
+    evidence = prompts[0].split("[RETAINED CUSTOM IMPLEMENTATIONS]")[-1]
+    assert '"summary":"summarize_titles"' in evidence
+    assert "source title" in evidence and "retired_action" not in evidence
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
 )
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.validation.functional_generated_app import module_handler_diagnostics
 from mozaiksai.core.workflow.context.authority import (
     CALLER_INPUT_WRITER,
     ContextAuthorityPolicy,
@@ -1183,11 +1184,19 @@ async def _run_one_task(
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
-    if workflow_name == "AppGenerator" and task.get("task_type") == "module_contract":
+    retained_service_module = None
+    if workflow_name == "AppGenerator" and task.get("task_type") in {"module_contract", "business_services"}:
+        module_id = str(task.get("capability_pack_id") or "")
+        is_service = task["task_type"] == "business_services"
         retained_prompt, retained_ask_callers = await retained_custom_action_context(
-            base_context, str(task.get("capability_pack_id") or ""), all_task_items,
+            base_context, module_id, all_task_items, for_service=is_service,
         )
         scoped_prompt += retained_prompt
+        if is_service and retained_prompt and any(
+            path in (task.get("owned_paths") or ())
+            for path in (f"modules/{module_id}/backend/handler.py", f"modules/{module_id}/backend/base_handler.py")
+        ):
+            retained_service_module = module_id
 
     if fresh_agents_per_task:
         if agents_factory is None:
@@ -1493,6 +1502,10 @@ async def _run_one_task(
                     canonical_file_map, task_context=task_context, base_context=base_context,
                     subscription_contract=subscription_contract, result_schemas=result_schemas,
                 )
+                if retained_service_module:
+                    failures = module_handler_diagnostics({**read_sources, **canonical_file_map}, retained_service_module)
+                    if failures:
+                        raise ValueError("\n".join(failure.message for failure in failures))
                 module_contract = output.get("module_contract")
                 if isinstance(module_contract, dict) and isinstance(module_contract.get("module_yaml"), dict):
                     manifest_path = f"modules/{module_contract.get('module_id')}/module.yaml"
