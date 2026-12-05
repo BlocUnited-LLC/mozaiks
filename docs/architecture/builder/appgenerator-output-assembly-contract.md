@@ -307,6 +307,19 @@ action id. A constructed form's explicit `{form.<field>}` payload entries are
 served by the page renderer with the coerced field value's own type, so a
 number field reaches the action as a JSON number.
 
+A reviewed management control for a `verified_teammate` collection places
+Share on its app-owned page. It selects a row from that collection's list and
+opens a form for the teammate's account ID. When both native operations are
+approved and this is the only reviewed management control, the same table also
+offers Revoke access. Separate explicit placements stay on their reviewed
+routes. Paid actions require explicit placement and keep the subscription's
+compiled gate. A page cannot introduce a native sharing action with no approved
+placement. Every opener of a sharing dialog must carry a selected row from the
+reviewed collection, including nested modal paths. Structured action references
+and page roles determine placement. An ambiguous or hidden list requires page
+repair. The runtime checks ownership for both actions and verifies the
+recipient's tenancy before granting access.
+
 ### Rejection and pack-owned outputs
 
 A rejection closes every page in the task before it is raised: unresolved

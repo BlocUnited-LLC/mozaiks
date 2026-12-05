@@ -16,6 +16,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     discard_pack_owned_outputs,
     safe_relpath,
 )
+from mozaiksai.core.workflow.generator_support.design_access_policy import reviewed_page_read_grants
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_UI_OUTPUT_PATHS,
     PackOwnedOutput,
@@ -159,6 +160,7 @@ def _apply_planned_page_contracts(
         return [{"filename": str(f["filename"]), "content": str(f["content"])} for f in code_files]
 
     required_writes = planned_page_writes(pages, context_variables)
+    read_grants = reviewed_page_read_grants(context_variables)
     planned_by_stem: dict[str, dict[str, Any]] = {}
     for page in pages:
         for stem in _page_stems(page):
@@ -231,12 +233,14 @@ def _apply_planned_page_contracts(
                 file_map[path] = normalize_planned_page_content(
                     file_map[path], path=path, modules=modules, workflow_names=workflows, workflow_sequences=sequences,
                     data_contract=data_contract, design_surface_map=surface_map,
+                    read_grants=read_grants,
                 )
                 validate_planned_page(file_map[path], planned_by_stem[stem], path)
             except ValueError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
             validate_required_page_writes(
-                file_map[path], planned_by_stem[stem]["route"], required_writes, path, identity_validated=True,
+                file_map[path], planned_by_stem[stem]["route"], required_writes, path,
+                identity_validated=True, read_grants=read_grants,
             )
     template_errors: list[str] = []
     for path, owned in sorted(pack_outputs.items()):

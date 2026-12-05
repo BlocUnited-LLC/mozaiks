@@ -50,6 +50,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     CANONICAL_WRITE_OPERATIONS,
     canonical_read_actions_for_surface,
     canonical_write_action_id,
+    canonical_write_actions_for_surface,
 )
 from mozaiksai.core.workflow.generator_support.module_role_grants import (
     PackAuthorization,
@@ -915,23 +916,40 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
                 raise ValueError(
                     f"experience_spec.pages[{idx}].sections[{sidx}] requires primitive and intent"
                 )
-            hint = section.get("config_hint")
-            if ui_surface != "declarative_page" or section["primitive"] != "ActionButton" or not isinstance(hint, str):
-                continue
-            try:
-                config = json.loads(hint)
-            except ValueError:
-                continue  # A presentation hint with no structured binding can be resolved by the page worker.
-            if isinstance(config, dict) and "data_source" in config:
-                raise ValueError(
-                    f"{page['route']} section {section.get('id')!r}: put each ActionButton module write in "
-                    "actions[] with a label, action_type and its own data_source containing module_id and action_id."
-                )
     return {
         "navigation_model": navigation_model,
         "brand_direction": brand_direction,
         "pages": pages,
     }
+
+
+def _validate_app_button_writes(
+    experience_spec: dict[str, Any], surface_map: dict[str, Any], data_contract: dict[str, Any], pack_modules: set[str],
+) -> None:
+    """Keep app-owned write controls executable after ownership and facade corrections."""
+    writes = {
+        (surface["surface_id"], action)
+        for surface in surface_map["surfaces"]
+        if surface.get("surface_kind") == "module" and surface.get("owner") == "app" and surface["surface_id"] not in pack_modules
+        for action in (*(surface.get("owned_mutations") or []), *canonical_write_actions_for_surface(surface, data_contract))
+    }
+    for page in experience_spec["pages"]:
+        if page["ui_surface"] != "declarative_page":
+            continue
+        for section in page.get("sections") or []:
+            if section["primitive"] != "ActionButton":
+                continue
+            try:
+                hint = json.loads(section.get("config_hint") or "{}")
+            except (TypeError, ValueError):
+                continue
+            ref = hint.get("data_source") if isinstance(hint, dict) else None
+            if (isinstance(ref, dict) and isinstance(ref.get("module_id"), str) and isinstance(ref.get("action_id"), str)
+                    and (ref["module_id"], ref["action_id"]) in writes):
+                raise ValueError(
+                    f"{page['route']} section {section.get('id')!r}: put each ActionButton module write in "
+                    "actions[] with a label, action_type and its own data_source containing module_id and action_id."
+                )
 
 
 def _materialize_facade_pages(
@@ -1312,6 +1330,7 @@ async def save_design_docs_bundle(
             pack_authorization=pack_authorization,
         )
         validate_design_page_roles(experience_spec, access_policy)
+        _validate_app_button_writes(experience_spec, surface_map, data_contract, set(pack_authorization.module_packs))
         if not frontend_markdown or not backend_markdown or not database_markdown:
             raise ValueError("DesignDocsBundle must include all three Markdown documents")
         normalization_messages = [

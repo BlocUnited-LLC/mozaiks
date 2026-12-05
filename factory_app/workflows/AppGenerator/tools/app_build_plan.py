@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, get_args
 
@@ -11,6 +12,7 @@ from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context impor
     bind_retained_feature_login,
 )
 from mozaiksai.core.runtime.app.auth_contract import AuthMode
+from mozaiksai.core.runtime.app.layout_registry import PathScope, default_app_layout_registry
 from mozaiksai.core.runtime.app.paths import (
     APP_AUTH_CONFIG_PATH,
     APP_PROVENANCE_PATH,
@@ -22,9 +24,9 @@ from mozaiksai.core.runtime.app.paths import (
     normalize_app_path,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
+from mozaiksai.core.workflow.assignment_kinds import AssignmentKind
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
-    _MODULE_CONTRACT_OUTPUT_PATHS,
     auth_required_from_strategy,
     planned_page_path,
 )
@@ -44,6 +46,7 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _page_stem_from_path,
     approved_page_action_ids,
 )
+from mozaiksai.core.workflow.path_ownership import _GLOB_CHARS
 
 try:
     from .managed_monetization_contract import (
@@ -1730,6 +1733,18 @@ def _validate_user_facing_managed_capability_tasks(
             )
 
 
+@cache
+def _module_contract_paths() -> frozenset[str]:
+    """Module-relative files the layout registry assigns to a module contract task."""
+    prefix = "modules/{module_id}/"
+    return frozenset(
+        family.path_template.removeprefix(prefix)
+        for family in default_app_layout_registry().families
+        if family.path_scope == PathScope.APP_BUNDLE_ROOT and family.path_template.startswith(prefix)
+        and AssignmentKind.MODULE_CONTRACT in family.assignment_kinds
+    )
+
+
 def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_ids: frozenset[str] | None = None) -> None:
     managed_capability_ids = managed_capability_ids or frozenset()
     for task in build_tasks:
@@ -1885,8 +1900,10 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                     "`business_services` tasks for backend Python."
                 )
             if task_type == "module_contract":
-                unknown = [path for path in owned_paths if path.replace("\\", "/").removeprefix(module_prefix)
-                           not in _MODULE_CONTRACT_OUTPUT_PATHS.values()]
+                # Dispatch path validation owns any unexpanded pattern.
+                unknown = [path for path in owned_paths if _GLOB_CHARS.isdisjoint(path)
+                           and path.replace("\\", "/").removeprefix(module_prefix)
+                           not in _module_contract_paths()]
                 if unknown:
                     raise ValueError(f"Build task '{task_id}' owns unsupported module contract files {unknown}. "
                                      "Declare actions in module.yaml and use only typed companion manifests.")

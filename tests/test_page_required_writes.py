@@ -11,6 +11,10 @@ from factory_app.workflows.AppGenerator.tools.assemble_app_tasks import (
     _apply_planned_page_contracts,
 )
 from mozaiksai.core.workflow.generator_support import design_access_policy
+from mozaiksai.core.workflow.generator_support.module_read_grants import (
+    ReadGrantAction,
+    ReviewedPageReadGrants,
+)
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     planned_page_writes,
     reachable_page_action_keys,
@@ -54,6 +58,54 @@ def _plan(page, *writes):
 
 def _validate(page, planned):
     validate_required_page_writes(yaml.safe_dump(page), page["route"], planned_page_writes([planned]), "ui/pages/editor.yaml")
+
+
+@pytest.mark.parametrize("defect", [
+    None, "blank_recipient", "absent_field", "checkbox_recipient", "literal_record", "wrong_table", "no_selection",
+    "missing_revoke", "broken_duplicate", "wrong_route", "separate_revoke",
+])
+def test_native_sharing_uses_the_reviewed_routes_and_editable_input_for_a_selected_record(defect):
+    page = _editor()
+    table, modal = page["sections"]
+    config = table["config"]
+    payload = {"entry_id": "{selected_row.entry_id}"}
+    revoke = {**_write("revoke_entry_read"), "requires_selection": True, "payload": payload}
+    grant = {**_write("grant_entry_read"), "payload": {**payload, "reader_user_id": "{form.teammate}"}}
+    config["actions"][0] = revoke
+    config["actions"][1]["requires_selection"] = True
+    form = modal["config"]["children"][0]["config"]
+    form.update(fields=[{"name": "teammate", "type": "text", "label": "Teammate"}], submit_action=grant)
+    grants = {f"content/{name}_entry_read": ReadGrantAction(f"{name}_entry_read", "entries", "entry_id", name == "grant")
+              for name in ("grant", "revoke")}
+    placements = {page["route"]: grants.copy()}
+    if defect == "blank_recipient":
+        grant["payload"]["reader_user_id"] = ""
+    if defect == "absent_field":
+        form["fields"][0]["name"] = "other"
+    if defect == "checkbox_recipient":
+        form["fields"][0]["type"] = "checkbox"
+    if defect == "literal_record":
+        grant["payload"]["entry_id"] = "entry_id"
+    if defect == "wrong_table":
+        config["api_endpoint"] = "/api/modules/content/list_comments"
+    if defect == "no_selection":
+        config["selection"] = "none"
+    if defect in ("missing_revoke", "separate_revoke"):
+        config["actions"].remove(revoke)
+    if defect == "broken_duplicate":
+        config["actions"].append({**grant, "payload": {**payload, "reader_user_id": ""}})
+    if defect == "wrong_route":
+        page["route"] = "/other"
+    if defect == "separate_revoke":
+        key = "content/revoke_entry_read"
+        placements["/manage"] = {key: placements[page["route"]].pop(key)}
+    scope = ReviewedPageReadGrants(frozenset(key for row in placements.values() for key in row), placements)
+    content = yaml.safe_dump(page)
+    if defect is None or defect == "separate_revoke":
+        validate_required_page_writes(content, page["route"], {}, "ui/pages/editor.yaml", identity_validated=True, read_grants=scope)
+    else:
+        with pytest.raises(ValueError, match=r"content/(grant|revoke)_entry_read"):
+            validate_required_page_writes(content, page["route"], {}, "ui/pages/editor.yaml", identity_validated=True, read_grants=scope)
 
 
 def test_required_controls_accept_submit_in_an_openable_modal_and_delete_on_a_selectable_table():

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from mozaiksai.core.runtime.persistence.collection_writes import entity_identifier, record_id_field
@@ -57,6 +57,14 @@ class ReadGrantAction:
         )
 
 
+@dataclass(frozen=True)
+class ReviewedPageReadGrants:
+    """All native operations from the review and the approved page placements."""
+    known_actions: frozenset[str] = frozenset()
+    by_route: dict[str, dict[str, ReadGrantAction]] = field(default_factory=dict)
+    entitlement_gates: dict[str, str] = field(default_factory=dict)
+
+
 def reviewed_read_grant_actions(
     module: str, collections: list[dict[str, Any]], design_surface_map: Any, manifest: Mapping[str, Any],
 ) -> dict[str, ReadGrantAction]:
@@ -64,7 +72,8 @@ def reviewed_read_grant_actions(
     surfaces = (detach(design_surface_map) or {}).get("surfaces") or []
     reviewed = {action for s in surfaces if s.get("surface_id") == module and s.get("surface_kind") == "module"
                 and s.get("owner") == "app" for action in s.get("owned_mutations") or []}
-    declared = {action["id"] for action in manifest.get("actions") or []}
+    declared = {action["id"] for action in manifest.get("actions") or []
+                if isinstance(action, Mapping) and isinstance(action.get("id"), str)}
     result = {}
     for collection in collections:
         if collection.get("read_grant") != "verified_teammate":

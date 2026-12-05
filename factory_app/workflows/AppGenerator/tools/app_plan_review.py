@@ -35,6 +35,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
     _dedupe_preserving_order,
     _ensure_context_selected_capability_packs,
     _facade_pack_descriptor,
+    _module_contract_paths,
     _normalized_owned_paths,
     _pack_facades,
     _pack_id_from_descriptor,
@@ -66,7 +67,6 @@ from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
 from mozaiksai.core.workflow.generator_support.code_files import (
-    _MODULE_CONTRACT_OUTPUT_PATHS,
     planned_page_path,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
@@ -1064,7 +1064,7 @@ def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[st
         # A typed module contract declares reviewed actions in module.yaml. A
         # same-named real companion (for example, settings.yaml) retains its role.
         aliases = {f"modules/{module}/contracts/{action}.yaml" for action in actions
-                   if f"contracts/{action}.yaml" not in _MODULE_CONTRACT_OUTPUT_PATHS.values()}
+                   if f"contracts/{action}.yaml" not in _module_contract_paths()}
         for task in plan["build_tasks"]:
             if task.get("task_type") == "module_contract" and task.get("capability_pack_id") == module:
                 paths = task["owned_paths"]

@@ -30,6 +30,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
     resolve_design_access_policy,
+    reviewed_page_read_grants,
 )
 
 from .dependency_graph import deterministic_topological_order
@@ -1869,6 +1870,7 @@ def _normalize_owned_page_files_from_plan(
         ]
 
     required_writes = planned_page_writes(pages, plan_context)
+    read_grants = reviewed_page_read_grants(plan_context)
     planned_by_stem: dict[str, dict[str, Any]] = {}
     for page in pages:
         for stem in _page_stems(page):
@@ -1900,10 +1902,11 @@ def _normalize_owned_page_files_from_plan(
                 file_map[path] = normalize_planned_page_content(
                     file_map[path], path=path, modules=modules, reject_api_endpoints=reject_api_endpoints,
                     workflow_names=workflows, workflow_sequences=sequences,
-                    data_contract=data_contract, design_surface_map=surface_map,
+                    data_contract=data_contract, design_surface_map=surface_map, read_grants=read_grants,
                 )
             validate_planned_page(file_map[path], planned, path)
-            validate_required_page_writes(file_map[path], planned["route"], required_writes, path, identity_validated=True)
+            validate_required_page_writes(file_map[path], planned["route"], required_writes, path,
+                                          identity_validated=True, read_grants=read_grants)
         except ValueError as exc:
             message = str(exc)
             failures.append(message if message.startswith(f"{path}:") else f"{path}: {message}")

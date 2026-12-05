@@ -1009,6 +1009,9 @@ Newly reviewed grant or revoke actions belong in `module.yaml`. The
 `persistence_contract` task serializes the approved `data/contract.json`
 before its module model and service consumers run.
 
+For the corresponding form and selected-record controls, see the
+[AppGenerator assembly contract](appgenerator-output-assembly-contract.md).
+
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal
 operations and safe aggregation, without raw database introspection or
