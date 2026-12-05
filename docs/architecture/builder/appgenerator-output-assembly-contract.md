@@ -287,8 +287,8 @@ modal that stays unopened.
 
 The collection is the approved data-contract collection whose canonical list
 read the table binds; its identifier is the `search_by` field the canonical
-get read looks up, else a declared `id` field, else the field of a unique
-single-field index. Mutation shape candidates are the surface map's
+get read looks up, else the record id its canonical create assigns
+(`<entity>_id`, else `id`), else the field of a unique single-field index. Mutation shape candidates are the surface map's
 `owned_mutations` together with the collection's canonical writes
 (`create_<entity>`, `update_<entity>`, `delete_<entity>`, which code compiles
 for a module-written collection whether or not the design repeats them), and
@@ -804,7 +804,7 @@ blank id, or would close a dependency cycle is left to those checks.
 Selected pack inventory is resolved before coverage construction.
 Canonical worker mapping and selected subscription, refinement, and split-admin
 task file requirements are also shared with validation. Explicit approved action
-names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to a declared `id`, then Mongo `_id`. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
+names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to the record id canonical create assigns, the same key update and delete address; a collection without canonical create falls back to Mongo `_id`, the only key every record carries. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
 Subscription providers must be explicit or already selected, and facade/client
 dependencies follow registered bindings rather than task prose.
 Section hints bind only to actions that exist. A `sections_hint[].data_source`
