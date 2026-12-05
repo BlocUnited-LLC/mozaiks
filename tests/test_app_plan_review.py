@@ -203,7 +203,7 @@ async def test_new_reviewed_action_assigns_its_manifest_and_implementation_befor
     receipt["commit_metadata"]["metadata"]["summary_payload"]["surface_map"] = surfaces
     context.set("design_docs_build_artifact", receipt)
     context.set("revision_added_module_actions", {"reports": ["publish_report"]})
-    plan["build_tasks"] = [task for task in plan["build_tasks"] if task["task_type"] != "module_contract"]
+    plan["build_tasks"] = [task for task in plan["build_tasks"] if task["task_type"] not in {"module_contract", "business_services"}]
     plan["generation_order"] = [task["task_id"] for task in plan["build_tasks"]]
     for task in plan["build_tasks"]:
         task["depends_on"] = [ref for ref in task["depends_on"] if ref in plan["generation_order"]]
@@ -213,6 +213,8 @@ async def test_new_reviewed_action_assigns_its_manifest_and_implementation_befor
     by_type = {task["task_type"]: task for task in cached["build_tasks"]}
     writer = by_type["module_contract"]
     assert "modules/reports/module.yaml" in writer["owned_paths"]
+    assert "modules/reports/backend/repo.py" in by_type["business_services"]["owned_paths"]
+    assert "modules/reports/backend/schemas.py" in by_type["data_models"]["owned_paths"]
     assert "publish_report" in writer["initial_message"] and "summary" in writer["initial_message"]
     assert writer["task_id"] in by_type["business_services"]["depends_on"]
     assert writer["task_id"] in by_type["page_bundle"]["depends_on"]

@@ -95,8 +95,11 @@ async def test_original_record_read_grant_and_owner_only_mutations():
         assert await chosen.count({}) == 0 and await other.count({}) == 1
         assert await mine.set_read_grantee("shared", None)
         assert await other.count({}) == 0 and await mine.count({}) == 2
+        assert await mine.set_read_grantee("private", teammate.user_id)
         await mine.insert_one({"task_id": "private", "title": "ambiguous legacy key"})
-        assert not await mine.set_read_grantee("private", teammate.user_id)
+        assert not await mine.set_read_grantee("private", outsider.user_id)
+        assert await chosen.count({}) == 1
+        assert await mine.set_read_grantee("private", None)
         assert await chosen.count({}) == 0
     finally:
         await profiles.delete_many({"app_id": app_id})

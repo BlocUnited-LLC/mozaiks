@@ -156,10 +156,6 @@ class PersistenceCollection(Protocol):
     async def insert_one(self, document: Document) -> Any:
         ...
 
-    async def set_read_grantee(self, record_id: str, reader_user_id: str | None) -> bool:
-        """Replace one verified teammate's read grant on an owned record, or revoke with None."""
-        ...
-
     async def update_one(
         self,
         query: Query,
@@ -184,6 +180,15 @@ class PersistenceCollection(Protocol):
     async def ensure_indexes(self, indexes: Sequence[IndexSpec]) -> list[Any]:
         """Return verified materialization results for every declared index."""
 
+        ...
+
+
+@runtime_checkable
+class ReadGrantCollection(PersistenceCollection, Protocol):
+    """Optional adapter operations for collections declaring a verified teammate read grant."""
+
+    async def set_read_grantee(self, record_id: str, reader_user_id: str | None) -> bool:
+        """Replace the reader of an owned record, or revoke with None."""
         ...
 
 
@@ -218,5 +223,6 @@ __all__ = [
     "PersistenceScopeError",
     "Projection",
     "Query",
+    "ReadGrantCollection",
     "SortSpec",
 ]

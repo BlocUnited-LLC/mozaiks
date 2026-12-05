@@ -1443,7 +1443,6 @@ class RefinementTriggerRouteResolver:
             getattr(classification, "requires_app_contract_revision", False) is True
             and request.build_family == "app_bundle"
             and change_class != ChangeClass.CORE
-            and not requires_workflow_revision
         )
         if requires_workflow_revision or requires_app_contract_revision:
             change_class = ChangeClass.FEATURE

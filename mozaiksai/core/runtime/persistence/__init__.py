@@ -11,6 +11,7 @@ from .adapter import (
     PersistenceCollection,
     PersistencePrincipal,
     PersistenceScopeError,
+    ReadGrantCollection,
 )
 from .app_data import (
     DATA_COLLECTIONS,
@@ -69,6 +70,7 @@ __all__ = [
     "PersistenceCollection",
     "PersistencePrincipal",
     "PersistenceScopeError",
+    "ReadGrantCollection",
     "PlatformModuleDeclarations",
     "AppData",
     "AppDataAliasError",

@@ -1453,7 +1453,7 @@ def _write_functions(
             + (
                 f"    await collection.insert_one(document)\n"
                 f"    record = await collection.find_one({{{id_field!r}: document[{id_field!r}]}})\n"
-                if id_field != "_id" else
+                if id_field != "_id" and not shape["read_grant"] else
                 "    result = await collection.insert_one(document)\n"
                 "    record = await collection.find_one({'_id': result.inserted_id})\n"
             )
@@ -1495,10 +1495,7 @@ def _write_functions(
             "        result = await collection.update_one(filters, {'$set': update})\n"
             "        if result.matched_count == 0:\n"
             "            raise ModuleRecordNotFoundError('Record not found')\n"
-            "    record = await collection.find_one(filters)\n"
-            "    if record is None:\n"
-            "        raise ModuleRecordNotFoundError('Record not found')\n"
-            "    return record\n"
+            + f"    return await {load_method}(ctx, id)\n"
         )
     else:
         handler = (

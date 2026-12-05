@@ -40,27 +40,30 @@ async def set_read_grantee(target: MongoPersistenceCollection, record_id: str, r
     selector: dict[str, Any] = {key: record_id}
     if key == "_id" and ObjectId.is_valid(record_id):
         selector[key] = {"$in": [record_id, ObjectId(record_id)]}
+    if reader_user_id is None:
+        # A legacy duplicate must never strand an earlier grant. Clearing the
+        # owner's matching grants only narrows access, even for an ambiguous key.
+        cleared = await target._collection.update_many(
+            target._scoped_query(selector), {"$unset": {GRANTEE_PATH: ""}}, **target._options,
+        )
+        return bool(cleared.matched_count)
     # Legacy app-defined IDs can collide. Only an unambiguous owned row can be granted.
     cursor = target._collection.find(target._scoped_query(selector), {"_id": 1}, **target._options)
     rows = await cursor.limit(2).to_list(length=2)
     if len(rows) != 1:
         return False
 
-    update: dict[str, dict[str, Any]]
-    if reader_user_id is None:
-        update = {"$unset": {GRANTEE_PATH: ""}}
-    else:
-        from mozaiksai.core.profile.identity import is_verified_workspace_member
+    from mozaiksai.core.profile.identity import is_verified_workspace_member
 
-        grantee = verified_reader(principal)
-        if not grantee or type(reader_user_id) is not str or not reader_user_id.strip() or reader_user_id == principal.user_id:
-            raise PersistenceScopeError("Choose a verified teammate in your current workspace")
-        if not await is_verified_workspace_member(
-            target._collection.database.client, app_id=target._app_id, user_id=reader_user_id,
-            tenant_id=grantee["tenant_id"], workspace_id=grantee["workspace_id"],
-        ):
-            raise PersistenceScopeError("Choose a verified teammate in your current workspace")
-        update = {"$set": {GRANTEE_PATH: {**grantee, "user_id": reader_user_id}}}
+    grantee = verified_reader(principal)
+    if not grantee or type(reader_user_id) is not str or not reader_user_id.strip() or reader_user_id == principal.user_id:
+        raise PersistenceScopeError("Choose a verified teammate in your current workspace")
+    if not await is_verified_workspace_member(
+        target._collection.database.client, app_id=target._app_id, user_id=reader_user_id,
+        tenant_id=grantee["tenant_id"], workspace_id=grantee["workspace_id"],
+    ):
+        raise PersistenceScopeError("Choose a verified teammate in your current workspace")
+    update = {"$set": {GRANTEE_PATH: {**grantee, "user_id": reader_user_id}}}
 
     if target._actor() != principal:
         raise PersistenceScopeError("Record sharing requires the original authenticated owner")

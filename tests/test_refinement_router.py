@@ -1538,8 +1538,8 @@ async def test_new_app_action_contract_reenters_its_design_owner(monkeypatch, ch
     assert decision.change_class == scope
     assert decision.context_seed["refinement_request_meta"]["build_record_id"] == "accepted-note-app"
     stored = ChangeIntentDoc.model_validate(decision.change_intent.model_dump())
-    assert stored.requires_app_contract_revision is (sequence == "app_surface_revision")
-    if stored.requires_app_contract_revision:
+    assert stored.requires_app_contract_revision is (change_class != "core")
+    if sequence == "app_surface_revision":
         assert decision.workflow_id == "DesignDocs"
         assert decision.impact_set.affected_declarative_families == ["design_docs", "app_bundle"]
         assert "AgentGenerator" not in decision.impact_set.affected_workflows

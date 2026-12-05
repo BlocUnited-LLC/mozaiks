@@ -682,7 +682,8 @@ sets `requires_app_contract_revision`. The app-bundle policy selects
 scope while DesignDocs updates the selected app's contracts. When the selected
 app already pins a subscription or workflow bundle, those artifacts depend on
 the original design. The harness selects the existing `design_revision` sequence
-to regenerate those contracts from the revised design. AppGenerator
+to regenerate those contracts from the revised design. Their concept inputs
+come from the selected design's saved concept snapshot throughout the journey. AppGenerator
 plans from the revised design against the selected app archive. Existing-action
 presentation and implementation changes can use targeted regeneration. A
 request confined to explicit files must be resubmitted without that limit

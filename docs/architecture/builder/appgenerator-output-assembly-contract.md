@@ -904,8 +904,9 @@ observation.
 For a feature revision, Factory compares the approved app-owned module actions
 with the declarations in the accepted source archive. If an action is missing,
 the reviewed plan assigns `modules/{module}/module.yaml` to a `module_contract`
-task. The backend task depends on that contract, as do page tasks that call the
-module. The contract worker receives the full approved action inventory,
+task. For a persistent module, the plan also assigns its schemas and repository
+to their usual owners. The backend task and affected page tasks depend on the
+manifest. The contract worker receives the full approved action inventory,
 including the actions the revision retains. DesignDocs and the data contract
 supply action IDs. The interview describes the work to the user.
 

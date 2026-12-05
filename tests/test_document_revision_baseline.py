@@ -204,6 +204,40 @@ def test_real_context_loader_uses_snapshot_without_reading_current(monkeypatch):
     adapter.fetch_one.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("workflow", "agent"), [
+    ("SubscriptionContractDesigner", "ContractDesignerAgent"), ("AgentGenerator", "PatternAgent"), ("AppGenerator", "AppPlanAgent"),
+])
+def test_downstream_agent_prompt_uses_the_selected_apps_concept(monkeypatch, workflow, agent):
+    from pathlib import Path
+
+    from mozaiksai.core.workflow.context import variables
+    from mozaiksai.core.workflow.context.context_utils import apply_context_exposures
+    from mozaiksai.core.workflow.context.schema import load_context_variables_config
+    from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "factory_app" / "workflows" / workflow / "context_variables.yaml").read_text(encoding="utf-8"))
+    monkeypatch.setattr(workflow_manager, "get_config", lambda _: {"context_variables": config})
+    selected = {"record_id": "concept_selected", "overview": "The original private notebook",
+                "blueprint": {"concept_overview": "The original private notebook", "target_user": "Selected teammates"},
+                "api_endpoints": []}
+    handoff = _project_launch_context({"app_contract_concept": selected}, workflow)
+    assert handoff == {"app_contract_concept": selected}
+    names = {"app_contract_concept", "concept_blueprint", "concept_overview", "concept_api_endpoints"}
+    configured = {k: v for k, v in config["definitions"].items() if k in names}
+    plan = load_context_variables_config({"definitions": configured})
+    monkeypatch.setattr(variables, "_load_workflow_plan", lambda _: (plan, {}))
+    adapter = SimpleNamespace(fetch_one=AsyncMock(return_value={"ConceptOverview": "Newer unrelated marketplace",
+                                "Blueprint": {"target_user": "Newer unrelated buyers"}, "ApiEndpoints": []}))
+    monkeypatch.setattr(variables, "get_db_adapter", lambda _: adapter)
+    loaded = asyncio.run(variables._load_context_async(workflow, "studio", persisted_context=handoff))
+    prompt = apply_context_exposures("Agent instructions", [config["agents"][agent]], loaded.snapshot(), [])
+    assert "The original private notebook" in prompt and "Selected teammates" in prompt
+    assert "Newer unrelated" not in prompt
+    adapter.fetch_one.assert_not_awaited()
+    assert "app_contract_concept" not in _project_launch_context({}, workflow)
+
+
 def test_save_revision_pins_parent_and_inputs_instead_of_current(monkeypatch):
     from tests.test_design_docs_bundle_persistence import (
         _bundle,

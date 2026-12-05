@@ -271,10 +271,13 @@ async def test_exact_document_snapshot_and_registry_cas_reach_allocation(documen
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("related_inputs,sequence", [({}, "app_surface_revision"),
-                                                      ({"subscription_contract": "saved-subscription"}, "design_revision"),
-                                                      ({"workflow_bundle": "saved-workflow"}, "design_revision")])
-async def test_app_chat_new_action_carries_accepted_app_and_original_design_to_designdocs(document_trigger, monkeypatch, related_inputs, sequence):
+@pytest.mark.parametrize("related_inputs,workflow_change,sequence", [
+    ({}, False, "app_surface_revision"),
+    ({}, True, "design_revision"),
+    ({"subscription_contract": "saved-subscription"}, False, "design_revision"),
+    ({"workflow_bundle": "saved-workflow"}, False, "design_revision"),
+])
+async def test_app_chat_new_action_carries_accepted_app_and_original_design_to_designdocs(document_trigger, monkeypatch, related_inputs, workflow_change, sequence):
     from fastapi import HTTPException
 
     from mozaiksai.hosts import studio
@@ -306,7 +309,8 @@ async def test_app_chat_new_action_carries_accepted_app_and_original_design_to_d
     }
     _no_saved_build_record(monkeypatch)
     harness.route_refinement_request.side_effect = _factory_resolver(_FakeChangeClassifier(
-        change_class="feature", requires_app_contract_revision=True, rationale="A new record access rule.",
+        change_class="feature", requires_app_contract_revision=True, requires_workflow_revision=workflow_change,
+        rationale="A new record access rule.",
     )).route
     harness.build_harness_decision = lambda _: SimpleNamespace(requires_confirmation=False, decision_type="workflow_reentry", model_dump=lambda **_: {})
     harness.contract_surface_enabled = lambda: True
@@ -320,6 +324,8 @@ async def test_app_chat_new_action_carries_accepted_app_and_original_design_to_d
     assert seed["revision_scope"] == "feature" and seed["refinement_request_meta"]["build_record_id"] == app_source.id
     assert seed["document_revision_baseline"]["document"]["_id"] == docs.design.id
     assert seed["document_revision_baseline"]["inputs"]["concept"]["_id"] == docs.concept.id
+    assert seed["app_contract_concept"]["record_id"] == docs.concept.id
+    assert seed["app_contract_concept"]["overview"] == "The selected concept"
 
 
 def test_route_projection_uses_canonical_sequence_contract():

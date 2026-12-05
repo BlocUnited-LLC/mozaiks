@@ -895,6 +895,26 @@ async def test_shared_reads_reach_the_runtime_filter_but_mutation_hooks_load_onl
 
 
 @pytest.mark.asyncio
+async def test_shared_and_owned_domain_id_collision_returns_the_written_row(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    _import_backend(tmp_path, monkeypatch, _files(contract), "shared_ids")
+    repo = importlib.import_module("shared_ids.repo")
+    raw = _RawCollection()
+    await raw.insert_one({"task_id": "same", "user_id": "teammate", "title": "Shared"})
+    ctx = _context(raw, "owner")
+    scoped = ctx.persistence.collection(MODULE, "tasks")
+    # The grantee's readable view contains both records. The normal mutation
+    # methods on this adapter still scope writes to its authenticated owner.
+    monkeypatch.setattr(scoped, "find_one", raw.find_one)
+    created = await repo.create_task(ctx, {"task_id": "same", "title": "Mine"})
+    assert created["user_id"] == "owner" and created["title"] == "Mine"
+    updated = await repo.update_task(ctx, "same", {"title": "Edited"})
+    assert updated["user_id"] == "owner" and updated["title"] == "Edited"
+    assert raw.rows[0]["title"] == "Shared"
+
+
+@pytest.mark.asyncio
 async def test_object_id_keyed_collections_create_and_address_records_by_id(tmp_path, monkeypatch):
     from bson import ObjectId
 

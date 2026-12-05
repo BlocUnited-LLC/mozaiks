@@ -15,7 +15,7 @@ content: |
   For example, letting an owner share one private record with a chosen reader
   changes its access contract. A new control for an existing action, a visual
   or copy edit, or an implementation fix within existing permissions does not.
-  Workflow changes use requires_workflow_revision. Preserve core when the
+  Set both revision flags when a request changes a workflow and an app contract. Preserve core when the
   underlying product concept changes.
 
   For an app bundle set branding_intent only when the entire request fits one intent:

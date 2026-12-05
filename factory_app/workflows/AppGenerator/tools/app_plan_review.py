@@ -1033,6 +1033,7 @@ def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[st
     if not revision_baseline_required(context) or context.get("revision_scope") != "feature":
         raise ValueError("Added module actions require an accepted feature revision")
     approved = all_module_actions(context)
+    pack_paths, facades = pack_owned_output_paths(context), pack_facade_directories(context)
     needs = {}
     repairs = []
     for module, actions in additions.items():
@@ -1041,12 +1042,9 @@ def _repair_revision_action_tasks(plan: dict[str, Any], context: Any) -> list[st
                  and pack.get("surface_kind") == "module" and pack.get("capability_source") == "generated_module"]
         if len(packs) != 1 or not actions or set(actions).difference(approved.get(module, [])):
             raise ValueError(f"{module}: new actions {list(actions)} require their reviewed, app-owned module")
-        required = {
-            "module_contract": {f"modules/{module}/module.yaml"},
-            "business_services": {f"modules/{module}/backend/{name}.py" for name in ("handler", "service")},
-        }
+        required = _authored_module_paths(packs[0], context, pack_paths, facades)
         repairs.extend(_assign_module_paths(plan["build_tasks"], packs[0], required, revision=True))
-        needs[module] = set(required)
+        needs[module] = {kind for kind, paths in required.items() if paths}
     repairs.extend(_repair_module_task_dependencies(plan, context, revision_needs=needs))
     repairs.extend(_repair_page_contract_dependencies(plan, context, modules=set(needs)))
     return repairs
