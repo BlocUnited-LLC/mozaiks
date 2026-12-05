@@ -33,6 +33,12 @@ This project follows a practical pre-1.0 changelog format:
 - Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
   beside a live table on a list or dashboard page, which the bundle scan
   would later refuse, and tells the planner to use the table's empty copy.
+- In an app without sign-in, a built-in create, update or delete action
+  marked `api_surface: public` no longer fails the build. Every visitor of
+  such an app already reaches it as the anonymous user, so the redundant
+  surface is dropped with a warning. Apps with sign-in still refuse it.
+- A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
+  reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

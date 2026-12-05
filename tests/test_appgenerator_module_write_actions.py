@@ -370,6 +370,32 @@ def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
             "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
 
 
+@pytest.mark.parametrize("surface", ["public", "public_readonly"])
+def test_an_anonymous_surface_on_a_write_in_an_app_without_sign_in_is_dropped(surface, caplog):
+    """F18, live runs 21-28a: every first attempt lost a round to this one field in a no-sign-in app.
+
+    Run 26 proved a null-surface canonical write serves an anonymous visitor of a
+    public app, so the surface is redundant there and is dropped, not refused.
+    """
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
+    with caplog.at_level(logging.WARNING):
+        actions = _actions(_closed(output, _contract("app_wide")))
+    assert actions["create_task"]["api_surface"] is None
+    assert actions["create_task"]["permissions"] == []
+    assert f"dropped api_surface '{surface}'; the app has no sign-in" in caplog.text
+
+
+@pytest.mark.parametrize("plan_auth, refusal", [
+    ({"auth_strategy": "basic-login"}, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "role-based", "roles": ["editor"]}, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "not-a-strategy"}, "auth_strategy must be public, basic-login"),
+])
+def test_an_anonymous_surface_on_a_write_still_fails_closed_unless_the_app_clearly_has_no_sign_in(plan_auth, refusal):
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
+    with pytest.raises(ValueError, match=refusal):
+        _closed(output, _contract("app_wide"), plan={**_plan(), **plan_auth})
+
+
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
     output = _output([{"id": "create_task", "handler_method": "create_task", "permissions": ["task.create"]}])
     with pytest.raises(ValueError) as excinfo:
