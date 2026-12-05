@@ -31,9 +31,9 @@ GRANT = "grant_task_read"
 REVOKE = "revoke_task_read"
 
 
-def _placement(name, *, legacy=False):
+def _placement(name, *, shorthand=False):
     source = {"module_id": MODULE, "action_id": name}
-    hint = {"data_source": source} if legacy else {"actions": [{"action_type": "submit", "data_source": source}]}
+    hint = {"data_source": source} if shorthand else {"actions": [{"action_type": "submit", "data_source": source}]}
     return {"primitive": "ActionButton", "config_hint": json.dumps(hint)}
 
 
@@ -60,7 +60,7 @@ def _keys(name):
 
 
 def test_read_grants_require_bound_approval_and_exact_control_placement():
-    ctx = _context(("Tasks", [_placement(GRANT, legacy=True)]))
+    ctx = _context(("Tasks", [_placement(GRANT, shorthand=True)]))
     assert set(reviewed_page_read_grants(ctx).by_route["/tasks"]) == {_keys(GRANT), _keys(REVOKE)}
     ctx["design_docs_build_artifact"]["commit_metadata"]["author_user_id"] = "other"
     with pytest.raises(ValueError, match="owner approval"):
