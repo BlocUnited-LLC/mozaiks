@@ -139,6 +139,33 @@ def test_dependency_inventory_and_prompt_preserve_output_fields_and_paid_actions
     assert "[]" in agent.system_message
 
 
+@pytest.mark.parametrize(("auth_strategy", "tenancy", "told"), [
+    ("public", "app_wide", True),
+    (None, None, True),
+    ("public", "per_user", False),
+    ("basic-login", "app_wide", False),
+])
+def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy, told):
+    """Live run 20 (2026-12-04): a no-sign-in app's page omitted meta.requiresAuth and could not open."""
+    contract = None if tenancy is None else {"version": "1", "shared_collections": [], "surfaces": [{
+        "surface_id": "notes", "surface_kind": "module", "collections": [{
+            "name": "notes", "entity": "Note", "scope": "app", "tenancy": tenancy,
+            "owner_field": None if tenancy == "app_wide" else "created_by",
+            "fields": [{"name": "created_by", "type": "string", "required": True}],
+            "ownership": {"surface_id": "notes", "surface_kind": "module"},
+        }],
+    }]}
+    context = ContextVariablesBridge({
+        "app_build_plan": {"auth_strategy": auth_strategy, "roles": []}, "data_contract": contract,
+    })
+    agent = SimpleNamespace(name="AppSchemaAgent", system_message="", context_variables=context)
+    agent.update_system_message = lambda message: setattr(agent, "system_message", message)
+    inject_primitive_catalog(agent, [])
+    assert ("[APP SIGN-IN]" in agent.system_message) is told
+    if told:
+        assert "Every page you write must declare meta: {requiresAuth: false}." in agent.system_message
+
+
 def test_compiler_rejects_invented_workflow_and_accepts_supplied_workflow():
     page = {"name": "dashboard", "sections": [{"id": "create", "primitive": "Button", "config": {
         "action": {"action_type": "workflow", "label": "Create", "workflow_id": "CreateTask"},

@@ -40,6 +40,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     compile_data_contract,
     materialize_collection_auth,
     materialize_data_contract,
+    materialize_public_page_auth,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
@@ -393,6 +394,9 @@ def _merge_code_files(
                 if path.startswith("modules/") and path.endswith("/module.yaml") and path not in pack_manifests:
                     assert_generated_action_permissions(path.split("/")[1], yaml.safe_load(content), app_build_plan, final_grants)
         file_map.setdefault("ui/lib/moduleApi.js", get_module_api_template())
+    # Pages follow the final auth decision, so this runs after the auth scaffold.
+    unchanged_baseline = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
+    file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | unchanged_baseline)
     return [{"filename": name, "content": content} for name, content in sorted(file_map.items())]
 
 
