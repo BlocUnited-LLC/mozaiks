@@ -263,7 +263,9 @@ def test_reviewed_module_writes_fix_an_authored_request_at_the_contract_task():
     assert "'requester_user_id'" in message  # the exact approved request is named
 
 
-def test_authored_writes_matching_reviewed_module_writes_close_and_load():
+def test_role_writes_declaring_the_reviewed_requests_close_and_load():
+    # Requests equal to the reviewed module_writes are canonical-equivalent, so these
+    # role writes take the code-owned path; the loader admits what the closure emits.
     from mozaiksai.core.runtime.app.module_loader import (
         ModuleDefinition,
         validate_collection_write_actions,
@@ -271,6 +273,9 @@ def test_authored_writes_matching_reviewed_module_writes_close_and_load():
 
     args, collection = _with_module_writes(_arguments())
     closed = close_module_actions(_approved_requests(_candidate(), collection), **args)
+    assert module_write_implementation_ownership(
+        MODULE, closed["module_contract"]["module_yaml"], **args,
+    )["code_owned"] == list(WRITES)
 
     manifest = deepcopy(closed["module_contract"]["module_yaml"])
     for action in manifest["actions"]:
