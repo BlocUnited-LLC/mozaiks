@@ -15,6 +15,17 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Sign-in through Keycloak no longer ends after five minutes. Studio and
+  generated apps now renew the session with the provider's refresh token
+  shortly before the access token expires, so a long build or task keeps going
+  instead of returning to the sign-in page. A provider that issues no refresh
+  token behaves as before.
+- Studio runs on the native Keycloak provider, which its preview client
+  registrar requires. The provider read the app id from `azp`, the browser
+  client's name, so Studio's own operator was refused (dashboard 404, module
+  calls 403). App and tenant ids now come from `app_id` and `tenant_id` claims,
+  as preview clients already carry; `KEYCLOAK_APP_ID_CLAIM` and
+  `KEYCLOAK_TENANT_ID_CLAIM` rename them.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app

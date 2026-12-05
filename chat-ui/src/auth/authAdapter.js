@@ -1,6 +1,8 @@
 /** Shared OIDC code flow. The host's validated auth contract owns configuration. */
 import { createBrowserAuthorizationTransport } from './browserAuthorizationTransport.js';
 const TRANSACTION_TTL_MS = 15 * 60 * 1000;
+// Renew an access token this long before it expires, or halfway through a shorter one.
+const REFRESH_LEAD_MS = 60 * 1000;
 
 export function safeReturnPath(value, fallback = '/') {
   if (typeof value !== 'string') return fallback;
@@ -143,16 +145,27 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
   let authorizationPending = false;
   let sessionRevision = 0;
   let expirationTimer;
+  let refreshPromise;
 
-  function readSession() {
+  // The stored session whatever its expiry; only a renewal may use it once expired.
+  function storedSession() {
     const session = readJson(sessionKey);
     if (!session || typeof session.accessToken !== 'string' || !session.accessToken
-        || !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()
-        || typeof session.user?.id !== 'string' || !session.user.id) {
+        || !Number.isFinite(session.expiresAt)
+        || typeof session.user?.id !== 'string' || !session.user.id
+        || (session.refreshToken !== undefined && (typeof session.refreshToken !== 'string' || !session.refreshToken))) {
       sessionStorage.removeItem(sessionKey);
       return null;
     }
     return session;
+  }
+
+  function readSession() {
+    const session = storedSession();
+    if (!session || session.expiresAt > Date.now()) return session;
+    // An expired session is kept only while a renewal can still replace it.
+    if (!session.refreshToken) sessionStorage.removeItem(sessionKey);
+    return null;
   }
 
   async function hydrateAppUser(user, accessToken) {
@@ -188,10 +201,19 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
 
   function notify() {
     clearTimeout(expirationTimer);
+    const stored = storedSession();
+    // An expired but renewable session is renewed before anyone is told it ended.
+    if (stored?.refreshToken && stored.expiresAt <= Date.now() && listeners.size) {
+      void refreshSession();
+      return;
+    }
     const session = readSession();
     for (const callback of listeners) callback(session?.user || null);
     if (session && listeners.size) {
-      expirationTimer = setTimeout(notify, Math.min(session.expiresAt - Date.now() + 1, 2147483647));
+      const remaining = session.expiresAt - Date.now();
+      expirationTimer = session.refreshToken
+        ? setTimeout(refreshSession, Math.min(remaining > 2 * REFRESH_LEAD_MS ? remaining - REFRESH_LEAD_MS : remaining / 2, 2147483647))
+        : setTimeout(notify, Math.min(remaining + 1, 2147483647));
     }
   }
 
@@ -250,32 +272,8 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
     if (!code || params.getAll('code').length !== 1 || params.getAll('state').length !== 1) throw new Error('Invalid sign-in callback');
     const document = await metadata();
     if (params.has('iss') && params.get('iss') !== document.issuer) throw new Error('Sign-in callback issuer mismatch');
-    const response = await fetch(document.token_endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri, code, code_verifier: transaction.verifier }).toString(),
-    });
-    if (!response.ok) throw new Error(`Token exchange failed: HTTP ${response.status}`);
-    const data = await response.json();
-    const claims = jwtClaims(data.id_token);
-    let header;
-    try { header = JSON.parse(atob(data.id_token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))); } catch { header = null; }
-    const now = Date.now() / 1000;
-    const audiences = typeof claims?.aud === 'string' ? [claims.aud] : claims?.aud;
-    // Tokens come directly from the configured HTTPS token endpoint. Validate
-    // OIDC identity claims before using them; the API independently verifies access tokens.
-    if (!claims || typeof header?.alg !== 'string' || header.alg === 'none' || !data.id_token.split('.')[2]
-        || claims.iss !== document.issuer || !Array.isArray(audiences) || !audiences.includes(clientId)
-        || (audiences.length > 1 && claims.azp !== clientId) || (claims.azp && claims.azp !== clientId)
-        || typeof claims.sub !== 'string' || !claims.sub || claims.nonce !== transaction.nonce
-        || !Number.isFinite(claims.exp) || claims.exp <= now
-        || !Number.isFinite(claims.iat) || claims.iat > now + 60) throw new Error('Invalid OIDC identity token');
-    if (typeof data.access_token !== 'string' || !data.access_token.trim()
-        || typeof data.token_type !== 'string' || data.token_type.toLowerCase() !== 'bearer') throw new Error('Invalid OIDC access token response');
-    const accessClaims = jwtClaims(data.access_token);
-    const lifetime = Number.isFinite(data.expires_in) && data.expires_in > 0 ? now + data.expires_in : accessClaims?.exp;
-    const expiresAt = Math.min(lifetime, claims.exp, Number.isFinite(accessClaims?.exp) ? accessClaims.exp : Infinity) * 1000;
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('OIDC token lifetime is missing or expired');
+    const data = await requestTokens(document, { grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri, code, code_verifier: transaction.verifier }, 'Token exchange');
+    const { claims, expiresAt, refreshToken } = verifyTokenResponse(data, document, { nonce: transaction.nonce });
     const roles = claims.realm_access?.roles || claims.roles;
     let user = {
       id: claims.sub, user_id: claims.sub,
@@ -287,9 +285,84 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
     user = await hydrateAppUser(user, data.access_token);
     if (sessionRevision !== revision) throw new Error('Sign-in was cancelled. Restart sign-in.');
     sessionRevision += 1;
-    sessionStorage.setItem(sessionKey, JSON.stringify({ accessToken: data.access_token, idToken: data.id_token, expiresAt, user }));
+    sessionStorage.setItem(sessionKey, JSON.stringify({
+      accessToken: data.access_token, idToken: data.id_token, expiresAt, user, ...(refreshToken ? { refreshToken } : {}),
+    }));
     notify();
     return { returnPath: safeReturnPath(transaction.returnPath, routes.post_login_default) };
+  }
+
+  async function requestTokens(document, form, label) {
+    const response = await fetch(document.token_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(form).toString(),
+    });
+    if (!response.ok) throw new Error(`${label} failed: HTTP ${response.status}`);
+    return response.json();
+  }
+
+  // Tokens come directly from the configured HTTPS token endpoint. Validate the
+  // OIDC identity claims before using them; the API independently verifies
+  // access tokens. A sign-in must return an ID token bound to its nonce. A
+  // refresh may omit the ID token, and any it returns must name the same subject.
+  function verifyTokenResponse(data, document, { nonce, subject }) {
+    const refreshing = subject !== undefined;
+    const now = Date.now() / 1000;
+    let claims = null;
+    if (!refreshing || data?.id_token !== undefined) {
+      claims = jwtClaims(data?.id_token);
+      let header;
+      try { header = JSON.parse(atob(data.id_token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))); } catch { header = null; }
+      const audiences = typeof claims?.aud === 'string' ? [claims.aud] : claims?.aud;
+      if (!claims || typeof header?.alg !== 'string' || header.alg === 'none' || !data.id_token.split('.')[2]
+          || claims.iss !== document.issuer || !Array.isArray(audiences) || !audiences.includes(clientId)
+          || (audiences.length > 1 && claims.azp !== clientId) || (claims.azp && claims.azp !== clientId)
+          || typeof claims.sub !== 'string' || !claims.sub
+          || (refreshing ? claims.sub !== subject : claims.nonce !== nonce)
+          || !Number.isFinite(claims.exp) || claims.exp <= now
+          || !Number.isFinite(claims.iat) || claims.iat > now + 60) throw new Error('Invalid OIDC identity token');
+    }
+    if (typeof data.access_token !== 'string' || !data.access_token.trim()
+        || typeof data.token_type !== 'string' || data.token_type.toLowerCase() !== 'bearer') throw new Error('Invalid OIDC access token response');
+    const accessClaims = jwtClaims(data.access_token);
+    const lifetime = Number.isFinite(data.expires_in) && data.expires_in > 0 ? now + data.expires_in : accessClaims?.exp;
+    const expiresAt = Math.min(lifetime, claims ? claims.exp : Infinity, Number.isFinite(accessClaims?.exp) ? accessClaims.exp : Infinity) * 1000;
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('OIDC token lifetime is missing or expired');
+    const refreshToken = typeof data.refresh_token === 'string' && data.refresh_token.trim() ? data.refresh_token : null;
+    return { claims, expiresAt, refreshToken };
+  }
+
+  // Short-lived access tokens (Keycloak issues five-minute ones by default)
+  // would otherwise end the session mid-task. When the provider issued a
+  // refresh token, renew shortly before expiry; a failed renewal leaves the
+  // session to end at its own expiry, exactly as it would without one.
+  async function refreshSession() {
+    if (!refreshPromise) {
+      refreshPromise = (async () => {
+        const revision = sessionRevision;
+        const stored = storedSession();
+        if (!stored?.refreshToken) return;
+        try {
+          const document = await metadata();
+          const data = await requestTokens(document, { grant_type: 'refresh_token', client_id: clientId, refresh_token: stored.refreshToken }, 'Token refresh');
+          const { expiresAt, refreshToken } = verifyTokenResponse(data, document, { subject: stored.user.id });
+          if (sessionRevision !== revision || storedSession()?.refreshToken !== stored.refreshToken) return;
+          sessionStorage.setItem(sessionKey, JSON.stringify({
+            ...stored, accessToken: data.access_token, idToken: data.id_token ?? stored.idToken, expiresAt,
+            refreshToken: refreshToken || stored.refreshToken,
+          }));
+        } catch {
+          const current = storedSession();
+          if (sessionRevision === revision && current?.refreshToken === stored.refreshToken) {
+            const { refreshToken: _spent, ...rest } = current;
+            sessionStorage.setItem(sessionKey, JSON.stringify(rest));
+          }
+        }
+      })().finally(() => { refreshPromise = undefined; });
+    }
+    await refreshPromise;
+    notify();
   }
 
   function handleCallback(callbackUrl) {
@@ -312,13 +385,17 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
   return {
     routes,
     getCurrentUser: async () => {
+      const stored = storedSession();
+      if (stored?.refreshToken && stored.expiresAt <= Date.now()) await refreshSession();
       const revision = sessionRevision;
       const session = readSession();
       if (!session) return null;
       const user = await hydrateAppUser(session.user, session.accessToken);
-      if (sessionRevision !== revision || readSession()?.accessToken !== session.accessToken
-          || readSession()?.user.id !== session.user.id) return null;
-      sessionStorage.setItem(sessionKey, JSON.stringify({ ...session, user }));
+      // A renewal may replace the tokens meanwhile; keep them. Only a sign-in,
+      // sign-out or another subject invalidates this lookup.
+      const current = readSession();
+      if (sessionRevision !== revision || current?.user.id !== session.user.id) return null;
+      sessionStorage.setItem(sessionKey, JSON.stringify({ ...current, user }));
       return user;
     },
     getAccessToken: () => readSession()?.accessToken || null,

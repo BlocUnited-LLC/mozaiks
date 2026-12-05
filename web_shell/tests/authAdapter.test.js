@@ -787,3 +787,123 @@ test('failed or mismatched profile hydration clears prior trusted scope as well 
     assert.deepEqual(user.scopes,[]);assert.equal(user.admin_entry,null);
   }
 });
+
+// Keycloak issues five-minute access tokens by default. Without renewal the
+// session ended mid-task and sent the person to sign in again (live run S1,
+// 2026-12-05: Studio signed its operator out five minutes into a build).
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+const refreshCalls = () => requests.filter(request => request.method === 'POST'
+  && new URLSearchParams(request.body).get('grant_type') === 'refresh_token');
+
+async function signedInWithRefresh(t, { expiresIn = 120 } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const login = await begin();
+  Object.assign(tokenResponse, { expires_in: expiresIn, refresh_token: 'refresh-one' });
+  await login.adapter.handleCallback();
+  const users = [];
+  login.adapter.onAuthStateChange(user => users.push(user));
+  const now = Math.floor(Date.now() / 1000);
+  const renewedClaims = { iss: issuer, aud: 'browser-client', sub: 'user-1', exp: now + 3600, iat: now };
+  tokenResponse = { access_token: 'renewed-access-token', id_token: jwt(renewedClaims), token_type: 'Bearer', expires_in: expiresIn, refresh_token: 'refresh-two' };
+  return { ...login, users, renewedClaims };
+}
+
+const sessionOf = () => JSON.parse(storage.get([...storage.keys()].find(key => key.endsWith(':session'))) ?? 'null');
+
+test('a refresh token renews the session before expiry without signing the person out', async (t) => {
+  const { adapter, users } = await signedInWithRefresh(t);
+  assert.equal(sessionOf().refreshToken, 'refresh-one');
+  t.mock.timers.tick(59 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 0);
+  t.mock.timers.tick(2 * 1000);
+  await settle();
+  const [call] = refreshCalls();
+  const form = new URLSearchParams(call.body);
+  assert.equal(form.get('client_id'), 'browser-client');
+  assert.equal(form.get('refresh_token'), 'refresh-one');
+  assert.equal(adapter.getAccessToken(), 'renewed-access-token');
+  assert.equal(sessionOf().refreshToken, 'refresh-two');
+  // Well past the first token's expiry the person is still signed in.
+  t.mock.timers.tick(70 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 2);
+  assert.ok(users.length > 0 && users.every(user => user?.id === 'user-1'));
+  assert.equal((await adapter.getCurrentUser()).id, 'user-1');
+});
+
+const refusedRenewals = {
+  another_subject: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, sub: 'user-2' }); },
+  wrong_issuer: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, iss: 'https://other.example' }); },
+  missing_access_token: () => { tokenResponse.access_token = undefined; },
+  http_error: () => {
+    const passThrough = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => (url === discovery.token_endpoint
+      ? (requests.push({ url, ...options }), { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) })
+      : passThrough(url, options));
+  },
+};
+for (const [name, refuse] of Object.entries(refusedRenewals)) {
+  test(`a refused renewal (${name}) keeps the old token and ends the session at its expiry`, async (t) => {
+    const login = await signedInWithRefresh(t);
+    refuse(login);
+    t.mock.timers.tick(61 * 1000);
+    await settle();
+    assert.equal(refreshCalls().length, 1);
+    assert.equal(login.adapter.getAccessToken(), 'opaque-access-token');
+    assert.equal(sessionOf().refreshToken, undefined);
+    t.mock.timers.tick(60 * 1000);
+    await settle();
+    assert.equal(login.users.at(-1), null);
+    assert.equal(login.adapter.getAccessToken(), null);
+    assert.equal(refreshCalls().length, 1);
+  });
+}
+
+test('a reload after expiry renews from the stored refresh token before reporting the person', async (t) => {
+  await signedInWithRefresh(t);
+  t.mock.timers.reset();
+  const key = [...storage.keys()].find(key => key.endsWith(':session'));
+  storage.set(key, JSON.stringify({ ...sessionOf(), expiresAt: Date.now() - 1 }));
+  requests.length = 0;
+  const reloaded = createAuthAdapter({ authConfig: config(), appId: 'app-one' });
+  assert.equal(reloaded.getAccessToken(), null);
+  assert.equal((await reloaded.getCurrentUser()).id, 'user-1');
+  assert.equal(refreshCalls().length, 1);
+  assert.equal(reloaded.getAccessToken(), 'renewed-access-token');
+});
+
+test('without a refresh token an expired session still ends', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { adapter } = await begin();
+  tokenResponse.expires_in = 120;
+  await adapter.handleCallback();
+  const users = [];
+  adapter.onAuthStateChange(user => users.push(user));
+  t.mock.timers.tick(121 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 0);
+  assert.equal(users.at(-1), null);
+  assert.equal(adapter.getAccessToken(), null);
+});
+
+test('signing out during a renewal cannot restore the session', async (t) => {
+  const { adapter } = await signedInWithRefresh(t);
+  let release;
+  const passThrough = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, json: async () => tokenResponse };
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  await adapter.logout();
+  release();
+  await settle();
+  assert.equal(adapter.getAccessToken(), null);
+  assert.equal(await adapter.getCurrentUser(), null);
+  assert.ok(![...storage.keys()].some(key => key.endsWith(':session')));
+});
