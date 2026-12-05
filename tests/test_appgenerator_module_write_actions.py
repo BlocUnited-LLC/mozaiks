@@ -729,6 +729,28 @@ def test_hooks_that_do_nothing_are_removed_and_real_hooks_are_kept():
     assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to drop.
 
 
+@pytest.mark.parametrize("reference", [
+    "async def notify(ctx, record):\n    await after_create_task(ctx, record)\n",
+    "async def notify(ctx, record):\n    hook = getattr(__import__(__name__), 'after_create_task')\n    return hook\n",
+    "__all__ = ['after_create_task']\n",
+])
+def test_a_no_op_hook_that_module_code_names_is_kept(reference):
+    """Codex review of #1194 at 0600b817c: an authored write that awaits its no-op hook directly
+    raised NameError once the hook was removed."""
+    from mozaiksai.core.workflow.generator_support.module_write_actions import drop_noop_write_hooks
+
+    path = f"{BACKEND}/service.py"
+    source = "async def after_create_task(ctx, record):\n    return None\n\n\n" + reference
+    assert drop_noop_write_hooks(path, source, ["task"]) == source
+    handler = f"{BACKEND}/handler.py"
+    imported = {handler: "from .service import after_create_task\n"}
+    lone = "async def after_create_task(ctx, record):\n    return None\n"
+    assert drop_noop_write_hooks(path, lone, ["task"], imported) == lone
+    assert drop_noop_write_hooks(path, lone, ["task"], {handler: "x = ("}) == lone  # unparseable: nothing is proven unused
+    rendered = "async def create_task(ctx, values):\n    hook = globals().get('after_create_task')\n    return hook\n"
+    assert "after_create_task(ctx, record)" not in drop_noop_write_hooks(path, lone + "\n\n" + rendered, ["task"])
+
+
 class _Cursor:
     def __init__(self, rows):
         self.rows = deepcopy(rows)
