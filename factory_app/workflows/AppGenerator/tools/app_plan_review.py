@@ -290,12 +290,15 @@ def _repair_plan(plan: dict[str, Any], context: Any) -> list[str]:
     #    Only when every pack already maps to an approved surface. A pack
     #    pointing somewhere unapproved is a mislabelled module, not a missing
     #    one, and synthesizing here would duplicate it under two identities.
-    #    A selected pack's own row is an owner-reviewed source, not a mislabelled
-    #    module: run 29 kept the notifications pack row beside a facade surface it
-    #    left out, and refusing here cost the run.
+    #    A selected pack's own row, its id and surface both the pack id, is an
+    #    owner-reviewed source, not a mislabelled module: run 29 kept the
+    #    notifications pack row beside a module surface it left out, and
+    #    refusing here cost the run. A row that only borrows the pack's id as
+    #    its surface is still a mislabelled module.
     selected_ids = {_pack_id_from_descriptor(row) for row in selected_pack_rows(context)} - {""}
     every_pack_is_approved = all(
-        pack.get("surface_id") in approved or pack.get("surface_id") in selected_ids
+        pack.get("surface_id") in approved
+        or (pack.get("surface_id") in selected_ids and _pack_id_from_descriptor(pack) == pack.get("surface_id"))
         for pack in packs
         if pack.get("surface_kind") == "module"
     )

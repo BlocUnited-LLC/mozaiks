@@ -80,12 +80,34 @@ def test_the_pack_row_never_becomes_a_module_to_author(pack_id, surface):
 
     assert result["outcome"] == "ready", result
     cached = detach(context.get("app_build_plan"))
+    ids = [row["capability_pack_id"] for row in cached["capability_packs"]]
+    assert len(ids) == len(set(ids)), ids
     rows = {row["capability_pack_id"]: row for row in cached["capability_packs"]}
     assert rows[pack_id]["digest"]  # the reviewed pack identity survives, pinned
     assert rows[module_id]["surface_id"] == module_id
     assert _authored(cached, pack_id) == []
     # The pack's templates ship its module; a task authors only what they leave out.
     assert _authored(cached, module_id) == authored
+
+
+def test_a_module_that_borrows_the_pack_surface_is_still_mislabelled():
+    # Only the pack's own row (id and surface both the pack id) is exempt. An app
+    # module wearing the pack's surface must not be accepted beside the approved one.
+    plan, context = _pack_build("notifications")
+    module = plan["capability_packs"][0]
+    approved_id = module["capability_pack_id"]
+    module.update(capability_pack_id="duplicate_tasks", surface_id="notifications")
+    for task in plan["build_tasks"]:
+        if task.get("capability_pack_id") == approved_id:
+            task["capability_pack_id"] = "duplicate_tasks"
+            task["owned_paths"] = [
+                path.replace(f"modules/{approved_id}/", "modules/duplicate_tasks/") for path in task["owned_paths"]
+            ]
+
+    result = review_app_build_plan(AppBuildPlan=deepcopy(plan), context_variables=context)
+
+    assert result["outcome"] == "needs_revision", result
+    assert not context.get("app_task_batch_items")
 
 
 def test_tasks_that_build_the_pack_id_as_a_module_are_refused_by_name():
