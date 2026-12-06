@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A repair of one part of a generated app no longer breaks pages that were
+  already accepted. A live tool-lending build's contract repair was asked to
+  fix smoke fixtures. It also dropped two read fields that accepted page tables
+  showed as columns. The next gate refused those pages, and the page task spent
+  its own repair restoring them. A repair that removes a field, query input or
+  action an accepted page outside it binds is now rejected before it is saved.
+  Its one retry names each broken binding and the fields still available.
 - Ordinary app wording no longer fails a generated page's copy check. The
   check matched words such as `handoff`, `posture` and `todo` anywhere in a
   page's visible text. A live tool-lending build was refused at the last gate
