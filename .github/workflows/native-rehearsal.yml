@@ -10,19 +10,19 @@ jobs:
   dashboard-renewal:
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify exact auth source and harness-only overlay
         run: |
           set -euo pipefail
           source=25be603fed81bdb004cc91aee8095e2260e36b09
-          test "$(git rev-parse HEAD^)" = "5f0e82bcb15e0042a1221ba10d9190c8779bd7a1"
-          test "$(git rev-parse HEAD^^)" = "$source"
-          diff -u <(printf '%s\n' .github/workflows/native-rehearsal.yml .local/native-studio/bootstrap.sh .local/native-studio/dashboard-renewal.mjs .local/native-studio/test-bootstrap.py) <(git diff --name-only "$source" HEAD)
+          test "$(git rev-parse HEAD^)" = "2f08d53dc9cffa59b95ec41073df498d3f044e8d"
+          test "$(git rev-parse HEAD^^^)" = "$source"
+          diff -u <(printf '%s\n' .github/workflows/native-rehearsal.yml .local/managed-preview/rehearse.py .local/managed-preview/test_rehearse.py .local/native-studio/bootstrap.sh .local/native-studio/dashboard-renewal.mjs .local/native-studio/test-bootstrap.py) <(git diff --name-only "$source" HEAD)
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
@@ -40,7 +40,17 @@ jobs:
         run: |
           bash scripts/ci/mongo_service.sh pull
           docker pull quay.io/keycloak/keycloak:26.0
-      - name: Verify partial cleanup and run native renewal
+      - name: Verify fixture checks before starting services
         run: |
           python -B .local/native-studio/test-bootstrap.py
-          timeout --kill-after=90s 8m bash .local/native-studio/bootstrap.sh
+          python -B -m pytest -o addopts='' -q .local/managed-preview/test_rehearse.py
+      - name: Build exact OSS preview image and verify managed lifecycle
+        run: |
+          set -euo pipefail
+          source=25be603fed81bdb004cc91aee8095e2260e36b09
+          context="$(mktemp -d)"
+          trap 'rm -rf -- "$context"' EXIT
+          git archive "$source" | tar -x -C "$context"
+          timeout --kill-after=30s 11m docker build --tag mozaiks-sandbox:managed-fixture --file "$context/infra/docker/Dockerfile.preview" "$context"
+          NATIVE_PREVIEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' mozaiks-sandbox:managed-fixture)" \
+            timeout --kill-after=90s 8m bash .local/native-studio/bootstrap.sh managed-preview

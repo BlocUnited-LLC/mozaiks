@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 
 function localOrigin(value) {
@@ -87,6 +88,15 @@ try {
   const firstToken = await initial;
   assert.equal(firstToken.status(), 200);
   const initialPayload = await firstToken.json();
+  if (process.env.NATIVE_OWNER_SESSION) {
+    assert.ok(Number.isInteger(initialPayload.expires_in) && initialPayload.expires_in <= 300);
+    await writeFile(process.env.NATIVE_OWNER_SESSION, JSON.stringify({
+      origin: 'http://127.0.0.1:8187',
+      subject: subject(initialPayload.access_token),
+      access_token: initialPayload.access_token,
+    }), { flag: 'wx', mode: 0o600 });
+    console.log(JSON.stringify({ phase: 'synthetic_owner_session', status: 200 }));
+  } else {
   const lifetime = initialPayload.expires_in;
   assert.ok(Number.isInteger(lifetime) && lifetime >= 20 && lifetime <= 90,
     'Expected a short-lived disposable access token');
@@ -109,6 +119,7 @@ try {
   assert.equal(new URL(page.url()).pathname, '/apps');
   console.log(JSON.stringify({ browser: 'native Studio', initialDashboard: 200, refreshGrant: 200,
     dashboardAfterInitialExpiry: 200, sameSubject: true, syntheticIdentity: true }));
+  }
 } catch {
   // Browser errors can contain callback URLs or form values.
   console.error(JSON.stringify({ phase, status: 'failed' }));
