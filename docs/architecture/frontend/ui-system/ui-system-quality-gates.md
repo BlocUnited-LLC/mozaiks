@@ -15,7 +15,9 @@ Purpose:
 - stop unfinished or leaked-design copy. Visible page copy and generated React
   are matched for whole-word markers:
   - `Lorem`, `Coming soon` and `Placeholder`. In React code, a lowercase
-    `placeholder` prop or key names an input's hint and is not copy;
+    `placeholder` prop or key with a quoted, braced or bracketed value names
+    an input's hint and is not copy, but visible text such as
+    "placeholder: fill me" still flags;
   - uppercase `TODO` and `TBD`;
   - the design phrases `control room` and `KPI wall`.
 

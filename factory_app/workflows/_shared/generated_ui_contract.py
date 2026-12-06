@@ -49,8 +49,11 @@ COPY_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("kpi wall", re.compile(r"\bkpi wall\b", _COPY_FLAG_FLAGS)),
 )
 # In React source, the lowercase `placeholder` prop or key names an input's
-# hint (`placeholder="Search"`, `{ placeholder: 'Search' }`), not copy.
-_INPUT_HINT_SYNTAX = re.compile(r"\bplaceholder(?=\s*[=:])", re.ASCII)
+# hint, not copy: a JSX attribute takes a quoted or braced value
+# (`placeholder="Search"`, `placeholder={hint}`) and an object key a quoted,
+# braced or bracketed one (`{ placeholder: 'Search' }`). Visible text such as
+# "placeholder: fill me" is not that syntax and is still matched.
+_INPUT_HINT_SYNTAX = re.compile(r"""\bplaceholder(?=\s*=\s*["'{]|\s*:\s*["'`{\[])""", re.ASCII)
 FONT_FLAGS = ("rajdhani", "orbitron", "bungee")
 DEEP_IMPORT_FLAGS = (
     "@mozaiks/chat-ui/ui/primitives/",

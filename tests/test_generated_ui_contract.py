@@ -917,15 +917,22 @@ def _react_copy_warnings(body: str) -> list[str]:
 
 @pytest.mark.parametrize("body", [
     "<input placeholder=\"Search tools\" />",
+    "<input placeholder={searchHint} />",
     "<input {...{ placeholder: 'Search tools' }} />",
+    "<input {...{ placeholder: `Search ${area}` }} />",
 ])
 def test_a_react_input_placeholder_prop_is_not_placeholder_copy(body: str) -> None:
     assert _react_copy_warnings(body) == []
 
 
-@pytest.mark.parametrize("body", ["Placeholder: replace me", "{/* placeholder */}", "Lorem ipsum"])
+@pytest.mark.parametrize("body", [
+    "Placeholder: replace me",
+    "<p>placeholder: fill me</p>",
+    "{/* placeholder */}",
+    "Lorem ipsum",
+])
 def test_visible_react_copy_markers_are_still_flagged(body: str) -> None:
-    """Codex on #1210: only the prop syntax names an input hint, not copy reading "Placeholder:"."""
+    """Codex on #1210: only the prop or key syntax names an input hint, not visible copy."""
     assert _react_copy_warnings(body)
 
 
