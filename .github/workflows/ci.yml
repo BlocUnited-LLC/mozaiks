@@ -458,6 +458,13 @@ jobs:
         env:
           FACTORY_INLINE_FIXTURE_SCREENSHOTS: ${{ github.workspace }}/factory-concept-fixture
 
+      - name: Verify synthetic Factory fixture screenshots
+        working-directory: ${{ github.workspace }}
+        run: |
+          test -s factory-concept-fixture/factory-concept-fixture-1440.png
+          test -s factory-concept-fixture/factory-concept-fixture-390.png
+          test -s factory-concept-fixture/factory-inline-fixture.png
+
       - name: Upload synthetic Factory fixture screenshots
         uses: actions/upload-artifact@v7
         with:

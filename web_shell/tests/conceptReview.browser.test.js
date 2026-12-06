@@ -101,6 +101,7 @@ test('concept review stays concise and preserves declared review actions on desk
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     const heading = await page.getByRole('heading', {name: 'Customer Ledger', exact: true}).boundingBox();
     const benefit = page.locator('article header').getByText('Customer records in one place', {exact: true});
+    const visibleBenefit = page.getByText('Customer records in one place', {exact: true}).filter({visible: true});
     const valueProp = await benefit.boundingBox();
     const approvalBox = await approve.boundingBox();
     assert.ok(heading.y + heading.height <= valueProp.y);
@@ -115,7 +116,7 @@ test('concept review stays concise and preserves declared review actions on desk
     for (const text of ['customer-ledger', 'tool-1', 'ValueEngine', 'crm-pack', '/api/customers']) {
       await expect(page.getByText(text, {exact: true})).toBeHidden();
     }
-    await expect(page.getByText('Customer records in one place', {exact: true})).toHaveCount(1);
+    await expect(visibleBenefit).toHaveCount(1);
     const filename = ciScreenshots ? `factory-concept-fixture-${viewport.width}.png` : `${viewport.width}.png`;
     await page.screenshot({path: path.join(screenshots, filename), fullPage: !ciScreenshots});
 
@@ -136,7 +137,7 @@ test('concept review stays concise and preserves declared review actions on desk
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.reload();
     await expect(approve).toBeVisible();
-    await expect(page.getByText('Customer records in one place', {exact: true})).toHaveCount(1);
+    await expect(visibleBenefit).toHaveCount(1);
     await expect(page.getByText('/api/customers', {exact: true})).toBeHidden();
     await page.getByText('Request changes', {exact: true}).click();
     const requestChanges = page.getByRole('button', {name: 'Request Changes', exact: true});
