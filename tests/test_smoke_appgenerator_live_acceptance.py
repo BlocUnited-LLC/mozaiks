@@ -184,6 +184,33 @@ async def test_appgenerator_acceptance_blocks_missing_workflow_reaction() -> Non
     assert missing["path"] == "modules/support_tickets/contracts/reactions.yaml"
 
 
+@pytest.mark.parametrize("declaring_modules", [0, 2])
+def test_reaction_diagnostic_names_no_module_unless_exactly_one_declares_the_workflow(declaring_modules) -> None:
+    integration = default_workflow_integration()
+    files = build_appgenerator_acceptance_files(integration)
+    del files["modules/support_tickets/contracts/reactions.yaml"]
+    manifest_path = "modules/support_tickets/module.yaml"
+    if declaring_modules == 0:
+        manifest = yaml.safe_load(files[manifest_path])
+        manifest["capabilities"] = [
+            capability for capability in manifest.get("capabilities") or [] if capability.get("kind") != "workflow"
+        ]
+        files[manifest_path] = yaml.safe_dump(manifest, sort_keys=False)
+    else:
+        files["modules/support_tickets_copy/module.yaml"] = files[manifest_path]
+    context = SmokeContext({
+        "generated_workflow_name": integration["workflow_name"],
+        "generated_workflow_capability_id": integration["capability_id"],
+        "generated_workflow_startup_mode": integration["startup_mode"],
+        "generated_workflow_trigger_events": integration["trigger_events"],
+    })
+
+    result = app_validation.validate_workflow_integration_contract(files, context)
+
+    [missing] = [item for item in result["failed_tests"] if item["test"] == "workflow_trigger_reaction_declared"]
+    assert missing["path"] == "modules/*/contracts/reactions.yaml"  # ambiguous: no single owner to repair
+
+
 @pytest.mark.asyncio
 async def test_appgenerator_acceptance_blocks_workflow_trigger_capability_drift() -> None:
     integration = default_workflow_integration()
