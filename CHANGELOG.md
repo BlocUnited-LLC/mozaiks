@@ -22,6 +22,13 @@ This project follows a practical pre-1.0 changelog format:
   passed the contract task, then assembly refused the same read as unbound.
   An assembly failure gets no repair round, so the build stopped. Assembly
   now closes each module with the fixtures its contract task wrote.
+- Ordinary app wording no longer fails a generated page's copy check. The
+  check matched words such as `handoff`, `posture` and `todo` anywhere in a
+  page's visible text. A live tool-lending build was refused at the last gate
+  for "Monitor tool handoffs", and a to-do app titled "My Todos" could never
+  pass. The check now looks only for whole-word markers of unfinished or
+  leaked-design copy: Lorem, Coming soon, Placeholder, uppercase TODO and
+  TBD, `control room` and `KPI wall`.
 - A generated page's table on a paged list now gets its server paging without
   a correction round. When a DataTable's module action takes `page`,
   `page_size` and `search` and returns required `items` and `total`, client
