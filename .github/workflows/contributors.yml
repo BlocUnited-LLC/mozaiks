@@ -42,6 +42,11 @@ jobs:
           branch: automation/sync-contributors-wall
           add-paths: README.md
           commit-message: "docs: synchronize contributors wall"
+          # Attribute generated commits to the automation, not the person who
+          # triggered the workflow, and certify each commit under our DCO.
+          author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          signoff: true
           title: "docs: synchronize contributors wall"
           body: |
             Automated README-only contributor attribution update.
