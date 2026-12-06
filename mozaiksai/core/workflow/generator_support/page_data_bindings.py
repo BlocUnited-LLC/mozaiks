@@ -170,35 +170,55 @@ def _required_output_type(schema: Any, key_path: Any, expected: str) -> bool:
 TABLE_QUERY_INPUTS = (("page", "integer"), ("page_size", "integer"), ("search", "string"))
 
 
-def paged_read_query_error(action: Any) -> str | None:
-    """A read that takes page inputs must accept the whole query a paged table sends.
-
-    Run 35 (#1198) declared list_my_reservations with page and page_size but no
-    search. Page review then required a server-paged table, and a server-paged
-    table cannot call an action that refuses its search input, so the page task
-    had no binding left and the build failed after four attempts. The module
-    contract task owns the action, so it is refused there, where it can be fixed.
-    """
-    inputs = action.get("input_schema") if isinstance(action, dict) else None
-    properties = inputs.get("properties") if isinstance(inputs, dict) else None
+def _named_properties(schema: Any) -> dict[str, Any]:
+    """Properties by name, from JSON Schema or the contract task's typed list of {name, type} rows."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
     if isinstance(properties, list):
-        # The module contract task's typed shape: [{"name": ..., "type": ...}].
-        properties = {
-            row["name"]: row for row in properties if isinstance(row, dict) and isinstance(row.get("name"), str)
-        }
-    if not isinstance(properties, dict) or not {"page", "page_size"} & properties.keys():
+        return {row["name"]: row for row in properties if isinstance(row, dict) and isinstance(row.get("name"), str)}
+    return properties if isinstance(properties, dict) else {}
+
+
+def _returns_rows_and_total(schema: Any, depth: int = 0) -> bool:
+    """A response object holding a row array beside an integer total, at most three levels down."""
+    properties = _named_properties(schema)
+    total = properties.get("total")
+    if isinstance(total, dict) and total.get("type") == "integer" and any(
+        isinstance(row, dict) and row.get("type") == "array" for name, row in properties.items() if name != "total"
+    ):
+        return True
+    return depth < 3 and any(
+        isinstance(row, dict) and row.get("type") == "object" and _returns_rows_and_total(row, depth + 1)
+        for row in properties.values()
+    )
+
+
+def paged_read_query_error(action: Any) -> str | None:
+    """A paged list read must accept the whole query a server-paged table sends.
+
+    The trigger is the envelope that obliges a table to page on the server:
+    integer page and page_size inputs and a row array returned beside an integer
+    total, on an action pages can call. Run 35 (#1198) declared
+    list_my_reservations with that envelope but no search. Page review required a
+    server-paged table, a server-paged table always sends search, and the page
+    task had no binding left; the build failed after four attempts. The module
+    contract task owns the action, so the contract is refused there instead.
+    """
+    if not isinstance(action, dict) or action.get("api_surface") in {"internal", "admin_internal"}:
         return None
-    missing = [
-        f"{name} ({expected})" for name, expected in TABLE_QUERY_INPUTS
-        if not isinstance(properties.get(name), dict) or properties[name].get("type") != expected
-    ]
-    if not missing:
+    inputs = _named_properties(action.get("input_schema"))
+    if any(not isinstance(inputs.get(name), dict) or inputs[name].get("type") != "integer"
+           for name in ("page", "page_size")):
+        return None
+    if not _returns_rows_and_total(action.get("output_schema")):
+        return None
+    search = inputs.get("search")
+    if isinstance(search, dict) and search.get("type") == "string":
         return None
     return (
-        "a read that takes page inputs is a paged read, and a generated table always sends "
-        "page (integer), page_size (integer) and search (string). Declare "
-        f"{', '.join(missing)} in input_schema.properties; the service may ignore search when the "
-        "read has nothing to search."
+        "it takes integer page and page_size and returns rows with an integer total, so a page shows it "
+        "in a server-paged table, and that table always sends page, page_size and search (string). "
+        "Declare search (string) in input_schema.properties; the service may ignore it when the read "
+        "has nothing to search."
     )
 
 

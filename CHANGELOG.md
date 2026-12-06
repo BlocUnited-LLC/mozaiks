@@ -15,12 +15,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
-- A module read that takes `page` and `page_size` must now also take
-  `search`, and the module contract task refuses it otherwise, naming the
-  missing inputs. A generated table always sends all three. A live tool-lending
-  build declared a paged "my reservations" read without `search`, so no table
-  could call it, and the page task failed four times at the end of the build
-  where it could not change the contract.
+- A paged list read must now also take `search`. An action pages can call
+  that takes integer `page` and `page_size` and returns rows with an integer
+  `total` is shown in a server-paged table, which always sends all three. The
+  module contract task now refuses such an action without `search`. A live
+  tool-lending build declared a paged "my reservations" read without it, so no
+  table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Internal actions and reads
+  without that envelope are unaffected.
 - One busy or dropped provider call no longer ends a workflow stage. Every
   workflow agent that calls a model locally now retries transient provider
   failures, not only agents with a response schema. Provider calls no longer
