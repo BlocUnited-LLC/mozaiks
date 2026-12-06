@@ -73,7 +73,7 @@ async def test_pack_review_survives_capture_registration_and_bound_replay(
     from mozaiksai.core.session.build_context import load_trusted_build_context
     from mozaiksai.core.validation.compilation_inputs import resolve_app_compilation_inputs
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
-    from tests.test_designdocs_selected_pack_context import _prompt_runner
+    from tests.test_designdocs_selected_pack_context import _pack_actions, _prompt_runner
 
     root = tmp_path / "build_context"
     registry = root / "selection"
@@ -101,7 +101,7 @@ async def test_pack_review_survives_capture_registration_and_bound_replay(
     design_context.set("pack_selection", [row.model_dump() for row in authorization.identities])
     design_context.set("operator_contracts", selection.get("operator_contracts", []))
     prompt = await _prompt_runner(design_context)._run_prompt_middleware(SimpleNamespace(variables={}, prompt=[]))
-    assert f"{module_id}.{action}" in prompt
+    assert action in _pack_actions(prompt, module_id)
     bundle = inventory._bundle(pricing=False)
     bundle["access_policy"] = policy
 

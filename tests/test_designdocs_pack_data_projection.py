@@ -107,8 +107,10 @@ def test_selected_content_projects_the_verified_collection_and_real_actions(cont
         "pack_id": "content", "module_id": group["surface_id"], "collection": collection["name"],
         "entity": collection["entity"], "tenancy": collection["tenancy"],
     }]
+    assert "Pack module actions (module content)." in prompt
     for action in ("list_entries", "get_entry", "create_entry", "update_entry", "archive_entry"):
-        assert f"content.{action}" in prompt
+        assert f"\n  {action}: " in prompt
+        assert f"content.{action}" not in prompt
     assert "content.manage" in prompt
     assert '"data_contract": "selected_pack_data"' in prompt
     assert "class ContentHandler" not in prompt
@@ -165,7 +167,7 @@ def test_invalid_refreshed_pack_shared_owner_suppresses_all_collection_hints(
 
     assert _collections(prompt) == []
     assert "Selected pack collection ownership is unavailable" in prompt
-    assert "friends.send_friend_request" in prompt
+    assert "Pack module actions (module friends)." in prompt and "\n  send_friend_request: " in prompt
     assert "private_invalid_shared_marker" not in prompt
     assert "private_invalid_shared_marker" not in caplog.text
 
