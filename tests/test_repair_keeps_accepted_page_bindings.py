@@ -14,6 +14,7 @@ from copy import deepcopy
 import pytest
 import yaml
 
+from factory_app.workflows.AppGenerator.tools.code_file_utils import save_generated_code
 from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 from factory_app.workflows.AppGenerator.tools.task_integrity import (
     RepairOwnershipError,
@@ -21,6 +22,7 @@ from factory_app.workflows.AppGenerator.tools.task_integrity import (
 )
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.generator_support.page_data_bindings import page_query_binding_errors
 from mozaiksai.core.workflow.task_batches import task_evidence_digest, task_inventory_digest
 from tests.test_offline_generated_build_acceptance import _generated_build_files
 
@@ -108,6 +110,50 @@ def test_contract_repair_that_keeps_every_bound_field_is_admitted():
     widened = _module(files, lambda actions: _rows(actions).update(notes={"type": "string"}))
 
     assert validate_repair_candidate(context, {MODULE_PATH: widened}, existing=files) == {MODULE_PATH: widened}
+
+
+def test_a_repair_that_fixes_one_problem_of_a_failing_table_is_not_blamed_for_the_next():
+    """Server paging reports one incompatibility at a time (Codex review of #1213)."""
+    files = _generated_build_files()
+    page = yaml.safe_load(files[PAGE_PATH])
+    page["sections"][0]["config"].update(pagination_mode="server", pagination=True, page_size=20, total_key="total")
+    files[PAGE_PATH] = yaml.safe_dump(page, sort_keys=False)
+    files[MODULE_PATH] = _module(files, lambda actions: actions["list_orders"]["output_schema"]["properties"].update(
+        total={"type": "integer"},  # Declared, but not required: still incompatible after the inputs exist.
+    ))
+    context = _context(files)
+
+    def add_query_inputs(actions):
+        actions["list_orders"]["input_schema"]["properties"].update(
+            page={"type": "integer"}, page_size={"type": "integer"}, search={"type": "string"},
+        )
+
+    repaired = _module(files, add_query_inputs)
+    contracts = {
+        "before": {"orders/list_orders": next(a for a in yaml.safe_load(files[MODULE_PATH])["actions"] if a["id"] == "list_orders")},
+        "after": {"orders/list_orders": next(a for a in yaml.safe_load(repaired)["actions"] if a["id"] == "list_orders")},
+    }
+    before = page_query_binding_errors(page, contracts["before"])
+    after = page_query_binding_errors(page, contracts["after"])
+    assert before and after and before != after  # The repair exposes a different, already-present problem.
+
+    assert validate_repair_candidate(context, {MODULE_PATH: repaired}, existing=files) == {MODULE_PATH: repaired}
+
+
+def test_the_contract_save_rejects_a_repair_that_drops_a_column_an_accepted_page_shows():
+    files = _generated_build_files()
+    context = _context(files)
+    module = yaml.safe_load(files[MODULE_PATH])
+    list_orders = next(action for action in module["actions"] if action["id"] == "list_orders")
+    list_orders["output_schema"]["properties"]["orders"]["items"]["properties"].pop("customer_name")
+    context.set("structured_output", {"module_contract": {"module_id": "orders", "module_yaml": module}})
+
+    result = save_generated_code(context)
+
+    assert result["status"] == "rejected", result
+    assert "'customer_name' is not a declared row field in 'orders/list_orders' output_schema" in result["error"]
+    assert detach(context.get("generated_files")) == files
+    assert not detach(context.get("code_files"))
 
 
 def test_a_page_error_the_bundle_already_had_is_not_charged_to_the_repair():

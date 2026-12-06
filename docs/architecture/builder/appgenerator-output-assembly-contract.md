@@ -733,10 +733,14 @@ pages outside them bind. When a candidate changes a `module.yaml`,
 `validate_repair_candidate` checks every accepted page outside the repair's
 paths against the module contracts before and after the candidate. The checks
 cover table and metric fields, server-query inputs, and the actions the page
-reads or posts to, using the wiring gate's own checks. Any failure the
-candidate adds rejects it whole; failures the bundle already had are not
-charged to it. The task's one retry names each broken binding and its valid
-fields, so a contract repair cannot spend a page task's repair.
+reads or posts to, using the wiring gate's own checks. Each data-bound section
+is checked on its own. A data or query check that the section passed before and
+fails after, or a bound action the candidate removes, rejects the candidate
+whole. A section that already failed a check stays with its page owner, whose
+repair sees every failure. Those checks can stop at a section's first problem,
+so a repair that fixes one of them is not blamed for the next one shown. The
+task's one retry names each broken binding and its valid fields, so a contract
+repair cannot spend a page task's repair.
 Auth scaffolding uses an assembled
 `app.json` when present. A rejected or empty plan cannot fall through to standalone
 page generation.

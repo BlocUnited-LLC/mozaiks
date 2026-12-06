@@ -430,27 +430,42 @@ def validate_repair_candidate(
     return admitted
 
 
-def _page_binding_failures(page: dict[str, Any], contracts: dict[str, dict[str, Any]]) -> dict[str, str]:
-    """A page's binding failures, keyed without the valid-field list that changes with the schema."""
-    failures = [
-        *page_data_binding_errors(page, contracts),
-        *(failure["error"] for failure in page_query_binding_errors(page, contracts)),
-    ]
-    bound = reachable_page_action_keys([page]) | {key for _, key, _ in iter_data_bound_sections(page) if key}
-    failures.extend(f"binds '{key}', which no module declares" for key in sorted(bound) if key not in contracts)
-    return {failure.split(" Valid fields: ", 1)[0]: failure for failure in failures}
+def _section_binding_failures(
+    page: dict[str, Any], contracts: dict[str, dict[str, Any]],
+) -> dict[tuple[int, str], list[str]]:
+    """Each data-bound section's data and query failures, the section checked on its own.
+
+    Both checks can stop at a section's first problem (a missing array skips
+    its columns; server paging reports one incompatibility), so a section is the
+    unit that passes or fails a check. Checking it alone, at its own location
+    and with the contract it reads (inherited or its own), keeps one section's
+    failures from standing in for another's.
+    """
+    checks: dict[tuple[int, str], list[str]] = {}
+    for index, (section, key, location) in enumerate(iter_data_bound_sections(page)):
+        if not key:
+            continue
+        config = {name: value for name, value in section["config"].items() if name != "children"}
+        config["api_endpoint"] = f"/api/modules/{key}"
+        alone = {"name": location.rsplit("/", 1)[0], "sections": [{**section, "config": config}]}
+        checks[(index, "data")] = page_data_binding_errors(alone, contracts)
+        checks[(index, "query")] = [failure["error"] for failure in page_query_binding_errors(alone, contracts)]
+    return checks
 
 
 def foreign_page_binding_regressions(
     existing: Mapping[str, str], admitted: Mapping[str, str], deleted: Iterable[str],
     allowed: Collection[str | None],
 ) -> list[str]:
-    """Binding failures a repair's module contract changes add to accepted pages it does not own.
+    """Bindings of accepted pages outside a repair that held before its module changes and fail after.
 
     The repair request already says to preserve public contracts; this makes it
     binding (mozaiks#1198 run 42: a contract repair dropped two read fields that
     accepted page tables showed, and the page task spent its own repair on it).
-    Failures the bundle already had are not charged to the repair.
+    Only a check a section passed before is charged: a section that already
+    failed it stays with its page owner, whose repair sees every failure, and a
+    repair that fixes one of its problems is not blamed for the next one shown.
+    An action the page reads or posts to that the repair removes is charged too.
     """
     from .validate_wiring import _generated_module_action_contracts
 
@@ -474,9 +489,13 @@ def foreign_page_binding_regressions(
             continue  # The page's own gate reports unparseable YAML.
         if not isinstance(page, dict):
             continue
-        known = _page_binding_failures(page, before_contracts)
+        passed = {check for check, failures in _section_binding_failures(page, before_contracts).items() if not failures}
+        for check, failures in _section_binding_failures(page, after_contracts).items():
+            if check in passed:
+                regressions.extend(f"{path}: {failure}" for failure in failures)
+        bound = reachable_page_action_keys([page]) | {key for _, key, _ in iter_data_bound_sections(page) if key}
         regressions.extend(
-            f"{path}: {failure}" for key, failure in _page_binding_failures(page, after_contracts).items()
-            if key not in known
+            f"{path}: binds '{key}', which this repair's module contract no longer declares"
+            for key in sorted(bound) if key in before_contracts and key not in after_contracts
         )
     return regressions
