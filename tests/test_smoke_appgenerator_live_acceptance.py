@@ -413,9 +413,8 @@ async def test_appgenerator_acceptance_blocks_integration_repair_after_global_bu
             "generated_workflow_trigger_events": integration["trigger_events"],
             "bundle_repair_attempt_count": 2,
             # The budget went to these tasks already; a repeat waits on the cap.
-            "bundle_repair_result": {"history": [
-                {"task_id": task["task_id"], "status": "responded", "failure_fingerprint": "an earlier failure"}
-                for task in task_state["app_build_plan"]["build_tasks"]
+            "bundle_repair_result": {"selected_task_ids": [
+                task["task_id"] for task in task_state["app_build_plan"]["build_tasks"]
             ]},
             **task_state,
         }

@@ -1676,12 +1676,18 @@ def validate_workflow_integration_contract(
                 # The module contract assigned the workflow binding declares its
                 # capability and owns the reaction. Naming that file lets repair
                 # reach it; a glob has no single owner and blocked live run 39.
+                # Several declaring modules are themselves ambiguous: keep the glob.
+                declaring = sorted({
+                    str(PurePosixPath(capability["path"]).parent)
+                    for capability in workflow_capabilities
+                    if capability["capability_id"] == capability_id and capability["target"] == workflow_name
+                })
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_reaction_declared",
                         "path": (
-                            str(PurePosixPath(matching_capability["path"]).parent / "contracts" / "reactions.yaml")
-                            if matching_capability is not None else "modules/*/contracts/reactions.yaml"
+                            f"{declaring[0]}/contracts/reactions.yaml"
+                            if len(declaring) == 1 else "modules/*/contracts/reactions.yaml"
                         ),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "

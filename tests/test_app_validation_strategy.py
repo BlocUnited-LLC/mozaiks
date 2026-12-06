@@ -1022,9 +1022,8 @@ async def test_app_bundle_acceptance_blocks_bundle_repair_after_max_attempts() -
 
     _accept_support_tasks(context, files)
     # Both attempts were spent repairing these tasks: repeats wait on the cap.
-    context.set("bundle_repair_result", {"history": [
-        {"task_id": task["task_id"], "status": "responded", "failure_fingerprint": "an earlier failure"}
-        for task in context.get("app_build_plan")["build_tasks"]
+    context.set("bundle_repair_result", {"selected_task_ids": [
+        task["task_id"] for task in context.get("app_build_plan")["build_tasks"]
     ]})
     result = await module.run_app_bundle_acceptance_gate(files=files, context_variables=context)
 
@@ -1244,6 +1243,30 @@ def test_every_owned_task_gets_one_repair_after_the_shared_budget_is_spent():
     blocked = prepare_bundle_repair({"passed": False, "diagnostics": [changed]}, context)
 
     assert blocked["status"] == "blocked" and blocked["target_agent"] is None  # a tried task waits on the cap
+
+
+def test_a_nonselecting_validation_between_repairs_does_not_make_a_task_untried_again():
+    # #1205 review: deterministic acceptance passes and calls the policy without
+    # selecting, which drops the active proposal from history; build validation
+    # then fails the same owned file again. The selection record must still cap it.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/tools.yaml"
+    _accept_tasks(context, {}, {"pages": ("AppSchemaAgent", [page])})
+    failure = {"passed": False, "diagnostics": [{"path": page, "error": "frontend build failed"}]}
+    selections = []
+    for _ in range(6):
+        repair = prepare_bundle_repair(failure, context)
+        selections.append(repair["target_agent"])
+        if repair["active"]:
+            state = context.get("bundle_repair_result")
+            state["active"] = {**state["active"], "status": "responded"}
+            context.set("bundle_repair_result", state)
+        prepare_bundle_repair({"passed": True, "diagnostics": []}, context, select_repairs=False)
+
+    assert selections == ["AppSchemaAgent", "AppSchemaAgent", None, None, None, None]
+    assert context.get("bundle_repair_result")["selected_task_ids"] == ["pages"]
 
 
 def test_a_reaction_diagnostic_naming_its_module_has_one_repair_owner():
