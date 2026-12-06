@@ -13,7 +13,10 @@ from factory_app.workflows._shared.document_revision import (
     document_revision_context,
 )
 from factory_app.workflows._shared.platform.build_target import require_build_binding
-from factory_app.workflows._shared.revision_app_source import revision_baseline_required
+from factory_app.workflows._shared.revision_app_source import (
+    design_revision_source,
+    revision_baseline_required,
+)
 from factory_app.workflows._shared.surface_ownership import (
     declare_collection_entities,
     entity_ownership_facts,
@@ -932,21 +935,37 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
     }
 
 
-def _validate_distinct_page_files(experience_spec: dict[str, Any], context_variables: Any) -> None:
+async def _plan_review_checks_page_files(context_variables: Any) -> bool:
+    """Whether app plan review will hold this design's pages to distinct files.
+
+    validate_plan_coverage skips page files for a brownfield build and for a
+    revision of an accepted app (revision_baseline_required), whose pages keep
+    the files they already have. AppGenerator settles the second only in
+    hydrate_revision_files: a design revision whose design has no
+    implementation yet is a first generation, planned like a new app.
+    DesignDocs runs before that hydration, so it asks the same question.
+    """
+    if _cv_get(context_variables, "brownfield_build_path"):
+        return False
+    if not revision_baseline_required(context_variables):
+        return True
+    return (
+        context_variables.get("workflow_sequence") == "design_revision"
+        and await design_revision_source(context_variables) is None
+    )
+
+
+async def _validate_distinct_page_files(experience_spec: dict[str, Any], context_variables: Any) -> None:
     """Every approved page needs its own page file.
 
     App planning must keep each approved route, so two routes that materialize
     to one file leave it no valid plan (mozaiks#1198 run 50: /shifts and
-    /manage/shifts). Routes are chosen here, where they can still change.
-
-    Run it on the pages left after ownership normalization, which removes
-    platform-owned pages, and only where plan review checks page files: not for
-    a brownfield build, and not for a revision of an accepted app, whose pages
-    keep the files they already have.
+    /manage/shifts). Routes are chosen here, where they can still change. Run
+    it on the pages left after ownership normalization, which removes
+    platform-owned pages.
     """
-    if _cv_get(context_variables, "brownfield_build_path") or revision_baseline_required(context_variables):
-        return
-    if collisions := page_path_collisions(experience_spec["pages"]):
+    collisions = page_path_collisions(experience_spec["pages"])
+    if collisions and await _plan_review_checks_page_files(context_variables):
         raise ValueError(
             "experience_spec pages must materialize to distinct page files: "
             f"{describe_page_path_collisions(collisions)}. A page file is named from the last "
@@ -1348,7 +1367,7 @@ async def save_design_docs_bundle(
             data_contract=data_contract,
             experience_spec=experience_spec,
         )
-        _validate_distinct_page_files(experience_spec, context_variables)
+        await _validate_distinct_page_files(experience_spec, context_variables)
         data_contract = _compose_reviewed_pack_data(data_contract, surface_map, pack_authorization)
         if not data_contract["surfaces"]:
             raise ValueError("data_contract.surfaces must be a non-empty list")

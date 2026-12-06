@@ -9,12 +9,16 @@ for inventing an unreviewed page, and the build ended.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
+from factory_app.workflows._shared.revision_app_source import revision_baseline_required
+from factory_app.workflows.AppGenerator.tools import hydrate_app_revision_context as hydrate
 from factory_app.workflows.AppGenerator.tools.app_plan_review import validate_plan_coverage
 from factory_app.workflows.DesignDocs.tools import save_design_doc
+from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import page_path_collisions
 from tests import test_designdocs_capability_ownership as ownership
@@ -95,19 +99,57 @@ def test_a_page_the_platform_takes_over_collides_with_nothing(persistence):
     assert {page["route"] for page in detach(context.get("experience_spec"))["pages"]} == {"/reports", "/audit/login"}
 
 
-@pytest.mark.parametrize("build", ["revision", "brownfield"])
-def test_only_a_new_app_is_held_to_distinct_page_files(persistence, monkeypatch, build):
-    # Plan review checks page files only when it plans a new app: an accepted
-    # app's pages keep the files they already have.
-    if build == "revision":
-        context = inventory._context(monetized=False)
-        monkeypatch.setattr(save_design_doc, "revision_baseline_required", lambda context: True)
-    else:
-        context = inventory._context(monetized=False, brownfield="extend")
+def test_a_brownfield_design_is_not_held_to_distinct_page_files(persistence):
+    # Plan review does not check a brownfield app's page files.
+    context = inventory._context(monetized=False, brownfield="extend")
 
     result = inventory._save(context, _with_second_reports_page("/manage/reports"))
 
     assert result["outcome"] == "saved", result
+
+
+class _AcceptedAppRead(Exception):
+    """AppGenerator went on to read an accepted app, so plan review skips page files."""
+
+
+_REVISION = {"build_mode": "revision", "artifact_kind": "design_docs", "run_build_binding": {"phase": "refinement"}}
+
+
+@pytest.mark.parametrize("state,implementation,checked", [
+    pytest.param({}, None, True, id="new_app"),
+    pytest.param({**_REVISION, "workflow_sequence": "full_rebuild"}, None, True, id="full_rebuild"),
+    pytest.param({**_REVISION, "workflow_sequence": "conceptual_replan"}, None, True, id="conceptual_replan"),
+    pytest.param({**_REVISION, "workflow_sequence": "design_revision"}, None, True,
+                 id="design_revision_before_any_app"),
+    pytest.param({**_REVISION, "workflow_sequence": "design_revision"}, "av_accepted_app", False,
+                 id="design_revision_of_an_app"),
+    pytest.param({**_REVISION, "workflow_sequence": "app_surface_revision"}, None, False,
+                 id="app_surface_revision"),
+])
+def test_design_docs_checks_page_files_exactly_when_app_planning_will(monkeypatch, state, implementation, checked):
+    # DesignDocs runs before AppGenerator decides, in hydrate_revision_files,
+    # whether a revision is a first generation. Both must reach one answer, or
+    # a design saves pages that no plan can keep (Codex review of #1215).
+    async def implementation_of_the_design(context):
+        return implementation
+
+    async def read_accepted_app(*args, **kwargs):
+        raise _AcceptedAppRead
+
+    for module in (save_design_doc, hydrate):
+        monkeypatch.setattr(module, "design_revision_source", implementation_of_the_design)
+    monkeypatch.setattr(hydrate, "read_revision_source", read_accepted_app)
+
+    designed = asyncio.run(save_design_doc._plan_review_checks_page_files(ContextVariablesBridge(dict(state))))
+    planning = ContextVariablesBridge(dict(state))
+    try:
+        asyncio.run(hydrate.hydrate_revision_files(planning))
+    except _AcceptedAppRead:
+        pass
+    # validate_plan_coverage skips page files exactly when the baseline is required.
+    planned = not revision_baseline_required(planning)
+
+    assert (designed, planned) == (checked, checked)
 
 
 def test_plan_review_names_the_routes_that_collide():
