@@ -4180,7 +4180,7 @@ models:
       pagination_mode:
         type: AppPaginationMode
         default: client
-        description: Select server when the list endpoint returns a bounded page. Omitted input defaults to client; explicit null is invalid. Server requires pagination=true, page_size (1-100), data_source, data_key, and total_key; requests canonical page/page_size/search inputs. Client operates only on loaded rows. Server owns search and stable ordering; column sorting is disabled.
+        description: Select server when the list endpoint returns a bounded page. Omitted input defaults to client; explicit null is invalid. Server requires pagination=true, page_size (1-100), data_source, data_key, and total_key; requests canonical page/page_size/search inputs. Client operates only on loaded rows. Server owns search and stable ordering; column sorting is disabled. Code sets server, pagination, total_key and an omitted page_size (20) when the bound action declares page/page_size/search and returns required items/total, so only server paging is valid.
       total_key:
         type: optional_str
         description: Required response path to a nonnegative integer total in server mode; null in client mode. Count all rows matching the same owner scope and literal search, before paging.
