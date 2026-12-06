@@ -82,6 +82,8 @@ class _SDKScenario:
     final_text: str = "Intake finished."
     # The source agent's reply to its nth model request, when replies differ per request.
     source_replies: tuple[str, ...] = ()
+    # Which of the source agent's model requests call ``tool_names``.
+    tool_call_requests: tuple[int, ...] = (1,)
     mutate_context: bool = False
     requests: Counter[str] = field(default_factory=Counter)
     calls: list[str] = field(default_factory=list)
@@ -94,7 +96,7 @@ class _SDKScenario:
         self.request_bodies.append(payload)
         agent = payload["model"]
         self.requests[agent] += 1
-        call_tools = agent == self.source and self.requests[agent] == 1 and self.tool_names
+        call_tools = agent == self.source and self.requests[agent] in self.tool_call_requests and self.tool_names
         message: dict[str, Any] = {"role": "assistant", "content": self.final_text}
         if agent == self.source and self.source_replies:
             message["content"] = self.source_replies[min(self.requests[agent], len(self.source_replies)) - 1]
@@ -497,6 +499,43 @@ async def test_channel_turn_reply_off_schema_is_corrected_within_the_same_ag2_tu
     assert "could not be validated as _IntakeSummary" in ask["content"]
     assert "structured output was not a JSON object" in ask["content"]
     assert correction["response_format"]["json_schema"]["name"] == "_IntakeSummary"
+
+
+@pytest.mark.asyncio
+async def test_a_correction_runs_no_tool_and_cannot_route_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A correction only rewrites the reply (#1204 review).
+
+    Here the correction calls ``complete_intake``, whose ToolCalled edge hands off to
+    AgentB. The tool must not run, and the turn's routing must not see the call.
+    """
+    scenario = _SDKScenario(
+        tool_names=("complete_intake",),
+        tool_call_requests=(2,),
+        source_replies=("Intake finished.", "", '{"intake_complete": true}'),
+    )
+    result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
+
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert scenario.calls == []  # the refused tool never executed
+    assert scenario.requests == {"AgentA": 3}  # no handoff: AgentB never ran
+    [packet] = _packets(result, "AgentA")
+    assert packet["body"] == '{"intake_complete": true}'
+    assert (packet.get("routing") or {}).get("kind") != "handoff"
+    refused = [message for message in scenario.request_bodies[2]["messages"] if message["role"] == "tool"]
+    assert len(refused) == 1 and "Tools are unavailable while correcting" in refused[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_registry_key_matched_by_normalized_name_is_corrected_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The correction resolves the agent's model with the packet check's own lookup rule."""
+    scenario = _SDKScenario(tool_names=(), source_replies=("Intake finished.", '{"intake_complete": true}'))
+    result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"agent_a": _IntakeSummary})
+
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert scenario.requests == {"AgentA": 2}
+    assert result.structured_outputs == [
+        {"agent": "AgentA", "model_name": "_IntakeSummary", "structured_data": {"intake_complete": True}},
+    ]
 
 
 @pytest.mark.asyncio

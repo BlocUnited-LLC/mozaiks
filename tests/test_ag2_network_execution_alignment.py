@@ -191,9 +191,15 @@ def _isolated_runtime_platform_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(orchestration_patterns_module, "get_platform_hooks", lambda: registry)
 
 
+class _EmptyHistory:
+    async def get_events(self) -> list[Any]:
+        return []
+
+
 class _Reply:
     def __init__(self, body: str) -> None:
         self.body = body
+        self.history = _EmptyHistory()  # AgentReply.history; a schema correction forks it
 
 
 @pytest.mark.anyio
@@ -1683,13 +1689,14 @@ async def test_ag2_network_runner_reports_invalid_initial_agent() -> None:
 
 @pytest.mark.anyio
 async def test_ag2_network_runner_fails_invalid_structured_output_contract() -> None:
+    planner = _DeterministicAgent("PlannerAgent", '{"unexpected": true}')
     result = await AG2NetworkRunner().run(
         AG2NetworkRunnerRequest(
             workflow_name="AlignmentSmoke",
             chat_id="chat-1",
             app_id="app-1",
             agents={
-                "PlannerAgent": _DeterministicAgent("PlannerAgent", '{"unexpected": true}'),
+                "PlannerAgent": planner,
             },
             transition_rules=[
                 {
@@ -1709,6 +1716,12 @@ async def test_ag2_network_runner_fails_invalid_structured_output_contract() -> 
     assert result.channel_id
     assert result.close_reason == "workflow_complete"
     assert "structured output validation failed for PlannerAgent" in str(result.error)
+    # AG2-WP-007: the turn plus two bounded corrections, each on a forked stream without tools.
+    turn, *corrections = planner.ask_calls
+    assert len(corrections) == 2
+    for call in corrections:
+        assert call["kwargs"]["stream"] is not turn["kwargs"]["stream"]
+        assert [type(factory).__name__ for factory in call["kwargs"]["middleware"]] == ["Middleware"]
 
 
 @pytest.mark.anyio
