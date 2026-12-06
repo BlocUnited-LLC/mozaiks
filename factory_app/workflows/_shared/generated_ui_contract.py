@@ -33,20 +33,24 @@ except Exception:  # pragma: no cover - import failures are surfaced by runtime 
 REMOVED_PRIMITIVES = {"Badge", "Card", "Stat"}
 SURFACE_PRIMITIVES = {"Panel", "SurfaceCard"}
 # Copy that marks an unfinished or leaked-design surface, matched as whole
-# words. TODO and TBD count only as the uppercase markers an author leaves,
-# because "Todo" names a to-do app's records. A JSX or object `placeholder`
-# attribute is an input hint, not copy. Ordinary domain words are never flags:
+# ASCII words, so a match is always one the former substring check also made.
+# TODO and TBD count only as the uppercase markers an author leaves, because
+# "Todo" names a to-do app's records. Ordinary domain words are never flags:
 # live run 42 (mozaiks#1198) was refused for "Monitor tool handoffs" on a
 # tool-lending page, and "posture" is a fitness or security subject.
+_COPY_FLAG_FLAGS = re.IGNORECASE | re.ASCII
 COPY_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("placeholder", re.compile(r"\bplaceholder\b(?!\s*[=:])", re.IGNORECASE)),
-    ("lorem", re.compile(r"\blorem\b", re.IGNORECASE)),
-    ("coming soon", re.compile(r"\bcoming soon\b", re.IGNORECASE)),
-    ("todo", re.compile(r"\bTODO\b")),
-    ("tbd", re.compile(r"\bTBD\b")),
-    ("control room", re.compile(r"\bcontrol room\b", re.IGNORECASE)),
-    ("kpi wall", re.compile(r"\bkpi wall\b", re.IGNORECASE)),
+    ("placeholder", re.compile(r"\bplaceholder\b", _COPY_FLAG_FLAGS)),
+    ("lorem", re.compile(r"\blorem\b", _COPY_FLAG_FLAGS)),
+    ("coming soon", re.compile(r"\bcoming soon\b", _COPY_FLAG_FLAGS)),
+    ("todo", re.compile(r"\bTODO\b", re.ASCII)),
+    ("tbd", re.compile(r"\bTBD\b", re.ASCII)),
+    ("control room", re.compile(r"\bcontrol room\b", _COPY_FLAG_FLAGS)),
+    ("kpi wall", re.compile(r"\bkpi wall\b", _COPY_FLAG_FLAGS)),
 )
+# In React source, the lowercase `placeholder` prop or key names an input's
+# hint (`placeholder="Search"`, `{ placeholder: 'Search' }`), not copy.
+_INPUT_HINT_SYNTAX = re.compile(r"\bplaceholder(?=\s*[=:])", re.ASCII)
 FONT_FLAGS = ("rajdhani", "orbitron", "bungee")
 DEEP_IMPORT_FLAGS = (
     "@mozaiks/chat-ui/ui/primitives/",
@@ -670,7 +674,7 @@ def audit_generated_react_files(
                 )
                 break
 
-        matched_copy_flags = copy_flags(content)
+        matched_copy_flags = copy_flags(_INPUT_HINT_SYNTAX.sub("", content))
         if matched_copy_flags:
             warnings.append(
                 f"{filename} contains placeholder/internal copy ({', '.join(sorted(set(matched_copy_flags)))})."

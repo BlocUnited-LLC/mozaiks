@@ -6,6 +6,7 @@ from factory_app.workflows._shared.generated_ui_contract import (
     VALID_PAGE_TYPES,
     audit_generated_react_files,
     audit_page_schemas,
+    copy_flags,
 )
 
 
@@ -887,6 +888,7 @@ def test_domain_copy_is_not_placeholder_copy(copy: str) -> None:
     ("TODO: describe this page", "todo"),
     ("Pricing TBD", "tbd"),
     ("Placeholder", "placeholder"),
+    ("Placeholder: replace me", "placeholder"),
     ("Operations control room", "control room"),
     ("Team KPI wall", "kpi wall"),
 ])
@@ -896,18 +898,38 @@ def test_unfinished_or_design_vocabulary_copy_is_still_flagged(copy: str, flag: 
     assert any(f"placeholder/internal copy ({flag})" in warning for warning in audit_page_schemas([page]))
 
 
-def test_a_react_input_placeholder_attribute_is_not_placeholder_copy() -> None:
+def _react_copy_warnings(body: str) -> list[str]:
     warnings = audit_generated_react_files(
         [{
             "filename": "ui/pages/custom/ToolSearch.jsx",
             "content": (
                 "import { Panel } from '@mozaiks/chat-ui/ui';\n"
                 "export default function ToolSearch(){\n"
-                "  return <Panel title=\"Find a tool\"><input placeholder=\"Search tools\" /></Panel>;\n"
+                f"  return <Panel title=\"Find a tool\">{body}</Panel>;\n"
                 "}\n"
             ),
         }],
         source_label="generated custom route",
         require_jsx=True,
     )
-    assert not any("placeholder/internal copy" in warning for warning in warnings)
+    return [warning for warning in warnings if "placeholder/internal copy" in warning]
+
+
+@pytest.mark.parametrize("body", [
+    "<input placeholder=\"Search tools\" />",
+    "<input {...{ placeholder: 'Search tools' }} />",
+])
+def test_a_react_input_placeholder_prop_is_not_placeholder_copy(body: str) -> None:
+    assert _react_copy_warnings(body) == []
+
+
+@pytest.mark.parametrize("body", ["Placeholder: replace me", "{/* placeholder */}", "Lorem ipsum"])
+def test_visible_react_copy_markers_are_still_flagged(body: str) -> None:
+    """Codex on #1210: only the prop syntax names an input hint, not copy reading "Placeholder:"."""
+    assert _react_copy_warnings(body)
+
+
+def test_copy_flags_match_ascii_words_only() -> None:
+    """Every match is one the former lowercase substring check also made (Codex on #1210)."""
+    assert copy_flags("comıng soon") == []
+    assert copy_flags("Coming soon") == ["coming soon"]

@@ -14,9 +14,12 @@ Purpose:
 - stop noisy generated UI patterns before files are finalized
 - stop unfinished or leaked-design copy. Visible page copy and generated React
   are matched for whole-word markers:
-  - `Lorem`, `Coming soon` and `Placeholder` (not a `placeholder=` input hint);
+  - `Lorem`, `Coming soon` and `Placeholder`. In React code, a lowercase
+    `placeholder` prop or key names an input's hint and is not copy;
   - uppercase `TODO` and `TBD`;
   - the design phrases `control room` and `KPI wall`.
+
+  Matching is over ASCII words.
 
   Visible page copy means titles, subtitles, labels, descriptions, messages
   and empty states. Ordinary domain words are not flags: a tool-lending page's
