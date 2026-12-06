@@ -8,8 +8,7 @@ from typing import Any
 
 from factory_app.workflows._shared.hook_utils import update_agent_section
 from factory_app.workflows._shared.workflow_integration import (
-    workflow_binding_declarers,
-    workflow_binding_module,
+    workflow_binding_assignments,
     workflow_integration_metadata_from_context,
     workflow_integration_source_error,
     workflow_integration_source_pin,
@@ -42,7 +41,9 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         return
 
     blocks = []
-    app_plan = detach(context.get("app_build_plan"))
+    # The module contract assigned each binding; validation names the same module
+    # when the binding is incomplete, so repair reaches it.
+    assignments = workflow_binding_assignments(context) if agent.name == "ConfigMiddlewareAgent" else {}
     task = detach(context.get("current_build_task")) or {}
     task_modules = {
         match[1] for path in task.get("owned_paths") or []
@@ -56,13 +57,9 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         if agent.name == "AppPlanAgent":
             block = _build_app_plan_block(name, capability_id, startup_mode, events)
         elif agent.name == "ConfigMiddlewareAgent":
-            # Factory wires a result-bearing workflow's capability and reaction itself.
-            # Validation names the same module when the binding is incomplete, so repair reaches it.
-            assigned = None if workflow.get("result_write_plans") else workflow_binding_module(
-                app_plan, capability_id, workflow_binding_declarers(context.get("generated_files"), capability_id, name),
-            )
             block = _build_config_middleware_block(
-                capability_id, events, workflow_name=name, assigned=assigned, task_modules=task_modules,
+                capability_id, events, workflow_name=name, assigned=assignments.get(capability_id),
+                task_modules=task_modules,
             )
         else:
             block = _build_generic_block(name, capability_id, startup_mode)

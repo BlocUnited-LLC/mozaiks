@@ -237,6 +237,33 @@ def test_a_result_bearing_workflow_does_not_hide_the_next_workflows_assignment(m
     assert "This module contract (support_tickets) is assigned the binding" in prompt
 
 
+@pytest.mark.parametrize(("module", "assigned"), [("support_tickets", True), ("tools", False)])
+def test_the_manifest_guard_lets_only_the_assigned_module_write_its_reactions(module, assigned):
+    """Live run 47: the guard forbade the reactions companion the binding requires, costing a repair."""
+    from factory_app.workflows.AppGenerator.tools.hook_domain_catalog_context import (
+        inject_module_file_manifest_guard,
+    )
+    from tests.test_hook_domain_catalog_context import _FakeAgent
+
+    integration = default_workflow_integration()
+    task = {"task_id": f"{module}_contract", "task_type": "module_contract", "capability_pack_id": module,
+            "owned_paths": [f"modules/{module}/module.yaml", f"modules/{module}/contracts/events.yaml"]}
+    agent = _FakeAgent(name="ConfigMiddlewareAgent", context_variables={
+        "generated_workflow_name": integration["workflow_name"],
+        "generated_workflow_capability_id": integration["capability_id"],
+        "generated_workflow_startup_mode": integration["startup_mode"],
+        "generated_workflow_trigger_events": integration["trigger_events"],
+        "current_build_task": task,
+        "app_build_plan": {"build_tasks": [task], "event_flows": [_flow("support_tickets")]},
+    })
+
+    inject_module_file_manifest_guard(agent, [])
+
+    line = next(text for text in agent.system_message.splitlines() if f"modules/{module}/contracts/reactions.yaml" in text)
+    assert ("omit; leave" in line) is not assigned
+    assert "module_contract.reactions_yaml" in line
+
+
 def test_without_one_assigned_module_the_prompt_is_unchanged():
     prompt = _contract_prompt([MANIFEST], [_flow("support_tickets"), _flow("tools")])
     assert "emit these reaction entries only in the module contract assigned the binding" in prompt

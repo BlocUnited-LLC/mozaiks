@@ -23,7 +23,8 @@ This project follows a practical pre-1.0 changelog format:
   already names the module that produces a workflow's trigger events. That
   module is now told to declare the workflow and route its trigger, and every
   other module is told not to. If it still leaves the binding out, repair goes
-  to that module. A module that already declares the workflow keeps it.
+  to that module. A module that already declares the workflow keeps it, and
+  the assigned module is no longer told not to write the file that routes it.
 - A repair of one part of a generated app no longer breaks pages that were
   already accepted. A live tool-lending build's contract repair was asked to
   fix smoke fixtures. It also dropped two read fields that accepted page tables
