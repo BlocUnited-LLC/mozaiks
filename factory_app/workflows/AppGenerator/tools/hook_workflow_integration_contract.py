@@ -8,6 +8,7 @@ from typing import Any
 
 from factory_app.workflows._shared.hook_utils import update_agent_section
 from factory_app.workflows._shared.workflow_integration import (
+    workflow_binding_declarers,
     workflow_binding_module,
     workflow_integration_metadata_from_context,
     workflow_integration_source_error,
@@ -56,7 +57,10 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
             block = _build_app_plan_block(name, capability_id, startup_mode, events)
         elif agent.name == "ConfigMiddlewareAgent":
             # Factory wires a result-bearing workflow's capability and reaction itself.
-            assigned = None if workflow.get("result_write_plans") else workflow_binding_module(app_plan, capability_id)
+            # Validation names the same module when the binding is incomplete, so repair reaches it.
+            assigned = None if workflow.get("result_write_plans") else workflow_binding_module(
+                app_plan, capability_id, workflow_binding_declarers(context.get("generated_files"), capability_id, name),
+            )
             block = _build_config_middleware_block(
                 capability_id, events, workflow_name=name, assigned=assigned, task_modules=task_modules,
             )
@@ -126,9 +130,11 @@ def _build_config_middleware_block(
 ) -> str:
     """The reactions for one workflow binding, and whether this module contract is assigned it.
 
-    The approved plan assigns the binding to the module that produces its
-    trigger events. Telling each contract task whether that is its own module
-    keeps the binding from being left out (mozaiks#1198 run 45) or declared twice.
+    ``assigned`` comes from ``workflow_binding_module``: the module already
+    declaring the capability, else the plan's one producer of its trigger
+    events. Validation names that same module's files when the binding is
+    incomplete. Telling each contract task whether that is its own module keeps
+    the binding from being left out (mozaiks#1198 run 45) or declared twice.
     """
     if assigned and assigned not in task_modules:
         return (
@@ -138,9 +144,9 @@ def _build_config_middleware_block(
     lines = [f"module.yaml workflow target: {workflow_name}", f"Workflow capability_id: {capability_id}"]
     if assigned:
         lines.extend([
-            f"This module contract ({assigned}) is assigned the binding: the approved plan's event_flows name it "
-            "as the producer of the trigger events.",
-            f"HARD CONSTRAINT: declare a module.yaml capabilities[] entry with kind: workflow, capability_id: "
+            f"This module contract ({assigned}) is assigned the binding: it already declares this workflow "
+            "capability, or the approved plan's event_flows name it as the producer of the trigger events.",
+            f"HARD CONSTRAINT: keep or add a module.yaml capabilities[] entry with kind: workflow, capability_id: "
             f"{capability_id} and target: {workflow_name}, and emit these reaction entries in this module's "
             "contracts/reactions.yaml.",
         ])

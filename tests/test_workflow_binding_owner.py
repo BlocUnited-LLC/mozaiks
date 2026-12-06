@@ -15,7 +15,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from factory_app.workflows._shared.workflow_integration import workflow_binding_module
+from factory_app.workflows._shared.workflow_integration import (
+    workflow_binding_declarers,
+    workflow_binding_module,
+)
 from factory_app.workflows.AppGenerator.tools import app_validation
 from factory_app.workflows.AppGenerator.tools.hook_workflow_integration_contract import (
     inject_workflow_integration_contract,
@@ -146,7 +149,7 @@ def test_without_a_plan_binding_two_modules_still_leave_the_repair_blocked():
     assert {item["block_reason"] for item in repair["diagnostics"]} == {"missing_or_ambiguous_owner"}
 
 
-def _contract_prompt(task_paths, flows):
+def _contract_prompt(task_paths, flows, generated_files=None):
     integration = default_workflow_integration()
     agent = SimpleNamespace(name="ConfigMiddlewareAgent", system_message="Module contract author", context_variables={
         "generated_workflow_name": integration["workflow_name"],
@@ -155,6 +158,7 @@ def _contract_prompt(task_paths, flows):
         "generated_workflow_trigger_events": integration["trigger_events"],
         "app_build_plan": {"event_flows": flows},
         "current_build_task": {"task_type": "module_contract", "owned_paths": task_paths},
+        "generated_files": generated_files or {},
     })
     agent.update_system_message = lambda text: setattr(agent, "system_message", text)
     inject_workflow_integration_contract(agent, [])
@@ -173,6 +177,43 @@ def test_another_module_contract_is_told_not_to_declare_it():
     assert "module support_tickets is assigned this binding. Do not declare" in prompt
     assert f"event_type: {DEFAULT_TRIGGER_EVENT_TYPE}" not in prompt
     assert "module.yaml workflow target" not in prompt
+
+
+def _declared_elsewhere_files():
+    """The producer leaves the binding out; module tools declares the capability but routes no reaction."""
+    integration, files = _undeclared_binding_files()
+    files["modules/tools/module.yaml"] = yaml.safe_dump({
+        "module": {"id": "tools", "name": "Tools"}, "actions": [],
+        "capabilities": [{"id": "overdue_workflow", "kind": "workflow", "capability_id": integration["capability_id"],
+                          "target": integration["workflow_name"]}],
+    })
+    return integration, files
+
+
+def test_a_module_declaring_the_capability_keeps_the_binding_in_prompt_and_diagnostic():
+    """Validation and the contract prompt name one owner, so repair is asked for what the prompt allows."""
+    integration, files = _declared_elsewhere_files()
+    flows = [_flow("support_tickets")]
+    context = _integration_context(integration, app_build_plan={"event_flows": flows})
+
+    result = app_validation.validate_workflow_integration_contract(files, context)
+    declarer = _contract_prompt(["modules/tools/module.yaml"], flows, files)
+    producer = _contract_prompt([MANIFEST], flows, files)
+
+    assert _paths(result) == {"workflow_trigger_reaction_declared": "modules/tools/contracts/reactions.yaml"}
+    assert "This module contract (tools) is assigned the binding" in declarer
+    assert f"event_type: {DEFAULT_TRIGGER_EVENT_TYPE}" in declarer
+    assert "module tools is assigned this binding. Do not declare" in producer
+    assert "module.yaml workflow target" not in producer
+
+
+def test_several_declarers_leave_the_owner_undetermined():
+    plan = {"event_flows": [_flow("reservations")]}
+    assert workflow_binding_module(plan, DEFAULT_WORKFLOW_CAPABILITY_ID, {"tools"}) == "tools"
+    assert workflow_binding_module(plan, DEFAULT_WORKFLOW_CAPABILITY_ID, {"tools", "notes"}) is None
+    integration, files = _declared_elsewhere_files()
+    assert workflow_binding_declarers(files, integration["capability_id"], integration["workflow_name"]) == {"tools"}
+    assert workflow_binding_declarers(files, integration["capability_id"], "OtherWorkflow") == set()
 
 
 def test_a_result_bearing_workflow_does_not_hide_the_next_workflows_assignment(monkeypatch):

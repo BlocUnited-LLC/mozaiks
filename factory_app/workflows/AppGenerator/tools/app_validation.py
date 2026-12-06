@@ -1535,17 +1535,25 @@ def validate_workflow_integration_contract(
     }
     plan = _context_get(context_variables, "app_build_plan")
 
-    def assigned_module_path(capability_id: str, relative: str, glob: str) -> str:
-        """The plan-assigned module's file for a binding no module declares, else the glob.
+    def assigned_module_path(capability_id: str, workflow_name: str, relative: str) -> str:
+        """The file of the module assigned a workflow binding, else a glob.
 
-        A glob has no single owner, so repair cannot reach it (mozaiks#1198
-        run 45: the producing module left the binding out, and the build ended
-        with nothing to repair).
+        A module already declaring the capability owns the binding; with none,
+        the plan's one producer of its trigger events does. The contract prompt
+        applies the same rule, so the module told to declare the binding is the
+        one a repair reaches. A glob has no single owner, so repair cannot reach
+        it (mozaiks#1198 run 45: the producing module left the binding out, and
+        the build ended with nothing to repair).
         """
-        module = workflow_binding_module(plan, capability_id)
+        declarers = {
+            PurePosixPath(capability["path"]).parts[1]
+            for capability in workflow_capabilities
+            if capability["capability_id"] == capability_id and capability["target"] == workflow_name
+        }
+        module = workflow_binding_module(plan, capability_id, declarers)
         if module and f"modules/{module}/module.yaml" in generated_files:
             return f"modules/{module}/{relative}"
-        return glob
+        return f"modules/*/{relative}"
 
     for workflow in metadata.get("workflows") or []:
         if not isinstance(workflow, dict):
@@ -1610,7 +1618,7 @@ def validate_workflow_integration_contract(
             failed_tests.append(
                 {
                     "test": "workflow_capability_declared",
-                    "path": assigned_module_path(capability_id, "module.yaml", "modules/*/module.yaml"),
+                    "path": assigned_module_path(capability_id, workflow_name, "module.yaml"),
                     "error": (
                         f"Workflow {workflow_name!r} must be declared as a module workflow capability "
                         f"with capability_id {capability_id!r}."
@@ -1687,26 +1695,13 @@ def validate_workflow_integration_contract(
                     }
                 )
             if (event_type, capability_id) not in capability_reactions:
-                # The module contract assigned the workflow binding declares its
-                # capability and owns the reaction. Naming that file lets repair
-                # reach it; a glob has no single owner and blocked live run 39.
-                # Several declaring modules are themselves ambiguous: keep the glob.
-                # With none declaring it, the plan's assigned module owns it.
-                declaring = sorted({
-                    str(PurePosixPath(capability["path"]).parent)
-                    for capability in workflow_capabilities
-                    if capability["capability_id"] == capability_id and capability["target"] == workflow_name
-                })
+                # The module contract assigned the workflow binding owns the
+                # reaction. Naming that file lets repair reach it; a glob has no
+                # single owner and blocked live runs 39 and 45.
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_reaction_declared",
-                        "path": (
-                            f"{declaring[0]}/contracts/reactions.yaml" if len(declaring) == 1
-                            else "modules/*/contracts/reactions.yaml" if declaring
-                            else assigned_module_path(
-                                capability_id, "contracts/reactions.yaml", "modules/*/contracts/reactions.yaml",
-                            )
-                        ),
+                        "path": assigned_module_path(capability_id, workflow_name, "contracts/reactions.yaml"),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "
                             f"{capability_id!r} by contracts/reactions.yaml."
