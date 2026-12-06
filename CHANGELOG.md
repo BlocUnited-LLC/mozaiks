@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A module whose read needs an explicit smoke fixture no longer fails at
+  assembly after its contract was accepted. Assembly checked every module's
+  reads against its smoke fixtures but rebuilt the module without its
+  `contracts/fixtures.yaml`. A live tool-lending build's `get_loans` fixture
+  passed the contract task, then assembly refused the same read as unbound.
+  An assembly failure gets no repair round, so the build stopped. Assembly
+  now closes each module with the fixtures its contract task wrote.
 - A generated page's table on a paged list now gets its server paging without
   a correction round. When a DataTable's module action takes `page`,
   `page_size` and `search` and returns required `items` and `total`, client
