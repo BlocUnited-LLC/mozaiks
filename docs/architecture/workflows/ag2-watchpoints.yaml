@@ -68,14 +68,15 @@ watchpoints:
 
   - watchpoint_id: AG2-WP-007
     ag2_surface: Response-schema correction on workflow-channel turns
-    mozaiks_surface: mozaiksai/core/workflow/outputs/runtime_validation.py
-    status: WATCH
+    mozaiks_surface: mozaiksai/core/adapters/ag2_network_runner.py
+    status: ACTIVE
     last_verified_version: "1.3.4"
-    trigger: Workflow-channel turns validate and correct the reply against the agent's response_schema before AG2 packs the round-end packet.
-    replacement_condition: Let AG2 own channel-turn schema correction; keep Mozaiks fail-closed validation of each packet.
+    trigger: Workflow-channel turns validate and correct the reply against the agent's structured output before AG2 packs the round-end packet.
+    replacement_condition: Delete _correct_channel_turn_reply, its per-turn ask override and the factory's tool-less _mozaiks_correction_agent; let AG2 own channel-turn schema correction; keep Mozaiks fail-closed validation of each packet.
     verification_tests:
       - tests/test_structured_output_fail_closed.py
       - tests/test_ag2_network_tool_routing.py
+      - tests/test_channel_turn_schema_correction.py
 
   - watchpoint_id: AG2-WP-008
     ag2_surface: Deterministic task graph scheduling and observation

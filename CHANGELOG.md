@@ -26,10 +26,169 @@ This project follows a practical pre-1.0 changelog format:
   calls 403). App and tenant ids now come from `app_id` and `tenant_id` claims,
   as preview clients already carry; `KEYCLOAK_APP_ID_CLAIM` and
   `KEYCLOAK_TENANT_ID_CLAIM` rename them.
+- A module whose read needs an explicit smoke fixture no longer fails at
+  assembly after its contract was accepted. Assembly checked every module's
+  reads against its smoke fixtures but rebuilt the module without its
+  `contracts/fixtures.yaml`. A live tool-lending build's `get_loans` fixture
+  passed the contract task, then assembly refused the same read as unbound.
+  An assembly failure gets no repair round, so the build stopped. Assembly
+  now closes each module with the fixtures its contract task wrote.
+- Ordinary app wording no longer fails a generated page's copy check. The
+  check matched words such as `handoff`, `posture` and `todo` anywhere in a
+  page's visible text. A live tool-lending build was refused at the last gate
+  for "Monitor tool handoffs", and a to-do app titled "My Todos" could never
+  pass. The check now looks only for whole-word markers of unfinished or
+  leaked-design copy: Lorem, Coming soon, Placeholder, uppercase TODO and
+  TBD, `control room` and `KPI wall`.
+- A generated page's table on a paged list now gets its server paging without
+  a correction round. When a DataTable's module action takes `page`,
+  `page_size` and `search` and returns required `items` and `total`, client
+  mode cannot reach later pages, so server paging is the only valid setting. Two live
+  tool-lending builds each spent their one page correction writing exactly
+  that. Page compilation now writes `pagination_mode: server`,
+  `pagination: true`, `total_key: total` and, when omitted, `page_size: 20`,
+  and logs the change, but only when the result passes the server paging
+  check. An optional or nullable envelope, a missing query input, a page size
+  the action rejects, or a ResourceTable is still refused. A server table also
+  now needs its action to accept typed search unless the table sets
+  `search: false`, because the search box is on by default.
+- A collection's `search_by` now always finds one record. A live tool-lending
+  build designed `tools` with `search_by: name`. Names can repeat, the authored
+  get looked tools up by `tool_id`, and no repair could reconcile the two.
+  DesignDocs now keeps a `search_by` only when it is the generated record id
+  or a unique index keys it alone, apart from `app_id` and an owned
+  collection's owner field. Any other value, such as a title or the owner
+  field of a collection with several records per user, is cleared to null so
+  get reads use the record id. The change is recorded in the design's field
+  normalizations. The DesignDocs prompt and schema now state this rule.
+  Designs saved before this change still compile as they were.
+- AppGenerator's automatic repair now reaches every part of the app that
+  failed validation. Two repair rounds were shared by all failing tasks, so a
+  live tool-lending build fixed its pages and module contract and then
+  stopped, leaving its service task's one-line defect unrepaired. Each failing
+  task now gets at least one repair; the two-round limit applies to repeat
+  repairs. A missing workflow trigger reaction now names the module file that
+  must declare it, where it previously matched several and could never be
+  repaired. Generated services are also told not to swallow errors with
+  `except Exception: pass`.
+- One malformed structured reply no longer ends a workflow run. AG2 packs a
+  workflow-channel turn's raw reply without validating it, so a single
+  invalid key in an agent's JSON failed the whole build: a live tool-lending
+  build lost 15 minutes of AppGenerator work to `{"status": "status"}` where
+  `{"name": "status"}` belonged. Within the same turn, the runner now asks a
+  tool-less copy of the agent (same prompt, model and schema) to correct a
+  reply that fails its structured output, at most twice. The copy is shown the
+  rejected reply and the exact validation error. A correction cannot run a
+  tool or change where the workflow goes next, and a reply that is still
+  invalid fails the run as before.
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
+- A paged list read that the approved plan shows in a table must now also take
+  `search`. When a planned DataTable or ResourceTable binds an action that takes
+  integer `page` and `page_size` and returns rows with a required `total`, page
+  review requires a server-paged table, which always sends all three. The
+  module contract task now refuses such an action without `search`. A live
+  tool-lending build declared its "My Reservations" table's read without it, so
+  no table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Reads no planned table shows
+  are unaffected.
+- DesignDocs no longer copies a pack action's module name into action ids.
+  Its prompt listed a selected pack's actions as `module.action` (for example
+  `notification_settings.get_notification_preferences`), while surface reads,
+  owned mutations and role grants accept only the bare id. A live tool-lending
+  build spent its last two design repairs on that and failed. The prompt now
+  lists each module's actions by bare id under the module's heading.
+- One busy or dropped provider call no longer ends a workflow stage. Every
+  workflow agent that calls a model locally now retries transient provider
+  failures, not only agents with a response schema. Provider calls no longer
+  stream by default: no Mozaiks consumer reads provider chunks, and a call that
+  has streamed cannot be retried. A live build lost DesignDocs to Gemini
+  `503 UNAVAILABLE` ("high demand") sent 78 seconds into a streamed reply; the
+  same error on a complete response is retried. A Gemini, OpenAI or Anthropic
+  call that does not stream now always has a timeout: the configured one, a
+  supplied Gemini HTTP client's, or 600 seconds. Anthropic now receives it, so a
+  large output budget no longer needs streaming. Set `streaming: true` in the
+  LLM config to opt back in.
+
+- An app that selects the notifications pack now assembles. Its plan carries
+  a row for the pack's `notification_settings` module, and assembly compiled
+  canonical reads, writes and `schemas.py` over the pack's own module, so the
+  pack's `service.py` imported helpers that no longer existed and the build
+  failed at the last step. The pack now ships the module complete (notifications
+  0.1.17 adds its `policy.py` and declares its package marker), so assembly
+  leaves it exactly as the pack ships it, as it already did for messaging,
+  social, files, support, commerce and content.
+- An app whose reviewed data contract lists the exact fields a role-protected
+  write accepts (`lifecycle.module_writes`) no longer fails at the end of
+  AppGenerator over that write's request. When a module contract declared a
+  narrower request than the reviewed one, the mismatch surfaced only at
+  assembly, after every task had run, and no automatic repair could reach it.
+  The module contract task now refuses such a request straight away, naming
+  the exact approved request, while the task can still be retried.
+- An app that selects the notifications pack, or another pack whose modules
+  have names other than the pack's own (messaging, social), no longer fails
+  AppGenerator plan review. The pack's own plan row was read as an app module,
+  so review demanded hand-written files for a module nobody approved, such as
+  `modules/notifications/`. The row now stays the pack's reviewed identity. A
+  task that tries to build such a module is refused with the modules the pack
+  actually ships. A plan that keeps the pack's row no longer stops review from
+  adding an approved app module the planner left out.
+- A generated app's list search can cover only the fields the product asks
+  for. A data-contract collection may declare `search_fields` (for example
+  `["title"]`); the list search matches only those, and still matches every
+  text field when none are declared. A refinement such as "search notes by
+  title" is routed as a design change so the contract can change.
+- When a generated app's get action misses a record it just created, runtime
+  validation now names the field the canonical get looks records up by, and
+  why, instead of only suggesting a fixture. AppGenerator states that key to
+  the service author up front.
+- A generated app's canonical get finds a record by the same key its update
+  and delete use: `search_by` when the data contract sets one, else the record
+  id its canonical create assigns (`<entity>_id`, else `id`). Before, such a
+  collection with no `search_by` was looked up by Mongo `_id`, which the app
+  never shows. A page can now offer edit and delete on it without a unique
+  index. A collection without a canonical create (written by a workflow) still
+  uses Mongo `_id`, the only key every record carries.
+- A generated app without sign-in no longer ships pages nobody can open. Pages
+  require sign-in unless they say otherwise, so a page that left it out showed a
+  blank preview. AppGenerator now makes such pages public, tells the page author
+  the app has no sign-in, and refuses a page that explicitly requires sign-in.
+- A repaired page is no longer discarded when the repair uses the page's
+  display label as its name. Assembly names a page after its file (`notes`);
+  a repair that sent `Notes` kept both copies, and their shared route
+  rejected every such repair. The repaired page now replaces the assembled
+  page with the same name or route and takes its file name.
+- A write hook whose body is only `pass` or `...` no longer fails the build:
+  the generated service gives it the explicit `return None` it already
+  returned. The hook stays, so every caller still finds it, and a hook
+  returning None changes nothing.
+- A repair whose output was rejected at save gets one retry that names the
+  rejection, when budget remains and no untried task is waiting. Before, one
+  stray token in an unrelated file blocked the task for the rest of the run.
+- Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
+  beside a live table on a list or dashboard page, which the bundle scan
+  would later refuse, and tells the planner to use the table's empty copy.
+- The module author is told up front when an app has no sign-in: leave the
+  built-in create, update and delete actions without an `api_surface`, since
+  every visitor already reaches them as the anonymous user. Marking them
+  `public` cost a repair round in most no-sign-in builds, and is still
+  refused. The hint, like the page author's, is given only when every input
+  that decides sign-in agrees, and never when a reusable pack is selected.
+- A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
+  reported by the bundle scan instead of crashing it.
 - AppGenerator no longer plans module records on a page section that can only
   show static content. Plan review refuses a data binding on a primitive such
   as Timeline and names the primitives that load records, so a generated app
   shows what it saves.
+- Factory assigns a module manifest and backend writer when a revision adds an
+  approved action. Final validation names any reviewed actions missing from the bundle.
 - Agents on Gemini no longer leave optional fields out of their structured
   output. Gemini now receives the same every-key-required schema as OpenAI, so
   a field such as AgentGenerator's no-workflow rationale arrives as a value or
@@ -211,6 +370,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- Private records can opt in to one read-only teammate per record. The owner can
+  replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP
   service. Self-hosted operators and managed hosts set the same `SMTP_*` names,
   which the generated env examples and deployment manifest now list. The pack's
@@ -708,6 +869,7 @@ This project follows a practical pre-1.0 changelog format:
   design step repeated the same omission until its repair attempts ran out.
   When a design save is refused, the retry now opens with the exact reason,
   instead of leaving it as one value at the end of a long prompt.
+
 - App Studio cancels abandoned data loads during navigation and development
   StrictMode replay, preventing duplicate detail requests while keeping refresh available.
 

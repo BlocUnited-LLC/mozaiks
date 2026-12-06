@@ -44,7 +44,10 @@ from mozaiksai.core.workflow.execution.network_graph import (
     compile_transition_rules_to_graph,
     resolve_next_agent,
 )
-from mozaiksai.core.workflow.outputs.runtime_validation import normalize_json_candidate_text
+from mozaiksai.core.workflow.outputs.runtime_validation import (
+    normalize_json_candidate_text,
+    structured_model_for_agent,
+)
 
 from .context import DerivedContextManager
 from .context.authority import TASK_BATCH_WRITER, require_unchanged_runtime_authority
@@ -84,9 +87,6 @@ def _require_frontend_context_scope(frontend_context: Mapping[str, Any] | None, 
     if roots.intersection(projected):
         raise ValueError("Saved workflow input snapshots cannot be supplied by frontend context")
 
-
-def _normalized_agent_name(value: str) -> str:
-    return "".join(ch.lower() for ch in str(value or "") if ch.isalnum())
 
 async def _fetch_chat_session_extra_context(
     persistence_manager: Any,
@@ -240,8 +240,7 @@ def _structured_agent_json_visibility_reason(
     if not structured_registry:
         return None
 
-    agent_key = _normalized_agent_name(agent_name)
-    if not any(_normalized_agent_name(key) == agent_key for key in structured_registry):
+    if structured_model_for_agent(structured_registry, agent_name) is None:
         return None
 
     candidate = normalize_json_candidate_text(str(content or ""))
@@ -348,21 +347,6 @@ def _safe_handoff_context_preview(
     return preview
 
 
-def _structured_model_for_agent(
-    structured_registry: dict[str, Any] | None,
-    agent_name: str,
-) -> Any | None:
-    if not structured_registry:
-        return None
-    if agent_name in structured_registry:
-        return structured_registry[agent_name]
-    agent_key = _normalized_agent_name(agent_name)
-    for candidate_name, model_cls in structured_registry.items():
-        if _normalized_agent_name(candidate_name) == agent_key:
-            return model_cls
-    return None
-
-
 def _structured_output_validation_failed(runner_result: Any) -> bool:
     return (
         getattr(runner_result, "status", None) is RunStatus.FAILED
@@ -386,7 +370,7 @@ async def _dispatch_agent_packet_output(
     """Validate and dispatch this turn's output before AG2 folds its packet."""
     from .outputs.runtime_events import emit_validated_agent_output
 
-    model_cls = _structured_model_for_agent(structured_registry, agent_name)
+    model_cls = structured_model_for_agent(structured_registry, agent_name)
     if model_cls is None:
         return
     causation_id = str(getattr(packet, "causation_id", "") or "")

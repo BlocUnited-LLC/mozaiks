@@ -119,7 +119,8 @@ def forbid_current(monkeypatch):
         "workflow_bundle_artifact_version_id": "generated-workflow",
     },
 ], ids=["pinned-design-revision", "app-rebuild-after-workflow-export"])
-async def test_workflow_loads_pinned_snapshot_and_server_specialist_with_execution_usage(monkeypatch, forbid_current, source_context):
+@pytest.mark.parametrize("provider", [None, "openai", "gemini"])
+async def test_workflow_loads_pinned_snapshot_and_server_specialist_with_execution_usage(monkeypatch, forbid_current, source_context, provider):
     snapshot = _snapshot()
     source = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(loader, "load_context_graph_for_tool", source)
@@ -130,7 +131,8 @@ async def test_workflow_loads_pinned_snapshot_and_server_specialist_with_executi
     )
     analyze = AsyncMock(return_value=assessment)
     monkeypatch.setattr(loader, "DependencyGraphAgent", lambda: SimpleNamespace(analyze=analyze))
-    context = _context(dependency_graph={"recommended_paths": ["caller-injection.py"]}, **source_context)
+    context = _context(run_build_binding={**BINDING, "refinement_model": provider},
+                       dependency_graph={"recommended_paths": ["caller-injection.py"]}, **source_context)
 
     await loader.load_context_graph_context(context)
 
@@ -139,6 +141,7 @@ async def test_workflow_loads_pinned_snapshot_and_server_specialist_with_executi
     assert (tool_context.app_id, tool_context.target_app_id, tool_context.build_record_id) == ("factory", "customer", "baseline")
     assert (tool_context.build_family, tool_context.build_key) == ("app_bundle", "app_bundle")
     usage = analyze.call_args.kwargs["usage_context"]
+    assert analyze.call_args.kwargs["refinement_model"] == provider
     assert (usage.app_id, usage.user_id, usage.chat_id) == ("factory", "owner", "chat")
     assert usage.run_build_binding.target_app_id == "customer"
     pack = context.get("context_graph_pack")

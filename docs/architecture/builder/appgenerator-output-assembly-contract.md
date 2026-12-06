@@ -22,6 +22,9 @@ fixture. Reference-bearing schemas remain conservative and require an explicit
 fixture, without remote schema resolution during this proof. Get actions still
 require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
+Assembly closes each module manifest again together with its authored
+`contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
+same proof at assembly. Assembly reads the fixtures and never rewrites them.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain
@@ -45,6 +48,11 @@ ServiceAgent emits each Python file once in `ServiceOutput.python_files`.
 serializes the typed files into the internal `code_files` representation used by
 task admission, assembly, repair persistence and export. File ownership, Python
 validation and contained runtime acceptance still apply to those exact files.
+
+On a business-services retry, the worker sees the rejected file metadata once
+and the Python contents as multiline text. The candidate display is capped at
+16,000 characters and marks truncation. Recovery retains the full typed
+candidate, and the replacement passes the usual file ownership and Python checks.
 
 The injected write-ownership inventory uses the same compiler decision as
 materialization. It names code-owned CRUD methods to omit and protected app-wide
@@ -188,6 +196,9 @@ action `href` hints from section `config_hint` mappings, including nested
 presentation hints. Navigation `href` values remain intact. DesignDocs supplies
 presentation intent without endpoint URLs. Typed `data_source` references remain
 authoritative; invalid references identify the page and section in feedback.
+For a declarative `ActionButton`, each write belongs in an `actions[]` entry
+with its own `data_source`. DesignDocs asks for a correction before approval
+if a candidate puts the module reference on the button group itself.
 Generated files remain subject to the existing binding and wiring checks for
 endpoint strings and unresolved references. No module is guessed from a URL or
 page name.
@@ -279,8 +290,8 @@ modal that stays unopened.
 
 The collection is the approved data-contract collection whose canonical list
 read the table binds; its identifier is the `search_by` field the canonical
-get read looks up, else a declared `id` field, else the field of a unique
-single-field index. Mutation shape candidates are the surface map's
+get read looks up, else the record id its canonical create assigns
+(`<entity>_id`, else `id`), else the field of a unique single-field index. Mutation shape candidates are the surface map's
 `owned_mutations` together with the collection's canonical writes
 (`create_<entity>`, `update_<entity>`, `delete_<entity>`, which code compiles
 for a module-written collection whether or not the design repeats them), and
@@ -298,6 +309,19 @@ carry their own ids (`open-<action>`), so they never collide with an authored
 action id. A constructed form's explicit `{form.<field>}` payload entries are
 served by the page renderer with the coerced field value's own type, so a
 number field reaches the action as a JSON number.
+
+A reviewed management control for a `verified_teammate` collection places
+Share on its app-owned page. It selects a row from that collection's list and
+opens a form for the teammate's account ID. When both native operations are
+approved and this is the only reviewed management control, the same table also
+offers Revoke access. Separate explicit placements stay on their reviewed
+routes. Paid actions require explicit placement and keep the subscription's
+compiled gate. A page cannot introduce a native sharing action with no approved
+placement. Every opener of a sharing dialog must carry a selected row from the
+reviewed collection, including nested modal paths. Structured action references
+and page roles determine placement. An ambiguous or hidden list requires page
+repair. The runtime checks ownership for both actions and verifies the
+recipient's tenancy before granting access.
 
 ### Rejection and pack-owned outputs
 
@@ -343,6 +367,11 @@ When revising an existing custom action, the module-contract worker receives
 its accepted action declaration from the verified source bundle. The prompt
 names required nullable response members and gives their typed property flags.
 A nullable value and an omitted response key are different API contracts.
+
+The service worker receives the handler names and bounded implementation
+excerpts for custom actions retained from the selected source. When it owns
+the handler or base handler, task admission checks the compiled module against
+its current action declarations, including methods inherited from a base class.
 
 The approved business-services task keeps the final backend inventory in
 `owned_paths`. At AG2 dispatch, Factory moves each canonical module
@@ -557,6 +586,20 @@ next-page query, including empty search and a representative nonempty query when
 search is enabled. Extra required inputs cannot be supplied
 by this fixed query contract. Internal-only actions are not browser endpoints.
 
+The module contract task enforces the same query on the actions the approved
+plan shows in a table. When an AppBuildPlan page's `sections_hint` binds a
+DataTable or ResourceTable to an action that takes integer `page` and
+`page_size` and returns a required row array beside a required integer
+`total`, that action must also declare string `search`. Otherwise the task
+output is refused, naming the input. The rule is `planned_table_bindings` and
+`paged_read_query_error` in
+`mozaiksai/core/workflow/generator_support/page_data_bindings.py`, applied by
+`close_module_actions`. The page task cannot change a module contract, so a
+missing `search` found only at page review could not be repaired. Actions no
+planned table shows, and envelopes that do not oblige server paging, are not
+affected. The rule checks only the plan's explicit `sections_hint` bindings; a
+table bound later is still checked at page review.
+
 `data_key` and `total_key` resolve through required inline object properties to
 an array of explicitly typed objects and an integer respectively. Schema references are not supported in this
 bounded binding contract and are never fetched. Missing or incompatible bindings
@@ -672,6 +715,10 @@ See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 AppPlanAgent clears stale plan/task state before validating a replacement.
 For a feature revision that preserves a verified login policy, its first model
 request includes the accepted sign-in strategy, mode and empty role list.
+When the selected app already uses brokered OIDC and the proposed mode is
+null, Factory keeps its verified strategy and provider for either role-free
+sign-in label. Explicit provider, signup and role changes still require the
+corresponding reviewed scope.
 The file-contract prompt names the reviewed result module's schema and migration
 owners and identifies the business-services owner of per-user account handlers.
 Completed or partial batches advance to assembly; successfully assembled partial
@@ -774,7 +821,7 @@ blank id, or would close a dependency cycle is left to those checks.
 Selected pack inventory is resolved before coverage construction.
 Canonical worker mapping and selected subscription, refinement, and split-admin
 task file requirements are also shared with validation. Explicit approved action
-names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to a declared `id`, then Mongo `_id`. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
+names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup: a unique field such as `email` is never replaced by a generated id, and DesignDocs save clears a `search_by` no unique index keys (see the data contract revision contract). Canonical get falls back to the record id canonical create assigns, the same key update and delete address; a collection without canonical create falls back to Mongo `_id`, the only key every record carries. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
 Subscription providers must be explicit or already selected, and facade/client
 dependencies follow registered bindings rather than task prose.
 Section hints bind only to actions that exist. A `sections_hint[].data_source`
@@ -844,6 +891,11 @@ copy the old implementation wholesale. The reader bounds archive size, file
 count, and individual file size; a source exceeding these limits blocks the
 revision rather than silently dropping files.
 Auth scaffolding remains deterministic Factory materialization outside build tasks.
+Prompt guidance that tells an author the app has no sign-in
+(`app_has_no_sign_in_for_context`) is given only when the approved plan's strategy,
+roles and `auth_mode`, the owned collections and the reviewed roles all agree, and
+never when a reusable pack is selected; the write compiler still refuses an
+anonymous `api_surface` on a canonical write in every app.
 `validate_app_bundle_from_request` invokes `save_auth_scaffold` before every
 acceptance check, including user-reply and repair re-entry. It uses the admitted
 `app.json` and route manifest, including accepted repairs, and idempotently adds
@@ -900,6 +952,37 @@ regex intent, and unexposed-field isolation. It does not prove that generated
 code implements the instructions. Generated-app acceptance must still probe
 later-page records, literal matching, and foreign/no-op mutations with event
 observation.
+
+For a feature revision, Factory compares the approved app-owned module actions
+with the declarations in the accepted source archive. If an action is missing,
+the reviewed plan assigns `modules/{module}/module.yaml` to a `module_contract`
+task. For a persistent module, the plan also assigns its schemas and repository
+to their usual owners. The backend task and affected page tasks depend on the
+manifest. The contract worker receives the full approved action inventory,
+including the actions the revision retains. DesignDocs and the data contract
+supply action IDs. The interview describes the work to the user.
+
+When a feature revises the accepted app's design, Factory compares the
+ordered sections of each declarative page with the exact DesignDocs input
+recorded on the accepted app. Factory loads both design records by ID, verifies
+their summary manifests, and checks that the reviewed summary used at launch
+matches the stored child record. New or changed sections require a page worker
+for that route, including when a layout or modal has no executable action
+reference. The worker binds controls to the reviewed module manifests. A
+saved plan that omits the page writer must return to plan review before dispatch.
+
+For an approved addition of single-teammate read access to a private collection,
+ServiceAgent can review a compilation of its accepted backend. Factory loads the
+selected archive, checks the admitted manifest and schemas, and runs the same
+read and write compilers used for worker admission. The offer binds the original
+request, source build and archive digest, dependency graph, changed functions
+and resulting file hashes. The worker may select those exact files or author
+the task. Changed custom action contracts, permission gates, and work beyond the
+native compilers require ordinary authoring.
+
+When the service task also owns the module's account-data handler, Factory
+checks the accepted file against the prior collection contract and includes
+the handler rendered from the reviewed contract in the proposed file hashes.
 
 Each normalized `module_contract` task reserves its module's optional
 `contracts/events.yaml` alongside `module.yaml`. This reserves write authority,
@@ -1612,10 +1695,20 @@ existing batch rather than artifact repair. `app_task_recovery_result` retains
 the outcome; `app_task_recovery_status` projects completed/partial progress back
 to assembly. Unknown root diagnostics are never reconstructed.
 
-Accepted tasks may receive a scoped artifact correction. The same two-proposal
-budget covers all artifact diagnostics. A repeated, rejected, or interrupted
-lane stays blocked while an independent eligible owner can use a remaining
-proposal. Each save validates the entire candidate before applying any change;
+Accepted tasks may receive a scoped artifact correction, one task per cycle.
+Every task that owns an eligible diagnostic is repaired at least once, even
+after other tasks have spent the shared two-proposal budget. The budget bounds
+repeat proposals for tasks already tried, so the total stays bounded by the
+approved task inventory. Live run 39 (mozaiks#1198) spent both proposals on
+its page and contract tasks, and its service task's one-line defect ended the
+build unrepaired. A diagnostic must name an exact owned path to be repaired. A
+missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
+module that declares the workflow capability, the module assigned the binding.
+A saved proposal that leaves the same
+diagnostics (no progress), an interrupted proposal, or a second rejected one
+blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
+retry whose request names the rejection, after every untried eligible owner has
+used the budget first. Each save validates the entire candidate before applying any change;
 foreign writes/deletions are rejected, and unrelated accepted output is preserved.
 Canonical optional-path rules cannot override another explicit task owner.
 

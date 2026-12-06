@@ -7,10 +7,22 @@ content: |
   - feature: add a capability within the current product direction.
   - core: change the target user, value proposition, product identity, business model or architectural direction.
 
+  A request that sets or changes which stored fields a search, filter or
+  lookup covers, such as "search notes by title", is a schema revision:
+  classify it as design, even when it is phrased as adding a search field.
+  The approved data contract declares those fields, and only a design
+  revision changes it.
+
   Set requires_workflow_revision for an existing app when it needs a new or changed AI
   workflow, such as a new event trigger or a change to the result saved on a record.
   Ordinary CRUD, UI copy or presenting an existing workflow unchanged do not qualify.
-  Preserve core when the underlying product concept changes.
+  Set requires_app_contract_revision for an existing app when the user asks for a
+  new durable business action or a change to who can read or modify a record.
+  For example, letting an owner share one private record with a chosen reader
+  changes its access contract. A new control for an existing action, a visual
+  or copy edit, or an implementation fix within existing permissions does not.
+  Set both revision flags when a request changes a workflow and an app contract. Preserve core when the
+  underlying product concept changes.
 
   For an app bundle set branding_intent only when the entire request fits one intent:
   - theme_color_patch (patch): change an existing app-wide color token. A local indicator,

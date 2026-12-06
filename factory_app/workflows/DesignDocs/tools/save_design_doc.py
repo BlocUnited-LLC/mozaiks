@@ -37,11 +37,13 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import compile_data_contract
 from mozaiksai.core.workflow.generator_support.data_contract_fields import (
     canonical_write_fields,
+    normalize_search_by,
     normalize_structured_defaults,
     validate_collection_fields,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     access_policy_sha256,
+    collection_read_grants,
     explicit_module_writes,
     validate_design_page_roles,
 )
@@ -49,6 +51,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     CANONICAL_WRITE_OPERATIONS,
     canonical_read_actions_for_surface,
     canonical_write_action_id,
+    canonical_write_actions_for_surface,
 )
 from mozaiksai.core.workflow.generator_support.module_role_grants import (
     PackAuthorization,
@@ -123,14 +126,15 @@ async def _review_access_policy(
     page_roles = validate_design_page_roles(experience_spec, policy)
     identities = [row.model_dump() for row in (pack_authorization.identities if pack_authorization else ())]
     module_writes = explicit_module_writes(data_contract)
+    read_grants = collection_read_grants(data_contract)
     receipt = {
         "status": "not_required", "policy_sha256": access_policy_sha256(
-            policy, experience_spec, pack_identities=identities, module_writes=module_writes,
+            policy, experience_spec, pack_identities=identities, module_writes=module_writes, read_grants=read_grants,
         ),
         "target_app_id": binding.target_app_id, "build_id": binding.build_id,
         "pack_identities": identities,
     }
-    empty_scope = not module_writes and not identities and not policy["grants"] and not any(page_roles.values())
+    empty_scope = not (module_writes or read_grants or identities or policy["grants"] or any(page_roles.values()))
     if empty_scope and not context_variables.get("design_docs_review_requested_changes"):
         return receipt
     user_id, chat_id = _cv_get(context_variables, "user_id"), _cv_get(context_variables, "chat_id")
@@ -153,6 +157,9 @@ async def _review_access_policy(
         for action, fields in row["actions"].items():
             inputs = "client-editable fields " + ", ".join(fields) if fields else "no client-editable fields"
             checkpoints.append(f"{collection} allows {action} with {inputs}.")
+    for row in read_grants:
+        checkpoints.append(f"{row['module']}.{row['collection']} lets an owner share one record with one verified teammate "
+                           "in the same workspace. The teammate can read it. Only the owner can edit or change sharing.")
     checkpoints.extend(f"Selected pack {row['pack_id']} version {row['version']} ({row['digest']})." for row in identities)
     from factory_app.workflows._shared.pack_selection import rows_for_pack_choices
 
@@ -823,6 +830,9 @@ def _validate_design_collections(
             logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
             field_normalizations.append(message)
         validate_collection_fields(collection, path)
+        for message in normalize_search_by(collection, path):
+            logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
+            field_normalizations.append(message)
         writes = canonical_write_fields(collection)
         if writes is not None:
             disabled = {canonical_write_action_id(collection["entity"], op) for op in CANONICAL_WRITE_OPERATIONS if op not in writes}
@@ -915,6 +925,35 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
         "brand_direction": brand_direction,
         "pages": pages,
     }
+
+
+def _validate_app_button_writes(
+    experience_spec: dict[str, Any], surface_map: dict[str, Any], data_contract: dict[str, Any], pack_modules: set[str],
+) -> None:
+    """Keep app-owned write controls executable after ownership and facade corrections."""
+    writes = {
+        (surface["surface_id"], action)
+        for surface in surface_map["surfaces"]
+        if surface.get("surface_kind") == "module" and surface.get("owner") == "app" and surface["surface_id"] not in pack_modules
+        for action in (*(surface.get("owned_mutations") or []), *canonical_write_actions_for_surface(surface, data_contract))
+    }
+    for page in experience_spec["pages"]:
+        if page["ui_surface"] != "declarative_page":
+            continue
+        for section in page.get("sections") or []:
+            if section["primitive"] != "ActionButton":
+                continue
+            try:
+                hint = json.loads(section.get("config_hint") or "{}")
+            except (TypeError, ValueError):
+                continue
+            ref = hint.get("data_source") if isinstance(hint, dict) else None
+            if (isinstance(ref, dict) and isinstance(ref.get("module_id"), str) and isinstance(ref.get("action_id"), str)
+                    and (ref["module_id"], ref["action_id"]) in writes):
+                raise ValueError(
+                    f"{page['route']} section {section.get('id')!r}: put each ActionButton module write in "
+                    "actions[] with a label, action_type and its own data_source containing module_id and action_id."
+                )
 
 
 def _materialize_facade_pages(
@@ -1295,6 +1334,7 @@ async def save_design_docs_bundle(
             pack_authorization=pack_authorization,
         )
         validate_design_page_roles(experience_spec, access_policy)
+        _validate_app_button_writes(experience_spec, surface_map, data_contract, set(pack_authorization.module_packs))
         if not frontend_markdown or not backend_markdown or not database_markdown:
             raise ValueError("DesignDocsBundle must include all three Markdown documents")
         normalization_messages = [
@@ -1415,6 +1455,7 @@ async def save_design_docs_bundle(
             verified_pack_authorization(context_variables, selection=selection)
         elif access_policy_review["status"] == "request_changes":
             context_variables.set("design_docs_review_requested_changes", True)
+            context_variables.set("design_docs_owner_feedback", access_policy_review["rationale"])
     except Exception as err:
         return _refused(context_variables, "access_policy_review_failed", str(err), outcome="blocked")
     if access_policy_review["status"] == "request_changes":
@@ -1529,6 +1570,7 @@ async def save_design_docs_bundle(
     _cv_set(context_variables, "access_policy", access_policy)
     if access_policy_review["status"] == "approved" and context_variables.get("design_docs_review_requested_changes"):
         context_variables.set("design_docs_review_requested_changes", False)
+        context_variables.set("design_docs_owner_feedback", "")
     for message in normalization_messages:
         logger.info(message)
 

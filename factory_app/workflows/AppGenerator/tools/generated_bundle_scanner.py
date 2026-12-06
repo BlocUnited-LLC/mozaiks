@@ -102,6 +102,7 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_PACK_OUTPUT_PATHS,
+    pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     capability_id_for_feature,
@@ -1695,15 +1696,20 @@ def _scan_route_manifest_consistency(files_map: dict[str, str]) -> list[str]:
 
 def _scan_reviewed_page_roles(files_map: dict[str, str], context: Any) -> list[str]:
     """Use the same bound DesignDocs review as assembly for full-bundle admission."""
+    page_paths = [
+        path for path in files_map
+        if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
+    ]
     try:
-        pages = [
-            yaml.safe_load(content) for path, content in files_map.items()
-            if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
-        ]
+        loaded = {path: yaml.safe_load(files_map[path]) for path in [*page_paths, APP_AUTH_CONFIG_PATH] if path in files_map}
+    except Exception as exc:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+        return [f"Reviewed page role restrictions: invalid YAML: {exc!r}"]
+    try:
+        pages = [loaded[path] for path in page_paths]
         manifest = json.loads(files_map.get("ui/route_manifest.json", "{}"))
         routes = manifest.get("pages") or []
         if APP_AUTH_CONFIG_PATH in files_map:
-            contract = validate_app_auth_contract(yaml.safe_load(files_map[APP_AUTH_CONFIG_PATH]))
+            contract = validate_app_auth_contract(loaded[APP_AUTH_CONFIG_PATH])
             # Only the exact shared auth page identities may extend the reviewed
             # app inventory. An arbitrary component at /login is still an app page.
             canonical_auth = {entry["path"]: entry for entry in app_auth_route_entries(contract)}
@@ -2423,6 +2429,42 @@ def _scan_owned_collection_auth(files_map: dict[str, str]) -> list[str]:
     return []
 
 
+def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[str]) -> list[str]:
+    """A page of an app without sign-in that requires sign-in can never open.
+
+    Assembly makes a page that leaves ``meta.requiresAuth`` out (or null)
+    public (``materialize_public_page_auth``); any other value but ``false`` is
+    refused here, because the shell opens a page without sign-in only when it
+    is exactly ``false``. Live run 20 (2026-12-04) shipped a no-sign-in app whose
+    only page required sign-in: the preview was blank and validation passed.
+    Pages a selected pack ships keep their template's meta.
+    """
+    try:
+        if "app.json" not in _normalized_files_map(files_map) or _app_manifest_auth_required(files_map):
+            return []
+    except ValueError:
+        return []  # The auth contract scanner reports a malformed app.json.
+    locked = []
+    for path, content in sorted(files_map.items()):
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in pack_paths:
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
+        meta = page.get("meta") if isinstance(page, dict) else None
+        if isinstance(meta, dict) and "requiresAuth" in meta and meta["requiresAuth"] is not False:
+            locked.append(path)
+    if not locked:
+        return []
+    return [
+        f"{', '.join(locked)}: app.json.authRequired is false, so the app has no sign-in, but these pages "
+        "declare a meta.requiresAuth other than false, so they can never open (a page opens without sign-in "
+        "only when it is exactly false). Set meta.requiresAuth: false on every page of an app without sign-in."
+    ]
+
+
 def _resolved_pack_context(context_variables: Any, resolved_rows: list[dict[str, Any]]) -> Any:
     """The caller's context with its pack selection replaced by the resolved, verified rows."""
     from factory_app.workflows._shared.pack_selection import PhysicalPackContext
@@ -2708,6 +2750,7 @@ def scan_generated_bundle(
     except ValueError as exc:
         errors.append(str(exc))
     errors.extend(_scan_owned_collection_auth(scannable_files_map))
+    errors.extend(_scan_public_app_page_auth(scannable_files_map, pack_owned_output_paths(persistence_context)))
     errors.extend(_scan_outcome_feedback_contract(scannable_files_map))
     errors.extend(scan_module_persistence(scannable_files_map))
     # Generation also requires the canonical frontend adapter artifact.

@@ -25,6 +25,7 @@ from .code_files import (
     planned_page_path,
     safe_relpath,
 )
+from .design_access_policy import reviewed_page_read_grants
 from .module_action_inventory import (
     ModuleActionIndex,
     all_module_actions,
@@ -33,14 +34,17 @@ from .module_action_inventory import (
     pack_module_templates,
     pack_owned_output_paths,
 )
+from .module_read_grants import ReviewedPageReadGrants
 from .page_action_bindings import (
     generated_workflow_names,
     generated_workflow_sequences,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
+    validate_page_read_grants,
 )
 from .page_binding_construction import construct_page_bindings
 from .page_data_bindings import (
+    determined_server_paging,
     page_data_binding_errors,
     page_query_binding_errors,
     schema_at_path,
@@ -600,8 +604,22 @@ def workflow_sequences_from_context(context: Any) -> dict[str, set[str]]:
     return generated_workflow_sequences(_page_reference_files(context), context)
 
 
+# The DataTable primitive schema's page_size default (chat-ui page-renderer
+# primitive_schemas.json, which the renderer also applies when it is absent).
+DATA_TABLE_DEFAULT_PAGE_SIZE = 20
+
+
 def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[str, Any]]) -> int:
-    """Fill the canonical list envelope when its declared shape is unambiguous."""
+    """Fill the canonical list envelope and its paging when the declared read determines them.
+
+    A DataTable bound to a read that takes page/page_size/search and returns
+    a required items/total envelope can only show every row in server mode:
+    client controls never reach a later backend page. Live tool-lending runs
+    38 and 41 (mozaiks#1198) each spent their one page-task correction adding
+    exactly that. When the read leaves server paging as the only admissible
+    table (``determined_server_paging``), its keys are written here rather
+    than refused.
+    """
     changed = 0
     for section in _iter_action_nodes(document):
         if section.get("primitive") not in {"DataTable", "ResourceTable"}:
@@ -612,7 +630,8 @@ def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[st
         endpoint = config.get("api_endpoint")
         if not isinstance(endpoint, str) or not endpoint.startswith("/api/modules/"):
             continue
-        output = contracts.get(endpoint.removeprefix("/api/modules/"), {}).get("output_schema")
+        action = contracts.get(endpoint.removeprefix("/api/modules/"), {})
+        output = action.get("output_schema")
         properties = output.get("properties") if isinstance(output, dict) else None
         if not isinstance(properties, dict):
             continue
@@ -623,6 +642,17 @@ def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[st
         if config.get("data_key") != "items":
             config["data_key"] = "items"
             changed += 1
+        filled = (
+            determined_server_paging(config, action, default_page_size=DATA_TABLE_DEFAULT_PAGE_SIZE)
+            if section.get("primitive") == "DataTable" else {}
+        )
+        if filled:
+            config.update(filled)
+            changed += 1
+            logger.info(
+                "PAGE_TABLE_PAGING_MATERIALIZED: %s (%s) %s",
+                section.get("id") or "<no-id>", endpoint, sorted(filled),
+            )
         current_total = schema_at_path(output, config.get("total_key"))
         if config.get("pagination_mode") == "server" and (current_total or {}).get("type") != "integer":
             config["total_key"] = "total"
@@ -639,6 +669,7 @@ def compile_page_data_sources(
     workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
+    read_grants: ReviewedPageReadGrants | None = None,
     path: str | None = None,
 ) -> int:
     """Compile explicit module/action pairs; never resolve identities from URLs.
@@ -708,10 +739,13 @@ def compile_page_data_sources(
     walk(document, str(document.get("name") or "page") if isinstance(document, dict) else "page")
     contracts = {f"{module_id}/{action_id}": action for module_id, actions in modules.items() for action_id, action in actions.items()}
     normalized = _materialize_table_response_keys(document, contracts)
+    route = document.get("route", "") if isinstance(document, dict) else ""
     constructed = construct_page_bindings(
         document, contracts, data_contract=data_contract, design_surface_map=design_surface_map,
-        workflow_names=workflow_names, page=label,
+        workflow_names=workflow_names, read_grants=read_grants, page=label,
     )
+    if read_grants and read_grants.known_actions and isinstance(document, dict):
+        validate_page_read_grants(document, route, read_grants, label)
     errors = page_data_binding_errors(document, contracts)
     errors.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
     errors.extend(page_refresh_binding_errors(document))
@@ -755,6 +789,7 @@ def compile_authored_page_files(
     data_contract = detach(context.get("data_contract"))
     surface_map = detach(context.get("design_surface_map"))
     compiled = dict(files)
+    read_grants = reviewed_page_read_grants(context) if any(_page_stem_from_path(path) for path in files) else None
     raise_failures = failures is None
     if failures is None:
         failures = []
@@ -778,7 +813,7 @@ def compile_authored_page_files(
             if compile_page_data_sources(
                 document, inventory, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
                 data_contract=None if admin else data_contract, design_surface_map=None if admin else surface_map,
-                path=path,
+                read_grants=None if admin else read_grants, path=path,
             ):
                 compiled[path] = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
         except ValueError as exc:
@@ -802,6 +837,7 @@ def normalize_planned_page_content(
     workflow_sequences: dict[str, set[str]] | None = None,
     data_contract: Any = None,
     design_surface_map: Any = None,
+    read_grants: ReviewedPageReadGrants | None = None,
 ) -> str:
     """Return page YAML with table primitives corrected, or the original.
 
@@ -819,7 +855,7 @@ def normalize_planned_page_content(
     compiled = compile_page_data_sources(
         document, modules or {}, reject_api_endpoints=reject_api_endpoints, workflow_names=workflow_names,
         workflow_sequences=workflow_sequences,
-        data_contract=data_contract, design_surface_map=design_surface_map, path=path or None,
+        data_contract=data_contract, design_surface_map=design_surface_map, read_grants=read_grants, path=path or None,
     )
     renamed = _align_page_name(document, path)
     if not restructured and not compiled and not renamed:

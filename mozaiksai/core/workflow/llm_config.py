@@ -39,6 +39,7 @@ from pydantic import BaseModel
 
 from mozaiksai.core.adapters.llm_fallback import (
     DEFAULT_LLM_API_TYPE,
+    DEFAULT_MODEL_CALL_TIMEOUT_SECONDS,
     DEFAULT_MODELS_BY_API_TYPE,
     MODEL_API_KEY_ENV_NAMES,
     build_fallback_config_list,
@@ -376,7 +377,10 @@ async def get_llm_config(
     # Agent(response_schema=...) in factory.py, which resolves the schema
     # independently through get_structured_outputs_for_workflow().
     llm_config: dict[str, Any] = {
-        "timeout": extra_config.get("timeout") if extra_config and "timeout" in extra_config else 600,
+        "timeout": (
+            extra_config.get("timeout") if extra_config and "timeout" in extra_config
+            else DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
+        ),
         "cache_seed": selected_seed,
         "config_list": config_list,
         "tools": [],  # Required by AG2 for tool registration

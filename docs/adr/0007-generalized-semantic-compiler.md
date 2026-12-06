@@ -1447,11 +1447,10 @@ Explicitly:
 Staged slices and rollback points below exist to protect the large codebase
 during the transition — not external users, because there are none.
 
-This work also intersects the active verification-priority freeze
-(`.claude/rules/verification-priority.md`): slice 0 consists of defect
-repairs, which the freeze allows; slices 1 and beyond add framework surface
-and proceed only after the end-to-end traversal is proven or the freeze is
-explicitly lifted.
+This work was planned under the verification-priority freeze, which held
+slices 1 and beyond (new framework surface) until the end-to-end traversal
+was proven. The owner lifted that freeze on 2026-12-04, so those slices no
+longer wait on it; slice 0 remains defect repair.
 
 ## Current Authority And Migration Boundary
 

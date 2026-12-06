@@ -25,12 +25,13 @@ from mozaiksai.control_plane import (
 class _FakeChangeClassifier:
     def __init__(
         self, *, change_class: str, rationale: str, branding_intent: str | None = None,
-        requires_workflow_revision: bool = False,
+        requires_workflow_revision: bool = False, requires_app_contract_revision: bool = False,
     ) -> None:
         self._result = SimpleNamespace(
             change_class=change_class,
             branding_intent=branding_intent,
             requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
             rationale=rationale,
             confidence=0.92,
             signals=["test_signal"],
@@ -1511,6 +1512,37 @@ async def test_event_driven_app_request_routes_workflow_and_app_owners(monkeypat
     assert {"design_docs", "workflow_bundle", "app_bundle"} <= set(decision.impact_set.affected_declarative_families)
     assert decision.context_seed["change_intent"]["requires_workflow_revision"] is (classification != "core")
     assert decision.context_seed["refinement_request_meta"]["build_record_id"] == "av_accepted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change_class", "workflow_change", "sequence", "scope"), [
+    ("feature", False, "app_surface_revision", "feature"),
+    ("patch", False, "app_surface_revision", "feature"),
+    ("feature", True, "design_revision", "feature"),
+    ("core", False, "full_rebuild", "core"),
+])
+async def test_new_app_action_contract_reenters_its_design_owner(monkeypatch, change_class, workflow_change, sequence, scope):
+    from mozaiksai.core.artifacts.models import ChangeIntentDoc
+
+    _no_saved_build_record(monkeypatch)
+    resolver = _factory_resolver(_FakeChangeClassifier(
+        change_class=change_class, rationale="A new operation grants a reader access to an owner's private record.",
+        requires_workflow_revision=workflow_change, requires_app_contract_revision=True,
+    ))
+    request = resolver.request_from_payload(payload={"refinement_request": {
+        "build_family": "app_bundle", "build_record_id": "accepted-note-app",
+        "raw_user_request": "Let me share one private note with a teammate who can read it. Only I can change it.",
+    }}, app_id="studio", target_app_id="notes", user_id="owner")
+    decision = await resolver.route(request)
+    assert decision.workflow_sequence == sequence
+    assert decision.change_class == scope
+    assert decision.context_seed["refinement_request_meta"]["build_record_id"] == "accepted-note-app"
+    stored = ChangeIntentDoc.model_validate(decision.change_intent.model_dump())
+    assert stored.requires_app_contract_revision is (change_class != "core")
+    if sequence == "app_surface_revision":
+        assert decision.workflow_id == "DesignDocs"
+        assert decision.impact_set.affected_declarative_families == ["design_docs", "app_bundle"]
+        assert "AgentGenerator" not in decision.impact_set.affected_workflows
 
 
 # ---------------------------------------------------------------------------

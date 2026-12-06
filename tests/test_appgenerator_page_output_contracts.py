@@ -1,6 +1,7 @@
 """Pages compile only against real module responses and supplied workflows."""
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge, _work
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
 from mozaiksai.core.workflow.generator_support.module_read_actions import close_module_read_actions
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
+    DATA_TABLE_DEFAULT_PAGE_SIZE,
     compile_page_data_sources,
     module_action_index,
     module_action_index_from_context,
@@ -139,6 +141,69 @@ def test_dependency_inventory_and_prompt_preserve_output_fields_and_paid_actions
     assert "[]" in agent.system_message
 
 
+@pytest.mark.parametrize(("auth_strategy", "tenancy", "told", "auth_mode"), [
+    ("public", "app_wide", True, None),
+    (None, None, True, None),
+    ("public", "per_user", False, None),
+    ("basic-login", "app_wide", False, None),
+    ("public", "app_wide", False, "public_self_signup"),
+])
+def test_page_author_is_told_when_the_app_has_no_sign_in(auth_strategy, tenancy, told, auth_mode):
+    """Live run 20 (2026-12-04): a no-sign-in app's page omitted meta.requiresAuth and could not open."""
+    contract = None if tenancy is None else {"version": "1", "shared_collections": [], "surfaces": [{
+        "surface_id": "notes", "surface_kind": "module", "collections": [{
+            "name": "notes", "entity": "Note", "scope": "app", "tenancy": tenancy,
+            "owner_field": None if tenancy == "app_wide" else "created_by",
+            "fields": [{"name": "created_by", "type": "string", "required": True}],
+            "ownership": {"surface_id": "notes", "surface_kind": "module"},
+        }],
+    }]}
+    context = ContextVariablesBridge({
+        "app_build_plan": {"auth_strategy": auth_strategy, "roles": [], "auth_mode": auth_mode},
+        "data_contract": contract,
+    })
+    agent = SimpleNamespace(name="AppSchemaAgent", system_message="", context_variables=context)
+    agent.update_system_message = lambda message: setattr(agent, "system_message", message)
+    inject_primitive_catalog(agent, [])
+    assert ("[APP SIGN-IN]" in agent.system_message) is told
+    if told:
+        assert "Every page you write must declare meta: {requiresAuth: false}." in agent.system_message
+
+
+@pytest.mark.parametrize(("auth_strategy", "tenancy", "packs", "told"), [
+    ("public", "app_wide", [], True),
+    ("public", "per_user", [], False),
+    ("basic-login", "app_wide", [], False),
+    ("public", "app_wide", [{"pack_id": "messaging"}], False),
+])
+def test_module_contract_author_is_told_when_the_app_has_no_sign_in(monkeypatch, auth_strategy, tenancy, packs, told):
+    """F18 (live runs 21-28a): the module author marked the canonical create public in a no-sign-in app.
+
+    A reviewed reusable pack may add owner-scoped data, so with one selected
+    the app is not certainly without sign-in and no hint is given.
+    """
+    from factory_app.workflows._shared import design_access_policy as hooks
+
+    monkeypatch.setattr(hooks, "resolve_reviewed_pack_selection", lambda _context: packs)
+    contract = {"version": "1", "shared_collections": [], "surfaces": [{
+        "surface_id": "notes", "surface_kind": "module", "collections": [{
+            "name": "notes", "entity": "Note", "scope": "app", "tenancy": tenancy,
+            "owner_field": None if tenancy == "app_wide" else "created_by",
+            "fields": [{"name": "created_by", "type": "string", "required": True}],
+            "ownership": {"surface_id": "notes", "surface_kind": "module"},
+        }],
+    }]}
+    context = ContextVariablesBridge({
+        "app_build_plan": {"auth_strategy": auth_strategy, "roles": []}, "data_contract": contract,
+    })
+    agent = SimpleNamespace(name="ConfigMiddlewareAgent", system_message="", context_variables=context)
+    agent.update_system_message = lambda message: setattr(agent, "system_message", message)
+    hooks.inject_app_sign_in(agent, [])
+    assert ("[APP SIGN-IN]" in agent.system_message) is told
+    if told:
+        assert "Leave api_surface null on canonical create, update and delete actions" in agent.system_message
+
+
 def test_compiler_rejects_invented_workflow_and_accepts_supplied_workflow():
     page = {"name": "dashboard", "sections": [{"id": "create", "primitive": "Button", "config": {
         "action": {"action_type": "workflow", "label": "Create", "workflow_id": "CreateTask"},
@@ -245,3 +310,99 @@ async def test_assembly_validates_actual_pack_page_and_action_outputs(tmp_path, 
     else:
         assert "invented" in result["error"] and "Valid fields: count" in result["error"]
         assert context.get("generated_files") == original_files
+
+
+def _paged_table(**config):
+    """Live run 41's tools grid: a DataTable on a paged read, without its paging written."""
+    page = _dashboard()
+    table = page["sections"][1]
+    table["primitive"] = "DataTable"
+    table["config"].update(config)
+    index = module_action_index(_files())
+    _declare_server_contract(index["tasks"]["list_tasks"])
+    return page, table["config"], index
+
+
+@pytest.mark.parametrize("authored", [{}, {"pagination_mode": "client"}, {"pagination": False}, {"page_size": 50}])
+def test_a_table_on_a_paged_read_is_compiled_to_the_server_paging_the_read_determines(authored, caplog):
+    """Runs 38 and 41 (mozaiks#1198) each spent their one page-task correction on exactly this."""
+    page, config, index = _paged_table(**authored)
+    with caplog.at_level("INFO"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert config["pagination_mode"] == "server" and config["pagination"] is True
+    assert config["page_size"] == authored.get("page_size", 20)
+    assert (config["data_key"], config["total_key"]) == ("items", "total")
+    assert any("PAGE_TABLE_PAGING_MATERIALIZED: tasks" in record.getMessage() for record in caplog.records)
+    unchanged = deepcopy(page)
+    assert compile_page_data_sources(page, index) == 0
+    assert page == unchanged
+
+
+def test_complete_server_paging_is_left_as_authored():
+    page, config, index = _paged_table(pagination_mode="server", pagination=True, page_size=10, total_key="total")
+    compile_page_data_sources(page, index, reject_api_endpoints=True)
+    paging = ("pagination_mode", "pagination", "page_size", "total_key")
+    assert {key: config[key] for key in paging} == {
+        "pagination_mode": "server", "pagination": True, "page_size": 10, "total_key": "total",
+    }
+
+
+def test_an_explicit_out_of_range_page_size_is_refused_not_rewritten():
+    page, config, index = _paged_table(page_size=500)
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert config["page_size"] == 500 and "pagination_mode" not in config
+
+
+def test_a_default_page_size_the_read_rejects_is_not_filled():
+    page, config, index = _paged_table()
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["page_size"]["maximum"] = 10
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config and "page_size" not in config
+
+
+def test_a_read_without_the_search_input_is_not_switched_and_still_names_the_gap():
+    page, config, index = _paged_table()
+    del index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]
+    with pytest.raises(ValueError, match="pagination_mode: server.*explicit string input named search"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_a_resource_table_on_a_paged_read_is_still_refused():
+    page, config, index = _paged_table()
+    page["sections"][1]["primitive"] = "ResourceTable"
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_the_filled_page_size_is_the_data_table_schema_default():
+    schemas = Path("chat-ui/src/ui/page-renderer/primitive_schemas.json").read_text(encoding="utf-8")
+    described = json.loads(schemas)["DataTable"]["properties"]["page_size"]
+    assert f"default {DATA_TABLE_DEFAULT_PAGE_SIZE} " in described
+
+
+@pytest.mark.parametrize("authored", [{}, {"search": None}])
+def test_a_read_that_rejects_typed_search_is_not_filled_for_a_default_search_box(authored):
+    """The renderer shows the search box unless the table sets search: false (Codex on #1209)."""
+    page, config, index = _paged_table(**authored)
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    with pytest.raises(ValueError, match="rejects the table's initial, next-page or enabled text-search query"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_a_table_with_search_off_is_filled_for_a_read_that_rejects_typed_search():
+    page, config, index = _paged_table(search=False)
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert (config["pagination_mode"], config["search"]) == ("server", False)
+
+
+def test_an_authored_server_table_with_the_default_search_box_is_refused_when_the_read_rejects_typed_search():
+    page, config, index = _paged_table(pagination_mode="server", pagination=True, page_size=20, total_key="total")
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    with pytest.raises(ValueError, match="enabled text-search query"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)

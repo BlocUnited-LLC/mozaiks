@@ -5,6 +5,7 @@ from typing import Any
 
 import yaml
 
+from factory_app.workflows._shared.design_access_policy import app_has_no_sign_in_for_context
 from factory_app.workflows._shared.hook_utils import update_agent_section
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 _HEADER = "[SHIPPED PAGE PRIMITIVES]"
 _SURFACE_HEADER = "[UI SURFACE TAXONOMY]"
+_SIGN_IN_HEADER = "[APP SIGN-IN]"
 
 
 def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None:
@@ -72,6 +74,12 @@ def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None
                 "An empty list means every create/edit interaction must use a typed module action.\n"
                 + yaml.safe_dump(sorted(workflow_names_from_context(context, for_page_launch=True)))
             ))
+            if app_has_no_sign_in_for_context(context):
+                update_agent_section(agent, _SIGN_IN_HEADER, (
+                    "This app has no sign-in. Every page you write must declare meta: {requiresAuth: false}. "
+                    "A page that omits it requires sign-in by default, so nobody could ever open it, "
+                    "and bundle validation refuses it."
+                ))
         logger.info("[%s] Injected shipped page primitive catalog", agent_name)
     except Exception as exc:
         logger.error("[%s] Failed to inject primitive catalog: %s", agent_name, exc)

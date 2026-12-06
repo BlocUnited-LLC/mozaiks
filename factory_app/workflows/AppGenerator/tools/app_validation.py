@@ -43,6 +43,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     load_revision_baseline,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
+    missing_revision_module_actions,
     revision_asset_evidence,
     revision_baseline_required,
 )
@@ -394,7 +395,8 @@ def _backend_pass_statement_failures(path: str, tree: ast.Module) -> list[dict[s
                 ),
                 "fix_suggestion": (
                     "Replace `pass` with repo-backed behavior, an explicit permission check, "
-                    "or a concrete empty result."
+                    "or a concrete empty result. In an `except` block, let the error raise or "
+                    "handle the specific expected error explicitly instead of swallowing it."
                 ),
             }
         )
@@ -1671,10 +1673,22 @@ def validate_workflow_integration_contract(
                     }
                 )
             if (event_type, capability_id) not in capability_reactions:
+                # The module contract assigned the workflow binding declares its
+                # capability and owns the reaction. Naming that file lets repair
+                # reach it; a glob has no single owner and blocked live run 39.
+                # Several declaring modules are themselves ambiguous: keep the glob.
+                declaring = sorted({
+                    str(PurePosixPath(capability["path"]).parent)
+                    for capability in workflow_capabilities
+                    if capability["capability_id"] == capability_id and capability["target"] == workflow_name
+                })
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_reaction_declared",
-                        "path": "modules/*/contracts/reactions.yaml",
+                        "path": (
+                            f"{declaring[0]}/contracts/reactions.yaml"
+                            if len(declaring) == 1 else "modules/*/contracts/reactions.yaml"
+                        ),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "
                             f"{capability_id!r} by contracts/reactions.yaml."
@@ -2037,6 +2051,8 @@ async def run_app_bundle_acceptance_gate(
                 await hydrate_workflow_integration_context_from_latest_artifact(context_variables)
             except (OSError, ValueError, RuntimeError) as exc:
                 required_bundle_errors.append(f"Revision workflow inputs are unavailable: {exc}")
+    for module, actions in missing_revision_module_actions(context_variables, generated_files).items():
+        required_bundle_errors.append(f"modules/{module}/module.yaml: missing reviewed actions {actions}")
     if not generated_files:
         required_bundle_errors.append("No generated files were available for app-bundle acceptance.")
     if "app.json" not in generated_files:

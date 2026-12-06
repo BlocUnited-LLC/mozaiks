@@ -263,6 +263,42 @@ def test_schema_repair_preserves_deterministic_scaffolds_and_unrelated_bytes(tmp
             assert admitted[path] == content
 
 
+def test_page_repair_under_its_display_label_replaces_the_assembled_page(tmp_path, monkeypatch):
+    # Live run 28a (2026-12-05): the batch lane names a page after its file
+    # (``notes``) while the repair used the plan's label (``Notes``). Merging by
+    # name kept both, their shared route rejected the repair, and a correct fix
+    # was discarded twice before the build failed.
+    context = _page_repair_context(tmp_path, monkeypatch)
+    files = dict(context.get("generated_files"))
+    assembled = yaml.safe_load(files.pop("ui/pages/Dashboard.yaml"))
+    assembled["name"] = "dashboard"
+    files["ui/pages/dashboard.yaml"] = yaml.safe_dump(assembled)
+    context.set("generated_files", files)
+    context.set("code_files", [])  # No earlier repair overlay: the assembled bundle is the baseline.
+    tasks = [{**task, "owned_paths": ["ui/pages/dashboard.yaml"]} if task["task_id"] == "page" else task
+             for task in context.get("app_task_batch_items")]
+    context.set("app_build_plan", {"build_tasks": tasks})
+    context.set("app_task_batch_items", tasks)
+    context.set("bundle_repair_result", {"active": {
+        **context.get("bundle_repair_result")["active"], "allowed_paths": ["ui/pages/dashboard.yaml"],
+    }})
+
+    repaired = {**_base_page(), "name": "Dashboard", "title": "Repaired dashboard"}
+    result = save_app_schema_module.save_app_schema(
+        manifest={**_base_manifest(), "pages": ["Dashboard"]}, pages=[repaired], context_variables=context,
+    )
+
+    assert "repair rejected" not in result
+    assert context.get("bundle_repair_result")["active"]["status"] == "responded"
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    admitted = admitted_app_file_map(context)
+    page = yaml.safe_load(admitted["ui/pages/dashboard.yaml"])
+    assert page["name"] == "dashboard" and page["title"] == "Repaired dashboard"
+    assert "ui/pages/Dashboard.yaml" not in admitted
+    assert [p["name"] for p in context.get("app_pages")] == ["dashboard"]
+
+
 def test_invalid_page_repair_is_rejected_before_context_or_disk_changes(tmp_path, monkeypatch):
     from copy import deepcopy
 

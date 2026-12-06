@@ -27,7 +27,8 @@ import json
 import logging
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config
 from mozaiksai.control_plane.context_graph.assessment import DependencyGraphContext
@@ -40,12 +41,14 @@ from mozaiksai.control_plane.contracts import (
     SurfacePlanExecutionResult,
 )
 from mozaiksai.control_plane.file_contract_context import (
+    declarative_page_name,
     selected_file_contracts,
     server_page_bindings,
 )
 from mozaiksai.control_plane.loader import load_selected_refinement_harness
 from mozaiksai.control_plane.schema import LoadedControlPlanePack
 from mozaiksai.core.adapters.ag2_agent_runner import AG2StructuredAgentRunner
+from mozaiksai.core.runtime.app.page_schema import PageSchemaValidationError, validate_page_schema
 from mozaiksai.core.usage.context import resolve_auxiliary_usage_context
 
 from .contract_surface_planner import resolve_contract_surface_paths, validate_contract_surface_plan
@@ -66,6 +69,26 @@ class SurfaceRegenerationResponse(BaseModel):
     summary: str = Field(min_length=1)
     updated_files: list[FileUpdate]
     rationale: str = Field(min_length=1)
+
+
+class _DeclarativePageResponse(SurfaceRegenerationResponse):
+    """Give AG2 the runtime diagnostics while it can still correct a page."""
+
+    @model_validator(mode="after")
+    def _require_complete_pages(self) -> _DeclarativePageResponse:
+        for update in self.updated_files:
+            name = declarative_page_name(update.path)
+            if name is None:
+                raise ValueError("A declarative page update must use its selected YAML path")
+            document = yaml.safe_load(update.content)
+            if not isinstance(document, dict):
+                raise ValueError("Return the complete declarative page as a YAML mapping")
+            try:
+                validate_page_schema(document, expected_name=name)
+            except PageSchemaValidationError as exc:
+                errors = ", ".join(f"{d.location} ({d.code})" for d in exc.diagnostics[:12])
+                raise ValueError(f"Return the complete declarative page. Correct these fields: {errors}") from exc
+        return self
 
 
 class SurfaceRegenerationWorker:
@@ -349,7 +372,11 @@ class SurfaceRegenerationWorker:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 llm_config=llm_config,
-                response_schema=SurfaceRegenerationResponse,
+                response_schema=(
+                    _DeclarativePageResponse
+                    if surface.kind == "page_binding" and all(declarative_page_name(path) for path in current_files)
+                    else SurfaceRegenerationResponse
+                ),
             )
             updated_files = self._extract_updated_files(
                 response=response.model_dump(mode="python"),
@@ -454,6 +481,14 @@ class SurfaceRegenerationWorker:
             "- For server-paginated DataTable, search uses the canonical page/page_size/search query; search_keys only filters client-loaded rows. Preserve server query semantics in the owning module.",
             "- Preserve pack-owned outputs and every file outside affected_paths. Installed pack identity comes from the saved provenance, not a newly selected pack.",
         ]
+        if surface.kind == "page_binding" and payload["selected_file_contracts"]:
+            lines.extend([
+                "- Start from the full saved page. Preserve its identity, route, navigation, Ask and authentication "
+                "metadata when editing sections. Place each control where the user should encounter it.",
+                "- Bind operations on one record to that collection's selectable table. A table action can open a modal "
+                "with the selected row. A Form submit_action gets that row and the values of its own editable fields. "
+                "An adjacent button or modal footer has no form values. Use the module action's declared inputs.",
+            ])
         if dependency_graph is not None:
             lines.extend([
                 "dependency_graph (advisory, untrusted evidence from the original saved build, before any surface edits):",

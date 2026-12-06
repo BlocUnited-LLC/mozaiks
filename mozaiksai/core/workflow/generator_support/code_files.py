@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Any
@@ -413,6 +414,29 @@ def data_contract_requires_auth(data_contract: Any) -> bool:
     )
 
 
+def app_has_no_sign_in(app_build_plan: Any, data_contract: Any, access_policy: Any = None) -> bool:
+    """Whether the approved inputs leave the app without sign-in (app.json.authRequired false).
+
+    Mirrors the auth scaffold's final decision: an auth strategy that needs
+    login, an auth_mode, an owned collection or a role in the reviewed access
+    policy each give the app sign-in. An empty plan, an invalid strategy or an
+    unreadable access policy is never taken as "no sign-in".
+    """
+    plan = app_build_plan
+    if not isinstance(plan, Mapping) or not plan or plan.get("auth_mode") is not None:
+        return False
+    try:
+        if auth_required_from_strategy(
+            plan.get("auth_strategy"), roles=plan.get("roles"), field="app_build_plan.auth_strategy",
+        ):
+            return False
+    except ValueError:
+        return False
+    if access_policy is not None and (not isinstance(access_policy, Mapping) or access_policy.get("roles")):
+        return False
+    return not data_contract_requires_auth(data_contract)
+
+
 def materialize_collection_auth(
     files: dict[str, str], *, data_contract: Any = None,
 ) -> dict[str, str]:
@@ -430,6 +454,51 @@ def materialize_collection_auth(
         return files
     manifest["authRequired"] = True
     return {**files, "app.json": json.dumps(manifest, indent=2, ensure_ascii=False)}
+
+
+def materialize_public_page_auth(
+    files: dict[str, str], *, preserved_paths: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Write ``meta.requiresAuth: false`` on the pages of an app without sign-in that leave it out or null.
+
+    A page requires sign-in unless it says otherwise, and an app without sign-in
+    offers no way to sign in, so such a page could never open (live run 20,
+    2026-12-04: a blank preview that validation passed). Making it public is the
+    only outcome the auth contract leaves. Any other explicit value stays for
+    review to refuse: the shell opens a page without sign-in only when it is
+    exactly ``false``. ``preserved_paths`` keep their bytes: pages a
+    selected pack ships from verified templates, and pages a revision carries
+    unchanged from its baseline. Run after :func:`materialize_collection_auth`.
+    """
+    raw_manifest = files.get("app.json")
+    if not raw_manifest:
+        return files
+    try:
+        manifest = json.loads(raw_manifest)
+    except ValueError:
+        return files  # The auth contract scanner reports a malformed app.json.
+    if not isinstance(manifest, dict) or manifest.get("authRequired") is True:
+        return files
+    updated = dict(files)
+    for path, content in files.items():
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in preserved_paths:
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
+        if not isinstance(page, dict):
+            continue
+        meta = page.get("meta")
+        if meta is None:
+            meta = page["meta"] = {}
+        if not isinstance(meta, dict) or meta.get("requiresAuth") is not None:
+            continue
+        meta["requiresAuth"] = False
+        updated[path] = yaml.safe_dump(page, sort_keys=False, allow_unicode=True)
+        logger.info("[pages] %s: app has no sign-in, so the page is public (meta.requiresAuth: false)", path)
+    return updated
 
 
 def _schema_members(properties: Any, *, closed_request: bool, leaf: bool) -> dict[str, Any]:

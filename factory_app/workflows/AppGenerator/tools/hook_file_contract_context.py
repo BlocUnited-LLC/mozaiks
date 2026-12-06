@@ -9,11 +9,17 @@ from pathlib import Path
 from typing import Any
 
 from factory_app.workflows._shared.hook_utils import update_agent_section, workflow_context_path
+from factory_app.workflows._shared.revision_app_source import revision_source_artifact_id
 from factory_app.workflows.AppGenerator.tools.app_build_plan import _ALLOWED_TASK_TYPES
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
 )
 from mozaiksai.core.runtime.persistence.adapter import PersistenceCollection
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    approved_write_request,
+    canonical_write_action_id,
+)
+from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.naming import collection_name_for
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
@@ -31,11 +37,13 @@ from mozaiksai.core.workflow.generator_support.module_account_data import (
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
     canonical_read_actions_for_surface,
+    canonical_write_operations,
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     module_read_implementation_ownership,
 )
+from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.module_revision import scoped_service_revision_paths
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     module_write_implementation_ownership,
@@ -115,6 +123,29 @@ def _format_list_block(title: str, items: list[str]) -> list[str]:
     return lines
 
 
+def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
+    """The exact request each reviewed lifecycle.module_writes approves for the module's canonical writes.
+
+    The module loader admits a canonical write only with this request. Run 36
+    (2026-12-05) was never shown it: the contract task addressed update_tool and
+    delete_tool by ``id`` instead of the record id ``tool_id`` and spent its one
+    correction on another problem.
+    """
+    contract = detach(data_contract)
+    if not isinstance(contract, dict):
+        return []
+    requests = []
+    for owner, kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
+        if owner != module_id or kind != "module":
+            continue
+        for operation in canonical_write_operations(collection):
+            request = approved_write_request(collection, operation)
+            if request is not None:
+                action_id = canonical_write_action_id(collection["entity"], operation)
+                requests.append(f"{action_id}: {json.dumps(request, separators=(',', ':'))}")
+    return requests
+
+
 def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
     lines = [f"{contract_name}:"]
     owner_agent = str(contract.get("owner_agent") or "").strip()
@@ -150,8 +181,59 @@ def _current_task_type(agent: Any) -> str:
     return str(_context_get(context_variables, "current_build_task_type", "") or "").strip()
 
 
+def _reviewed_sharing_task_owners(context: Any, inventory: dict[str, list[str]], optional_module_outputs: list[str]) -> list[str]:
+    additions = _context_get(context, "revision_added_module_actions") or {}
+    if not additions or context.get("revision_scope") != "feature" or not context.get("design_docs_build_artifact"):
+        return []
+    source_id = revision_source_artifact_id(context)
+    if not source_id or source_id != context.get("revision_source_artifact_version_id") or resolve_authored_module_access_policy(context) is None:
+        return []
+    from factory_app.workflows.AppGenerator.tools.app_plan_review import _required_module_paths
+
+    data = _context_get(context, "data_contract")
+    surfaces = _context_get(context, "design_surface_map")
+    pack_paths = pack_owned_output_paths(context)
+    files = context.get("generated_files") or {}
+    lines: list[str] = []
+    for module, added in sorted(additions.items()):
+        if not set(added) <= set(inventory.get(module, [])):
+            continue
+        owners = _required_module_paths({"capability_pack_id": module, "user_data_scope": owns_per_user_collections(module, data)}, context)
+        manifest, = owners["module_contract"]
+        if manifest in pack_paths or manifest not in files:
+            continue
+        collections = [c for owner, kind, c in iter_data_contract_collections(data) if (owner, kind) == (module, "module")]
+        grants = reviewed_read_grant_actions(module, collections, surfaces, {})
+        selected = sorted(grants.keys() & set(added))
+        if not selected:
+            continue
+        base = f"modules/{module}/backend/base_handler.py"
+        if base in files:
+            owners["business_services"].add(base)
+        companions = [path.replace("{pack_name}", module) for path in optional_module_outputs]
+        lines.extend((
+            f"Reviewed private record sharing for {module}. "
+            + ", ".join(f"{name} on collection {grants[name].collection}" for name in selected) + ".",
+            f"module_contract (ConfigMiddlewareAgent) declares {', '.join(sorted(added))} in {manifest}. "
+            "Its optional companion paths are " + ", ".join(companions) + ". Include only companions needed by the reviewed change.",
+            "data_models (ModelAgent) owns " + ", ".join(sorted(owners["data_models"])) + ". "
+            "business_services (ServiceAgent) owns " + ", ".join(sorted(owners["business_services"])) + ".",
+        ))
+    if lines:
+        lines.append("Use one persistence_contract (DatabaseAgent), surface_id data_contract, surface_kind module, "
+                     "capability_pack_id null, owning data/contract.json. The native grant uses hidden record metadata. "
+                     "Schedule data_migrations only for a separately reviewed migration.")
+        routes = set(_context_get(context, "revision_changed_page_routes") or [])
+        for page in (_context_get(context, "experience_spec") or {}).get("pages") or []:
+            if page.get("route") in routes and page.get("ui_surface") == "declarative_page" and (path := planned_page_path(page)) not in pack_paths:
+                lines.append(f"page_bundle (AppSchemaAgent) owns {path} for the reviewed changes to {page['route']}.")
+    return lines
+
+
 def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> str:
-    task_contracts = file_contracts.get("task_contracts") if isinstance(file_contracts.get("task_contracts"), dict) else {}
+    task_contracts = file_contracts.get("task_contracts")
+    if not isinstance(task_contracts, dict):
+        task_contracts = {}
     agent_name = getattr(agent, "name", "")
 
     lines = [
@@ -181,6 +263,13 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 f"Exact canonical read ids for {surface_id}; preserve the collection name, including its plural spelling:",
                 reads,
             ))
+            if agent_name == "ConfigMiddlewareAgent":
+                lines.extend(_format_list_block(
+                    f"Reviewed canonical write requests for {surface_id}. lifecycle.module_writes fixes each one "
+                    "exactly: a module.yaml declaration of these writes uses these field names, types and required "
+                    "list, nothing narrower or wider, and update/delete address the record by the id field named here:",
+                    _reviewed_write_requests(surface_id, _context_get(context, "data_contract")),
+                ))
         if inventory:
             lines.append(
                 "Use only the listed action ids; do not infer alternate names from an entity or page, or keep obsolete spellings after a repair. "
@@ -189,6 +278,11 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 "permissions, api_surface, handler_method and input/output schemas; code does not infer read access. "
                 "Code constructs owner-scoped reads and ordinary unprotected app-wide reads. "
                 "Constructed get_<collection> takes id and returns item; list_<collection> takes page/page_size/search and returns items/total. "
+                "Canonical update_<entity> and delete_<entity> instead address the record by the collection's record id field: "
+                "<entity>_id when the collection declares it, else id, else _id. "
+                "On a verified_teammate collection, Factory constructs the reviewed grant_<entity>_read and revoke_<entity>_read. "
+                "Preserve their permissions, approved gates and explicit event bindings. Grant takes the record key and reader_user_id, "
+                "revoke takes only the record key, and each returns its granted or revoked boolean. Their events carry the record key. "
                 "Explicit reviewed read grants supply their exact code-derived permissions without changing ownership. "
                 "Absent those grants, owner-scoped reads require login and ownership without a role gate; never infer read grants from writes. "
                 "These ids establish identity, not a permission or public-access grant. Factory compiles the separate internal "
@@ -203,6 +297,7 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
         if login:
             lines.append("Preserve these exact accepted AppBuildPlan fields: "
                          + json.dumps({**login, "roles": []}, sort_keys=True) + ".")
+        lines.extend(_reviewed_sharing_task_owners(context, inventory, (task_contracts.get("module_contract") or {}).get("optional_outputs") or []))
         coverage = _context_get(context, "revision_result_module_coverage") or {}
         if coverage:
             from factory_app.workflows.AppGenerator.tools.app_plan_review import (

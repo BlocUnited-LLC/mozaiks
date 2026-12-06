@@ -217,6 +217,10 @@ models:
         - destructive_allowed
         description: Allowed migration policy for future revisions.
 
+  CollectionReadGrant:
+    type: literal
+    values: [verified_teammate]
+
   DataContractCollection:
     type: model
     fields:
@@ -240,6 +244,11 @@ models:
       owner_field:
         type: optional_str
         description: Exact declared field holding trusted user_id for per_user or workspace_id for per_workspace. Null for app_wide.
+      read_grant:
+        type: union
+        variants: [CollectionReadGrant, 'null']
+        default: null
+        description: Select verified_teammate on the existing app-owned per_user collection when an owner shares one original record read-only with one teammate. The runtime stores and revokes that record's recipient. Declare the grant action and page control; omit a separate access collection or recipient field. Use null for ordinary private records.
       entity:
         type: str
         description: Exact entity name from the owning surface primary_entities; each collection of an owner has its own entity. No pluralization or collection-name inference is permitted. A module's missing entity is added to its primary_entities at save, unless another surface declares it or another module's collections hold it too, the module lists it under another spelling, or it is a platform identity or selected-provider entity (an Account only where its records carry a password hash).
@@ -260,10 +269,21 @@ models:
         - str
         - 'null'
         description: >
-          Null or the declared field canonical get reads look up by. It may
-          be a user-entered natural key; it is never the generated record id.
-          Code generates `<entity>_id` when that field is declared, otherwise
-          `id`, otherwise Mongo `_id`, and clients never supply it.
+          Null or the declared field canonical get reads look up by. Null
+          looks records up by the generated record id: code generates
+          `<entity>_id` when that field is declared, otherwise `id`, otherwise
+          Mongo `_id`, and clients never supply it. A named field must
+          identify one record: a unique index keys it alone, apart from
+          `app_id` and an owned collection's owner field. Save clears any
+          other value to null.
+      search_fields:
+        type: optional_list
+        items: str
+        description: >
+          Null, or the declared string fields the collection's list search
+          matches. Null searches every string field. Set it when the product
+          asks to search by particular fields, for example ["title"] for
+          "search notes by title".
       lifecycle:
         type: DataContractLifecycle
         description: Write and migration rules for this collection.
@@ -380,6 +400,8 @@ models:
           Must be null or a valid JSON object string matching the primitive's
           required fields. A declarative control's explicit submit/delete
           data_source binds its module action to this route during plan review.
+          ActionButton declares each write as an actions[] entry with its own
+          label, action_type and data_source containing module_id and action_id.
           For a create or edit Form, name its reviewed module_id and action_id
           in submit_action.data_source so the plan can schedule that page
           when its accepted controls do not reach the operation.

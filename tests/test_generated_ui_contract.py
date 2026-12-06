@@ -6,6 +6,7 @@ from factory_app.workflows._shared.generated_ui_contract import (
     VALID_PAGE_TYPES,
     audit_generated_react_files,
     audit_page_schemas,
+    copy_flags,
 )
 
 
@@ -864,3 +865,74 @@ def test_api_endpoint_config_field_also_checked() -> None:
     ep_warnings = [w for w in warnings if "api_endpoint" in w]
     assert ep_warnings, "config.api_endpoint with query string must be flagged"
 
+
+
+@pytest.mark.parametrize("copy", [
+    "Monitor tool handoffs, due date compliance, and record returned equipment.",
+    "Shift handoff notes",
+    "Track your posture through the day",
+    "My Todos",
+    "To-do list",
+    "Placeholders and templates for your invoices",
+])
+def test_domain_copy_is_not_placeholder_copy(copy: str) -> None:
+    """Live run 42 (mozaiks#1198) was refused for "Monitor tool handoffs" on a tool-lending page."""
+    page = _strict_page(sections=[{"id": "items-header", "primitive": "PageHeader",
+                                   "config": {"title": "Items", "subtitle": copy}}])
+    assert audit_page_schemas([page]) == []
+
+
+@pytest.mark.parametrize("copy, flag", [
+    ("Lorem ipsum dolor sit amet", "lorem"),
+    ("Coming soon", "coming soon"),
+    ("TODO: describe this page", "todo"),
+    ("Pricing TBD", "tbd"),
+    ("Placeholder", "placeholder"),
+    ("Placeholder: replace me", "placeholder"),
+    ("Operations control room", "control room"),
+    ("Team KPI wall", "kpi wall"),
+])
+def test_unfinished_or_design_vocabulary_copy_is_still_flagged(copy: str, flag: str) -> None:
+    page = _strict_page(sections=[{"id": "items-header", "primitive": "PageHeader",
+                                   "config": {"title": "Items", "subtitle": copy}}])
+    assert any(f"placeholder/internal copy ({flag})" in warning for warning in audit_page_schemas([page]))
+
+
+def _react_copy_warnings(body: str) -> list[str]:
+    warnings = audit_generated_react_files(
+        [{
+            "filename": "ui/pages/custom/ToolSearch.jsx",
+            "content": (
+                "import { Panel } from '@mozaiks/chat-ui/ui';\n"
+                "export default function ToolSearch(){\n"
+                f"  return <Panel title=\"Find a tool\">{body}</Panel>;\n"
+                "}\n"
+            ),
+        }],
+        source_label="generated custom route",
+        require_jsx=True,
+    )
+    return [warning for warning in warnings if "placeholder/internal copy" in warning]
+
+
+@pytest.mark.parametrize("body", ["Monitor tool handoffs", "Track your posture", "My Todos"])
+def test_react_domain_copy_is_not_placeholder_copy(body: str) -> None:
+    assert _react_copy_warnings(body) == []
+
+
+@pytest.mark.parametrize("body", [
+    "Placeholder: replace me",
+    "<p>placeholder: fill me</p>",
+    "<p>placeholder: \"fill me\"</p>",
+    "{/* placeholder */}",
+    "Lorem ipsum",
+])
+def test_visible_react_copy_markers_are_still_flagged(body: str) -> None:
+    """React source is matched as written: every marker main flagged in it still flags (Codex on #1210)."""
+    assert _react_copy_warnings(body)
+
+
+def test_copy_flags_match_ascii_words_only() -> None:
+    """Every match is one the former lowercase substring check also made (Codex on #1210)."""
+    assert copy_flags("comıng soon") == []
+    assert copy_flags("Coming soon") == ["coming soon"]

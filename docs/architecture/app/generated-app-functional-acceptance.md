@@ -241,8 +241,9 @@ dispatch; unavailable or wrong-type response fields fail the fixture rather
 than becoming synthetic IDs. Canonical get/update/delete fixtures must bind
 their target to the observer's actual `record`. Update and delete use the
 collection's canonical record ID field. Get binds its authored request key to
-the collection's canonical read lookup field (`search_by`, otherwise a declared
-`id` field, otherwise `_id`). Setup-response IDs, literals and caller identity
+the collection's canonical read lookup field (`search_by`, otherwise the
+record id its canonical create assigns: `<entity>_id`, else `id`; a collection
+without canonical create uses `_id`). Setup-response IDs, literals and caller identity
 cannot replace these record bindings. This identity check runs during module
 contract admission, before service generation; full cross-module and role
 closure still runs against the assembled bundle.
@@ -1054,6 +1055,12 @@ renders through the shared component registry and route authentication wrapper.
 Authentication is required by default; only `meta.requiresAuth: false` makes a
 page public. A missing registered component reports the binding error instead of
 silently opening Chat.
+
+A generated app without sign-in (`app.json.authRequired` false) has no way to
+sign in, so AppGenerator writes `meta.requiresAuth: false` on every page that
+leaves it out (`materialize_public_page_auth`). Pages a selected pack ships and
+pages a revision carries unchanged keep their bytes. Bundle validation refuses
+a page that declares `requiresAuth: true` in such an app.
 
 Chat remains the root fallback when the app declares no root page. The explicit
 `/chat/*` and `/app/*` routes retain their core chat owner. An explicit non-root

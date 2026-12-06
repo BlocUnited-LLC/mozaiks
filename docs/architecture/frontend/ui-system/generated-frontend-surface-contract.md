@@ -142,6 +142,22 @@ client mode only: its resource filters/sorts are not a server query contract,
 and server mode is rejected before materialization or fetch. Use DataTable for
 server-paged lists.
 
+Page compilation writes this paging when the bound action determines it. A
+DataTable whose action declares `page`, `page_size` and `search` with their
+types and returns required `items` and `total` gets `pagination_mode: server`,
+`pagination: true`, `total_key: total` and, when omitted, the primitive's default
+`page_size: 20`, logged as `PAGE_TABLE_PAGING_MATERIALIZED`. Client mode cannot
+reach later pages of such a read, so nothing else is valid. The fill happens
+only when the result passes the server paging check
+(`page_data_bindings.determined_server_paging`). These are still refused with
+the valid choices:
+
+- an optional or nullable envelope;
+- an action missing a query input, or one that rejects typed search while the
+  table leaves `search` at its default of on;
+- an explicit `page_size` that the action or the 1-100 bound rejects;
+- a ResourceTable.
+
 ```yaml
 primitive: DataTable
 config:

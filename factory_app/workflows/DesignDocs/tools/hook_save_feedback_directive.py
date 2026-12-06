@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 
 _HEADER = "[REPAIR REQUIRED]"
 _CLOSING = (
-    "The bundle above is the rejected one. Resubmitting it unchanged is rejected again "
-    "and uses up a repair attempt. Change what the reason names, keep the rest of the "
-    "design, and output the complete corrected bundle."
+    "Repair the rejection and check the complete proposal against the current refinement_request "
+    "and design_docs_owner_feedback before submitting it for review. Keep the requested behavior "
+    "in the typed collection, module action and page contracts when correcting an unrelated field."
 )
 # The outcomes that route back to this agent for another bundle.
 _REPAIR_OUTCOMES = frozenset({"revise", "review_changes"})

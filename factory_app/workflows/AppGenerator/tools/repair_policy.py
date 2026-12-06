@@ -152,36 +152,60 @@ def prepare_bundle_repair(
         history.append(active)
     chosen = None
     no_progress = False
+    # A rejected candidate wrote nothing, so its errors are unchanged without
+    # any lack of progress being shown. It gets one retry that names the
+    # rejection (live run 28a: a correct fix was rejected for a stray token
+    # in another file, and the task was blocked for good). Untried tasks go
+    # first so a retry never starves another lane of the shared budget.
+    candidates: list[tuple[str, str, bool, str]] = []
     for task_id in sorted(grouped) if select_repairs else []:
         items = grouped[task_id]
         fingerprint = _digest({"task_id": task_id, "errors": sorted(item["error"] for item in items)})
         past = [item for item in history if item["task_id"] == task_id]
-        blocked = any(
-            item.get("status") in {"interrupted", "rejected"}
-            or item.get("failure_fingerprint") == fingerprint for item in past
+        rejected = [item for item in past if item.get("status") == "rejected"]
+        blocked = len(rejected) > 1 or any(
+            item.get("status") == "interrupted"
+            or (item.get("status") != "rejected" and item.get("failure_fingerprint") == fingerprint)
+            for item in past
         )
         if blocked:
             no_progress = True
             for item in items:
                 item["block_reason"] = "interrupted_or_no_progress"
             continue
-        if attempts < max_attempts:
-            task = inventory[task_id]
-            allowed_paths = list(task["owned_paths"])
-            allowed_paths.extend(sorted({
-                item["path"] for item in items
-                if item.get("path") and item["path"] not in allowed_paths
-                and item["path"] in task_allowed_paths(task, list(inventory.values()))
-            }))
-            chosen = {
-                "task_id": task_id, "target_agent": task["initial_agent"],
-                "allowed_paths": allowed_paths,
-                "failure_fingerprint": fingerprint,
-                "request_id": _digest({"fingerprint": fingerprint, "attempt": attempts + 1}),
-                "status": "selected",
-            }
-            attempts += 1
-            break
+        candidates.append((task_id, fingerprint, bool(rejected), str(rejected[-1].get("error") or "") if rejected else ""))
+    candidates.sort(key=lambda candidate: candidate[2])  # Untried tasks first; stable by task id.
+    # max_attempts bounds repeated repairs. A task never selected before is not
+    # starved by other lanes having spent the budget: live run 39 (mozaiks#1198)
+    # spent both attempts on the page and contract tasks, and the eligible
+    # service task's one-line defect ended the build unrepaired. Every selection
+    # is recorded in selected_task_ids, which survives the nonselecting calls
+    # that drop the active proposal, so each task is selected at most once
+    # beyond the budget and the total stays bounded by the approved inventory.
+    tried = {str(task_id) for task_id in prior.get("selected_task_ids") or []}
+    for task_id, fingerprint, retry, rejection in candidates:
+        items = grouped[task_id]
+        if chosen is not None or (attempts >= max_attempts and task_id in tried):
+            if retry:
+                for item in items:
+                    item["block_reason"] = "rejected_retry_pending"
+            continue
+        task = inventory[task_id]
+        allowed_paths = list(task["owned_paths"])
+        allowed_paths.extend(sorted({
+            item["path"] for item in items
+            if item.get("path") and item["path"] not in allowed_paths
+            and item["path"] in task_allowed_paths(task, list(inventory.values()))
+        }))
+        chosen = {
+            "task_id": task_id, "target_agent": task["initial_agent"],
+            "allowed_paths": allowed_paths,
+            "failure_fingerprint": fingerprint,
+            "request_id": _digest({"fingerprint": fingerprint, "attempt": attempts + 1}),
+            "status": "selected",
+            **({"previous_rejection": rejection or "(no reason recorded)"} if retry else {}),
+        }
+        attempts += 1
     target_errors = [item["error"] for item in grouped.get(chosen["task_id"], [])] if chosen else []
     errors = [item["error"] for item in diagnostics]
     deferred = [error for error in errors if error not in target_errors]
@@ -194,6 +218,10 @@ def prepare_bundle_repair(
             "Read generated_files and the accepted prerequisite contracts. Emit only the allowed paths; preserve unrelated files.",
             "Allowed paths: " + ", ".join(chosen["allowed_paths"]),
             *[f"- {error}" for error in target_errors],
+            *([
+                "Your previous output for this task was rejected and nothing was saved. Correct this as well:",
+                f"- {chosen['previous_rejection']}",
+            ] if chosen.get("previous_rejection") else []),
             "Deferred diagnostics remain blocked or belong to other tasks; do not broaden this repair.",
         ])
         _set(context, "current_build_task", task)
@@ -211,6 +239,7 @@ def prepare_bundle_repair(
         "deferred_errors": deferred, "diagnostics": diagnostics,
         "failure_fingerprint": chosen["failure_fingerprint"] if chosen else active.get("failure_fingerprint"),
         "no_progress": no_progress, "active": chosen, "history": history,
+        "selected_task_ids": sorted(tried | ({chosen["task_id"]} if chosen else set())),
     }
     for suffix, value in {
         "status": status, "target": result["target_agent"], "attempt_count": attempts,

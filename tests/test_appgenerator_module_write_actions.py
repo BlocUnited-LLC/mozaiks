@@ -362,8 +362,54 @@ def test_authored_restricted_surfaces_on_owner_scoped_writes_are_kept_not_widene
 @pytest.mark.parametrize("surface", ["public", "public_readonly"])
 def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
     output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
-    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed"):
+    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed") as error:
         _closed(output, _contract())
+    # Live runs 21-25 (2026-12-04): a no-sign-in app's first plan declared create_note public and lost a
+    # repair round. A deployed AUTH_ANON_ACCESS=public app served a null-surface create to an anonymous visitor.
+    assert ("Keep api_surface null: it serves signed-in users, and in an app without sign-in "
+            "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
+
+
+@pytest.mark.parametrize("plan_extra, access_policy, refusal", [
+    ({"auth_strategy": "public"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "basic-login"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "role-based", "roles": ["editor"]}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_mode": "public_self_signup"}, None, "anonymous canonical writes are never constructed"),
+    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []},
+     "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "not-a-strategy"}, None, "auth_strategy must be public, basic-login"),
+])
+def test_an_anonymous_surface_on_an_app_wide_write_is_refused_in_every_app(plan_extra, access_policy, refusal):
+    """F18 is prevented up front ([APP SIGN-IN] for the module author), never by rewriting the surface.
+
+    Whether an app ends up with sign-in also depends on the app manifest and
+    on reusable packs, which the write closure cannot see, so it always refuses.
+    """
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
+    with pytest.raises(ValueError, match=refusal):
+        close_module_actions(
+            output, app_build_plan={**_plan(), **plan_extra}, data_contract=_contract("app_wide"),
+            access_policy=access_policy,
+        )
+
+
+@pytest.mark.parametrize("plan, contract, policy, expected", [
+    ({"auth_strategy": "public"}, "app_wide", None, True),
+    ({"auth_strategy": None}, None, {"roles": [], "grants": []}, True),
+    ({}, "app_wide", None, False),
+    ({"auth_strategy": "basic-login"}, "app_wide", None, False),
+    ({"auth_strategy": "public", "roles": ["editor"]}, "app_wide", None, False),
+    ({"auth_strategy": "public", "auth_mode": "invite_only"}, "app_wide", None, False),
+    ({"auth_strategy": "public"}, "per_user", None, False),
+    ({"auth_strategy": "public"}, "app_wide", {"roles": [{"role_id": "member"}], "grants": []}, False),
+    ({"auth_strategy": "public"}, "app_wide", ["not", "a", "policy"], False),
+])
+def test_an_app_has_no_sign_in_only_when_every_input_the_auth_scaffold_reads_agrees(plan, contract, policy, expected):
+    from mozaiksai.core.workflow.generator_support.code_files import app_has_no_sign_in
+
+    plan = {**_plan(), **plan} if plan else {}
+    data_contract = None if contract is None else _contract(contract)
+    assert app_has_no_sign_in(plan, data_contract, policy) is expected
 
 
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
@@ -662,6 +708,76 @@ def test_model_authored_canonical_crud_is_replaced_and_hooks_are_kept():
     assert "async def before_create_task" in files[f"{BACKEND}/service.py"]
 
 
+def test_placeholder_hooks_return_none_explicitly_and_real_hooks_are_kept():
+    # Live run 28a (2026-12-05): an after_create hook that only held `pass`
+    # failed the runtime-code gate and its repair was lost. A hook returning
+    # None changes nothing, so the placeholder becomes that explicit return.
+    import ast
+
+    from factory_app.workflows.AppGenerator.tools.app_validation import (
+        _backend_pass_statement_failures,
+    )
+
+    authored = {
+        f"{BACKEND}/service.py": (
+            "async def after_create_task(ctx, record):\n    pass\n\n\n"
+            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    ...\n\n"
+            "async def after_delete_task(ctx, record): pass\n\n"
+            "async def before_create_task(ctx, values):\n    return {**values, 'title': values['title'].strip()}\n\n"
+            "async def after_update_task(ctx, record, changes):\n    await ctx.emit('task.touched', record)\n\n"
+            "def helper():\n    pass\n"
+        ),
+    }
+    path = f"{BACKEND}/service.py"
+    service = _files(model_files=authored)[path]
+    tree = ast.parse(service)
+    hooks = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    for name in ("after_create_task", "before_update_task", "after_delete_task"):
+        last = hooks[name].body[-1]
+        assert isinstance(last, ast.Return) and isinstance(last.value, ast.Constant) and last.value.value is None
+        assert not any(isinstance(node, ast.Pass) for node in ast.walk(hooks[name]))
+    assert ast.get_docstring(hooks["before_update_task"]) == "Nothing to adjust."
+    assert "async def before_create_task" in service and "async def after_update_task" in service
+    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to normalize.
+    flagged = [failure["error"] for failure in _backend_pass_statement_failures(path, tree)]
+    assert len(flagged) == 1 and "function 'helper'" in flagged[0]
+
+
+@pytest.mark.parametrize("caller", [
+    "async def notify(ctx, record):\n    return await after_create_task(ctx, record)\n",
+    "async def notify(ctx, record):\n    return await globals().get('after_create_task')(ctx, record)\n",
+])
+def test_a_placeholder_hook_stays_callable_by_any_caller(caller):
+    """Codex review of #1194: removing a no-op hook broke a direct await, an import from another
+    module, and an authored globals().get call. The hook now always stays."""
+    import asyncio
+
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "async def after_create_task(ctx, record):\n    pass\n\n\n" + caller
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert "pass" not in normalized
+    namespace: dict = {}
+    exec(compile(normalized, "service.py", "exec"), namespace)  # noqa: S102 - the test's own fixed source
+    assert asyncio.run(namespace["notify"](None, {"task_id": "t1"})) is None
+    assert normalize_placeholder_write_hooks(f"{BACKEND}/service.py", "x = (", ["task"]) == "x = ("
+
+
+def test_placeholder_hook_rewrite_counts_lines_as_python_does():
+    """Codex review of #1194 at 538cbbc4b: str.splitlines also splits at a form feed in a comment,
+    which shifted the rewrite onto the wrong line and produced an IndentationError."""
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "# notes\f continued\nasync def after_create_task(ctx, record):\n    pass\n\n\nVALUE = 1\n"
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert normalized == "# notes\f continued\nasync def after_create_task(ctx, record):\n    return None\n\n\nVALUE = 1\n"
+    compile(normalized, "service.py", "exec")
+
+
 class _Cursor:
     def __init__(self, rows):
         self.rows = deepcopy(rows)
@@ -864,6 +980,54 @@ async def test_generated_writes_scope_stamp_and_hook_through_the_real_adapter(tm
     assert [row["task_id"] for row in (await handler.list_tasks(user_a))["items"]] == [second["item"]["task_id"]]
     with pytest.raises(PersistenceScopeError):
         await user_b.persistence.collection(MODULE, "tasks").insert_one({owner: "a", "task_id": "forged"})
+
+
+@pytest.mark.asyncio
+async def test_shared_reads_reach_the_runtime_filter_but_mutation_hooks_load_only_the_owner_record(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    files = _files(contract)
+    handler_module, service = _import_backend(tmp_path, monkeypatch, files, "shared_tasks")
+    handler = handler_module.TaskManagementHandler()
+    record = {"task_id": "row", "user_id": "author", "title": "Shared"}
+    collection = SimpleNamespace(
+        find_one=AsyncMock(side_effect=lambda query: record if query == {"task_id": "row"} else None),
+        count=AsyncMock(return_value=1), aggregate=AsyncMock(return_value=[record]),
+    )
+    ctx = SimpleNamespace(persistence=SimpleNamespace(
+        app_id="app", principal=PersistencePrincipal(user_id="reader"),
+        collection=lambda module, name: collection,
+    ))
+    assert (await handler.get_tasks(ctx, id="row"))["item"]["title"] == "Shared"
+    assert (await handler.list_tasks(ctx))["items"][0]["title"] == "Shared"
+    collection.count.assert_awaited_once_with({})
+    assert collection.aggregate.await_args.args[0][0] == {"$match": {}}
+    before = AsyncMock()
+    monkeypatch.setattr(service, "before_update_task", before, raising=False)
+    with pytest.raises(ModuleRecordNotFoundError):
+        await handler.update_task(ctx, task_id="row", title="Changed")
+    collection.find_one.assert_awaited_with({"task_id": "row", "user_id": "reader"})
+    before.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shared_and_owned_domain_id_collision_returns_the_written_row(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    _import_backend(tmp_path, monkeypatch, _files(contract), "shared_ids")
+    repo = importlib.import_module("shared_ids.repo")
+    raw = _RawCollection()
+    await raw.insert_one({"task_id": "same", "user_id": "teammate", "title": "Shared"})
+    ctx = _context(raw, "owner")
+    scoped = ctx.persistence.collection(MODULE, "tasks")
+    # The grantee's readable view contains both records. The normal mutation
+    # methods on this adapter still scope writes to its authenticated owner.
+    monkeypatch.setattr(scoped, "find_one", raw.find_one)
+    created = await repo.create_task(ctx, {"task_id": "same", "title": "Mine"})
+    assert created["user_id"] == "owner" and created["title"] == "Mine"
+    updated = await repo.update_task(ctx, "same", {"title": "Edited"})
+    assert updated["user_id"] == "owner" and updated["title"] == "Edited"
+    assert raw.rows[0]["title"] == "Shared"
 
 
 @pytest.mark.asyncio

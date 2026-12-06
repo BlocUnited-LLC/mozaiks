@@ -291,9 +291,22 @@ def test_registry_repair_rejects_pack_file_changes_atomically_and_is_bounded():
         )
     assert not context.get("code_files")
     assert context.get("admin_registry") is None
+    # The rejected candidate saved nothing, so the task gets one retry that names the rejection.
+    retry = prepare_bundle_repair(scan, context)
+    assert retry["status"] == "needs_revision" and retry["attempt"] == 2
+    assert "outside owned_paths" in retry["active"]["previous_rejection"]
+    assert "was rejected and nothing was saved" in retry["repair_request"]
+    with pytest.raises(RepairOwnershipError, match="outside owned_paths"):
+        save_admin_registry(
+            admin_registry=registry("overview", "usage"),
+            code_files=[{"filename": "modules/billing_portal/contracts/admin.yaml", "content": "panels: []"}],
+            context_variables=context,
+        )
+    assert not context.get("code_files")
+    # A second rejection blocks the task; the budget is not spent again.
     repeated = prepare_bundle_repair(scan, context)
     assert repeated["status"] == "blocked"
-    assert repeated["attempt"] == 1
+    assert repeated["attempt"] == 2
     assert repeated["no_progress"] is True
 
 
@@ -323,6 +336,8 @@ def test_registry_repair_does_not_claim_other_paths_or_exceed_the_existing_budge
     assert unknown["diagnostics"][0]["owner_agent"] is None
     assert unknown["target_agent"] is None
     context.set("bundle_repair_attempt_count", 2)
+    # The budget already went to repairing the registry: a repeat waits on the cap.
+    context.set("bundle_repair_result", {**context.get("bundle_repair_result"), "selected_task_ids": ["AdminRegistryAgent"]})
     exhausted = prepare_bundle_repair({"passed": False, "errors": _scan_admin_panel_pages(context.get("generated_files"))}, context)
     assert exhausted["status"] == "blocked"
     assert exhausted["attempt"] == 2
