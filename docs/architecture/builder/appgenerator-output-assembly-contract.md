@@ -1692,8 +1692,16 @@ existing batch rather than artifact repair. `app_task_recovery_result` retains
 the outcome; `app_task_recovery_status` projects completed/partial progress back
 to assembly. Unknown root diagnostics are never reconstructed.
 
-Accepted tasks may receive a scoped artifact correction. The same two-proposal
-budget covers all artifact diagnostics. A saved proposal that leaves the same
+Accepted tasks may receive a scoped artifact correction, one task per cycle.
+Every task that owns an eligible diagnostic is repaired at least once, even
+after other tasks have spent the shared two-proposal budget. The budget bounds
+repeat proposals for tasks already tried, so the total stays bounded by the
+approved task inventory. Live run 39 (mozaiks#1198) spent both proposals on
+its page and contract tasks, and its service task's one-line defect ended the
+build unrepaired. A diagnostic must name an exact owned path to be repaired. A
+missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
+module that declares the workflow capability, the module assigned the binding.
+A saved proposal that leaves the same
 diagnostics (no progress), an interrupted proposal, or a second rejected one
 blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
 retry whose request names the rejection, after every untried eligible owner has

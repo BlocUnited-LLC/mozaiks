@@ -336,6 +336,8 @@ def test_registry_repair_does_not_claim_other_paths_or_exceed_the_existing_budge
     assert unknown["diagnostics"][0]["owner_agent"] is None
     assert unknown["target_agent"] is None
     context.set("bundle_repair_attempt_count", 2)
+    # The budget already went to repairing the registry: a repeat waits on the cap.
+    context.set("bundle_repair_result", {**context.get("bundle_repair_result"), "selected_task_ids": ["AdminRegistryAgent"]})
     exhausted = prepare_bundle_repair({"passed": False, "errors": _scan_admin_panel_pages(context.get("generated_files"))}, context)
     assert exhausted["status"] == "blocked"
     assert exhausted["attempt"] == 2

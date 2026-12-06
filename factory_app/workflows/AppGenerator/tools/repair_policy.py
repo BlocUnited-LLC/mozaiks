@@ -175,9 +175,17 @@ def prepare_bundle_repair(
             continue
         candidates.append((task_id, fingerprint, bool(rejected), str(rejected[-1].get("error") or "") if rejected else ""))
     candidates.sort(key=lambda candidate: candidate[2])  # Untried tasks first; stable by task id.
+    # max_attempts bounds repeated repairs. A task never selected before is not
+    # starved by other lanes having spent the budget: live run 39 (mozaiks#1198)
+    # spent both attempts on the page and contract tasks, and the eligible
+    # service task's one-line defect ended the build unrepaired. Every selection
+    # is recorded in selected_task_ids, which survives the nonselecting calls
+    # that drop the active proposal, so each task is selected at most once
+    # beyond the budget and the total stays bounded by the approved inventory.
+    tried = {str(task_id) for task_id in prior.get("selected_task_ids") or []}
     for task_id, fingerprint, retry, rejection in candidates:
         items = grouped[task_id]
-        if chosen is not None or attempts >= max_attempts:
+        if chosen is not None or (attempts >= max_attempts and task_id in tried):
             if retry:
                 for item in items:
                     item["block_reason"] = "rejected_retry_pending"
@@ -231,6 +239,7 @@ def prepare_bundle_repair(
         "deferred_errors": deferred, "diagnostics": diagnostics,
         "failure_fingerprint": chosen["failure_fingerprint"] if chosen else active.get("failure_fingerprint"),
         "no_progress": no_progress, "active": chosen, "history": history,
+        "selected_task_ids": sorted(tried | ({chosen["task_id"]} if chosen else set())),
     }
     for suffix, value in {
         "status": status, "target": result["target_agent"], "attempt_count": attempts,

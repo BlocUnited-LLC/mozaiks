@@ -72,6 +72,8 @@ async def test_build_failure_after_passed_acceptance_uses_existing_repair_or_end
         "app_build_plan": {"build_tasks": [] if case == "unowned" else [task]},
         "app_task_batch_results": {} if case == "missing_evidence" else {"page": {"code_files": []}},
         "bundle_repair_attempt_count": 2 if case == "exhausted" else 0,
+        # Exhausted: the budget already went to repairing this task.
+        **({"bundle_repair_result": {"selected_task_ids": ["page"]}} if case == "exhausted" else {}),
     }, authority_policy=policy)
     context._bind_run(("AppGenerator", "failed-build", "build-repair"), policy)
     passed_check = {"passed": True}
