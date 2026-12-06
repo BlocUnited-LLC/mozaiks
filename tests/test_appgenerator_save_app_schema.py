@@ -299,6 +299,60 @@ def test_page_repair_under_its_display_label_replaces_the_assembled_page(tmp_pat
     assert [p["name"] for p in context.get("app_pages")] == ["dashboard"]
 
 
+def _constructed_create_modal() -> dict:
+    from mozaiksai.core.workflow.generator_support.page_binding_construction import _action_modal
+
+    return _action_modal(
+        module_id="requests", action_id="create_request", identifier="request_id", entity="Request", edit=False,
+        action={"input_schema": {"properties": {"summary": {"type": "string"}}, "required": ["summary"]}},
+    )
+
+
+def _repair_beside_assembled_technician_page(tmp_path, monkeypatch, *, payload=None):
+    context = _page_repair_context(tmp_path, monkeypatch)
+    modal = _constructed_create_modal()
+    if payload is not None:
+        modal["config"]["children"][0]["config"]["submit_action"]["payload"] = payload
+    technician = {**_base_page(), "name": "technician", "route": "/technician", "title": "Technician"}
+    technician["sections"] = [*technician["sections"], modal]
+    context.set("generated_files", {**context.get("generated_files"), "ui/pages/technician.yaml": yaml.safe_dump(technician)})
+    result = save_app_schema_module.save_app_schema(
+        manifest={**_base_manifest(), "pages": ["Dashboard", "technician"]},
+        pages=[{**_base_page(), "title": "Repaired dashboard"}], context_variables=context,
+    )
+    return context, technician, result
+
+
+def test_page_repair_keeps_an_assembled_page_whose_constructed_form_posts_key_value_entries(tmp_path, monkeypatch):
+    # Live run 52 (mozaiks#1198): page construction gives a modal form a
+    # key/value list payload, which the runtime page contract accepts and
+    # serves as an object. A repair of one page re-validated every assembled
+    # page and refused another's constructed form ("submit_action.payload must
+    # be an object or null"): a section no agent wrote and the repair could
+    # not edit, so the build failed.
+    assert _constructed_create_modal()["config"]["children"][0]["config"]["submit_action"]["payload"] == [
+        {"key": "summary", "value": "{form.summary}"},
+    ]
+
+    context, technician, result = _repair_beside_assembled_technician_page(tmp_path, monkeypatch)
+
+    assert "repair rejected" not in result, result
+    assert context.get("bundle_repair_result")["active"]["status"] == "responded"
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    admitted = admitted_app_file_map(context)
+    assert yaml.safe_load(admitted["ui/pages/Dashboard.yaml"])["title"] == "Repaired dashboard"
+    assert yaml.safe_load(admitted["ui/pages/technician.yaml"]) == technician
+
+
+def test_a_page_action_payload_the_runtime_contract_refuses_is_still_refused(tmp_path, monkeypatch):
+    context, _, result = _repair_beside_assembled_technician_page(tmp_path, monkeypatch, payload="everything")
+
+    assert "repair rejected" in result
+    assert "submit_action.payload" in result
+    assert context.get("bundle_repair_result")["active"]["status"] == "rejected"
+
+
 def test_invalid_page_repair_is_rejected_before_context_or_disk_changes(tmp_path, monkeypatch):
     from copy import deepcopy
 

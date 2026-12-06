@@ -540,13 +540,11 @@ def _validate_action(action: Any, *, path: str) -> None:
     _validate_optional_string(action.get("event_type"), field=f"{path}.event_type")
     _validate_optional_string(action.get("workflow_id"), field=f"{path}.workflow_id")
 
-    payload = action.get("payload")
-    if payload is not None and not isinstance(payload, dict):
-        raise ValueError(f"{path}.payload must be an object or null")
-
-    context_variables = action.get("context_variables")
-    if context_variables is not None and not isinstance(context_variables, dict):
-        raise ValueError(f"{path}.context_variables must be an object or null")
+    # payload and context_variables take the runtime page contract's shapes
+    # (validate_page_schema runs on every page below): an object, or the
+    # key/value entries structured output and page construction write. A
+    # stricter rule here refused constructed forms on assembled pages that no
+    # repair could edit (mozaiks#1198 run 52).
 
     requires_selection = action.get("requires_selection")
     if requires_selection is not None and not isinstance(requires_selection, bool):

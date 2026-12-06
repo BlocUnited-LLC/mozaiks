@@ -15,6 +15,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A page repair no longer fails because of a form on another page. App
+  generation adds Create and Edit forms to pages and writes their submitted
+  values as key/value entries, which the app runtime accepts. A repair re-checks
+  every page with a stricter rule that accepted only an object, so in a live
+  maintenance-request build it refused a form on a page the repair was not
+  allowed to change, and the build ended. Every validated build checked had
+  such forms on two or three pages. The repair check now accepts what the
+  runtime accepts.
 - A generated workflow's event trigger is now wired by the module that produces
   the event, and a missing trigger can be repaired. Every module contract was
   told only to declare the workflow "in the module assigned the binding". In a
