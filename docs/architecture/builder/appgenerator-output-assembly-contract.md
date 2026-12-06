@@ -583,6 +583,20 @@ next-page query, including empty search and a representative nonempty query when
 search is enabled. Extra required inputs cannot be supplied
 by this fixed query contract. Internal-only actions are not browser endpoints.
 
+The module contract task enforces the same query on the actions the approved
+plan shows in a table. When an AppBuildPlan page's `sections_hint` binds a
+DataTable or ResourceTable to an action that takes integer `page` and
+`page_size` and returns a required row array beside a required integer
+`total`, that action must also declare string `search`. Otherwise the task
+output is refused, naming the input. The rule is `planned_table_bindings` and
+`paged_read_query_error` in
+`mozaiksai/core/workflow/generator_support/page_data_bindings.py`, applied by
+`close_module_actions`. The page task cannot change a module contract, so a
+missing `search` found only at page review could not be repaired. Actions no
+planned table shows, and envelopes that do not oblige server paging, are not
+affected. The rule checks only the plan's explicit `sections_hint` bindings; a
+table bound later is still checked at page review.
+
 `data_key` and `total_key` resolve through required inline object properties to
 an array of explicitly typed objects and an integer respectively. Schema references are not supported in this
 bounded binding contract and are never fetched. Missing or incompatible bindings
