@@ -19,10 +19,12 @@ This project follows a practical pre-1.0 changelog format:
   workflow-channel turn's raw reply without validating it, so a single
   invalid key in an agent's JSON failed the whole build: a live tool-lending
   build lost 15 minutes of AppGenerator work to `{"status": "status"}` where
-  `{"name": "status"}` belonged. The runner now asks the same agent, within
-  the same turn and conversation, to correct a reply that fails its
-  structured output, at most twice, showing it the exact validation error.
-  A reply that is still invalid fails the run as before.
+  `{"name": "status"}` belonged. Within the same turn, the runner now asks a
+  tool-less copy of the agent (same prompt, model and schema) to correct a
+  reply that fails its structured output, at most twice. The copy is shown the
+  rejected reply and the exact validation error. A correction cannot run a
+  tool or change where the workflow goes next, and a reply that is still
+  invalid fails the run as before.
 - DesignDocs no longer copies a pack action's module name into action ids.
   Its prompt listed a selected pack's actions as `module.action` (for example
   `notification_settings.get_notification_preferences`), while surface reads,

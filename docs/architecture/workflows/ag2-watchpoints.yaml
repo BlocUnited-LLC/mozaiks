@@ -72,7 +72,7 @@ watchpoints:
     status: ACTIVE
     last_verified_version: "1.3.4"
     trigger: Workflow-channel turns validate and correct the reply against the agent's structured output before AG2 packs the round-end packet.
-    replacement_condition: Delete _correct_channel_turn_reply and its per-turn ask override; let AG2 own channel-turn schema correction; keep Mozaiks fail-closed validation of each packet.
+    replacement_condition: Delete _correct_channel_turn_reply, its per-turn ask override and the factory's tool-less _mozaiks_correction_agent; let AG2 own channel-turn schema correction; keep Mozaiks fail-closed validation of each packet.
     verification_tests:
       - tests/test_structured_output_fail_closed.py
       - tests/test_ag2_network_tool_routing.py

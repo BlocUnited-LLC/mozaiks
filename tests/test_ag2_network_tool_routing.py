@@ -473,14 +473,14 @@ async def test_channel_turn_sends_the_agents_construction_time_response_schema(
 
 
 @pytest.mark.asyncio
-async def test_channel_turn_reply_off_schema_is_corrected_within_the_same_ag2_turn(
+async def test_channel_turn_reply_off_schema_is_corrected_by_the_agents_tool_less_twin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AG2-WP-007: one malformed reply no longer ends the run (mozaiks#1198 runs 30 and 37).
 
-    The correction is ``AgentReply.ask`` on the turn's own stream: the model sees
-    its rejected reply and the validation error, keeps its response schema, and
-    AG2 packs only the corrected reply.
+    The correction goes to the agent's twin: same system prompt and response schema,
+    no tools. It is shown the rejected reply and the validation error, and AG2 packs
+    only the corrected reply.
     """
     scenario = _SDKScenario(tool_names=(), source_replies=("Intake finished.", '{"intake_complete": true}'))
     result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
@@ -491,38 +491,43 @@ async def test_channel_turn_reply_off_schema_is_corrected_within_the_same_ag2_tu
     assert result.structured_outputs == [
         {"agent": "AgentA", "model_name": "_IntakeSummary", "structured_data": {"intake_complete": True}},
     ]
-    first, correction = scenario.request_bodies
-    assert correction["messages"][: len(first["messages"])] == first["messages"]
-    rejected, ask = correction["messages"][len(first["messages"]):]
-    assert rejected == {"role": "assistant", "content": "Intake finished."}
+    turn, correction = scenario.request_bodies
+    assert turn["tools"]  # the turn offers AgentA's tools
+    assert not correction.get("tools")  # the correction is offered none
+    assert correction["messages"][0] == turn["messages"][0]  # the same system prompt
+    ask = correction["messages"][-1]
     assert ask["role"] == "user"
     assert "could not be validated as _IntakeSummary" in ask["content"]
+    assert "== Your Response ==\nIntake finished." in ask["content"]
     assert "structured output was not a JSON object" in ask["content"]
     assert correction["response_format"]["json_schema"]["name"] == "_IntakeSummary"
 
 
 @pytest.mark.asyncio
-async def test_a_correction_runs_no_tool_and_cannot_route_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_correction_keeps_the_turns_tool_effects_and_routing_and_adds_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A correction only rewrites the reply (#1204 review).
 
-    Here the correction calls ``complete_intake``, whose ToolCalled edge hands off to
-    AgentB. The tool must not run, and the turn's routing must not see the call.
+    AgentA's turn runs ``complete_intake`` once, whose ToolCalled edge hands off to
+    AgentB, and then replies off schema. The twin corrects the reply without being
+    offered any tool: the tool ran exactly once, and the turn's own handoff stands.
     """
     scenario = _SDKScenario(
         tool_names=("complete_intake",),
-        tool_call_requests=(2,),
-        source_replies=("Intake finished.", "", '{"intake_complete": true}'),
+        source_replies=("", "Intake finished.", '{"intake_complete": true}'),
     )
     result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
 
     assert result.status is RunStatus.COMPLETED, result.error
-    assert scenario.calls == []  # the refused tool never executed
-    assert scenario.requests == {"AgentA": 3}  # no handoff: AgentB never ran
+    assert scenario.calls == ["complete_intake"]
+    assert scenario.requests == {"AgentA": 3, "AgentB": 1}
     [packet] = _packets(result, "AgentA")
     assert packet["body"] == '{"intake_complete": true}'
-    assert (packet.get("routing") or {}).get("kind") != "handoff"
-    refused = [message for message in scenario.request_bodies[2]["messages"] if message["role"] == "tool"]
-    assert len(refused) == 1 and "Tools are unavailable while correcting" in refused[0]["content"]
+    assert packet["routing"]["kind"] == "handoff"
+    correction = scenario.request_bodies[2]
+    assert correction["model"] == "AgentA" and not correction.get("tools")
+    assert all(message["role"] in {"system", "user"} for message in correction["messages"])
 
 
 @pytest.mark.asyncio

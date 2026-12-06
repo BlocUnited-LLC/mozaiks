@@ -39,7 +39,6 @@ from ag2.network import (
     TransitionGraph,
 )
 from ag2.network.client.handlers import default_handler
-from ag2.stream import MemoryStream
 
 from mozaiksai.core.adapters.ag2_transition_conditions import (
     BootstrapBatchTransition,
@@ -1436,8 +1435,10 @@ def _packet_body_text(event_data: Mapping[str, Any]) -> str:
 # AG2-WP-007: AG2 packs a channel turn's raw ``reply.body``. ``AgentReply.content``
 # never runs there, and an agent whose provider takes its schema in the prompt has
 # no AG2 ``response_schema`` to correct against. One malformed key then ended a
-# whole build (runs 30 and 37 of mozaiks#1198). The turn's reply is re-asked,
-# through AG2, a bounded number of times before AG2 packs it.
+# whole build (runs 30 and 37 of mozaiks#1198). The factory gives every agent a
+# tool-less twin (``_mozaiks_correction_agent``); a reply that fails the agent's
+# structured output is corrected by that twin, a bounded number of times, before
+# AG2 packs it.
 CHANNEL_TURN_SCHEMA_CORRECTIONS = 2
 _NO_INSTANCE_ASK = object()
 _CORRECTION_TOOL_REFUSAL = (
@@ -1446,10 +1447,20 @@ _CORRECTION_TOOL_REFUSAL = (
 
 
 class _RefuseToolsDuringCorrection(BaseMiddleware):
-    """A correction only rewrites the reply: no tool runs, so nothing is written twice."""
+    """Defense in depth: the twin has no tools, and none may run during a correction."""
 
     async def on_tool_execution(self, call_next: Any, event: Any, context: Any) -> Any:
         return ToolErrorEvent.from_call(event, error=RuntimeError(_CORRECTION_TOOL_REFUSAL))
+
+
+def _correction_request(model_name: str, body: str, error: str | None) -> str:
+    return (
+        f"Your response below could not be validated as {model_name}.\n\n"
+        f"== Your Response ==\n{body}\n\n"
+        f"== Validation Error ==\n{error}\n\n"
+        "Reply with the complete corrected JSON object only. Keep every value that was valid "
+        "and change only what the error names."
+    )
 
 
 async def _correct_channel_turn_reply(
@@ -1457,23 +1468,24 @@ async def _correct_channel_turn_reply(
     *,
     agent_name: str,
     structured_model: Any,
-    ask: Callable[..., Awaitable[Any]],
+    correction_agent: Any,
     dependencies: Any = None,
     corrections: int = CHANNEL_TURN_SCHEMA_CORRECTIONS,
 ) -> Any:
     """Return the turn's reply once it satisfies the agent's structured output, or after the last correction.
 
-    ``ask`` is the agent's own ``Agent.ask``. Each correction runs on a copy of the
-    previous reply's stream, built the way AG2's notify handler builds a turn's
-    stream, so the model sees its reply and the validation error. The turn's own
-    stream never receives correction events, and AG2 routes the round envelope
-    from that stream. Tool execution is refused during a correction. The packet
-    check validates the returned reply again and fails the run closed when it is
-    still invalid.
+    ``correction_agent`` is the agent's tool-less twin, built from the same prompt,
+    model config, response schema, middleware and observers. It is offered no tool,
+    so a correction cannot repeat a write, run a provider-hosted tool or route the
+    turn. Each correction is a fresh twin conversation carrying the rejected reply
+    and its validation error; the turn's own stream, from which AG2 routes the round
+    envelope, never sees it. The packet check validates the returned reply again and
+    fails the run closed when it is still invalid.
     """
     registry = {agent_name: structured_model}
     for correction in range(1, corrections + 1):
-        if getattr(reply, "body", None) is None:
+        body = getattr(reply, "body", None)
+        if body is None:
             return reply  # No body to correct; AG2's own content() returns None here too.
         validation = validate_agent_structured_output(agent_name=agent_name, reply=reply, structured_registry=registry)
         if validation is None or validation.validation_passed:
@@ -1482,21 +1494,17 @@ async def _correct_channel_turn_reply(
             "AG2_CHANNEL_TURN_SCHEMA_CORRECTION agent=%s correction=%d/%d model=%s: %s",
             agent_name, correction, corrections, validation.model_name, validation.error,
         )
-        fork = MemoryStream()
-        await fork.history.storage.set_history(fork.id, list(await reply.history.get_events()))
-        reply = await ask(
-            f"Your previous response could not be validated as {validation.model_name}.\n\n"
-            f"== Validation Error ==\n{validation.error}\n\n"
-            "Reply again with the complete corrected JSON object only. Keep every value that was "
-            "valid and change only what the error names.",
-            stream=fork,
+        reply = await correction_agent.ask(
+            _correction_request(validation.model_name, str(body), validation.error),
             dependencies=dependencies,
             middleware=[Middleware(_RefuseToolsDuringCorrection)],
         )
     return reply
 
 
-def _correct_this_turns_ask(agent: Any, *, agent_name: str, structured_model: Any) -> Callable[[], None]:
+def _correct_this_turns_ask(
+    agent: Any, *, agent_name: str, structured_model: Any, correction_agent: Any,
+) -> Callable[[], None]:
     """Route one turn's ``Agent.ask`` through bounded schema correction and return its restore.
 
     AG2's notify handler calls ``client.agent.ask`` once per turn. The override lives
@@ -1510,7 +1518,7 @@ def _correct_this_turns_ask(agent: Any, *, agent_name: str, structured_model: An
         reply = await original_ask(*msg, **kwargs)
         return await _correct_channel_turn_reply(
             reply, agent_name=agent_name, structured_model=structured_model,
-            ask=original_ask, dependencies=kwargs.get("dependencies"),
+            correction_agent=correction_agent, dependencies=kwargs.get("dependencies"),
         )
 
     agent.ask = _ask_with_schema_correction
@@ -1692,9 +1700,15 @@ def _install_context_update_handler(
             return await original_send_envelope(out_envelope)  # type: ignore[no-any-return]
 
         client.send_envelope = _send_with_context_updates
+        correction_agent = (
+            getattr(client.agent, "_mozaiks_correction_agent", None) if structured_model is not None else None
+        )
         restore_ask = (
-            _correct_this_turns_ask(client.agent, agent_name=agent_name, structured_model=structured_model)
-            if structured_model is not None else None
+            _correct_this_turns_ask(
+                client.agent, agent_name=agent_name, structured_model=structured_model,
+                correction_agent=correction_agent,
+            )
+            if correction_agent is not None else None
         )
         try:
             await default_handler(envelope, client)
