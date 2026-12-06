@@ -1,4 +1,5 @@
 """Exercise realm rendering and exact cleanup after a partial startup."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -49,6 +50,10 @@ with tempfile.TemporaryDirectory() as directory:
     result = subprocess.run(["bash", ".local/native-studio/bootstrap.sh"],
                             env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 23, (result.returncode, result.stdout, result.stderr)
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "phase": "teardown", "rehearsal_exit": 23, "process_exit": 0,
+        "container_exit": 0, "scratch_exit": 0,
+    }
     assert not state.exists()
     assert sorted(path.name for path in scratch.iterdir()) == ["docker"]
     print("Realm and exact partial-start teardown passed.")

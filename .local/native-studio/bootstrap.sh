@@ -18,7 +18,10 @@ api_pid=
 web_pid=
 
 cleanup() {
-    status=$?
+    rehearsal_status=$?
+    process_status=0
+    container_status=0
+    scratch_status=0
     trap - EXIT
     trap '' INT TERM
     for pid in "$web_pid" "$api_pid"; do
@@ -34,23 +37,25 @@ cleanup() {
             done
             kill -KILL -- "-$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
-            if kill -0 -- "-$pid" 2>/dev/null; then status=1; fi
+            if kill -0 -- "-$pid" 2>/dev/null; then process_status=1; fi
         fi
     done
     for name in "$keycloak" "$mongo"; do
         if ids=$(timeout 10 docker ps -aq --filter "name=^/$name$" --filter "label=$label"); then
             if [[ -n "$ids" ]]; then
-                timeout 15 docker rm -fv "$ids" >/dev/null || status=1
+                timeout 15 docker rm -fv "$ids" >/dev/null || container_status=1
             fi
-            if ! remaining=$(timeout 10 docker ps -aq --filter "name=^/$name$" --filter "label=$label") || [[ -n "$remaining" ]]; then status=1; fi
+            if ! remaining=$(timeout 10 docker ps -aq --filter "name=^/$name$" --filter "label=$label") || [[ -n "$remaining" ]]; then container_status=1; fi
         else
-            status=1
+            container_status=1
         fi
     done
-    rm -f -- "$scratch/realm.json" "$scratch/api.log" "$scratch/web.log"
-    rmdir -- "$scratch" || status=1
-    printf 'Native rehearsal and teardown exit status: %s\n' "$status"
-    exit "$status"
+    rm -f -- "$scratch/realm.json" "$scratch/api.log" "$scratch/web.log" || scratch_status=1
+    rmdir -- "$scratch" || scratch_status=1
+    printf '{"phase":"teardown","rehearsal_exit":%s,"process_exit":%s,"container_exit":%s,"scratch_exit":%s}\n' \
+        "$rehearsal_status" "$process_status" "$container_status" "$scratch_status"
+    if (( process_status || container_status || scratch_status )); then exit 1; fi
+    exit "$rehearsal_status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

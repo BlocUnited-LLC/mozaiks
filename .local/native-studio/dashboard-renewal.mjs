@@ -25,9 +25,15 @@ function subject(token) {
   return claims.sub;
 }
 
-let phase = 'browser startup';
-const browser = await chromium.launch({ timeout: 15000 });
+let phase = 'browser_startup';
+const enter = name => {
+  phase = name;
+  console.log(JSON.stringify({ phase, status: 'started' }));
+};
+let browser;
 try {
+  enter('browser_startup');
+  browser = await chromium.launch({ timeout: 15000 });
   const page = await browser.newPage({ serviceWorkers: "block" });
   await page.routeWebSocket("**/*", socket => {
     if (new URL(socket.url()).origin === studio.replace(/^http/, "ws")) socket.connectToServer();
@@ -47,18 +53,37 @@ try {
     return url.origin === studio && url.pathname === '/api/studio/dashboard';
   }, { timeout: 20000 });
 
-  phase = 'opening the login form';
-  await page.goto(studio + '/login?owner=1&returnTo=/apps');
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  page.on('response', response => {
+    const url = new URL(response.url());
+    const endpoints = [
+      [studio, '/api/shell-config', 'studio_config'],
+      [keycloak, '/realms/native-fixture/.well-known/openid-configuration', 'oidc_discovery'],
+      [keycloak, '/realms/native-fixture/protocol/openid-connect/auth', 'oidc_authorization'],
+    ];
+    for (const [origin, pathname, endpoint] of endpoints) {
+      if (url.origin === origin && url.pathname === pathname) {
+        console.log(JSON.stringify({ phase, endpoint, status: response.status() }));
+      }
+    }
+  });
+  enter('studio_login_navigation');
+  const login = await page.goto(studio + '/login?owner=1&inspect=login&returnTo=/apps', { timeout: 15000 });
+  assert.equal(login?.status(), 200);
+  enter('studio_sign_in_button');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click({ timeout: 15000 });
+  enter('keycloak_authorization_redirect');
   await page.waitForURL(url => url.origin === keycloak, { timeout: 15000 });
-  await page.locator('#username').fill(username);
-  await page.locator('#password').fill(password);
+  enter('keycloak_username_field');
+  await page.locator('#username').fill(username, { timeout: 10000 });
+  enter('keycloak_password_field');
+  await page.locator('#password').fill(password, { timeout: 10000 });
   const initial = tokenResponse('authorization_code');
   const refreshed = tokenResponse('refresh_token');
   // Attach a rejection handler while the login and dashboard checks run.
   void refreshed.catch(() => {});
-  await page.locator('#kc-login').click();
-  phase = 'authorization-code exchange';
+  enter('keycloak_form_submit');
+  await page.locator('#kc-login').click({ timeout: 10000 });
+  enter('authorization_code_exchange');
   const firstToken = await initial;
   assert.equal(firstToken.status(), 200);
   const initialPayload = await firstToken.json();
@@ -67,17 +92,17 @@ try {
     'Expected a short-lived disposable access token');
   const expiresAfter = Date.now() + lifetime * 1000;
   await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
-  phase = 'initial dashboard';
+  enter('initial_dashboard');
   let response = dashboard();
   await page.goto(studio + '/apps');
   assert.equal((await response).status(), 200);
-  phase = 'refresh grant and identity';
+  enter('refresh_grant_and_identity');
   const refreshResponse = await refreshed;
   assert.equal(refreshResponse.status(), 200);
   assert.ok(subject((await refreshResponse.json()).access_token) === subject(initialPayload.access_token),
     'Refresh must preserve the authenticated subject');
   await new Promise(resolve => setTimeout(resolve, Math.max(0, expiresAfter - Date.now() + 1000)));
-  phase = 'dashboard after original token expiry';
+  enter('dashboard_after_original_token_expiry');
   response = dashboard();
   await page.reload();
   assert.equal((await response).status(), 200);
@@ -86,8 +111,8 @@ try {
     dashboardAfterInitialExpiry: 200, sameSubject: true, syntheticIdentity: true }));
 } catch {
   // Browser errors can contain callback URLs or form values.
-  console.error('Native Studio dashboard/renewal rehearsal failed during ' + phase + '.');
+  console.error(JSON.stringify({ phase, status: 'failed' }));
   process.exitCode = 1;
 } finally {
-  await browser.close();
+  if (browser) await browser.close();
 }
