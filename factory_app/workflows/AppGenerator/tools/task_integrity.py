@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any, NoReturn
+
+import yaml
 
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_baseline_required,
@@ -15,7 +17,13 @@ from mozaiksai.core.workflow.generator_support.code_files import planned_page_pa
 from mozaiksai.core.workflow.generator_support.design_access_policy import reviewed_page_read_grants
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     planned_page_writes,
+    reachable_page_action_keys,
     validate_required_page_writes,
+)
+from mozaiksai.core.workflow.generator_support.page_data_bindings import (
+    iter_data_bound_sections,
+    page_data_binding_errors,
+    page_query_binding_errors,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import validate_planned_page
 from mozaiksai.core.workflow.task_batches import (
@@ -412,4 +420,63 @@ def validate_repair_candidate(
     unauthorized.extend(path for path in deleted if path not in allowed or safe_relpath(path) != path)
     if unauthorized:
         reject(f"repair emitted changes outside owned_paths: {sorted(set(unauthorized))}")
-    return {path: content for path, content in incoming.items() if path in allowed}
+    admitted = {path: content for path, content in incoming.items() if path in allowed}
+    if broken := foreign_page_binding_regressions(existing, admitted, deleted, allowed):
+        reject(
+            "repair breaks accepted pages outside its owned paths. Keep every action, row field and query "
+            "input those pages bind; add fields if the fix needs them, but do not remove or rename bound ones:\n- "
+            + "\n- ".join(broken)
+        )
+    return admitted
+
+
+def _page_binding_failures(page: dict[str, Any], contracts: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """A page's binding failures, keyed without the valid-field list that changes with the schema."""
+    failures = [
+        *page_data_binding_errors(page, contracts),
+        *(failure["error"] for failure in page_query_binding_errors(page, contracts)),
+    ]
+    bound = reachable_page_action_keys([page]) | {key for _, key, _ in iter_data_bound_sections(page) if key}
+    failures.extend(f"binds '{key}', which no module declares" for key in sorted(bound) if key not in contracts)
+    return {failure.split(" Valid fields: ", 1)[0]: failure for failure in failures}
+
+
+def foreign_page_binding_regressions(
+    existing: Mapping[str, str], admitted: Mapping[str, str], deleted: Iterable[str],
+    allowed: Collection[str | None],
+) -> list[str]:
+    """Binding failures a repair's module contract changes add to accepted pages it does not own.
+
+    The repair request already says to preserve public contracts; this makes it
+    binding (mozaiks#1198 run 42: a contract repair dropped two read fields that
+    accepted page tables showed, and the page task spent its own repair on it).
+    Failures the bundle already had are not charged to the repair.
+    """
+    from .validate_wiring import _generated_module_action_contracts
+
+    deleted = list(deleted)
+    if not any(path.startswith("modules/") and path.endswith("/module.yaml") for path in (*admitted, *deleted)):
+        return []
+    after = {**existing, **admitted}
+    for path in deleted:
+        after.pop(path, None)
+    before_contracts = _generated_module_action_contracts(dict(existing))
+    after_contracts = _generated_module_action_contracts(after)
+    if before_contracts == after_contracts:
+        return []
+    regressions: list[str] = []
+    for path, content in sorted(existing.items()):
+        if path in allowed or not path.startswith("ui/pages/") or not path.endswith((".yaml", ".yml")):
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except yaml.YAMLError:
+            continue  # The page's own gate reports unparseable YAML.
+        if not isinstance(page, dict):
+            continue
+        known = _page_binding_failures(page, before_contracts)
+        regressions.extend(
+            f"{path}: {failure}" for key, failure in _page_binding_failures(page, after_contracts).items()
+            if key not in known
+        )
+    return regressions

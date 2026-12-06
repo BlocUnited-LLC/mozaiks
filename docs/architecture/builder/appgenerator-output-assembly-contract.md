@@ -728,6 +728,15 @@ bounded repair policy, and partial batches retain their bounded task recovery.
 After a repair changes the inputs, assembly must succeed before validation.
 Unattributable failures and exhausted repairs terminate with `workflow_failed`
 and preserve the real cause; user replies cannot retry unchanged assembly inputs.
+A bounded repair changes only its allowed paths and cannot break what accepted
+pages outside them bind. When a candidate changes a `module.yaml`,
+`validate_repair_candidate` checks every accepted page outside the repair's
+paths against the module contracts before and after the candidate. The checks
+cover table and metric fields, server-query inputs, and the actions the page
+reads or posts to, using the wiring gate's own checks. Any failure the
+candidate adds rejects it whole; failures the bundle already had are not
+charged to it. The task's one retry names each broken binding and its valid
+fields, so a contract repair cannot spend a page task's repair.
 Auth scaffolding uses an assembled
 `app.json` when present. A rejected or empty plan cannot fall through to standalone
 page generation.
