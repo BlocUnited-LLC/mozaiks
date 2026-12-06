@@ -36,6 +36,7 @@ from factory_app.workflows._shared.hook_utils import (
     update_agent_section,
     workflow_context_path,
 )
+from factory_app.workflows._shared.workflow_integration import workflow_binding_assignments
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import _MODULE_CONTRACT_OUTPUT_PATHS
 from mozaiksai.core.workflow.generator_support.module_account_data import owns_per_user_collections
@@ -378,11 +379,18 @@ def inject_module_file_manifest_guard(agent: Any, messages: list[dict[str, Any]]
         from factory_app.workflows.AppGenerator.tools.task_integrity import task_allowed_paths
 
         plan = context_variables.get("app_build_plan") or {}
+        allowed = task_allowed_paths(current_build_task, plan.get("build_tasks") or [])
         fixture_path = f"modules/{module_id}/{_MODULE_CONTRACT_OUTPUT_PATHS['fixtures_yaml']}"
-        if fixture_path in task_allowed_paths(current_build_task, plan.get("build_tasks") or []):
+        if fixture_path in allowed:
             # Test inputs already belong to this task's optional companion lane;
             # omitted file-manifest entries do not forbid mechanically required inputs.
             declared_yaml_files.add("fixtures.yaml")
+        reactions_path = f"modules/{module_id}/{_MODULE_CONTRACT_OUTPUT_PATHS['reactions_yaml']}"
+        if reactions_path in allowed and module_id in workflow_binding_assignments(context_variables).values():
+            # The module assigned a workflow binding routes its trigger events in
+            # this companion. Forbidding it here left the binding without its
+            # reaction until a repair (mozaiks#1198 run 47).
+            declared_yaml_files.add("reactions.yaml")
         body = _build_manifest_guard_body(module_id, declared_yaml_files, owned_paths)
         planned_events = [
             event for event in plan.get("event_flows") or []
