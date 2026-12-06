@@ -1173,6 +1173,7 @@ def _close_user_data_scope(module_id: str, manifest: dict[str, Any], plan: dict[
 
 
 _EVENTS_KEY, _EVENTS_PATH = "events_yaml", "contracts/events.yaml"
+_FIXTURES_KEY, _FIXTURES_PATH = "fixtures_yaml", "contracts/fixtures.yaml"
 
 
 def materialize_module_actions(
@@ -1211,6 +1212,18 @@ def materialize_module_actions(
             if isinstance(document, dict):
                 bundle[key] = document
                 authored[key] = document
+        # Closure checks every read the observer cannot call by default against
+        # the authored fixtures, so they travel with the manifest. Closure reads
+        # them and never rewrites them (mozaiks#1198 run 43: a contract task's
+        # admitted get fixture was left behind and assembly refused the read).
+        raw_fixtures = files_map.get(f"modules/{module_id}/{_FIXTURES_PATH}")
+        if raw_fixtures is not None:
+            try:
+                fixtures = yaml.safe_load(raw_fixtures)
+            except yaml.YAMLError:
+                fixtures = None  # The companion manifest gate reports unparseable YAML.
+            if isinstance(fixtures, dict):
+                bundle[_FIXTURES_KEY] = fixtures
         closed = close_module_actions(
             {"module_contract": bundle}, app_build_plan=app_build_plan, data_contract=data_contract,
             design_surface_map=design_surface_map, subscription_contract=subscription_contract,

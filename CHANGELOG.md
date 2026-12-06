@@ -22,6 +22,13 @@ This project follows a practical pre-1.0 changelog format:
   its own repair restoring them. A repair that removes a field, query input or
   action an accepted page outside it binds is now rejected before it is saved.
   Its one retry names each broken binding and the fields still available.
+- A module whose read needs an explicit smoke fixture no longer fails at
+  assembly after its contract was accepted. Assembly checked every module's
+  reads against its smoke fixtures but rebuilt the module without its
+  `contracts/fixtures.yaml`. A live tool-lending build's `get_loans` fixture
+  passed the contract task, then assembly refused the same read as unbound.
+  An assembly failure gets no repair round, so the build stopped. Assembly
+  now closes each module with the fixtures its contract task wrote.
 - Ordinary app wording no longer fails a generated page's copy check. The
   check matched words such as `handoff`, `posture` and `todo` anywhere in a
   page's visible text. A live tool-lending build was refused at the last gate

@@ -22,6 +22,9 @@ fixture. Reference-bearing schemas remain conservative and require an explicit
 fixture, without remote schema resolution during this proof. Get actions still
 require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
+Assembly closes each module manifest again together with its authored
+`contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
+same proof at assembly. Assembly reads the fixtures and never rewrites them.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain
