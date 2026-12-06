@@ -15,6 +15,15 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A paged list read that the approved plan shows in a table must now also take
+  `search`. When a planned DataTable or ResourceTable binds an action that takes
+  integer `page` and `page_size` and returns rows with a required `total`, page
+  review requires a server-paged table, which always sends all three. The
+  module contract task now refuses such an action without `search`. A live
+  tool-lending build declared its "My Reservations" table's read without it, so
+  no table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Reads no planned table shows
+  are unaffected.
 - DesignDocs no longer copies a pack action's module name into action ids.
   Its prompt listed a selected pack's actions as `module.action` (for example
   `notification_settings.get_notification_preferences`), while surface reads,
