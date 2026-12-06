@@ -25,6 +25,25 @@ This project follows a practical pre-1.0 changelog format:
   get reads use the record id. The change is recorded in the design's field
   normalizations. The DesignDocs prompt and schema now state this rule.
   Designs saved before this change still compile as they were.
+- AppGenerator's automatic repair now reaches every part of the app that
+  failed validation. Two repair rounds were shared by all failing tasks, so a
+  live tool-lending build fixed its pages and module contract and then
+  stopped, leaving its service task's one-line defect unrepaired. Each failing
+  task now gets at least one repair; the two-round limit applies to repeat
+  repairs. A missing workflow trigger reaction now names the module file that
+  must declare it, where it previously matched several and could never be
+  repaired. Generated services are also told not to swallow errors with
+  `except Exception: pass`.
+- One malformed structured reply no longer ends a workflow run. AG2 packs a
+  workflow-channel turn's raw reply without validating it, so a single
+  invalid key in an agent's JSON failed the whole build: a live tool-lending
+  build lost 15 minutes of AppGenerator work to `{"status": "status"}` where
+  `{"name": "status"}` belonged. Within the same turn, the runner now asks a
+  tool-less copy of the agent (same prompt, model and schema) to correct a
+  reply that fails its structured output, at most twice. The copy is shown the
+  rejected reply and the exact validation error. A correction cannot run a
+  tool or change where the workflow goes next, and a reply that is still
+  invalid fails the run as before.
 - A module contract's canonical write requests are now shown before the task
   runs and refused all at once when they differ. A failed task gets one
   correction, but the refusal named only its first problem. A live
