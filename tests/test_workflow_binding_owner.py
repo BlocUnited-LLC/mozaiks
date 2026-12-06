@@ -175,6 +175,27 @@ def test_another_module_contract_is_told_not_to_declare_it():
     assert "module.yaml workflow target" not in prompt
 
 
+def test_a_result_bearing_workflow_does_not_hide_the_next_workflows_assignment(monkeypatch):
+    """The prompt loop over result_write_plans must not replace the plan read for later workflows."""
+    from factory_app.workflows.AppGenerator.tools import hook_workflow_integration_contract as hook
+
+    write = {"source_action": "create_note", "collection": "notes", "record_key": "note_id",
+             "action": "record_summary", "fields": ["summary"]}
+    result_bearing = {"workflow_name": "Summarizer", "capability_id": "summarizer", "startup_mode": "BackendOnly",
+                      "trigger_events": ["domain.notes.created"], "result_output_schema": {"type": "object"},
+                      "result_write_plans": [{"event_type": "domain.notes.created", "module_id": "notes",
+                                              "result_write": write}]}
+    plain = {"workflow_name": default_workflow_integration()["workflow_name"],
+             "capability_id": DEFAULT_WORKFLOW_CAPABILITY_ID, "startup_mode": "BackendOnly",
+             "trigger_events": [DEFAULT_TRIGGER_EVENT_TYPE]}
+    monkeypatch.setattr(hook, "workflow_integration_metadata_from_context",
+                        lambda _context: {"workflows": [result_bearing, plain]})
+
+    prompt = _contract_prompt([MANIFEST], [_flow("support_tickets")])
+
+    assert "This module contract (support_tickets) is assigned the binding" in prompt
+
+
 def test_without_one_assigned_module_the_prompt_is_unchanged():
     prompt = _contract_prompt([MANIFEST], [_flow("support_tickets"), _flow("tools")])
     assert "emit these reaction entries only in the module contract assigned the binding" in prompt

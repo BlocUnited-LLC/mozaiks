@@ -41,7 +41,7 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         return
 
     blocks = []
-    plan = detach(context.get("app_build_plan"))
+    app_plan = detach(context.get("app_build_plan"))
     task = detach(context.get("current_build_task")) or {}
     task_modules = {
         match[1] for path in task.get("owned_paths") or []
@@ -56,7 +56,7 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
             block = _build_app_plan_block(name, capability_id, startup_mode, events)
         elif agent.name == "ConfigMiddlewareAgent":
             # Factory wires a result-bearing workflow's capability and reaction itself.
-            assigned = None if workflow.get("result_write_plans") else workflow_binding_module(plan, capability_id)
+            assigned = None if workflow.get("result_write_plans") else workflow_binding_module(app_plan, capability_id)
             block = _build_config_middleware_block(
                 capability_id, events, workflow_name=name, assigned=assigned, task_modules=task_modules,
             )
