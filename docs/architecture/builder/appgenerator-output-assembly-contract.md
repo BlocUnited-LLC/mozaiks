@@ -592,9 +592,10 @@ output is refused, naming the input. The rule is `planned_table_bindings` and
 `paged_read_query_error` in
 `mozaiksai/core/workflow/generator_support/page_data_bindings.py`, applied by
 `close_module_actions`. The page task cannot change a module contract, so a
-missing `search` found only at page review could not be repaired. Actions with
-no planned table, internal actions, and envelopes that do not oblige server
-paging are not affected.
+missing `search` found only at page review could not be repaired. Actions no
+planned table shows, and envelopes that do not oblige server paging, are not
+affected. The rule checks only the plan's explicit `sections_hint` bindings; a
+table bound later is still checked at page review.
 
 `data_key` and `total_key` resolve through required inline object properties to
 an array of explicitly typed objects and an integer respectively. Schema references are not supported in this
