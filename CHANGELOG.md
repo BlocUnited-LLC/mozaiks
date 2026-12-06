@@ -24,7 +24,25 @@ This project follows a practical pre-1.0 changelog format:
   must declare it, where it previously matched several and could never be
   repaired. Generated services are also told not to swallow errors with
   `except Exception: pass`.
-
+- One malformed structured reply no longer ends a workflow run. AG2 packs a
+  workflow-channel turn's raw reply without validating it, so a single
+  invalid key in an agent's JSON failed the whole build: a live tool-lending
+  build lost 15 minutes of AppGenerator work to `{"status": "status"}` where
+  `{"name": "status"}` belonged. Within the same turn, the runner now asks a
+  tool-less copy of the agent (same prompt, model and schema) to correct a
+  reply that fails its structured output, at most twice. The copy is shown the
+  rejected reply and the exact validation error. A correction cannot run a
+  tool or change where the workflow goes next, and a reply that is still
+  invalid fails the run as before.
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
 - A paged list read that the approved plan shows in a table must now also take
   `search`. When a planned DataTable or ResourceTable binds an action that takes
   integer `page` and `page_size` and returns rows with a required `total`, page

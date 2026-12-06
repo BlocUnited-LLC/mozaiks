@@ -58,6 +58,27 @@ def reply_body_to_data(reply: Any) -> Any:
     return body
 
 
+def _normalized_agent_name(value: str) -> str:
+    return "".join(ch.lower() for ch in str(value or "") if ch.isalnum())
+
+
+def structured_model_for_agent(structured_registry: Mapping[str, Any] | None, agent_name: str) -> Any | None:
+    """The agent's registered structured-output model: by exact name, else ignoring case and punctuation.
+
+    The one lookup rule for every consumer, so the packet check, the end-of-run
+    WAL check and the channel-turn correction always resolve the same contract.
+    """
+    if not structured_registry:
+        return None
+    if agent_name in structured_registry:
+        return structured_registry[agent_name]
+    agent_key = _normalized_agent_name(agent_name)
+    for candidate_name, model_cls in structured_registry.items():
+        if _normalized_agent_name(candidate_name) == agent_key:
+            return model_cls
+    return None
+
+
 def validate_agent_structured_output(
     *,
     agent_name: str,
@@ -71,7 +92,7 @@ def validate_agent_structured_output(
     describing whether the reply satisfied that contract.
     """
 
-    model_cls = structured_registry.get(agent_name)
+    model_cls = structured_model_for_agent(structured_registry, agent_name)
     if model_cls is None:
         return None
 
@@ -112,5 +133,6 @@ __all__ = [
     "StructuredOutputValidation",
     "normalize_json_candidate_text",
     "reply_body_to_data",
+    "structured_model_for_agent",
     "validate_agent_structured_output",
 ]
