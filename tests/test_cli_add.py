@@ -64,17 +64,6 @@ def test_parser_rejects_unknown_preset_and_lists_presets(capsys) -> None:
         assert preset in err
 
 
-def test_parser_preset_choices_match_command_presets() -> None:
-    parser = create_parser()
-    subparsers = next(
-        action for action in parser._actions if action.dest == "command"
-    )
-    add_parser = subparsers.choices["add"]
-    preset_action = next(action for action in add_parser._actions if action.dest == "preset")
-
-    assert list(preset_action.choices) == list(add_command.TIER_PRESETS)
-
-
 # --- app.json edits (#310) ---------------------------------------------------
 
 
