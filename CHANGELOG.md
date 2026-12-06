@@ -25,6 +25,24 @@ This project follows a practical pre-1.0 changelog format:
   rejected reply and the exact validation error. A correction cannot run a
   tool or change where the workflow goes next, and a reply that is still
   invalid fails the run as before.
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
+- A paged list read that the approved plan shows in a table must now also take
+  `search`. When a planned DataTable or ResourceTable binds an action that takes
+  integer `page` and `page_size` and returns rows with a required `total`, page
+  review requires a server-paged table, which always sends all three. The
+  module contract task now refuses such an action without `search`. A live
+  tool-lending build declared its "My Reservations" table's read without it, so
+  no table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Reads no planned table shows
+  are unaffected.
 - DesignDocs no longer copies a pack action's module name into action ids.
   Its prompt listed a selected pack's actions as `module.action` (for example
   `notification_settings.get_notification_preferences`), while surface reads,

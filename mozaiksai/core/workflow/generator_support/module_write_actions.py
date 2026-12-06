@@ -373,6 +373,75 @@ def _authored_write(prior: dict[str, Any] | None) -> bool:
     return prior is not None and _AUTHORED_ACCESS_KEYS.issubset(prior)
 
 
+def _request_differences(
+    schema: Mapping[str, Any], accepted: Mapping[str, Any], *, exact: bool, record_id: str | None,
+) -> str:
+    """Name what separates a refused request from the accepted one, so one correction can fix all of it."""
+    return "; ".join(_difference_notes(schema, accepted, exact=exact, record_id=record_id)) or (
+        "its declaration differs from the accepted request"
+    )
+
+
+def _unreadable_request_detail(
+    error: ValueError, declared: Any, accepted: Mapping[str, Any], *, exact: bool, record_id: str | None, where: str,
+) -> str:
+    """Keep a nullable request's other differences visible; they would otherwise surface one retry later."""
+    detail = str(error)
+    if not isinstance(declared, Mapping) or not isinstance(declared.get("properties"), list):
+        return detail
+    relaxed = {**declared, "properties": [
+        {**prop, "nullable": False} if isinstance(prop, Mapping) and prop.get("nullable") is True else prop
+        for prop in declared["properties"]
+    ]}
+    try:
+        readable = _materialize_schema_contract(relaxed, closed_request=True, where=where)
+    except ValueError:
+        return detail
+    notes = _difference_notes(readable, accepted, exact=exact, record_id=record_id)
+    return "; ".join([detail, *notes])
+
+
+def _difference_notes(
+    schema: Mapping[str, Any], accepted: Mapping[str, Any], *, exact: bool, record_id: str | None,
+) -> list[str]:
+    have, want = schema.get("properties", {}), accepted.get("properties", {})
+    have_required, want_required = set(schema.get("required", [])), set(accepted.get("required", []))
+    notes = []
+    if schema.get("type") != "object":
+        notes.append("declare a closed object request")
+    if extra := sorted(set(have) - set(want)):
+        notes.append(f"remove {extra}, which the request does not declare")
+    if record_id and record_id not in have_required:
+        notes.append(f"address the record by the required {record_id!r}")
+    if exact and (missing := sorted(set(want) - set(have) - {record_id})):
+        notes.append(f"add {missing}")
+    if changed := sorted(name for name in set(have) & set(want) if have[name] != want[name]):
+        notes.append(f"restore the declared type and enum of {changed}")
+    if exact and (optional := sorted((have_required & set(want)) - want_required)):
+        notes.append(f"make {optional} optional")
+    if dropped := sorted((want_required & set(have)) - have_required - {record_id}):
+        notes.append(f"keep {dropped} required")
+    return notes
+
+
+def _request_refusal(
+    module_id: str, action_id: str, collection: Mapping[str, Any], accepted: Mapping[str, Any], *,
+    exact: bool, detail: str,
+) -> str:
+    if exact:
+        return (
+            f"{module_id}/{action_id}: the reviewed lifecycle.module_writes for collection {collection['name']!r} "
+            f"fixes this request exactly ({detail}). Declare input_schema as {dict(accepted)}: the same field "
+            "names, types and required list. Keep this action's handler_method, permissions and api_surface; "
+            "the service may still set any field the request leaves out."
+        )
+    return (
+        f"{module_id}/{action_id}: {detail}. An authored role write uses a closed subset of its canonical request "
+        f"{dict(accepted)}, retaining their types, enums and requiredness and the required record id for "
+        "update/delete. Omit server-supplied fields entirely; do not widen the request contract."
+    )
+
+
 def _authored_role_write_contracts(
     module_id: str, collection: dict[str, Any], actions: list[dict[str, Any]],
 ) -> bool:
@@ -380,13 +449,21 @@ def _authored_role_write_contracts(
 
     Required stored fields may be omitted from an authored request when its service
     supplies them. Retained fields keep their canonical type and requiredness;
-    update/delete still address the canonical record id. No new schema dialect or
-    persisted ownership flag is introduced.
+    update/delete still address the canonical record id. A reviewed
+    ``lifecycle.module_writes`` fixes each request exactly instead, as the module
+    loader admits nothing else. No new schema dialect or persisted ownership flag
+    is introduced.
+
+    Every request problem of the collection is refused together. A failed contract
+    task gets one correction: run 36 (2026-12-05) was told only that ``photo_url``
+    could not be nullable, corrected that, and was then refused, with no attempt
+    left, for the ``id`` it had also used in place of the record id ``tool_id``.
     """
     shape = collection_record_shape(module_id, collection)
     existing = {action["id"]: action for action in actions if action.get("id")}
     narrowed = False
     write_ids = []
+    problems: list[str] = []
     for operation in shape["operations"]:
         expected = _write_action(shape, operation)
         action_id = expected["id"]
@@ -394,27 +471,48 @@ def _authored_role_write_contracts(
         prior = existing.get(action_id)
         if prior is None or "input_schema" not in prior:
             continue
-        schema = _materialize_schema_contract(
-            prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}.input_schema",
-        )
-        import_closed_contract_schema(schema)
         canonical = expected["input_schema"]
+        approved = approved_write_request(collection, operation)
+        accepted = approved or canonical
+        try:
+            schema = _materialize_schema_contract(
+                prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}.input_schema",
+            )
+            import_closed_contract_schema(schema)
+        except ValueError as exc:
+            problems.append(_request_refusal(
+                module_id, action_id, collection, accepted, exact=approved is not None,
+                detail=_unreadable_request_detail(
+                    exc, prior["input_schema"], accepted, exact=approved is not None,
+                    record_id=shape["id_field"] if operation != "create" else None,
+                    where=f"{module_id}/{action_id}.input_schema",
+                ),
+            ))
+            continue
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
-        invalid = (
-            schema.get("type") != "object"
-            or not set(properties) <= set(canonical["properties"])
-            or any(value != canonical["properties"].get(name) for name, value in properties.items())
-            or not (set(canonical.get("required", [])) & set(properties)) <= required
-            or (operation != "create" and shape["id_field"] not in required)
-        )
-        if invalid:
-            raise ValueError(
-                f"{module_id}: authored role write {action_id!r} must use a closed subset of its canonical "
-                "request fields, retaining their types, enums and requiredness and the required record id "
-                "for update/delete. Omit server-supplied fields entirely; do not widen the request contract."
+        if approved is not None:
+            invalid = import_closed_contract_schema(schema) != import_closed_contract_schema(approved)
+        else:
+            invalid = (
+                schema.get("type") != "object"
+                or not set(properties) <= set(canonical["properties"])
+                or any(value != canonical["properties"].get(name) for name, value in properties.items())
+                or not (set(canonical.get("required", [])) & set(properties)) <= required
+                or (operation != "create" and shape["id_field"] not in required)
             )
+        if invalid:
+            problems.append(_request_refusal(
+                module_id, action_id, collection, accepted, exact=approved is not None,
+                detail=_request_differences(
+                    schema, accepted, exact=approved is not None,
+                    record_id=shape["id_field"] if operation != "create" else None,
+                ),
+            ))
+            continue
         narrowed |= set(properties) != set(canonical["properties"]) or required != set(canonical.get("required", []))
+    if problems:
+        raise ValueError("\n".join(problems))
     if narrowed and not all(_authored_write(existing.get(action_id)) for action_id in write_ids):
         raise ValueError(
             f"{module_id}: collection {collection['name']!r} has an authored role write request; explicitly "
@@ -544,7 +642,9 @@ def _close_manifest_writes(
         )
         for operation, action_id in zip(operations, write_ids, strict=True):
             prior = existing.get(action_id)
-            if shape["write_policy"] is not None and prior is not None and isinstance(prior.get("input_schema"), dict):
+            # Authored writes meet the exact reviewed request below, which names every mismatch at once.
+            if (shape["write_policy"] is not None and not authored and prior is not None
+                    and isinstance(prior.get("input_schema"), dict)):
                 request = _materialize_schema_contract(prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}")
                 allowed = _write_action(shape, operation)["input_schema"]["properties"]
                 if extra := sorted(set(request.get("properties", {})).difference(allowed)):
@@ -588,21 +688,37 @@ def _close_manifest_writes(
             # create_tool_loan that left out two listed fields; assembly refused it after
             # every task had run, where no repair could reach it. Refuse it here instead,
             # while the module contract task can still be retried with this message.
+            # Every mismatch is named at once: the task gets one correction (run 36).
+            mismatches = []
             for operation, action_id in zip(operations, write_ids, strict=True):
                 approved = approved_write_request(collection, operation)
                 if approved is None:
                     continue
-                request = _materialize_schema_contract(
-                    existing[action_id].get("input_schema") or {}, closed_request=True,
-                    where=f"{module_id}/{action_id}.input_schema",
-                )
-                if import_closed_contract_schema(request) != import_closed_contract_schema(approved):
-                    raise ValueError(
-                        f"{module_id}/{action_id}: the reviewed lifecycle.module_writes for collection "
-                        f"{collection['name']!r} fixes this request exactly. Declare input_schema as {approved}: "
-                        "the same field names, types and required list. Keep this action's handler_method, "
-                        "permissions and api_surface; the service may still set any field the request leaves out."
+                try:
+                    request = _materialize_schema_contract(
+                        existing[action_id].get("input_schema") or {}, closed_request=True,
+                        where=f"{module_id}/{action_id}.input_schema",
                     )
+                except ValueError as exc:
+                    mismatches.append(_request_refusal(
+                        module_id, action_id, collection, approved, exact=True,
+                        detail=_unreadable_request_detail(
+                            exc, existing[action_id].get("input_schema") or {}, approved, exact=True,
+                            record_id=shape["id_field"] if operation != "create" else None,
+                            where=f"{module_id}/{action_id}.input_schema",
+                        ),
+                    ))
+                    continue
+                if import_closed_contract_schema(request) != import_closed_contract_schema(approved):
+                    mismatches.append(_request_refusal(
+                        module_id, action_id, collection, approved, exact=True,
+                        detail=_request_differences(
+                            request, approved, exact=True,
+                            record_id=shape["id_field"] if operation != "create" else None,
+                        ),
+                    ))
+            if mismatches:
+                raise ValueError("\n".join(mismatches))
             continue  # Authored restricted app-wide writes are preserved as declared.
         for operation, action_id in zip(operations, write_ids, strict=True):
             action = _write_action(shape, operation)
@@ -1007,6 +1123,7 @@ def close_module_actions(
     validate_module_fixture_record_identities(
         module_id, closed.get("fixtures_yaml"), data_contract=contract, manifest=closed["module_yaml"],
     )
+    _require_table_query_on_paged_reads(module_id, closed["module_yaml"], plan)
     events = close_module_events(
         module_id, closed["module_yaml"], closed.get("events_yaml"),
         {key: closed[key] for key in _COMPANION_PATHS if isinstance(closed.get(key), dict)},
@@ -1017,6 +1134,20 @@ def close_module_actions(
     if events is not None or closed.get("events_yaml") is not None:
         closed["events_yaml"] = events
     return output
+
+
+def _require_table_query_on_paged_reads(module_id: str, manifest: dict[str, Any], plan: dict[str, Any]) -> None:
+    """Refuse a planned table's paged read that no table can call, while its contract task can fix it."""
+    from .page_data_bindings import paged_read_query_error, planned_table_bindings
+
+    tables = planned_table_bindings(plan)
+    errors = [
+        f"{module_id}/{action.get('id')}: {error}"
+        for action in manifest.get("actions") or []
+        if (module_id, action.get("id")) in tables and (error := paged_read_query_error(action))
+    ]
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def per_user_collections(module_id: str, plan: dict[str, Any], contract: Any) -> list[dict[str, Any]]:

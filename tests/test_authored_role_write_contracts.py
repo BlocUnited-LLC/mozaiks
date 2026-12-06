@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,7 +15,10 @@ from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import 
     _build_file_contracts_body,
 )
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
-from mozaiksai.core.workflow.generator_support.design_access_policy import access_policy_sha256
+from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    access_policy_sha256,
+    explicit_module_writes,
+)
 from mozaiksai.core.workflow.generator_support.module_role_grants import compiled_role_grants
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     close_module_actions,
@@ -307,6 +311,89 @@ def test_authored_role_contracts_reject_incomplete_or_widened_requests(attack):
         actions[WRITES[0]]["input_schema"] = {"type": "object", "properties": {}, "additionalProperties": True}
     with pytest.raises(ValueError):
         close_module_actions(candidate, **_arguments())
+
+
+def _rename_request_field(schema, old, new):
+    schema["properties"] = {(new if name == old else name): value for name, value in schema["properties"].items()}
+    schema["required"] = [new if name == old else name for name in schema.get("required", [])]
+
+
+def test_reviewed_write_refusal_names_every_request_problem_at_once():
+    # Run 36 (2026-12-05): the contract task declared a nullable create field and
+    # addressed update/delete by `id`, not the record id. The refusal named only the
+    # nullable field; a failed task gets one correction, which fixed that and was then
+    # refused for `id` with no attempt left. Every problem is now named together.
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    actions = _actions(candidate)
+    for operation, name in zip(("create", "update"), WRITES, strict=False):
+        request = approved_write_request(collection, operation)
+        _rename_request_field(request, "borrow_request_id", "id")
+        required = set(request.get("required", [])) | ({"reason"} if operation == "update" else set())
+        typed = _typed({field: prop["type"] for field, prop in request["properties"].items()}, required)
+        next(prop for prop in typed["properties"] if prop["name"] == "reason")["nullable"] = True
+        actions[name]["input_schema"] = typed
+    _rename_request_field(actions[WRITES[2]]["input_schema"], "borrow_request_id", "id")
+
+    with pytest.raises(ValueError) as refused:
+        close_module_actions(candidate, **args)
+
+    lines = str(refused.value).splitlines()
+    assert [line.split(":", 1)[0] for line in lines] == [f"{MODULE}/{name}" for name in WRITES]
+    assert all("fixes this request exactly" in line and "Declare input_schema as {" in line for line in lines)
+    assert "cannot be nullable" in lines[0] and "remove" not in lines[0]
+    # The nullable field no longer hides update's other differences until a later retry.
+    assert "cannot be nullable" in lines[1] and "make ['reason'] optional" in lines[1]
+    for line in lines[1:]:
+        assert "remove ['id']" in line
+        assert "address the record by the required 'borrow_request_id'" in line
+
+
+def test_role_write_subset_refusal_names_every_request_problem_at_once():
+    # Without a reviewed module_writes an authored role write may narrow its request,
+    # but every write that leaves the closed subset is still named in one refusal.
+    candidate = _candidate()
+    actions = _actions(candidate)
+    for name in WRITES[1:]:
+        next(prop for prop in actions[name]["input_schema"]["properties"]
+             if prop["name"] == "borrow_request_id")["name"] = "id"
+
+    with pytest.raises(ValueError) as refused:
+        close_module_actions(candidate, **_arguments())
+
+    lines = str(refused.value).splitlines()
+    assert [line.split(":", 1)[0] for line in lines] == [f"{MODULE}/{name}" for name in WRITES[1:]]
+    for line in lines:
+        assert "remove ['id']" in line
+        assert "address the record by the required 'borrow_request_id'" in line
+        assert "closed subset of its canonical request {" in line
+
+
+def test_contract_task_prompt_shows_each_reviewed_write_request():
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    context = {**_reviewed_context(args), "current_build_task": {"capability_pack_id": MODULE}}
+    # The owner reviewed these module_writes, so the review digest covers them.
+    review = context["design_docs_artifact"]["commit_metadata"]["metadata"]["summary_payload"]["access_policy_review"]
+    review["policy_sha256"] = access_policy_sha256(
+        args["access_policy"], module_writes=explicit_module_writes(args["data_contract"]),
+    )
+    body = _build_file_contracts_body(SimpleNamespace(name="ConfigMiddlewareAgent", context_variables=context), {})
+
+    assert f"Reviewed canonical write requests for {MODULE}." in body
+    for operation, name in zip(("create", "update", "delete"), WRITES, strict=True):
+        request = json.dumps(approved_write_request(collection, operation), separators=(",", ":"))
+        assert f"  - {name}: {request}" in body
+    assert '"required":["borrow_request_id"]' in body
+    assert "Canonical update_<entity> and delete_<entity> instead address the record" in body
+
+    plain = {**_reviewed_context(_arguments()), "current_build_task": {"capability_pack_id": MODULE}}  # no module_writes
+    assert "Reviewed canonical write requests" not in _build_file_contracts_body(
+        SimpleNamespace(name="ConfigMiddlewareAgent", context_variables=plain), {},
+    )
 
 
 @pytest.mark.parametrize("stale", [False, True])
