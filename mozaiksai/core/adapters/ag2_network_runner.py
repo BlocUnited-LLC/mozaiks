@@ -637,6 +637,7 @@ class AG2NetworkRunner:
                     context_authority_policy=request.context_authority_policy,
                     broadcast_audience=list(dict.fromkeys(agent_id_by_name.values())) if self_routing else None,
                     channel_context_provider=lambda channel: getattr(hub.adapter_state(channel), "context_vars", {}) or {},
+                    structured_model=request.structured_registry.get(name),
                 )
 
             if initial_agent_name not in agent_clients:
@@ -1426,6 +1427,45 @@ def _packet_body_text(event_data: Mapping[str, Any]) -> str:
     return str(body or "")
 
 
+# AG2-WP-007: AG2 packs a channel turn's raw ``reply.body``. ``AgentReply.content``
+# never runs there, and an agent whose provider takes its schema in the prompt has
+# no AG2 ``response_schema`` to correct against. One malformed key then ended a
+# whole build (runs 30 and 37 of mozaiks#1198). The turn's own reply is re-asked,
+# through AG2, a bounded number of times before AG2 packs it.
+CHANNEL_TURN_SCHEMA_CORRECTIONS = 2
+_NO_INSTANCE_ASK = object()
+
+
+async def _correct_channel_turn_reply(
+    reply: Any, *, agent_name: str, structured_model: Any, corrections: int = CHANNEL_TURN_SCHEMA_CORRECTIONS,
+) -> Any:
+    """Return the turn's reply once it satisfies the agent's structured output, or after the last correction.
+
+    Each correction is ``AgentReply.ask`` on the same AG2 stream, so the model sees
+    its own reply and the validation error, as in ``AgentReply.content(retries=...)``.
+    The packet check validates the returned reply again and still fails the run
+    closed when it is invalid.
+    """
+    registry = {agent_name: structured_model}
+    for correction in range(1, corrections + 1):
+        if getattr(reply, "body", None) is None:
+            return reply  # No body to correct; AG2's own content() returns None here too.
+        validation = validate_agent_structured_output(agent_name=agent_name, reply=reply, structured_registry=registry)
+        if validation is None or validation.validation_passed:
+            return reply
+        logger.warning(
+            "AG2_CHANNEL_TURN_SCHEMA_CORRECTION agent=%s correction=%d/%d model=%s: %s",
+            agent_name, correction, corrections, validation.model_name, validation.error,
+        )
+        reply = await reply.ask(
+            f"Your previous response could not be validated as {validation.model_name}.\n\n"
+            f"== Validation Error ==\n{validation.error}\n\n"
+            "Reply again with the complete corrected JSON object only. Keep every value that was "
+            "valid and change only what the error names."
+        )
+    return reply
+
+
 def _install_context_update_handler(
     *,
     agent: Any,
@@ -1437,6 +1477,7 @@ def _install_context_update_handler(
     context_authority_policy: ContextAuthorityPolicy | None = None,
     broadcast_audience: list[str] | None = None,
     channel_context_provider: Callable[[str], Mapping[str, Any]] | None = None,
+    structured_model: Any | None = None,
 ) -> None:
     """Commit Mozaiks tool context mutations through AG2 workflow packets.
 
@@ -1455,7 +1496,10 @@ def _install_context_update_handler(
         if not isinstance(bridge, ContextVariablesBridge):
             raise ContextAuthorityError("context_authority.untrusted_bridge")
         bridge._bind_run(run_identity, context_authority_policy)
-    if bridge is None and agent_text_context_deriver is None and context_authority_policy is None and agent_output_handler is None and broadcast_audience is None:
+    if (
+        bridge is None and agent_text_context_deriver is None and context_authority_policy is None
+        and agent_output_handler is None and broadcast_audience is None and structured_model is None
+    ):
         return
 
     handler_lock = asyncio.Lock()
@@ -1590,10 +1634,30 @@ def _install_context_update_handler(
             return await original_send_envelope(out_envelope)  # type: ignore[no-any-return]
 
         client.send_envelope = _send_with_context_updates
+        turn_agent = client.agent
+        corrected = structured_model is not None
+        instance_ask = vars(turn_agent).get("ask", _NO_INSTANCE_ASK) if corrected else _NO_INSTANCE_ASK
+        if corrected:
+            original_ask = turn_agent.ask
+
+            async def _ask_with_schema_correction(*msg: Any, **kwargs: Any) -> Any:
+                reply = await original_ask(*msg, **kwargs)
+                return await _correct_channel_turn_reply(
+                    reply, agent_name=agent_name, structured_model=structured_model,
+                )
+
+            # AG2's notify handler calls ``client.agent.ask`` once per turn; the
+            # override lives only for this turn, like the send hook above.
+            turn_agent.ask = _ask_with_schema_correction
         try:
             await default_handler(envelope, client)
         finally:
             client.send_envelope = original_send_envelope
+            if corrected:
+                if instance_ask is _NO_INSTANCE_ASK:
+                    del turn_agent.ask
+                else:
+                    turn_agent.ask = instance_ask
             if bridge is not None:
                 bridge.clear_context_updates()
 
