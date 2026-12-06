@@ -87,7 +87,8 @@ test('concept review stays concise and preserves declared review actions on desk
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const browser = await chromium.launch({headless: true});
   t.after(() => browser.close());
-  const screenshots = path.join(shell, 'test-results/concept-review');
+  const ciScreenshots = process.env.FACTORY_CONCEPT_FIXTURE_SCREENSHOTS;
+  const screenshots = ciScreenshots || path.join(shell, 'test-results/concept-review');
   await fs.mkdir(screenshots, {recursive: true});
   for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
     const page = await browser.newPage({viewport});
@@ -100,6 +101,7 @@ test('concept review stays concise and preserves declared review actions on desk
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     const heading = await page.getByRole('heading', {name: 'Customer Ledger', exact: true}).boundingBox();
     const benefit = page.locator('article header').getByText('Customer records in one place', {exact: true});
+    const visibleBenefit = page.getByText('Customer records in one place', {exact: true}).filter({visible: true});
     const valueProp = await benefit.boundingBox();
     const approvalBox = await approve.boundingBox();
     assert.ok(heading.y + heading.height <= valueProp.y);
@@ -114,7 +116,9 @@ test('concept review stays concise and preserves declared review actions on desk
     for (const text of ['customer-ledger', 'tool-1', 'ValueEngine', 'crm-pack', '/api/customers']) {
       await expect(page.getByText(text, {exact: true})).toBeHidden();
     }
-    await page.screenshot({path: path.join(screenshots, `${viewport.width}.png`), fullPage: true});
+    await expect(visibleBenefit).toHaveCount(1);
+    const filename = ciScreenshots ? `factory-concept-fixture-${viewport.width}.png` : `${viewport.width}.png`;
+    await page.screenshot({path: path.join(screenshots, filename), fullPage: !ciScreenshots});
 
     await page.getByText('Product details', {exact: true}).click();
     await expect(page.getByText('Follow-up reminders', {exact: true})).toBeVisible();
@@ -131,7 +135,10 @@ test('concept review stays concise and preserves declared review actions on desk
     await expect(page.getByText('/api/customers', {exact: true})).toBeVisible();
     await expect(page.getByRole('row')).toHaveCount(3);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    await page.keyboard.press('Enter');
+    await page.reload();
+    await expect(approve).toBeVisible();
+    await expect(visibleBenefit).toHaveCount(1);
+    await expect(page.getByText('/api/customers', {exact: true})).toBeHidden();
     await page.getByText('Request changes', {exact: true}).click();
     const requestChanges = page.getByRole('button', {name: 'Request Changes', exact: true});
     await expect(requestChanges).toBeDisabled();
