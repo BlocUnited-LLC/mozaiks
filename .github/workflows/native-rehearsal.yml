@@ -1,0 +1,45 @@
+# Disposable branch only. Install at .github/workflows/native-rehearsal.yml
+# alongside the three reviewed rehearsal files under .local/native-studio.
+name: Native Studio rehearsal
+on:
+  push:
+    branches: [test/native-studio-25be603f]
+permissions:
+  contents: read
+jobs:
+  dashboard-renewal:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact auth source and harness-only overlay
+        run: |
+          set -euo pipefail
+          source=25be603fed81bdb004cc91aee8095e2260e36b09
+          test "$(git rev-parse HEAD^)" = "$source"
+          diff -u <(printf '%s\n' .github/workflows/native-rehearsal.yml .local/native-studio/bootstrap.sh .local/native-studio/dashboard-renewal.mjs .local/native-studio/test-bootstrap.py) <(git diff --name-only "$source" HEAD)
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+      - name: Install dependencies from the reviewed checkout
+        run: |
+          python -m pip install -e '.[dev]'
+          npm --prefix chat-ui ci
+          npm --prefix web_shell ci
+          cd web_shell
+          npx --no-install playwright install --with-deps chromium
+      - name: Load the existing CI service images
+        run: |
+          bash scripts/ci/mongo_service.sh pull
+          docker pull quay.io/keycloak/keycloak:26.0
+      - name: Verify partial cleanup and run native renewal
+        run: |
+          python -B .local/native-studio/test-bootstrap.py
+          timeout --kill-after=90s 8m bash .local/native-studio/bootstrap.sh

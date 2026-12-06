@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+python_bin=$(command -v python)
+node_bin=$(command -v node)
+command -v docker >/dev/null
+mongo_image=mongo:7
+keycloak_image=quay.io/keycloak/keycloak:26.0
+timeout 10 docker image inspect "$mongo_image" "$keycloak_image" >/dev/null
+scratch=$(mktemp -d)
+run="native-studio-${scratch##*.}"
+label="mozaiks.native-demo=$run"
+mongo="$run-mongo"
+keycloak="$run-keycloak"
+api_pid=
+web_pid=
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    trap '' INT TERM
+    for pid in "$web_pid" "$api_pid"; do
+        if [[ -n "$pid" ]]; then
+            kill -TERM -- "-$pid" 2>/dev/null || true
+        fi
+    done
+    for pid in "$web_pid" "$api_pid"; do
+        if [[ -n "$pid" ]]; then
+            for _ in {1..40}; do
+                kill -0 -- "-$pid" 2>/dev/null || break
+                sleep .1
+            done
+            kill -KILL -- "-$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            if kill -0 -- "-$pid" 2>/dev/null; then status=1; fi
+        fi
+    done
+    for name in "$keycloak" "$mongo"; do
+        if ids=$(timeout 10 docker ps -aq --filter "name=^/$name$" --filter "label=$label"); then
+            if [[ -n "$ids" ]]; then
+                timeout 15 docker rm -fv "$ids" >/dev/null || status=1
+            fi
+            if ! remaining=$(timeout 10 docker ps -aq --filter "name=^/$name$" --filter "label=$label") || [[ -n "$remaining" ]]; then status=1; fi
+        else
+            status=1
+        fi
+    done
+    rm -f -- "$scratch/realm.json" "$scratch/api.log" "$scratch/web.log"
+    rmdir -- "$scratch" || status=1
+    printf 'Native rehearsal and teardown exit status: %s\n' "$status"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# All host ports are loopback. A port collision fails the run.
+web=http://127.0.0.1:4187
+api=http://127.0.0.1:8187
+identity=http://127.0.0.1:8188
+issuer="$identity/realms/native-fixture"
+username="fixture-$run"
+password=$("$python_bin" -c 'import secrets; print(secrets.token_urlsafe(24))')
+"$python_bin" - "$scratch/realm.json" "$web" "$username" "$password" <<'PY'
+import json
+import sys
+from pathlib import Path
+target, web, username, password = sys.argv[1:]
+mappers = [
+    {"name": "native audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+     "config": {"included.client.audience": "native-studio", "access.token.claim": "true"}},
+    {"name": "Factory app", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+     "config": {"claim.name": "app_id", "claim.value": "mozaiks-factory", "jsonType.label": "String",
+                "access.token.claim": "true", "id.token.claim": "true"}},
+]
+Path(target).write_text(json.dumps({
+    "realm": "native-fixture", "enabled": True, "sslRequired": "none", "accessTokenLifespan": 45,
+    "clients": [{"clientId": "native-studio", "publicClient": True, "standardFlowEnabled": True,
+                 "directAccessGrantsEnabled": False, "redirectUris": [web + "/auth/callback"],
+                 "webOrigins": [web], "attributes": {"pkce.code.challenge.method": "S256"},
+                 "protocolMappers": mappers}],
+    "users": [{"username": username, "enabled": True, "emailVerified": True,
+               "firstName": "Fixture", "lastName": "Operator", "email": username + "@example.test",
+               "credentials": [{"type": "password", "value": password, "temporary": False}]}],
+}))
+PY
+# The Keycloak container runs as a different user. Parent scratch stays private.
+chmod 644 "$scratch/realm.json"
+timeout 20 docker run --pull=never -d --name "$mongo" --label "$label" -p 127.0.0.1:27028:27017 "$mongo_image" >/dev/null
+timeout 20 docker run --pull=never -d --name "$keycloak" --label "$label" -p 127.0.0.1:8188:8080 \
+    --mount "type=bind,source=$scratch/realm.json,target=/opt/keycloak/data/import/native-fixture.json,readonly" \
+    "$keycloak_image" start-dev --import-realm --hostname "$identity" >/dev/null
+ready() {
+    for _ in {1..60}; do
+        if curl --noproxy '*' --max-time 1 -fsS "$1" >/dev/null 2>&1; then return; fi
+        sleep 1
+    done
+    printf 'Readiness failed for %s\n' "$1" >&2
+    return 1
+}
+ready "$issuer/.well-known/openid-configuration"
+
+isolated=(env -i "PATH=$PATH" "TMPDIR=/tmp" PYTHON_DOTENV_DISABLED=1 AUTH_ENABLED=true AUTH_PROVIDER=keycloak
+    "PLATFORM_PATH=$root/factory_app/app" "PYTHONPATH=$root" "KEYCLOAK_URL=$identity"
+    KEYCLOAK_REALM=native-fixture KEYCLOAK_CLIENT_ID=native-studio
+    "MOZAIKS_OIDC_AUTHORITY=$issuer" "VITE_OIDC_AUTHORITY=$issuer" VITE_OIDC_CLIENT_ID=native-studio
+    "VITE_OIDC_REDIRECT_URI=$web/auth/callback" "FRONTEND_URL=$web" "REACT_DEV_ORIGIN=$web"
+    "MOZAIKS_BACKEND_URL=$api" MONGO_URI=mongodb://127.0.0.1:27028/mozaiksai)
+setsid "${isolated[@]}" "$python_bin" -B -m uvicorn mozaiksai.hosts.studio:app --host 127.0.0.1 --port 8187 >"$scratch/api.log" 2>&1 &
+api_pid=$!
+ready "$api/api/shell-config"
+(
+    cd "$root/web_shell"
+    exec setsid "${isolated[@]}" npm run dev -- --host 127.0.0.1 --port 4187 --strictPort
+) >"$scratch/web.log" 2>&1 &
+web_pid=$!
+ready "$web/login"
+# Playwright uses the existing browser installation; no provider settings are inherited.
+timeout --kill-after=5 180 env -i "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+    AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
+    "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
+    "$node_bin" .local/native-studio/dashboard-renewal.mjs
