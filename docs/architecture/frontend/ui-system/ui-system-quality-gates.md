@@ -12,6 +12,18 @@ Purpose:
 - stop unsupported primitive names
 - stop removed generated primitives such as `Card`, `Stat`, and `Badge`
 - stop noisy generated UI patterns before files are finalized
+- stop unfinished or leaked-design copy. Visible page copy and generated React
+  are matched for whole-word markers:
+  - `Lorem`, `Coming soon` and `Placeholder`;
+  - uppercase `TODO` and `TBD`;
+  - the design phrases `control room` and `KPI wall`.
+
+  Matching is over ASCII words.
+
+  Visible page copy means titles, subtitles, labels, descriptions, messages
+  and empty states. Ordinary domain words are not flags: a tool-lending page's
+  "tool handoffs", a fitness app's "posture" and a to-do app's "My Todos"
+  all pass.
 - produce agent-readable revision feedback
 
 AppGenerator state:
