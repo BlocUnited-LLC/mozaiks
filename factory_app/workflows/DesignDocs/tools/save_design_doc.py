@@ -37,6 +37,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import compile_data_contract
 from mozaiksai.core.workflow.generator_support.data_contract_fields import (
     canonical_write_fields,
+    normalize_search_by,
     normalize_structured_defaults,
     validate_collection_fields,
 )
@@ -829,6 +830,9 @@ def _validate_design_collections(
             logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
             field_normalizations.append(message)
         validate_collection_fields(collection, path)
+        for message in normalize_search_by(collection, path):
+            logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
+            field_normalizations.append(message)
         writes = canonical_write_fields(collection)
         if writes is not None:
             disabled = {canonical_write_action_id(collection["entity"], op) for op in CANONICAL_WRITE_OPERATIONS if op not in writes}

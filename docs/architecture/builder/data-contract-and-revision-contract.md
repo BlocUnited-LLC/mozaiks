@@ -350,8 +350,16 @@ derive from the declared `entity`, so DesignDocs may list them in
 `owned_mutations` or omit them; custom mutations and custom reads remain declared
 design work implemented by ServiceAgent. Canonical create assigns the generated
 record id, which is the declared `<entity>_id` field, else `id`, else Mongo
-`_id`; clients never supply it. `search_by` is the canonical get lookup and may
-be a user-entered natural key, which is never overwritten with a generated id.
+`_id`; clients never supply it. `search_by` is the canonical get lookup and
+must identify one record. It may name the generated record id, which is the
+same as null, or a user-entered key such as `email`, which is never overwritten
+with a generated id. A user-entered key qualifies only when a unique index keys it
+alone apart from the scope every read already carries: `app_id`, and the owner
+field of an owned collection without a read grant. The owner field itself
+counts only when an index keeps it to one record per owner, as the account
+split's per-user collections declare. DesignDocs save clears any other
+`search_by` to null and records the change in `field_normalizations`; a
+recorded design is compiled as saved and is not re-checked.
 Canonical get resolves `search_by`, then the record id canonical create assigns
 (`<entity>_id`, else `id`), the same key update and delete address. A collection
 without canonical create (workflow- or platform-written) resolves Mongo `_id`,
