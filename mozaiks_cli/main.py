@@ -28,6 +28,7 @@ Commands:
 
 import argparse
 import sys
+from collections.abc import Callable
 
 from mozaiks_cli.commands import (
     add_command,
@@ -548,69 +549,42 @@ def create_parser():
     return parser
 
 
+def _run_gen(args: argparse.Namespace) -> int | None:
+    if not args.mode or not args.prompt:
+        return gen_command.run_interactive(args)
+    return gen_command.run(args)
+
+
+def _command_handlers() -> dict[str, Callable[[argparse.Namespace], int | None]]:
+    return {
+        "init": init_command.run,
+        "quickstart": quickstart_command.run,
+        "serve": serve_command.run,
+        "onboard": onboard_command.run,
+        "studio": studio_command.run,
+        "add": add_command.run,
+        "gen": _run_gen,
+        "migrations": migrations_command.run,
+        "package": package_command.run,
+        "context": context_command.run,
+        "sync-agent-guidance": sync_agent_guidance_command.run,
+        "info": info_command.run,
+    }
+
+
 def main():
     """Main entry point for the CLI."""
     parser = create_parser()
     args = parser.parse_args()
 
-    if not args.command:
-        parser.print_help()
-        sys.exit(1)
-
     try:
-        if args.command == "init":
-            result = init_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "quickstart":
-            result = quickstart_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "serve":
-            serve_command.run(args)
-        elif args.command == "onboard":
-            result = onboard_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "studio":
-            result = studio_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "add":
-            result = add_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "gen":
-            # Interactive mode if no mode or prompt provided
-            if not args.mode or not args.prompt:
-                result = gen_command.run_interactive(args)
-            else:
-                result = gen_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "migrations":
-            result = migrations_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "package":
-            result = package_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "context":
-            result = context_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "sync-agent-guidance":
-            result = sync_agent_guidance_command.run(args)
-            if result:
-                sys.exit(result)
-        elif args.command == "info":
-            result = info_command.run(args)
-            if result:
-                sys.exit(result)
-        else:
+        handler = _command_handlers().get(args.command)
+        if handler is None:
             parser.print_help()
             sys.exit(1)
+        result = handler(args)
+        if result:
+            sys.exit(result)
     except KeyboardInterrupt:
         print("\nAborted.")
         sys.exit(130)
