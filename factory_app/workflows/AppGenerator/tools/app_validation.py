@@ -395,7 +395,8 @@ def _backend_pass_statement_failures(path: str, tree: ast.Module) -> list[dict[s
                 ),
                 "fix_suggestion": (
                     "Replace `pass` with repo-backed behavior, an explicit permission check, "
-                    "or a concrete empty result."
+                    "or a concrete empty result. In an `except` block, let the error raise or "
+                    "handle the specific expected error explicitly instead of swallowing it."
                 ),
             }
         )
@@ -1672,10 +1673,16 @@ def validate_workflow_integration_contract(
                     }
                 )
             if (event_type, capability_id) not in capability_reactions:
+                # The module contract assigned the workflow binding declares its
+                # capability and owns the reaction. Naming that file lets repair
+                # reach it; a glob has no single owner and blocked live run 39.
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_reaction_declared",
-                        "path": "modules/*/contracts/reactions.yaml",
+                        "path": (
+                            str(PurePosixPath(matching_capability["path"]).parent / "contracts" / "reactions.yaml")
+                            if matching_capability is not None else "modules/*/contracts/reactions.yaml"
+                        ),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "
                             f"{capability_id!r} by contracts/reactions.yaml."

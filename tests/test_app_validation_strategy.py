@@ -1021,6 +1021,11 @@ async def test_app_bundle_acceptance_blocks_bundle_repair_after_max_attempts() -
     )
 
     _accept_support_tasks(context, files)
+    # Both attempts were spent repairing these tasks: repeats wait on the cap.
+    context.set("bundle_repair_result", {"history": [
+        {"task_id": task["task_id"], "status": "responded", "failure_fingerprint": "an earlier failure"}
+        for task in context.get("app_build_plan")["build_tasks"]
+    ]})
     result = await module.run_app_bundle_acceptance_gate(files=files, context_variables=context)
 
     assert result["passed"] is False
@@ -1196,6 +1201,68 @@ def test_independent_owned_repair_can_use_budget_after_another_target_blocks(fir
         "interrupted" if first_status == "selected" else first_status
     )
     assert any(item.get("block_reason") for item in second["diagnostics"] if item["path"] == models)
+
+
+def test_every_owned_task_gets_one_repair_after_the_shared_budget_is_spent():
+    # Live run 39 (2026-12-05, mozaiks#1198): the page and contract tasks used both
+    # attempts. The service task's `except Exception: pass` was eligible, never
+    # attempted, and ended the build. Repeats stay bounded by max_attempts.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/tools.yaml"
+    contract = "modules/reservations/module.yaml"
+    service = "modules/reservations/backend/service.py"
+    _accept_tasks(context, {}, {
+        "a_pages": ("AppSchemaAgent", [page]),
+        "b_contract": ("ConfigMiddlewareAgent", [contract]),
+        "c_services": ("ServiceAgent", [service]),
+    })
+    page_error = {"path": page, "error": "update_tool has no page entry point"}
+    contract_error = {"path": contract, "error": "approve_reservation has no fixture"}
+    service_error = {"path": service, "error": "mark_tool_returned contains pass"}
+
+    def responded() -> None:
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": "responded"}
+        context.set("bundle_repair_result", state)
+
+    first = prepare_bundle_repair({"passed": False, "diagnostics": [page_error, contract_error, service_error]}, context)
+    responded()
+    second = prepare_bundle_repair({"passed": False, "diagnostics": [contract_error, service_error]}, context)
+    responded()
+    third = prepare_bundle_repair({"passed": False, "diagnostics": [service_error]}, context)
+
+    assert [first["target_agent"], second["target_agent"], third["target_agent"]] == [
+        "AppSchemaAgent", "ConfigMiddlewareAgent", "ServiceAgent",
+    ]
+    assert third["attempt"] == 3 and third["max_attempts"] == 2
+    assert third["active"]["allowed_paths"] == [service]
+
+    responded()
+    changed = {"path": contract, "error": "decline_reservation has no fixture"}
+    blocked = prepare_bundle_repair({"passed": False, "diagnostics": [changed]}, context)
+
+    assert blocked["status"] == "blocked" and blocked["target_agent"] is None  # a tried task waits on the cap
+
+
+def test_a_reaction_diagnostic_naming_its_module_has_one_repair_owner():
+    # Live run 39: `modules/*/contracts/reactions.yaml` matched two module contract
+    # tasks, so the missing workflow reaction had no owner and was never repaired.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import owned_diagnostics
+
+    context = _Context()
+    _accept_tasks(context, {}, {
+        "notifications_contract": ("ConfigMiddlewareAgent", ["modules/notification_settings/contracts/reactions.yaml"]),
+        "reservations_contract": ("ConfigMiddlewareAgent", ["modules/reservations/contracts/reactions.yaml"]),
+    })
+    error = "Workflow trigger event 'domain.reservations.loan_overdue_flagged' is not routed."
+
+    [glob] = owned_diagnostics(context, [{"path": "modules/*/contracts/reactions.yaml", "error": error}])
+    [named] = owned_diagnostics(context, [{"path": "modules/reservations/contracts/reactions.yaml", "error": error}])
+
+    assert glob["block_reason"] == "missing_or_ambiguous_owner"
+    assert named["task_id"] == "reservations_contract" and not named.get("block_reason")
 
 
 def test_a_rejected_repair_gets_one_retry_that_names_the_rejection():

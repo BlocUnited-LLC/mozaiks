@@ -176,11 +176,12 @@ async def test_appgenerator_acceptance_blocks_missing_workflow_reaction() -> Non
     assert context.get("bundle_repair_attempt_count") == 1
     assert "workflow_trigger_reaction_declared" in context.get("bundle_repair_request")
     assert resolve_export_gate(context)["allow_export"] is False
-    assert any(
-        item["gate"] == "workflow_integration"
-        and item["test"] == "workflow_trigger_reaction_declared"
-        for item in result["failed_tests"]
-    )
+    [missing] = [
+        item for item in result["failed_tests"]
+        if item["gate"] == "workflow_integration" and item["test"] == "workflow_trigger_reaction_declared"
+    ]
+    # The module declaring the workflow capability owns the reaction (mozaiks#1198 run 39).
+    assert missing["path"] == "modules/support_tickets/contracts/reactions.yaml"
 
 
 @pytest.mark.asyncio
@@ -399,6 +400,7 @@ async def test_appgenerator_acceptance_blocks_integration_repair_after_global_bu
     integration = default_workflow_integration()
     files = build_appgenerator_acceptance_files(integration)
     del files["modules/support_tickets/contracts/reactions.yaml"]
+    task_state = build_appgenerator_acceptance_task_state(files)
     context = SmokeContext(
         {
             "workflow_name": "AppGenerator",
@@ -410,7 +412,12 @@ async def test_appgenerator_acceptance_blocks_integration_repair_after_global_bu
             "generated_workflow_startup_mode": integration["startup_mode"],
             "generated_workflow_trigger_events": integration["trigger_events"],
             "bundle_repair_attempt_count": 2,
-            **build_appgenerator_acceptance_task_state(files),
+            # The budget went to these tasks already; a repeat waits on the cap.
+            "bundle_repair_result": {"history": [
+                {"task_id": task["task_id"], "status": "responded", "failure_fingerprint": "an earlier failure"}
+                for task in task_state["app_build_plan"]["build_tasks"]
+            ]},
+            **task_state,
         }
     )
 

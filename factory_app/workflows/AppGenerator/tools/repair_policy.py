@@ -175,9 +175,16 @@ def prepare_bundle_repair(
             continue
         candidates.append((task_id, fingerprint, bool(rejected), str(rejected[-1].get("error") or "") if rejected else ""))
     candidates.sort(key=lambda candidate: candidate[2])  # Untried tasks first; stable by task id.
+    # max_attempts bounds repeated repairs. A task whose diagnostics were never
+    # attempted is not starved by other lanes having spent the budget: live run
+    # 39 (mozaiks#1198) spent both attempts on the page and contract tasks, and
+    # the eligible service task's one-line defect ended the build unrepaired.
+    # Each task is attempted at most once beyond the budget, so the total stays
+    # bounded by the approved task inventory.
+    tried = {str(item.get("task_id")) for item in history}
     for task_id, fingerprint, retry, rejection in candidates:
         items = grouped[task_id]
-        if chosen is not None or attempts >= max_attempts:
+        if chosen is not None or (attempts >= max_attempts and task_id in tried):
             if retry:
                 for item in items:
                     item["block_reason"] = "rejected_retry_pending"

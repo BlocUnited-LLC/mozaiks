@@ -15,6 +15,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- AppGenerator's automatic repair now reaches every part of the app that
+  failed validation. Two repair rounds were shared by all failing tasks, so a
+  live tool-lending build fixed its pages and module contract and then
+  stopped, leaving its service task's one-line defect unrepaired. Each failing
+  task now gets at least one repair; the two-round limit applies to repeat
+  repairs. A missing workflow trigger reaction now names the module file that
+  must declare it, where it previously matched several and could never be
+  repaired. Generated services are also told not to swallow errors with
+  `except Exception: pass`.
+
 - A paged list read that the approved plan shows in a table must now also take
   `search`. When a planned DataTable or ResourceTable binds an action that takes
   integer `page` and `page_size` and returns rows with a required `total`, page
