@@ -864,3 +864,50 @@ def test_api_endpoint_config_field_also_checked() -> None:
     ep_warnings = [w for w in warnings if "api_endpoint" in w]
     assert ep_warnings, "config.api_endpoint with query string must be flagged"
 
+
+
+@pytest.mark.parametrize("copy", [
+    "Monitor tool handoffs, due date compliance, and record returned equipment.",
+    "Shift handoff notes",
+    "Track your posture through the day",
+    "My Todos",
+    "To-do list",
+    "Placeholders and templates for your invoices",
+])
+def test_domain_copy_is_not_placeholder_copy(copy: str) -> None:
+    """Live run 42 (mozaiks#1198) was refused for "Monitor tool handoffs" on a tool-lending page."""
+    page = _strict_page(sections=[{"id": "items-header", "primitive": "PageHeader",
+                                   "config": {"title": "Items", "subtitle": copy}}])
+    assert audit_page_schemas([page]) == []
+
+
+@pytest.mark.parametrize("copy, flag", [
+    ("Lorem ipsum dolor sit amet", "lorem"),
+    ("Coming soon", "coming soon"),
+    ("TODO: describe this page", "todo"),
+    ("Pricing TBD", "tbd"),
+    ("Placeholder", "placeholder"),
+    ("Operations control room", "control room"),
+    ("Team KPI wall", "kpi wall"),
+])
+def test_unfinished_or_design_vocabulary_copy_is_still_flagged(copy: str, flag: str) -> None:
+    page = _strict_page(sections=[{"id": "items-header", "primitive": "PageHeader",
+                                   "config": {"title": "Items", "subtitle": copy}}])
+    assert any(f"placeholder/internal copy ({flag})" in warning for warning in audit_page_schemas([page]))
+
+
+def test_a_react_input_placeholder_attribute_is_not_placeholder_copy() -> None:
+    warnings = audit_generated_react_files(
+        [{
+            "filename": "ui/pages/custom/ToolSearch.jsx",
+            "content": (
+                "import { Panel } from '@mozaiks/chat-ui/ui';\n"
+                "export default function ToolSearch(){\n"
+                "  return <Panel title=\"Find a tool\"><input placeholder=\"Search tools\" /></Panel>;\n"
+                "}\n"
+            ),
+        }],
+        source_label="generated custom route",
+        require_jsx=True,
+    )
+    assert not any("placeholder/internal copy" in warning for warning in warnings)
