@@ -24,7 +24,9 @@ This project follows a practical pre-1.0 changelog format:
   `pagination: true`, `total_key: total` and, when omitted, `page_size: 20`,
   and logs the change, but only when the result passes the server paging
   check. An optional or nullable envelope, a missing query input, a page size
-  the action rejects, or a ResourceTable is still refused.
+  the action rejects, or a ResourceTable is still refused. A server table also
+  now needs its action to accept typed search unless the table sets
+  `search: false`, because the search box is on by default.
 - A collection's `search_by` now always finds one record. A live tool-lending
   build designed `tools` with `search_by: name`. Names can repeat, the authored
   get looked tools up by `tool_id`, and no repair could reconcile the two.

@@ -382,3 +382,27 @@ def test_the_filled_page_size_is_the_data_table_schema_default():
     schemas = Path("chat-ui/src/ui/page-renderer/primitive_schemas.json").read_text(encoding="utf-8")
     described = json.loads(schemas)["DataTable"]["properties"]["page_size"]
     assert f"default {DATA_TABLE_DEFAULT_PAGE_SIZE} " in described
+
+
+@pytest.mark.parametrize("authored", [{}, {"search": None}])
+def test_a_read_that_rejects_typed_search_is_not_filled_for_a_default_search_box(authored):
+    """The renderer shows the search box unless the table sets search: false (Codex on #1209)."""
+    page, config, index = _paged_table(**authored)
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    with pytest.raises(ValueError, match="rejects the table's initial, next-page or enabled text-search query"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_a_table_with_search_off_is_filled_for_a_read_that_rejects_typed_search():
+    page, config, index = _paged_table(search=False)
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert (config["pagination_mode"], config["search"]) == ("server", False)
+
+
+def test_an_authored_server_table_with_the_default_search_box_is_refused_when_the_read_rejects_typed_search():
+    page, config, index = _paged_table(pagination_mode="server", pagination=True, page_size=20, total_key="total")
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]["enum"] = [""]
+    with pytest.raises(ValueError, match="enabled text-search query"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)

@@ -276,7 +276,10 @@ def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any])
                 return f"Server paging requires an explicit {expected} input named {field}."
         validator = Draft202012Validator(inputs)
         queries = [(1, ""), (2, "")]
-        if config.get("search"):
+        # The renderer shows the search box unless the table turns it off
+        # (SectionRenderer: `search: config.search ?? true`), so an omitted
+        # search sends typed text too.
+        if config.get("search") is not False:
             queries.append((1, "a"))
         for page, search in queries:
             if not validator.is_valid({"page": page, "page_size": config.get("page_size"), "search": search}):

@@ -153,7 +153,8 @@ only when the result passes the server paging check
 the valid choices:
 
 - an optional or nullable envelope;
-- an action missing a query input;
+- an action missing a query input, or one that rejects typed search while the
+  table leaves `search` at its default of on;
 - an explicit `page_size` that the action or the 1-100 bound rejects;
 - a ResourceTable.
 
