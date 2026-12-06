@@ -269,10 +269,13 @@ models:
         - str
         - 'null'
         description: >
-          Null or the declared field canonical get reads look up by. It may
-          be a user-entered natural key; it is never the generated record id.
-          Code generates `<entity>_id` when that field is declared, otherwise
-          `id`, otherwise Mongo `_id`, and clients never supply it.
+          Null or the declared field canonical get reads look up by. Null
+          looks records up by the generated record id: code generates
+          `<entity>_id` when that field is declared, otherwise `id`, otherwise
+          Mongo `_id`, and clients never supply it. A named field must
+          identify one record: a unique index keys it alone, apart from
+          `app_id` and an owned collection's owner field. Save clears any
+          other value to null.
       search_fields:
         type: optional_list
         items: str
