@@ -1669,7 +1669,12 @@ agents:
         declare all three writes with closed input contracts that omit fields the
         service derives, such as requester identity or initial state. Retained
         fields keep their canonical types and requiredness; update/delete keep
-        the required record id. The business-services task implements those restricted writes.
+        the required record id. When the collection's reviewed lifecycle.module_writes
+        lists its writable fields, each canonical write request is fixed exactly instead:
+        copy the injected reviewed canonical write request, without narrowing it. Canonical
+        update/delete address the record by the collection's record id field, which
+        that request names; it is not the `id` that a constructed get takes.
+        The business-services task implements those restricted writes.
         For a role-protected app_wide collection, any narrowed canonical write input must be part of a
         complete authored create/update/delete family. Explicitly include all three actions in
         module.yaml.actions, each with handler_method, input_schema, output_schema, permissions, and

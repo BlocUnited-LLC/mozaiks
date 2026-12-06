@@ -15,6 +15,15 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
 - A paged list read that the approved plan shows in a table must now also take
   `search`. When a planned DataTable or ResourceTable binds an action that takes
   integer `page` and `page_size` and returns rows with a required `total`, page
