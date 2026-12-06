@@ -26,6 +26,23 @@ This project follows a practical pre-1.0 changelog format:
   calls 403). App and tenant ids now come from `app_id` and `tenant_id` claims,
   as preview clients already carry; `KEYCLOAK_APP_ID_CLAIM` and
   `KEYCLOAK_TENANT_ID_CLAIM` rename them.
+- A generated workflow's event trigger is now wired by the module that produces
+  the event, and a missing trigger can be repaired. Every module contract was
+  told only to declare the workflow "in the module assigned the binding". In a
+  live tool-lending build, none did. The two resulting errors named no single
+  module, so nothing could repair them and the build stopped. The approved plan
+  already names the module that produces a workflow's trigger events. That
+  module is now told to declare the workflow and route its trigger, and every
+  other module is told not to. If it still leaves the binding out, repair goes
+  to that module. A module that already declares the workflow keeps it, and
+  the assigned module is no longer told not to write the file that routes it.
+- A repair of one part of a generated app no longer breaks pages that were
+  already accepted. A live tool-lending build's contract repair was asked to
+  fix smoke fixtures. It also dropped two read fields that accepted page tables
+  showed as columns. The next gate refused those pages, and the page task spent
+  its own repair restoring them. A repair that removes a field, query input or
+  action an accepted page outside it binds is now rejected before it is saved.
+  Its one retry names each broken binding and the fields still available.
 - A module whose read needs an explicit smoke fixture no longer fails at
   assembly after its contract was accepted. Assembly checked every module's
   reads against its smoke fixtures but rebuilt the module without its

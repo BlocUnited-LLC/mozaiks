@@ -731,6 +731,19 @@ bounded repair policy, and partial batches retain their bounded task recovery.
 After a repair changes the inputs, assembly must succeed before validation.
 Unattributable failures and exhausted repairs terminate with `workflow_failed`
 and preserve the real cause; user replies cannot retry unchanged assembly inputs.
+A bounded repair changes only its allowed paths and cannot break what accepted
+pages outside them bind. When a candidate changes a `module.yaml`,
+`validate_repair_candidate` checks every accepted page outside the repair's
+paths against the module contracts before and after the candidate. The checks
+cover table and metric fields, server-query inputs, and the actions the page
+reads or posts to, using the wiring gate's own checks. Each data-bound section
+is checked on its own. A data or query check that the section passed before and
+fails after, or a bound action the candidate removes, rejects the candidate
+whole. A section that already failed a check stays with its page owner, whose
+repair sees every failure. Those checks can stop at a section's first problem,
+so a repair that fixes one of them is not blamed for the next one shown. The
+task's one retry names each broken binding and its valid fields, so a contract
+repair cannot spend a page task's repair.
 Auth scaffolding uses an assembled
 `app.json` when present. A rejected or empty plan cannot fall through to standalone
 page generation.
@@ -1704,6 +1717,19 @@ its page and contract tasks, and its service task's one-line defect ended the
 build unrepaired. A diagnostic must name an exact owned path to be repaired. A
 missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
 module that declares the workflow capability, the module assigned the binding.
+One rule (`workflow_binding_module`) assigns a workflow binding to a module.
+A module whose `module.yaml` already declares the workflow capability owns it.
+With none, the approved plan's single `event_flows` producer of its trigger
+events does. Factory-wired result workflows are excluded. The module contract
+prompt tells the assigned module to keep or add the workflow capability and its
+reactions, and tells every other module not to declare them. The module file
+manifest guard lists that module's `contracts/reactions.yaml` as an allowed
+companion; live run 47 lost a repair round when the guard forbade it. The
+missing-capability and missing-reaction diagnostics name the same module's
+`module.yaml` and `contracts/reactions.yaml`, so repair is asked for what the
+prompt allows. Live run 45 (mozaiks#1198) had both diagnostics as globs, with
+no single owner, and its build ended unrepaired. Several declarers or several
+producers leave the owner undetermined and keep the glob.
 A saved proposal that leaves the same
 diagnostics (no progress), an interrupted proposal, or a second rejected one
 blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
