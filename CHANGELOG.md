@@ -15,14 +15,15 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
-- A paged list read must now also take `search`. An action pages can call
-  that takes integer `page` and `page_size` and returns rows with an integer
-  `total` is shown in a server-paged table, which always sends all three. The
+- A paged list read that the approved plan shows in a table must now also take
+  `search`. When a planned DataTable or ResourceTable binds an action that takes
+  integer `page` and `page_size` and returns rows with a required `total`, page
+  review requires a server-paged table, which always sends all three. The
   module contract task now refuses such an action without `search`. A live
-  tool-lending build declared a paged "my reservations" read without it, so no
-  table could call it, and the page task failed four times at the end of the
-  build, where it could not change the contract. Internal actions and reads
-  without that envelope are unaffected.
+  tool-lending build declared its "My Reservations" table's read without it, so
+  no table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Reads no planned table shows
+  are unaffected.
 - One busy or dropped provider call no longer ends a workflow stage. Every
   workflow agent that calls a model locally now retries transient provider
   failures, not only agents with a response schema. Provider calls no longer

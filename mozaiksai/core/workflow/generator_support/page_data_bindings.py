@@ -170,8 +170,37 @@ def _required_output_type(schema: Any, key_path: Any, expected: str) -> bool:
 TABLE_QUERY_INPUTS = (("page", "integer"), ("page_size", "integer"), ("search", "string"))
 
 
+TABLE_PRIMITIVES = frozenset({"DataTable", "ResourceTable"})
+
+
+def planned_table_bindings(app_build_plan: Any) -> frozenset[tuple[str, str]]:
+    """The (module_id, action_id) pairs the approved plan binds to a table section."""
+    pages = app_build_plan.get("pages") if isinstance(app_build_plan, dict) else None
+    return frozenset(
+        (source["module_id"], source["action_id"])
+        for page in pages or [] if isinstance(page, dict)
+        for section in page.get("sections_hint") or []
+        if isinstance(section, dict) and section.get("primitive") in TABLE_PRIMITIVES
+        and isinstance(source := section.get("data_source"), dict)
+        and isinstance(source.get("module_id"), str) and isinstance(source.get("action_id"), str)
+    )
+
+
+def _required_properties(schema: Any) -> dict[str, Any]:
+    """Required properties by name, from JSON Schema or the contract task's typed {name, type, required} rows."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if isinstance(properties, list):
+        return {
+            row["name"]: row for row in properties
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and row.get("required") is True
+        }
+    if not isinstance(properties, dict):
+        return {}
+    required = schema.get("required") or []
+    return {name: row for name, row in properties.items() if name in required}
+
+
 def _named_properties(schema: Any) -> dict[str, Any]:
-    """Properties by name, from JSON Schema or the contract task's typed list of {name, type} rows."""
     properties = schema.get("properties") if isinstance(schema, dict) else None
     if isinstance(properties, list):
         return {row["name"]: row for row in properties if isinstance(row, dict) and isinstance(row.get("name"), str)}
@@ -179,31 +208,35 @@ def _named_properties(schema: Any) -> dict[str, Any]:
 
 
 def _returns_rows_and_total(schema: Any, depth: int = 0) -> bool:
-    """A response object holding a row array beside an integer total, at most three levels down."""
-    properties = _named_properties(schema)
-    total = properties.get("total")
+    """A response object requiring a row array beside an integer total, at most three levels down.
+
+    This is the envelope ``_declares_paged_rows`` recognizes; the table's data_key
+    is not chosen yet when the module contract is written.
+    """
+    required = _required_properties(schema)
+    total = required.get("total")
     if isinstance(total, dict) and total.get("type") == "integer" and any(
-        isinstance(row, dict) and row.get("type") == "array" for name, row in properties.items() if name != "total"
+        isinstance(row, dict) and row.get("type") == "array" for name, row in required.items() if name != "total"
     ):
         return True
     return depth < 3 and any(
         isinstance(row, dict) and row.get("type") == "object" and _returns_rows_and_total(row, depth + 1)
-        for row in properties.values()
+        for row in required.values()
     )
 
 
 def paged_read_query_error(action: Any) -> str | None:
-    """A paged list read must accept the whole query a server-paged table sends.
+    """A table-bound paged list read must accept the whole query a server-paged table sends.
 
-    The trigger is the envelope that obliges a table to page on the server:
-    integer page and page_size inputs and a row array returned beside an integer
-    total, on an action pages can call. Run 35 (#1198) declared
-    list_my_reservations with that envelope but no search. Page review required a
-    server-paged table, a server-paged table always sends search, and the page
-    task had no binding left; the build failed after four attempts. The module
+    Call it only for actions the approved plan binds to a table section
+    (``planned_table_bindings``). Page review requires a server-paged table for
+    integer page and page_size inputs with a required row array and integer total,
+    and that table always sends search. Run 35 (#1198) planned "My Reservations"
+    as a DataTable over list_my_reservations, declared without search; the page
+    task had no binding left and the build failed after four attempts. The module
     contract task owns the action, so the contract is refused there instead.
     """
-    if not isinstance(action, dict) or action.get("api_surface") in {"internal", "admin_internal"}:
+    if not isinstance(action, dict):
         return None
     inputs = _named_properties(action.get("input_schema"))
     if any(not isinstance(inputs.get(name), dict) or inputs[name].get("type") != "integer"
@@ -215,10 +248,10 @@ def paged_read_query_error(action: Any) -> str | None:
     if isinstance(search, dict) and search.get("type") == "string":
         return None
     return (
-        "it takes integer page and page_size and returns rows with an integer total, so a page shows it "
-        "in a server-paged table, and that table always sends page, page_size and search (string). "
-        "Declare search (string) in input_schema.properties; the service may ignore it when the read "
-        "has nothing to search."
+        "the approved plan shows it in a table, and it takes integer page and page_size and returns rows "
+        "with a total, so page review requires a server-paged table, which always sends page, page_size "
+        "and search (string). Declare search (string) in input_schema.properties; the service may ignore "
+        "it when the read has nothing to search."
     )
 
 
