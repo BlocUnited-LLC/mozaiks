@@ -15,6 +15,12 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- DesignDocs no longer copies a pack action's module name into action ids.
+  Its prompt listed a selected pack's actions as `module.action` (for example
+  `notification_settings.get_notification_preferences`), while surface reads,
+  owned mutations and role grants accept only the bare id. A live tool-lending
+  build spent its last two design repairs on that and failed. The prompt now
+  lists each module's actions by bare id under the module's heading.
 - One busy or dropped provider call no longer ends a workflow stage. Every
   workflow agent that calls a model locally now retries transient provider
   failures, not only agents with a response schema. Provider calls no longer
