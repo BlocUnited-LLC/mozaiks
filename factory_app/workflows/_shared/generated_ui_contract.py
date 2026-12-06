@@ -48,12 +48,6 @@ COPY_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("control room", re.compile(r"\bcontrol room\b", _COPY_FLAG_FLAGS)),
     ("kpi wall", re.compile(r"\bkpi wall\b", _COPY_FLAG_FLAGS)),
 )
-# In React source, the lowercase `placeholder` prop or key names an input's
-# hint, not copy: a JSX attribute takes a quoted or braced value
-# (`placeholder="Search"`, `placeholder={hint}`) and an object key a quoted,
-# braced or bracketed one (`{ placeholder: 'Search' }`). Visible text such as
-# "placeholder: fill me" is not that syntax and is still matched.
-_INPUT_HINT_SYNTAX = re.compile(r"""\bplaceholder(?=\s*=\s*["'{]|\s*:\s*["'`{\[])""", re.ASCII)
 FONT_FLAGS = ("rajdhani", "orbitron", "bungee")
 DEEP_IMPORT_FLAGS = (
     "@mozaiks/chat-ui/ui/primitives/",
@@ -677,7 +671,7 @@ def audit_generated_react_files(
                 )
                 break
 
-        matched_copy_flags = copy_flags(_INPUT_HINT_SYNTAX.sub("", content))
+        matched_copy_flags = copy_flags(content)
         if matched_copy_flags:
             warnings.append(
                 f"{filename} contains placeholder/internal copy ({', '.join(sorted(set(matched_copy_flags)))})."

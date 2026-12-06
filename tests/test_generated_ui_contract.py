@@ -915,24 +915,20 @@ def _react_copy_warnings(body: str) -> list[str]:
     return [warning for warning in warnings if "placeholder/internal copy" in warning]
 
 
-@pytest.mark.parametrize("body", [
-    "<input placeholder=\"Search tools\" />",
-    "<input placeholder={searchHint} />",
-    "<input {...{ placeholder: 'Search tools' }} />",
-    "<input {...{ placeholder: `Search ${area}` }} />",
-])
-def test_a_react_input_placeholder_prop_is_not_placeholder_copy(body: str) -> None:
+@pytest.mark.parametrize("body", ["Monitor tool handoffs", "Track your posture", "My Todos"])
+def test_react_domain_copy_is_not_placeholder_copy(body: str) -> None:
     assert _react_copy_warnings(body) == []
 
 
 @pytest.mark.parametrize("body", [
     "Placeholder: replace me",
     "<p>placeholder: fill me</p>",
+    "<p>placeholder: \"fill me\"</p>",
     "{/* placeholder */}",
     "Lorem ipsum",
 ])
 def test_visible_react_copy_markers_are_still_flagged(body: str) -> None:
-    """Codex on #1210: only the prop or key syntax names an input hint, not visible copy."""
+    """React source is matched as written: every marker main flagged in it still flags (Codex on #1210)."""
     assert _react_copy_warnings(body)
 
 

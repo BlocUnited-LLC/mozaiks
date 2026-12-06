@@ -20,8 +20,8 @@ This project follows a practical pre-1.0 changelog format:
   page's visible text. A live tool-lending build was refused at the last gate
   for "Monitor tool handoffs", and a to-do app titled "My Todos" could never
   pass. The check now looks only for whole-word markers of unfinished or
-  leaked-design copy: Lorem, Coming soon, Placeholder (not an input's
-  `placeholder` hint), uppercase TODO and TBD, `control room` and `KPI wall`.
+  leaked-design copy: Lorem, Coming soon, Placeholder, uppercase TODO and
+  TBD, `control room` and `KPI wall`.
 - A collection's `search_by` now always finds one record. A live tool-lending
   build designed `tools` with `search_by: name`. Names can repeat, the authored
   get looked tools up by `tool_id`, and no repair could reconcile the two.
