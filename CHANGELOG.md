@@ -15,6 +15,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A generated page's table on a paged list now gets its server paging without
+  a correction round. When a DataTable's module action takes `page`,
+  `page_size` and `search` and returns required `items` and `total`, client
+  mode cannot reach later pages, so server paging is the only valid setting. Two live
+  tool-lending builds each spent their one page correction writing exactly
+  that. Page compilation now writes `pagination_mode: server`,
+  `pagination: true`, `total_key: total` and, when omitted, `page_size: 20`,
+  and logs the change, but only when the result passes the server paging
+  check. An optional or nullable envelope, a missing query input, a page size
+  the action rejects, or a ResourceTable is still refused.
 - AppGenerator's automatic repair now reaches every part of the app that
   failed validation. Two repair rounds were shared by all failing tasks, so a
   live tool-lending build fixed its pages and module contract and then

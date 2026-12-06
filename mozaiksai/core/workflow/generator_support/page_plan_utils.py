@@ -44,6 +44,7 @@ from .page_action_bindings import (
 )
 from .page_binding_construction import construct_page_bindings
 from .page_data_bindings import (
+    determined_server_paging,
     page_data_binding_errors,
     page_query_binding_errors,
     schema_at_path,
@@ -603,8 +604,22 @@ def workflow_sequences_from_context(context: Any) -> dict[str, set[str]]:
     return generated_workflow_sequences(_page_reference_files(context), context)
 
 
+# The DataTable primitive schema's page_size default (chat-ui page-renderer
+# primitive_schemas.json, which the renderer also applies when it is absent).
+DATA_TABLE_DEFAULT_PAGE_SIZE = 20
+
+
 def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[str, Any]]) -> int:
-    """Fill the canonical list envelope when its declared shape is unambiguous."""
+    """Fill the canonical list envelope and its paging when the declared read determines them.
+
+    A DataTable bound to a read that takes page/page_size/search and returns
+    a required items/total envelope can only show every row in server mode:
+    client controls never reach a later backend page. Live tool-lending runs
+    38 and 41 (mozaiks#1198) each spent their one page-task correction adding
+    exactly that. When the read leaves server paging as the only admissible
+    table (``determined_server_paging``), its keys are written here rather
+    than refused.
+    """
     changed = 0
     for section in _iter_action_nodes(document):
         if section.get("primitive") not in {"DataTable", "ResourceTable"}:
@@ -615,7 +630,8 @@ def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[st
         endpoint = config.get("api_endpoint")
         if not isinstance(endpoint, str) or not endpoint.startswith("/api/modules/"):
             continue
-        output = contracts.get(endpoint.removeprefix("/api/modules/"), {}).get("output_schema")
+        action = contracts.get(endpoint.removeprefix("/api/modules/"), {})
+        output = action.get("output_schema")
         properties = output.get("properties") if isinstance(output, dict) else None
         if not isinstance(properties, dict):
             continue
@@ -626,6 +642,17 @@ def _materialize_table_response_keys(document: Any, contracts: dict[str, dict[st
         if config.get("data_key") != "items":
             config["data_key"] = "items"
             changed += 1
+        filled = (
+            determined_server_paging(config, action, default_page_size=DATA_TABLE_DEFAULT_PAGE_SIZE)
+            if section.get("primitive") == "DataTable" else {}
+        )
+        if filled:
+            config.update(filled)
+            changed += 1
+            logger.info(
+                "PAGE_TABLE_PAGING_MATERIALIZED: %s (%s) %s",
+                section.get("id") or "<no-id>", endpoint, sorted(filled),
+            )
         current_total = schema_at_path(output, config.get("total_key"))
         if config.get("pagination_mode") == "server" and (current_total or {}).get("type") != "integer":
             config["total_key"] = "total"

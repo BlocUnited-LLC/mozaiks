@@ -1,6 +1,7 @@
 """Pages compile only against real module responses and supplied workflows."""
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge, _work
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
 from mozaiksai.core.workflow.generator_support.module_read_actions import close_module_read_actions
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
+    DATA_TABLE_DEFAULT_PAGE_SIZE,
     compile_page_data_sources,
     module_action_index,
     module_action_index_from_context,
@@ -308,3 +310,75 @@ async def test_assembly_validates_actual_pack_page_and_action_outputs(tmp_path, 
     else:
         assert "invented" in result["error"] and "Valid fields: count" in result["error"]
         assert context.get("generated_files") == original_files
+
+
+def _paged_table(**config):
+    """Live run 41's tools grid: a DataTable on a paged read, without its paging written."""
+    page = _dashboard()
+    table = page["sections"][1]
+    table["primitive"] = "DataTable"
+    table["config"].update(config)
+    index = module_action_index(_files())
+    _declare_server_contract(index["tasks"]["list_tasks"])
+    return page, table["config"], index
+
+
+@pytest.mark.parametrize("authored", [{}, {"pagination_mode": "client"}, {"pagination": False}, {"page_size": 50}])
+def test_a_table_on_a_paged_read_is_compiled_to_the_server_paging_the_read_determines(authored, caplog):
+    """Runs 38 and 41 (mozaiks#1198) each spent their one page-task correction on exactly this."""
+    page, config, index = _paged_table(**authored)
+    with caplog.at_level("INFO"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert config["pagination_mode"] == "server" and config["pagination"] is True
+    assert config["page_size"] == authored.get("page_size", 20)
+    assert (config["data_key"], config["total_key"]) == ("items", "total")
+    assert any("PAGE_TABLE_PAGING_MATERIALIZED: tasks" in record.getMessage() for record in caplog.records)
+    unchanged = deepcopy(page)
+    assert compile_page_data_sources(page, index) == 0
+    assert page == unchanged
+
+
+def test_complete_server_paging_is_left_as_authored():
+    page, config, index = _paged_table(pagination_mode="server", pagination=True, page_size=10, total_key="total")
+    compile_page_data_sources(page, index, reject_api_endpoints=True)
+    paging = ("pagination_mode", "pagination", "page_size", "total_key")
+    assert {key: config[key] for key in paging} == {
+        "pagination_mode": "server", "pagination": True, "page_size": 10, "total_key": "total",
+    }
+
+
+def test_an_explicit_out_of_range_page_size_is_refused_not_rewritten():
+    page, config, index = _paged_table(page_size=500)
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert config["page_size"] == 500 and "pagination_mode" not in config
+
+
+def test_a_default_page_size_the_read_rejects_is_not_filled():
+    page, config, index = _paged_table()
+    index["tasks"]["list_tasks"]["input_schema"]["properties"]["page_size"]["maximum"] = 10
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config and "page_size" not in config
+
+
+def test_a_read_without_the_search_input_is_not_switched_and_still_names_the_gap():
+    page, config, index = _paged_table()
+    del index["tasks"]["list_tasks"]["input_schema"]["properties"]["search"]
+    with pytest.raises(ValueError, match="pagination_mode: server.*explicit string input named search"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_a_resource_table_on_a_paged_read_is_still_refused():
+    page, config, index = _paged_table()
+    page["sections"][1]["primitive"] = "ResourceTable"
+    with pytest.raises(ValueError, match="require DataTable with pagination_mode: server"):
+        compile_page_data_sources(page, index, reject_api_endpoints=True)
+    assert "pagination_mode" not in config
+
+
+def test_the_filled_page_size_is_the_data_table_schema_default():
+    schemas = Path("chat-ui/src/ui/page-renderer/primitive_schemas.json").read_text(encoding="utf-8")
+    described = json.loads(schemas)["DataTable"]["properties"]["page_size"]
+    assert f"default {DATA_TABLE_DEFAULT_PAGE_SIZE} " in described
