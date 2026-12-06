@@ -15,6 +15,15 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
 - DesignDocs no longer copies a pack action's module name into action ids.
   Its prompt listed a selected pack's actions as `module.action` (for example
   `notification_settings.get_notification_preferences`), while surface reads,

@@ -328,6 +328,13 @@ the baseline for deciding whether the proposed design widens a write.
 The record key selects a row for an update and is added to the generated action
 schema. A workflow that saves a computed field uses its reviewed internal
 result action. The public update entry lists only the fields a person can edit.
+Each declared operation therefore has exactly one admissible request
+(`approved_write_request`), and the module loader refuses any other. The
+module contract task's prompt lists these requests for its module, and a
+module contract that declares one of these writes with a different request is
+refused at that task. The refusal lists every mismatched write of the
+collection, each with its exact approved request, because a failed task gets
+a single correction.
 When a journey supplies a design ID, SubscriptionContractDesigner resolves that record
 and checks its owner, build, manifest and reviewed fields before offering
 pricing features or saving the contract. Its prompt receives the eligible
