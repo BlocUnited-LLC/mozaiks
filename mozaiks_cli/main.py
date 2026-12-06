@@ -43,6 +43,7 @@ from mozaiks_cli.commands import (
     studio_command,
     sync_agent_guidance_command,
 )
+from mozaiks_cli.presets import PRESET_NAMES
 from mozaiksai.version import __version__
 
 
@@ -81,7 +82,7 @@ def create_parser():
     )
     quickstart_parser.add_argument(
         "--preset",
-        choices=["engine", "chat", "integrated", "full"],
+        choices=PRESET_NAMES,
         default="chat",
         help="Scaffold preset to use if the workspace is missing a valid app bundle (default: chat)",
     )
@@ -134,7 +135,7 @@ def create_parser():
         "preset",
         nargs="?",
         default="chat",
-        choices=["engine", "chat", "integrated", "full"],
+        choices=PRESET_NAMES,
         help="Tier preset to use (default: chat)",
     )
     init_parser.add_argument(
@@ -215,7 +216,7 @@ def create_parser():
     )
     onboard_parser.add_argument(
         "--preset",
-        choices=["engine", "chat", "integrated", "full"],
+        choices=PRESET_NAMES,
         default="chat",
         help="Preset to use if onboarding needs to create a missing scaffold (default: chat)",
     )
@@ -336,7 +337,7 @@ def create_parser():
     )
     add_target.add_argument(
         "--preset",
-        choices=["engine", "chat", "integrated", "full"],
+        choices=PRESET_NAMES,
         help="Switch to a tier preset instead of enabling one feature (clears feature overrides)",
     )
 

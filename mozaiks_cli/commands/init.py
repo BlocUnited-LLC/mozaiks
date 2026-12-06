@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from mozaiks_cli.agent_guidance import build_agent_guidance_files
+from mozaiks_cli.presets import TIER_PRESETS
 from mozaiks_cli.workspace import is_framework_repo_root
 from mozaiksai.core.runtime.app.auth_contract import (
     app_auth_route_entries,
@@ -23,41 +24,6 @@ from mozaiksai.core.runtime.app.provenance import (
 )
 from mozaiksai.resources import resolve_factory_app_root, resolve_factory_brand_root
 
-# Tier definitions
-TIER_PRESETS = {
-    "engine": {
-        "ai_runtime": True,
-        "modules": False,
-        "event_bus": False,
-        "auth": False,
-        "admin": False,
-        "chat_ui": False,
-    },
-    "chat": {
-        "ai_runtime": True,
-        "modules": False,
-        "event_bus": False,
-        "auth": False,
-        "admin": False,
-        "chat_ui": True,
-    },
-    "integrated": {
-        "ai_runtime": True,
-        "modules": True,
-        "event_bus": True,
-        "auth": True,
-        "admin": False,
-        "chat_ui": True,
-    },
-    "full": {
-        "ai_runtime": True,
-        "modules": True,
-        "event_bus": True,
-        "auth": True,
-        "admin": True,
-        "chat_ui": True,
-    },
-}
 
 def run(args) -> int:
     """Execute the init command.
