@@ -276,7 +276,10 @@ def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any])
                 return f"Server paging requires an explicit {expected} input named {field}."
         validator = Draft202012Validator(inputs)
         queries = [(1, ""), (2, "")]
-        if config.get("search"):
+        # The renderer shows the search box unless the table turns it off
+        # (SectionRenderer: `search: config.search ?? true`), so an omitted
+        # search sends typed text too.
+        if config.get("search") is not False:
             queries.append((1, "a"))
         for page, search in queries:
             if not validator.is_valid({"page": page, "page_size": config.get("page_size"), "search": search}):
@@ -311,6 +314,39 @@ def _declares_paged_rows(config: dict[str, Any], action: dict[str, Any]) -> bool
         row_path.rsplit(".", 1)[0] + ".total" if "." in row_path else "total"
     )
     return _required_output_type(outputs, total_path, "integer")
+
+
+def determined_server_paging(config: dict[str, Any], action: dict[str, Any], *, default_page_size: int) -> dict[str, Any]:
+    """The paging keys a DataTable must gain when its read admits nothing but server paging.
+
+    Client controls cannot reach later pages of a read that declares paged
+    rows, so ``page_query_binding_errors`` refuses every other mode. When
+    server mode, pagination, the canonical total key and an omitted page size
+    together make a table that same check admits, the keys that differ are
+    returned. Otherwise nothing is, and the check still names the gap: an
+    optional or nullable envelope, a missing query input, or an explicit page
+    size the read or the 1-100 bound rejects is a decision this fill does not
+    make.
+    """
+    row_path = config.get("data_key")
+    outputs = action.get("output_schema")
+    total_key = config.get("total_key")
+    if not isinstance(row_path, str):
+        return {}
+    if not (isinstance(total_key, str) and _required_output_type(outputs, total_key, "integer")):
+        total_key = row_path.rsplit(".", 1)[0] + ".total" if "." in row_path else "total"
+    page_size = default_page_size if config.get("page_size") is None else config["page_size"]
+    candidate = {**config, "pagination_mode": "server", "pagination": True, "page_size": page_size, "total_key": total_key}
+    if (
+        type(page_size) is not int or not 1 <= page_size <= 100
+        or not _declares_paged_rows(candidate, action)
+        or _server_table_contract_error(candidate, action) is not None
+    ):
+        return {}
+    return {
+        key: candidate[key] for key in ("pagination_mode", "pagination", "page_size", "total_key")
+        if config.get(key) != candidate[key]
+    }
 
 
 def page_query_binding_errors(document: Any, contracts: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
