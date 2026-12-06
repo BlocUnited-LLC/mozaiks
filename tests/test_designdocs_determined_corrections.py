@@ -1589,7 +1589,8 @@ def test_an_app_page_never_moves_into_the_facade(persistence):
 @pytest.mark.parametrize("page_name,route", [
     pytest.param("Meal Plans", "/meal-plans", id="plan_word"),
     pytest.param("Usage Alerts", "/usage-alerts", id="usage_word"),
-    pytest.param("Alerts", "/alerts/usage", id="usage_route"),
+    # Not /alerts/usage: that is the billing Usage page's file, ui/pages/usage.yaml.
+    pytest.param("Alerts", "/usage/alerts", id="usage_route"),
     pytest.param("Payment Reminders", "/payment-reminders", id="payment_word"),
     pytest.param("My Subscription", "/subscription", id="billing_wording_without_billing_content"),
 ])

@@ -34,7 +34,11 @@ from mozaiksai.core.runtime.persistence.intent_loader import (
     validate_collection_ownership,
 )
 from mozaiksai.core.workflow.context.frozen import detach
-from mozaiksai.core.workflow.generator_support.code_files import compile_data_contract
+from mozaiksai.core.workflow.generator_support.code_files import (
+    compile_data_contract,
+    describe_page_path_collisions,
+    page_path_collisions,
+)
 from mozaiksai.core.workflow.generator_support.data_contract_fields import (
     canonical_write_fields,
     normalize_search_by,
@@ -927,6 +931,22 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
     }
 
 
+def _validate_distinct_page_files(experience_spec: dict[str, Any]) -> None:
+    """Every approved page needs its own page file.
+
+    App planning must keep each approved route, so two routes that materialize
+    to one file leave it no valid plan (mozaiks#1198 run 50: /shifts and
+    /manage/shifts). Routes are chosen here, where they can still change.
+    """
+    if collisions := page_path_collisions(experience_spec["pages"]):
+        raise ValueError(
+            "experience_spec pages must materialize to distinct page files: "
+            f"{describe_page_path_collisions(collisions)}. A page file is named from the last "
+            "segment of its route, so give each of these pages a distinct last segment and use "
+            "that route everywhere the design names the page."
+        )
+
+
 def _validate_app_button_writes(
     experience_spec: dict[str, Any], surface_map: dict[str, Any], data_contract: dict[str, Any], pack_modules: set[str],
 ) -> None:
@@ -1294,6 +1314,8 @@ async def save_design_docs_bundle(
         )
         if binding.phase == "genesis":
             _complete_monetization_pages(experience_spec, surface_map, context_variables)
+        if not _cv_get(context_variables, "brownfield_build_path"):
+            _validate_distinct_page_files(experience_spec)
         authored_data = bundle.get("data_contract")
         if authored_data == "selected_pack_data":
             if not any(
