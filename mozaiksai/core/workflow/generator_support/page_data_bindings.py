@@ -166,6 +166,42 @@ def _required_output_type(schema: Any, key_path: Any, expected: str) -> bool:
     return True
 
 
+# Every request a server-paged table sends, even with its search box off.
+TABLE_QUERY_INPUTS = (("page", "integer"), ("page_size", "integer"), ("search", "string"))
+
+
+def paged_read_query_error(action: Any) -> str | None:
+    """A read that takes page inputs must accept the whole query a paged table sends.
+
+    Run 35 (#1198) declared list_my_reservations with page and page_size but no
+    search. Page review then required a server-paged table, and a server-paged
+    table cannot call an action that refuses its search input, so the page task
+    had no binding left and the build failed after four attempts. The module
+    contract task owns the action, so it is refused there, where it can be fixed.
+    """
+    inputs = action.get("input_schema") if isinstance(action, dict) else None
+    properties = inputs.get("properties") if isinstance(inputs, dict) else None
+    if isinstance(properties, list):
+        # The module contract task's typed shape: [{"name": ..., "type": ...}].
+        properties = {
+            row["name"]: row for row in properties if isinstance(row, dict) and isinstance(row.get("name"), str)
+        }
+    if not isinstance(properties, dict) or not {"page", "page_size"} & properties.keys():
+        return None
+    missing = [
+        f"{name} ({expected})" for name, expected in TABLE_QUERY_INPUTS
+        if not isinstance(properties.get(name), dict) or properties[name].get("type") != expected
+    ]
+    if not missing:
+        return None
+    return (
+        "a read that takes page inputs is a paged read, and a generated table always sends "
+        "page (integer), page_size (integer) and search (string). Declare "
+        f"{', '.join(missing)} in input_schema.properties; the service may ignore search when the "
+        "read has nothing to search."
+    )
+
+
 def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any]) -> str | None:
     surface = action.get("api_surface")
     if surface is not None and not isinstance(surface, str):
@@ -181,7 +217,7 @@ def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any])
         Draft202012Validator.check_schema(inputs)
         Draft202012Validator.check_schema(outputs)
         properties = inputs.get("properties", {})
-        for field, expected in (("page", "integer"), ("page_size", "integer"), ("search", "string")):
+        for field, expected in TABLE_QUERY_INPUTS:
             declaration = properties.get(field, {})
             if declaration.get("type") != expected:
                 return f"Server paging requires an explicit {expected} input named {field}."

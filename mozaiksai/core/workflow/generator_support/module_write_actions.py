@@ -1007,6 +1007,7 @@ def close_module_actions(
     validate_module_fixture_record_identities(
         module_id, closed.get("fixtures_yaml"), data_contract=contract, manifest=closed["module_yaml"],
     )
+    _require_table_query_on_paged_reads(module_id, closed["module_yaml"])
     events = close_module_events(
         module_id, closed["module_yaml"], closed.get("events_yaml"),
         {key: closed[key] for key in _COMPANION_PATHS if isinstance(closed.get(key), dict)},
@@ -1017,6 +1018,19 @@ def close_module_actions(
     if events is not None or closed.get("events_yaml") is not None:
         closed["events_yaml"] = events
     return output
+
+
+def _require_table_query_on_paged_reads(module_id: str, manifest: dict[str, Any]) -> None:
+    """Refuse a paged read no generated table can call, while its contract task can fix it."""
+    from .page_data_bindings import paged_read_query_error
+
+    errors = [
+        f"{module_id}/{action.get('id')}: {error}"
+        for action in manifest.get("actions") or []
+        if (error := paged_read_query_error(action))
+    ]
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def per_user_collections(module_id: str, plan: dict[str, Any], contract: Any) -> list[dict[str, Any]]:
