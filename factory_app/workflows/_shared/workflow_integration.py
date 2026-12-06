@@ -399,6 +399,25 @@ def extract_workflow_integration_metadata_from_bundle_entries(
     )
 
 
+def workflow_binding_module(plan: Any, capability_id: str) -> str | None:
+    """The module assigned a workflow binding: the plan's one producer of its trigger events.
+
+    The approved plan's ``event_flows`` name the module that produces each
+    event and the workflow capabilities it triggers. That module declares the
+    workflow capability and routes its reactions. Live tool-lending run 45
+    (mozaiks#1198) left the binding undeclared because every module contract
+    task was told only "the module contract assigned the binding". Events
+    produced by several modules leave the owner undetermined.
+    """
+    flows = plan.get("event_flows") if isinstance(plan, Mapping) else None
+    producers = {
+        flow.get("producer_pack_id") for flow in (flows if isinstance(flows, list) else [])
+        if isinstance(flow, Mapping) and capability_id in (flow.get("workflow_capability_ids") or [])
+    }
+    producer = next(iter(producers)) if len(producers) == 1 else None
+    return producer if isinstance(producer, str) and producer else None
+
+
 def workflow_integration_metadata_from_context(context_variables: Any | None) -> dict[str, Any] | None:
     raw_metadata = _context_get(context_variables, "workflow_integration_metadata")
     metadata = normalize_workflow_integration_metadata(raw_metadata)
@@ -826,6 +845,7 @@ __all__ = [
     "read_verified_workflow_archive",
     "require_workflow_bundle_provenance",
     "validate_pricing_workflow_features",
+    "workflow_binding_module",
     "workflow_integration_metadata_from_artifact",
     "workflow_integration_source_error",
     "workflow_integration_source_pin",

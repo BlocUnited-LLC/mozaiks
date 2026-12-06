@@ -33,6 +33,7 @@ from anyio import CancelScope
 
 from factory_app.workflows._shared.workflow_integration import (
     hydrate_workflow_integration_context_from_latest_artifact,
+    workflow_binding_module,
     workflow_integration_metadata_from_context,
     workflow_integration_source_error,
     workflow_integration_source_pin,
@@ -1532,6 +1533,19 @@ def validate_workflow_integration_contract(
         for capability in workflow_capabilities
         if str(capability.get("capability_id") or "").strip()
     }
+    plan = _context_get(context_variables, "app_build_plan")
+
+    def assigned_module_path(capability_id: str, relative: str, glob: str) -> str:
+        """The plan-assigned module's file for a binding no module declares, else the glob.
+
+        A glob has no single owner, so repair cannot reach it (mozaiks#1198
+        run 45: the producing module left the binding out, and the build ended
+        with nothing to repair).
+        """
+        module = workflow_binding_module(plan, capability_id)
+        if module and f"modules/{module}/module.yaml" in generated_files:
+            return f"modules/{module}/{relative}"
+        return glob
 
     for workflow in metadata.get("workflows") or []:
         if not isinstance(workflow, dict):
@@ -1596,7 +1610,7 @@ def validate_workflow_integration_contract(
             failed_tests.append(
                 {
                     "test": "workflow_capability_declared",
-                    "path": "modules/*/module.yaml",
+                    "path": assigned_module_path(capability_id, "module.yaml", "modules/*/module.yaml"),
                     "error": (
                         f"Workflow {workflow_name!r} must be declared as a module workflow capability "
                         f"with capability_id {capability_id!r}."
@@ -1677,6 +1691,7 @@ def validate_workflow_integration_contract(
                 # capability and owns the reaction. Naming that file lets repair
                 # reach it; a glob has no single owner and blocked live run 39.
                 # Several declaring modules are themselves ambiguous: keep the glob.
+                # With none declaring it, the plan's assigned module owns it.
                 declaring = sorted({
                     str(PurePosixPath(capability["path"]).parent)
                     for capability in workflow_capabilities
@@ -1686,8 +1701,11 @@ def validate_workflow_integration_contract(
                     {
                         "test": "workflow_trigger_reaction_declared",
                         "path": (
-                            f"{declaring[0]}/contracts/reactions.yaml"
-                            if len(declaring) == 1 else "modules/*/contracts/reactions.yaml"
+                            f"{declaring[0]}/contracts/reactions.yaml" if len(declaring) == 1
+                            else "modules/*/contracts/reactions.yaml" if declaring
+                            else assigned_module_path(
+                                capability_id, "contracts/reactions.yaml", "modules/*/contracts/reactions.yaml",
+                            )
                         ),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "

@@ -1704,6 +1704,15 @@ its page and contract tasks, and its service task's one-line defect ended the
 build unrepaired. A diagnostic must name an exact owned path to be repaired. A
 missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
 module that declares the workflow capability, the module assigned the binding.
+The approved plan assigns a workflow binding to the single `event_flows`
+producer of its trigger events (`workflow_binding_module`). Factory-wired
+result workflows are excluded. The module contract prompt tells that module to
+declare the workflow capability and its reactions, and tells every other module
+not to. When no module declares the capability, the missing-capability and
+missing-reaction diagnostics name that module's `module.yaml` and
+`contracts/reactions.yaml`. Live run 45 (mozaiks#1198) had both as globs, with
+no single owner, and its build ended unrepaired. Several producers leave the
+owner undetermined and keep the glob.
 A saved proposal that leaves the same
 diagnostics (no progress), an interrupted proposal, or a second rejected one
 blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
