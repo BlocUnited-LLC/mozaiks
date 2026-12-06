@@ -13,6 +13,7 @@ from factory_app.workflows._shared.document_revision import (
     document_revision_context,
 )
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.revision_app_source import revision_baseline_required
 from factory_app.workflows._shared.surface_ownership import (
     declare_collection_entities,
     entity_ownership_facts,
@@ -931,13 +932,20 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
     }
 
 
-def _validate_distinct_page_files(experience_spec: dict[str, Any]) -> None:
+def _validate_distinct_page_files(experience_spec: dict[str, Any], context_variables: Any) -> None:
     """Every approved page needs its own page file.
 
     App planning must keep each approved route, so two routes that materialize
     to one file leave it no valid plan (mozaiks#1198 run 50: /shifts and
     /manage/shifts). Routes are chosen here, where they can still change.
+
+    Run it on the pages left after ownership normalization, which removes
+    platform-owned pages, and only where plan review checks page files: not for
+    a brownfield build, and not for a revision of an accepted app, whose pages
+    keep the files they already have.
     """
+    if _cv_get(context_variables, "brownfield_build_path") or revision_baseline_required(context_variables):
+        return
     if collisions := page_path_collisions(experience_spec["pages"]):
         raise ValueError(
             "experience_spec pages must materialize to distinct page files: "
@@ -1314,8 +1322,6 @@ async def save_design_docs_bundle(
         )
         if binding.phase == "genesis":
             _complete_monetization_pages(experience_spec, surface_map, context_variables)
-        if not _cv_get(context_variables, "brownfield_build_path"):
-            _validate_distinct_page_files(experience_spec)
         authored_data = bundle.get("data_contract")
         if authored_data == "selected_pack_data":
             if not any(
@@ -1342,6 +1348,7 @@ async def save_design_docs_bundle(
             data_contract=data_contract,
             experience_spec=experience_spec,
         )
+        _validate_distinct_page_files(experience_spec, context_variables)
         data_contract = _compose_reviewed_pack_data(data_contract, surface_map, pack_authorization)
         if not data_contract["surfaces"]:
             raise ValueError("data_contract.surfaces must be a non-empty list")

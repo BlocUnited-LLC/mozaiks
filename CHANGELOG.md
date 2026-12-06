@@ -29,8 +29,10 @@ This project follows a practical pre-1.0 changelog format:
   file. A page file is named from the last part of its route, so a volunteer
   shift board's approved `/shifts` and `/manage/shifts` pages were both
   `ui/pages/shifts.yaml`. App planning must keep every approved route, so no
-  plan could pass, and the build ended. The design step now refuses such pages
-  and names the routes to change, and plan review names them too.
+  plan could pass, and the build ended. When it designs a new app, the design
+  step now refuses such pages and names the routes to change, and plan review
+  names them too. A page the platform takes over, such as an app sign-in page,
+  no longer counts.
 - A repair of one part of a generated app no longer breaks pages that were
   already accepted. A live tool-lending build's contract repair was asked to
   fix smoke fixtures. It also dropped two read fields that accepted page tables
