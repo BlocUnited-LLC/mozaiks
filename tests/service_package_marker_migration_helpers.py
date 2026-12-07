@@ -46,6 +46,9 @@ POST_BASELINE_FAMILY_PATHS = SERVICE_PACKAGE_MARKER_PATHS | frozenset({
     "modules/{module_id}/contracts/fixtures.yaml",
     # App-owned journeys were registered after the smoke-fixture migration.
     "config/journeys.json",
+    # The generated .dockerignore, which keeps a local .env out of the image,
+    # was registered after these captures.
+    ".dockerignore",
 })
 
 

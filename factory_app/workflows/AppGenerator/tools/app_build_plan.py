@@ -95,6 +95,7 @@ _SERVICE_FOUNDATION_ALLOWED_PREFIXES = (_INTEGRATIONS_PREFIX, _ADAPTERS_PREFIX, 
 _DEPLOYMENT_CONTRACT_ARTIFACT_FILES = frozenset(
     {
         "Dockerfile",
+        ".dockerignore",
         "deployment.manifest.json",
         "docker-compose.yml",
         ".env.example",
@@ -1792,7 +1793,7 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                 "Build task "
                 f"'{task_id}' owns deployment contract artifact path(s): "
                 f"{deployment_artifact_paths}. AppBuildPlan build tasks must not own "
-                "Dockerfile, docker-compose.yml, .env.example, .env.staging.example, "
+                "Dockerfile, .dockerignore, docker-compose.yml, .env.example, .env.staging.example, "
                 ".env.production.example, deployment.manifest.json, "
                 "or .github/workflows/*. Deployment artifacts are emitted by the "
                 "generate_and_download deployment contract renderer through DownloadRequest "
