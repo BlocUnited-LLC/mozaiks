@@ -73,9 +73,13 @@ It only checks that each named variable is set and not empty. It does not test
 the values, and it does not read Key Vault. If you resolve `MONGO_URI` or the
 model key from Key Vault (see [Secrets](#secrets)), the default
 `runtime_environment` check reports them missing: adjust the manifest's
-readiness requirements to match your secret configuration, and confirm the
-values resolve from the startup log (`STARTUP_CHECK_OK: MongoDB reachable` and
-`STARTUP_CHECK_OK: LLM API key resolvable via ...`). Set an evidence stamp such as `APP_HEALTHCHECK_VERIFIED_AT` only
+readiness requirements to match your secret configuration, and verify the
+mapping yourself. `STARTUP_CHECK_OK: MongoDB reachable` in the startup log
+confirms the database connection. The model-key line only confirms that some
+model configuration is available, which can also come from an environment
+variable or from a configuration stored in MongoDB. For each value you keep in
+Key Vault, leave its environment variable unset (an environment value always
+wins) and make sure the app's Azure identity can read the vault secret. Set an evidence stamp such as `APP_HEALTHCHECK_VERIFIED_AT` only
 after the check it names has passed. The
 [deployment contract](../architecture/deployment/generated-app-deployment-contract.md#readiness-requirements)
 describes each default check.
