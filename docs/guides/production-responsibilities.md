@@ -16,7 +16,7 @@ starts it. To run Mozaiks itself, including Studio, see
 | Area | What Mozaiks provides | What you provide |
 | --- | --- | --- |
 | **Database (MongoDB)** | Connects through `MONGO_URI`. At startup it creates the indexes declared in `app/data/contract.json` and applies the additive migrations in `app/data/migrations/`. The CLI refuses to start the app when MongoDB is unreachable. | The MongoDB server or service, sized for the number of collections. A dedicated database user. Network access rules. |
-| **Secrets** | A names-only contract in `app/security/secrets.yaml`. Generated files carry variable names, never values. `MONGO_URI`, the model key and app code that reads through the contract can resolve from Azure Key Vault; everything else is read from the environment. | The real values, a place to keep them, and a way to inject them into the container. Azure credentials if you use Key Vault. |
+| **Secrets** | A names-only contract in `app/security/secrets.yaml`. Generated files carry variable names, never values. `MONGO_URI`, the model keys (including `LLM_FALLBACK_API_KEYS`) and app code that reads through the contract can resolve from Azure Key Vault; everything else is read from the environment. | The real values, a place to keep them, and a way to inject them into the container. Azure credentials if you use Key Vault. |
 | **Authentication (OIDC)** | Validates access tokens: issuer, signing keys, audience and token type. Refuses to start with an incomplete auth configuration or none at all. Grants Admin to verified emails listed in `app/app.json` `admins`. | An OIDC provider, the API audience, a public browser client, exact callback URLs, user accounts and email verification. |
 | **Hosting, containers and scaling** | A `Dockerfile` that runs as a non-root user on port `8000`, an optional `docker-compose.yml` with the app service only, health endpoints, and a MongoDB lease so only one instance runs a given chat. | A container registry, a place to run the image, a load balancer, the instance count, Redis for shared rate limits, and persistent storage for local files. |
 | **Domain and TLS** | Plain HTTP on port `8000`. | The domain, DNS, certificate, and a reverse proxy or load balancer that terminates HTTPS and forwards WebSockets. |
@@ -220,8 +220,9 @@ change the pin in `requirements.txt` to `mozaiks[azure]==<version>`.
 the value; the feature that uses the secret enforces it.
 
 **Only some settings go through the contract.** `MONGO_URI`, the selected model
-provider's key, and app code that calls `resolve_secret` (for example the
-notifications pack's `SMTP_PASSWORD`) can come from Key Vault. Every other
+provider's key, `LLM_FALLBACK_API_KEYS` when fallback models are configured,
+and app code that calls `resolve_secret` (for example the notifications pack's
+`SMTP_PASSWORD`) can come from Key Vault. Every other
 setting, including `INTERNAL_API_KEY`, is read straight from the environment,
 so mapping it to Key Vault has no effect: inject it as an environment variable.
 
