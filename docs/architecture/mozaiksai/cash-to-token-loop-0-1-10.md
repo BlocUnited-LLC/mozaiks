@@ -140,7 +140,7 @@ billing events to the existing subscription and wallet primitives.
    - debit/refund-adjust wallet on refund or chargeback
    - fall back to free/default plan on cancellation
 7. User runs app workflows or LLM-backed actions.
-8. AG2 usage middleware calls `TokenUsageGuard` before each LLM call.
+8. AG2 usage middleware calls `TokenUsageGuard` before each LLM call, including each retry attempt.
 9. Runtime records factual usage and debits the wallet from `chat.usage_delta`.
 10. When balance is depleted, the next call is blocked with a structured
     `INSUFFICIENT_TOKENS` response that generated app UI can turn into an
