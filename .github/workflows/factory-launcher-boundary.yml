@@ -16,12 +16,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 9
       - name: Verify pinned OSS source and exact fixture paths
         run: |
           set -euo pipefail
           git merge-base --is-ancestor 1fc0d710bf774b9890b387aa12063bef3e0d9046 HEAD
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/factory-launcher-boundary/Dockerfile.browser .local/factory-launcher-boundary/gateway.py .local/factory-launcher-boundary/journey_provider_meter.py .local/factory-launcher-boundary/nano_reservation.py .local/factory-launcher-boundary/probe.py .local/factory-launcher-boundary/rehearse.py .local/factory-launcher-boundary/render-native-realm.py .local/factory-launcher-boundary/stage-native-identity.py .local/factory-launcher-boundary/studio-value-interview.mjs) <(git diff --name-only 1fc0d710bf774b9890b387aa12063bef3e0d9046 HEAD)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/factory-launcher-boundary/Dockerfile.browser .local/factory-launcher-boundary/gateway.py .local/factory-launcher-boundary/journey_provider_meter.py .local/factory-launcher-boundary/nano_reservation.py .local/factory-launcher-boundary/probe.py .local/factory-launcher-boundary/rehearse.py .local/factory-launcher-boundary/render-native-realm.py .local/factory-launcher-boundary/stage-native-identity.py .local/factory-launcher-boundary/studio-value-interview.mjs .local/factory-launcher-boundary/value-interview-api.py) <(git diff --name-only 1fc0d710bf774b9890b387aa12063bef3e0d9046 HEAD)
       - name: Build fixture images before network isolation
         run: |
           set -euo pipefail
@@ -32,7 +32,6 @@ jobs:
           git archive 1fc0d710bf774b9890b387aa12063bef3e0d9046 | tar -x -C "$scratch/base"
           cp "$fixture/gateway.py" "$fixture/nano_reservation.py" "$scratch/gateway/"
           cp "$fixture/journey_provider_meter.py" "$scratch/gateway/scripts/"
-          cp "$fixture/studio-value-interview.mjs" "$fixture/Dockerfile.browser" "$scratch/browser/"
           cat > "$scratch/gateway/Dockerfile" <<'DOCKER'
           FROM factory-boundary-base:local
           WORKDIR /opt/factory-inert-gateway
@@ -41,7 +40,6 @@ jobs:
           DOCKER
           timeout --kill-after=15s 11m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
           timeout --kill-after=10s 2m docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
-          timeout --kill-after=15s 5m docker build -q --build-arg BASE_IMAGE=factory-boundary-base:local -f "$scratch/browser/Dockerfile.browser" -t factory-boundary-browser:local "$scratch/browser" >/dev/null
       - name: Run one credentialless Studio turn and exact teardown
         run: |
           set -euo pipefail
@@ -50,7 +48,7 @@ jobs:
           fixture=.local/factory-launcher-boundary
           image_id() { docker image inspect --format '{{.Id}}' "$1"; }
           timeout --signal=INT --kill-after=40s 150s python3 -B "$fixture/rehearse.py" \
-            --helpers "$fixture/probe.py" --local-development \
+            --helpers "$fixture/probe.py" --local-development --api-driver "$fixture/value-interview-api.py" \
             --image "$(image_id factory-boundary-base:local)" \
             --gateway-image "$(image_id factory-boundary-gateway:local)" \
-            --browser-image "$(image_id factory-boundary-browser:local)"
+            --browser-image "$(image_id factory-boundary-base:local)"

@@ -173,6 +173,33 @@ def browser_turn(identity, owner):
     print(result.stdout.strip(), flush=True)
 
 
+def api_turn(identity, driver):
+    with tempfile.TemporaryDirectory(prefix="fixture-docker-config-") as config:
+        result = subprocess.run(
+            ["docker", "--config", config, "--host", "unix:///var/run/docker.sock",
+             "exec", "-i", identity, "python3", "-B", "-"],
+            input=driver.read_text(), text=True, capture_output=True, timeout=45,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+        )
+    receipt = json.loads(result.stdout)
+    if result.returncode:
+        stage = receipt.get("failed_stage")
+        status = receipt.get("http_status")
+        if isinstance(stage, str) and stage in {
+            "gateway_before", "selector_contract", "app_registration", "app_registration_shape",
+            "greenfield_transition", "transition_workflow", "transition_socket", "transition_chat",
+            "value_engine_socket", "value_engine_prompt", "value_engine_ack",
+            "gateway_after", "oversize", "oversize_forwarded", "unexpected_transport",
+        }:
+            print(json.dumps({"phase": "studio_value_interview", "failed_stage": stage,
+                              "http_status": status if type(status) is int and 100 <= status <= 599 else None}), flush=True)
+        raise RuntimeError("studio_api_turn")
+    if receipt != {"phase": "studio_value_interview", "typed_ack_observed": True,
+                   "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}:
+        raise RuntimeError("studio_api_receipt")
+    print(json.dumps(receipt), flush=True)
+
+
 STUDIO_COMMAND = ["-k", "5s", "150s", "python3", "-B", "-m", "uvicorn",
                   "mozaiksai.hosts.studio:app", "--host", "127.0.0.1", "--port", "8000", "--no-access-log"]
 FRONTEND_COMMAND = """cd /opt/mozaiks/web_shell
@@ -183,7 +210,22 @@ exit "$status"
 """
 
 
-def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_dir):
+def launch_browser(docker, studio, browser, identity_dir):
+    docker("exec", "-d", studio, "sh", "-c", FRONTEND_COMMAND)
+    try:
+        ready_probe(docker, studio, "studio_frontend", FRONTEND_READY)
+    except RuntimeError:
+        exit_code = docker("exec", studio, "cat", "/tmp/frontend-exit", check=False)
+        value = exit_code.stdout.strip()
+        if exit_code.returncode == 0 and re.fullmatch(r"[0-9]{1,3}", value):
+            print(json.dumps({"phase": "studio_frontend", "result": "process_exited",
+                              "exit_code": int(value)}), flush=True)
+        raise
+    docker("start", browser)
+    browser_turn(browser, identity_dir / "owner.json" if identity_dir else None)
+
+
+def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_dir, api_driver=None):
     docker, object_id = helpers.docker, helpers.object_id
     data = json.loads(docker("image", "inspect", image).stdout)[0]
     if data["Id"] != image or data["Config"].get("Volumes"):
@@ -226,7 +268,7 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
             ("browser", browser_image, "sleep", ["150"], {"HOME": "/tmp"}, []),
         ]
         for alias, service_image, entry, cmd, env, extra in settings:
-            if alias == "fixture-keycloak" and identity_dir is None:
+            if (alias == "fixture-keycloak" and identity_dir is None) or (alias == "browser" and api_driver):
                 continue
             network_mode = f"container:{owned[-1]}" if alias == "browser" else name
             identity = object_id(docker(*container_args(service_image, network_mode, label, alias, entry, cmd, env, extra)).stdout.strip())
@@ -249,7 +291,8 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
                 observed["NetworkSettings"]["Networks"] = {name: {}}
             if observed["Id"] != identity or not helpers.verified_config({**observed, "Mounts": []}, name):
                 raise RuntimeError("container_boundary")
-        mongo, gateway, *identity_services, studio, browser = owned
+        active_ids = owned if api_driver else owned[:-1]
+        mongo, gateway, *identity_services, studio = active_ids
         for identity in (mongo, gateway, *identity_services):
             docker("start", identity)
         for stage, check in DEPENDENCIES:
@@ -261,18 +304,10 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
         ready_probe(docker, studio, "fixture_layout", LAYOUT_CHECK)
         ready_probe(docker, studio, "inert_gateway", GATEWAY_READY)
         ready_probe(docker, studio, "studio_backend", BACKEND_READY)
-        docker("exec", "-d", studio, "sh", "-c", FRONTEND_COMMAND)
-        try:
-            ready_probe(docker, studio, "studio_frontend", FRONTEND_READY)
-        except RuntimeError:
-            exit_code = docker("exec", studio, "cat", "/tmp/frontend-exit", check=False)
-            value = exit_code.stdout.strip()
-            if exit_code.returncode == 0 and re.fullmatch(r"[0-9]{1,3}", value):
-                print(json.dumps({"phase": "studio_frontend", "result": "process_exited",
-                                  "exit_code": int(value)}), flush=True)
-            raise
-        docker("start", browser)
-        browser_turn(browser, identity_dir / "owner.json" if identity_dir else None)
+        if api_driver:
+            api_turn(studio, api_driver)
+        else:
+            launch_browser(docker, studio, owned[-1], identity_dir)
         docker("kill", "--signal", "KILL", studio)
         if docker("wait", studio).stdout.strip() != "137":
             raise RuntimeError("forced_loss")
@@ -302,7 +337,10 @@ if __name__ == "__main__":
     parser.add_argument("--browser-image", required=True)
     parser.add_argument("--identity-dir", type=Path)
     parser.add_argument("--local-development", action="store_true")
+    parser.add_argument("--api-driver", type=Path)
     args = parser.parse_args()
+    if args.api_driver and not args.local_development:
+        parser.error("the API fixture requires isolated local development")
     if args.local_development == bool(args.identity_dir or args.keycloak_image):
         parser.error("select local-development or supply both synthetic identity inputs")
     if not args.local_development and (not args.identity_dir or not args.keycloak_image):
@@ -313,7 +351,7 @@ if __name__ == "__main__":
     helpers = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helpers)
     try:
-        run(helpers, args.image, args.gateway_image, args.keycloak_image, args.browser_image, args.identity_dir)
+        run(helpers, args.image, args.gateway_image, args.keycloak_image, args.browser_image, args.identity_dir, args.api_driver)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
         print(json.dumps({"phase": "studio_boot_slice", "passed": False}))
         raise SystemExit(1) from None

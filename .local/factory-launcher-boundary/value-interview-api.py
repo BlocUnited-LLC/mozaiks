@@ -1,0 +1,123 @@
+"""One loopback Studio ValueEngine turn over the production HTTP/WebSocket routes."""
+import asyncio
+import json
+from urllib.parse import urlsplit
+
+import httpx
+import websockets
+
+BASE = "http://127.0.0.1:8000"
+GATEWAY = "http://fixture-gateway:8765"
+BRIEF = "Build a private reading list for readers to save books and make a short reading plan."
+ACK = "I have enough detail to plan the reading list."
+
+
+class Stop(RuntimeError):
+    def __init__(self, stage, status=None):
+        self.stage, self.status = stage, status
+
+
+async def request(client, method, path, stage, **kwargs):
+    try:
+        response = await client.request(method, path, **kwargs)
+        if not response.is_success:
+            raise Stop(stage, response.status_code)
+        return response.json()
+    except (httpx.HTTPError, ValueError):
+        raise Stop(stage) from None
+
+
+def socket_path(launch):
+    path = launch.get("websocket_url")
+    if launch.get("workflow_id") != "ValueEngine" or not isinstance(path, str):
+        raise Stop("transition_workflow")
+    parts = urlsplit(path)
+    if parts.scheme or parts.netloc or parts.query or parts.fragment or not parts.path.startswith("/ws/ValueEngine/"):
+        raise Stop("transition_socket")
+    return "ws://127.0.0.1:8000" + path
+
+
+async def receive_turn(launch):
+    sent = False
+    chat = launch.get("chat_id")
+    if not isinstance(chat, str) or not chat:
+        raise Stop("transition_chat")
+    path = socket_path(launch)
+    stage = "value_engine_socket"
+    try:
+        async with asyncio.timeout(28), websockets.connect(path, open_timeout=5, close_timeout=2,
+                                                           ping_interval=None, max_size=1048576) as ws:
+            stage = "value_engine_prompt"
+            async for raw in ws:
+                frame = json.loads(raw)
+                kind = frame.get("type")
+                data = frame.get("data") or {}
+                if kind == "ping":
+                    await ws.send(json.dumps({"type": "client.pong", "chat_id": chat}))
+                elif kind in {"error", "chat.error", "chat.failed"}:
+                    raise Stop(stage)
+                elif kind == "chat.run_complete" and (
+                    str(data.get("status", "")).lower() == "paused" or data.get("awaiting_user_input") is True
+                ) and not sent:
+                    await ws.send(json.dumps({"type": "user.input.submit", "chat_id": chat, "text": BRIEF,
+                                              "context": {"source": "live_journey_driver",
+                                                          "conversation_mode": "workflow"}}))
+                    sent = True
+                    stage = "value_engine_ack"
+                elif kind == "chat.tool_call" and data.get("component_type") == "UserInputRequest" \
+                        and data.get("awaiting_response") is True and not sent:
+                    await ws.send(json.dumps({"type": "tool_call_response", "tool_call_id": data["tool_call_id"],
+                                              "response": {"status": "submitted", "text": BRIEF,
+                                                           "user_input": BRIEF, "user_response": BRIEF}}))
+                    sent = True
+                    stage = "value_engine_ack"
+                elif sent and kind in {"chat.text", "chat.stream_end", "chat.print"}:
+                    agent = data.get("agent") or data.get("sender") or data.get("name")
+                    content = data.get("content") or data.get("full_content")
+                    if agent == "ValueInterviewAgent" and not data.get("_mozaiks_hide") and content == ACK:
+                        return
+    except (TimeoutError, OSError, ValueError, websockets.exceptions.WebSocketException):
+        raise Stop(stage) from None
+    raise Stop(stage)
+
+
+async def main():
+    async with httpx.AsyncClient(base_url=BASE, timeout=5, trust_env=False, follow_redirects=False) as client:
+        before = await request(client, "GET", GATEWAY + "/fixture/ready", "gateway_before")
+        if before != {"ready": True, "synthetic_posts": 0, "admitted": 0}:
+            raise Stop("gateway_before")
+        await request(client, "GET", "/api/transitions/app_type_selector", "selector_contract")
+        record = await request(client, "POST", "/api/studio/apps", "app_registration", json={})
+        registry = record.get("app", {}).get("build_registry_id")
+        if not isinstance(registry, str) or not registry:
+            raise Stop("app_registration_shape")
+        launch = await request(client, "POST", "/api/transitions/resolve", "greenfield_transition", json={
+            "transition_id": "app_type_selector", "option_id": "greenfield_app", "journey_id": "build",
+            "context_variables": {}, "build_registry_id": registry,
+        })
+        await receive_turn(launch)
+        after = await request(client, "GET", GATEWAY + "/fixture/ready", "gateway_after")
+        if after != {"ready": True, "synthetic_posts": 1, "admitted": 1}:
+            raise Stop("gateway_after")
+        response = await client.post(GATEWAY + "/v1/chat/completions", json={
+            "model": "gpt-5-nano", "max_completion_tokens": 4097,
+            "messages": [{"role": "user", "content": "Synthetic limit check"}],
+        }, headers={"Authorization": "Bearer factory-inert-fixture"})
+        if response.status_code != 400:
+            raise Stop("oversize", response.status_code)
+        if await request(client, "GET", GATEWAY + "/fixture/ready", "gateway_after") != after:
+            raise Stop("oversize_forwarded")
+        print(json.dumps({"phase": "studio_value_interview", "typed_ack_observed": True,
+                          "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}))
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Stop as error:
+        print(json.dumps({"phase": "studio_value_interview", "failed_stage": error.stage,
+                          "http_status": error.status}))
+        raise SystemExit(1) from None
+    except (httpx.HTTPError, OSError, ValueError, AttributeError, KeyError, TypeError):
+        print(json.dumps({"phase": "studio_value_interview", "failed_stage": "unexpected_transport"}))
+        raise SystemExit(1) from None
