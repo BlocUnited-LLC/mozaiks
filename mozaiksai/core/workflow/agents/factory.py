@@ -1096,8 +1096,9 @@ async def create_agents(
         except Exception as telemetry_err:
             logger.debug("[AGENTS] AG2 telemetry middleware skipped for '%s': %s", agent_name, telemetry_err)
 
-        # Placed inside RetryMiddleware below, so every provider attempt,
-        # including a retry, passes the wallet preflight first.
+        # Placed inside RetryMiddleware below, so every AG2 attempt, a retry
+        # included, passes the wallet preflight first. An SDK's own retries
+        # (max_retries) run inside one checked attempt.
         usage_middleware = None
         try:
             from mozaiksai.core.observability import build_ag2_usage_middleware

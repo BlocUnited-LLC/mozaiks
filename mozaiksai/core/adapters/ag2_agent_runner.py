@@ -102,8 +102,8 @@ class AG2StructuredAgentRunner:
         if not isinstance(usage_context, AuxiliaryUsageContext):
             raise TypeError("Structured agent calls require a server-owned AuxiliaryUsageContext")
         provider_schema = response_schema_to_ag2(response_schema, llm_config)
-        # Usage sits inside the retry, so every provider attempt passes the
-        # wallet preflight first.
+        # Usage sits inside the retry, so every AG2 attempt passes the wallet
+        # preflight first. An SDK's own retries run inside one checked attempt.
         middleware = [
             RetryMiddleware(max_retries=retry_count),
             build_ag2_usage_middleware(
