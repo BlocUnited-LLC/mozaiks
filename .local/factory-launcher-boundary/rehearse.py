@@ -163,7 +163,10 @@ def browser_turn(identity, owner):
             stage = json.loads(result.stdout).get("failed_stage")
         except (ValueError, AttributeError):
             stage = None
-        if isinstance(stage, str) and stage in {"driver_setup", "studio_login", "factory_launch",
+        if isinstance(stage, str) and stage in {"driver_setup", "studio_login", "create_page", "app_type_selector",
+                                                 "selector_click", "transition_response", "transition_wallet",
+                                                 "transition_model", "transition_refused", "transition_other_workflow",
+                                                 "value_engine_ready",
                                                  "factory_turn", "gateway_receipt", "oversize"}:
             print(json.dumps({"phase": "studio_value_interview", "failed_stage": stage}), flush=True)
         raise RuntimeError("studio_turn")

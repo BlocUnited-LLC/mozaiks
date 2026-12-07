@@ -7,6 +7,21 @@ import { resolve } from 'node:path';
 
 const ACK = 'I have enough detail to plan the reading list.';
 const PROMPT = 'Build a private reading list for readers to save books and make a short reading plan.';
+async function transitionResult(response) {
+  if (response.ok()) {
+    const body = await response.json();
+    return body.workflow_id === 'ValueEngine' ? 'value_engine_ready' : 'transition_other_workflow';
+  }
+  const detail = (await response.text()).slice(0, 2048);
+  if (/token balance|balance exhausted|insufficient tokens|upgrade your AI plan|wallet/i.test(detail)) {
+    return 'transition_wallet';
+  }
+  if (/model.*(?:not configured|unavailable|required)|(?:provider|model).*api key/i.test(detail)) {
+    return 'transition_model';
+  }
+  return 'transition_refused';
+}
+
 let stage = 'driver_setup';
 let browser;
 try {
@@ -25,7 +40,7 @@ try {
   }
   const allowed = new Set(issuer ? [studio.origin, issuer.origin] : [studio.origin]);
   const require = createRequire(resolve(packagePath));
-  const { chromium } = require('@playwright/test');
+  const { chromium, expect } = require('@playwright/test');
   browser = await chromium.launch({ timeout: 15_000 });
   const context = await browser.newContext({ serviceWorkers: 'block' });
   await context.route('**/*', route => allowed.has(new URL(route.request().url()).origin)
@@ -57,10 +72,27 @@ try {
     await page.waitForURL(url => url.origin === studio.origin && url.pathname !== '/auth/callback'
       && url.pathname !== '/login');
   }
-  stage = 'factory_launch';
+  stage = 'create_page';
   await page.goto(new URL('/create', studio).href, { timeout: 10_000 });
-  await page.getByRole('button', { name: 'Start Build', exact: true }).first().click();
-  await page.waitForURL(url => url.origin === studio.origin && url.searchParams.get('workflow') === 'ValueEngine');
+  stage = 'app_type_selector';
+  await page.getByText('Choose Your App Journey', { exact: true }).waitFor({ state: 'visible' });
+  const startBuild = page.getByRole('button', { name: /start build/i }).first();
+  await startBuild.waitFor({ state: 'visible' });
+  stage = 'selector_click';
+  const transition = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === studio.origin && url.pathname === '/api/transitions/resolve'
+      && response.request().method() === 'POST';
+  }, { timeout: 12_000 }).catch(() => null);
+  await startBuild.click();
+  stage = 'transition_response';
+  const response = await transition;
+  assert(response);
+  stage = await transitionResult(response);
+  assert.equal(stage, 'value_engine_ready');
+  const chatStatus = page.getByRole('group', { name: 'Chat status' });
+  await expect(chatStatus.getByText('Waiting for you', { exact: true })).toBeVisible({ timeout: 12_000 });
+  await expect(chatStatus.getByText('Reply to continue', { exact: true })).toBeVisible();
   stage = 'factory_turn';
   const composer = page.getByPlaceholder(/reply|message|ask|type/i).first();
   await composer.fill(PROMPT);
