@@ -85,6 +85,23 @@ def test_an_edited_file_is_parsed_again(factory_root):
     assert second.build_context_keys == first.build_context_keys
 
 
+def test_an_alias_graph_too_deep_to_copy_still_gives_its_policy(factory_root):
+    # Codex review of #1224: PyYAML parses this, but deep-copying it exceeds the
+    # recursion limit; before the cache it gave a policy, so it still must.
+    path, _ = factory_root
+    path.write_text(
+        "root: null\ndefinitions: {}\na0: &a0 []\n"
+        + "".join(f"a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 600))
+        + "root: *a599\n",
+        encoding="utf-8",
+    )
+
+    policy = resolver._assembling_workflow_policy()
+
+    assert policy is not None
+    assert "app_id" in policy.variables
+
+
 def test_unreadable_or_invalid_declarations_still_give_no_policy(factory_root):
     path, _ = factory_root
 

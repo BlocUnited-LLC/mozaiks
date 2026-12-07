@@ -908,7 +908,13 @@ def _assembling_workflow_policy() -> Any | None:
         return None
     path = Path(factory_root) / "workflows" / _ASSEMBLING_WORKFLOW / "context_variables.yaml"
     try:
-        declarations = copy.deepcopy(_parsed_declarations(path.read_text(encoding="utf-8"))) or {}
+        text = path.read_text(encoding="utf-8")
+        try:
+            declarations = copy.deepcopy(_parsed_declarations(text)) or {}
+        except RecursionError:
+            # An alias graph too deep to copy, though PyYAML parses it (Codex
+            # review of #1224): parse it afresh, exactly as without the cache.
+            declarations = yaml.safe_load(text) or {}
     except (OSError, yaml.YAMLError):
         return None
     definitions = declarations.get("definitions") if isinstance(declarations, dict) else None
