@@ -21,22 +21,40 @@ def probe_outside(address, port):
     return False
 
 
+STAGES = {"namespace_setup", "loopback_setup", "denied_route", "loopback_probe",
+          "child_identification", "teardown", "receipt", "invocation"}
+
+
+class BoundaryFailure(RuntimeError):
+    def __init__(self, stage):
+        self.stage = stage if stage in STAGES else "receipt"
+
+
 def inside(address, port):
     # Dependencies are installed before namespace entry. Only loopback is brought up.
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-    if {name for _, name in socket.if_nameindex()} != {"lo"}:
-        raise RuntimeError("unexpected network interface")
-    if not probe_outside(address, port):
-        raise RuntimeError("outside route was not denied by the kernel")
-    with socket.socket() as gateway:
-        gateway.bind(("127.0.0.1", 0))
-        gateway.listen()
-        with socket.create_connection(gateway.getsockname(), timeout=1):
-            peer, _ = gateway.accept()
-            peer.close()
-        print(json.dumps({"loopback_reachable": True, "outside_route_denied": True}), flush=True)
-        signal.pause()
+    try:
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if {name for _, name in socket.if_nameindex()} != {"lo"}:
+            raise BoundaryFailure("loopback_setup")
+    except (OSError, subprocess.SubprocessError):
+        raise BoundaryFailure("loopback_setup") from None
+    try:
+        if not probe_outside(address, port):
+            raise BoundaryFailure("denied_route")
+    except OSError:
+        raise BoundaryFailure("denied_route") from None
+    try:
+        with socket.socket() as gateway:
+            gateway.bind(("127.0.0.1", 0))
+            gateway.listen()
+            with socket.create_connection(gateway.getsockname(), timeout=1):
+                peer, _ = gateway.accept()
+                peer.close()
+            print(json.dumps({"loopback_reachable": True, "outside_route_denied": True}), flush=True)
+            signal.pause()
+    except OSError:
+        raise BoundaryFailure("loopback_probe") from None
 
 
 def run():
@@ -56,23 +74,31 @@ def run():
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 if not selector.select(8):
-                    raise RuntimeError("boundary readiness deadline exceeded")
+                    raise BoundaryFailure("namespace_setup")
             line = process.stdout.readline()
             if not line:
-                raise RuntimeError("runner denied namespace creation or loopback setup")
+                raise BoundaryFailure("namespace_setup")
             value = json.loads(line)
+            if isinstance(value, dict) and value.get("stage") in STAGES:
+                raise BoundaryFailure(value["stage"])
             if value != {"loopback_reachable": True, "outside_route_denied": True}:
-                raise RuntimeError("unexpected canary receipt")
-            owned = Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
-            if len(owned) != 1:
-                raise RuntimeError("expected exactly one namespace init process")
-            child_fd = os.pidfd_open(int(owned[0]))
-            process.kill()
-            process.wait(timeout=5)
+                raise BoundaryFailure("receipt")
+            try:
+                owned = Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
+                if len(owned) != 1:
+                    raise BoundaryFailure("child_identification")
+                child_fd = os.pidfd_open(int(owned[0]))
+            except (OSError, ValueError):
+                raise BoundaryFailure("child_identification") from None
+            try:
+                process.kill()
+                process.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                raise BoundaryFailure("teardown") from None
             with selectors.DefaultSelector() as selector:
                 selector.register(child_fd, selectors.EVENT_READ)
                 if not selector.select(5):
-                    raise RuntimeError("namespace init survived supervisor loss")
+                    raise BoundaryFailure("teardown")
             print(json.dumps({**value, "namespace_init_exited_after_wrapper_kill": True}))
         finally:
             if process.poll() is None:
@@ -89,7 +115,8 @@ if __name__ == "__main__":
         elif len(sys.argv) == 1:
             run()
         else:
-            raise RuntimeError("unexpected invocation")
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
-        print(json.dumps({"boundary_passed": False}), file=sys.stderr)
+            raise BoundaryFailure("invocation")
+    except (BoundaryFailure, OSError, ValueError, subprocess.SubprocessError) as exc:
+        stage = exc.stage if isinstance(exc, BoundaryFailure) else "receipt"
+        print(json.dumps({"boundary_passed": False, "stage": stage}), flush=True)
         raise SystemExit(1) from None
