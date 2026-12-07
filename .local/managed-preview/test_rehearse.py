@@ -44,3 +44,15 @@ async def test_managed_lifecycle_stops_on_callback_failure(monkeypatch, callback
             await rehearse.lifecycle(api, registrar, store, "registry", "artifact")
     assert requests[-1] == "/api/sandbox/test-id/stop"
     assert registrar._lookup.await_count == 2
+
+
+@pytest.mark.parametrize("name", ["fixture_scripted_replay", "fixture_admitted_manifest",
+                                 "fixture_artifact_seed", "preview_allocation",
+                                 "preview_start", "preview_callback", "member_browser_assertions"])
+def test_phase_receipt_excludes_exception_payload(name, capsys):
+    with pytest.raises(AssertionError):
+        with rehearse.phase(name):
+            raise AssertionError("sensitive injected response body")
+    assert capsys.readouterr().out.strip() == (
+        '{"phase": "' + name + '", "status": "failed", "failure_type": "AssertionError"}'
+    )

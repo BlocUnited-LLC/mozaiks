@@ -1,5 +1,6 @@
 """Managed draft lifecycle rehearsal for the disposable native Studio runner."""
 import asyncio
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -14,6 +15,18 @@ from zipfile import ZipFile
 import httpx
 
 
+@contextmanager
+def phase(name):
+    try:
+        yield
+    except Exception as error:
+        print(json.dumps({"phase": name, "status": "failed",
+                          "failure_type": type(error).__name__}), flush=True)
+        raise
+    else:
+        print(json.dumps({"phase": name, "status": "passed"}), flush=True)
+
+
 async def seed(owner, scratch, owner_email=None):
     from factory_app.app.modules.app_registry.backend.service import AppRegistryService
     from mozaiksai.core.artifacts import get_artifact_store
@@ -21,42 +34,43 @@ async def seed(owner, scratch, owner_email=None):
     from tests import test_paired_experience_demo_960 as replay
     from unittest.mock import patch
 
-    original = replay._candidate_files
+    original = replay.ContextVariablesBridge
 
-    def candidate(presentation):
-        files = original(presentation)
-        manifest = json.loads(files["app.json"])
-        manifest["admins"] = [owner_email]
-        files["app.json"] = json.dumps(manifest)
-        return files
+    def launch_context(values):
+        assert values.get("platform_user_email", owner_email) == owner_email
+        return original({**values, "platform_user_email": owner_email})
 
-    from contextlib import nullcontext
-    with patch.object(replay, "_candidate_files", candidate) if owner_email else nullcontext():
-        files, context = await replay._scripted_replay("A", build_context_root=scratch / "build_context")
-    if owner_email:
-        assert json.loads(files["app.json"])["admins"] == [owner_email]
-    assert context["app_task_batch_status"] == "completed"
-    app = json.loads(files["app.json"])["appId"]
-    created = await AppRegistryService().create_app_record(
-        owner_user_id=owner, name="Managed preview fixture", app_id=app,
-        chat_app_id="mozaiks-factory", status="draft",
-    )
-    registry = created["app"]["build_registry_id"]
-    binding = RunBuildBinding(build_registry_id=registry, target_app_id=app,
-                              build_id=f"build_{uuid4().hex}", phase="genesis")
-    archive = scratch / "fixture.zip"
-    with ZipFile(archive, "w") as bundle:
-        for name, content in sorted(files.items()):
-            bundle.writestr(f"fixture/{name}", content)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    record = await get_artifact_store().create_build_record(
-        app_id=app, build_family="app_bundle", build_key="app_bundle", lifecycle_status="draft",
-        files_manifest=[{"path": "fixture/fixture.zip", "sha256": digest,
-                         "size_bytes": archive.stat().st_size, "content_type": "application/zip"}],
-        commit_metadata={"author_user_id": owner, "metadata": {
-            **binding.model_dump(), "bundle_name": "fixture", "artifact_path": str(archive.resolve()),
-        }},
-    )
+    with phase("fixture_scripted_replay"):
+        # Model the trusted Studio launch input rather than authoring admins
+        # in worker output. Assembly owns the final genesis allowlist.
+        with patch.object(replay, "ContextVariablesBridge", launch_context) if owner_email else nullcontext():
+            files, context = await replay._scripted_replay("A", build_context_root=scratch / "build_context")
+    with phase("fixture_admitted_manifest"):
+        if owner_email:
+            assert json.loads(files["app.json"])["admins"] == [owner_email]
+        assert context["app_task_batch_status"] == "completed"
+        app = json.loads(files["app.json"])["appId"]
+    with phase("fixture_artifact_seed"):
+        created = await AppRegistryService().create_app_record(
+            owner_user_id=owner, name="Managed preview fixture", app_id=app,
+            chat_app_id="mozaiks-factory", status="draft",
+        )
+        registry = created["app"]["build_registry_id"]
+        binding = RunBuildBinding(build_registry_id=registry, target_app_id=app,
+                                  build_id=f"build_{uuid4().hex}", phase="genesis")
+        archive = scratch / "fixture.zip"
+        with ZipFile(archive, "w") as bundle:
+            for name, content in sorted(files.items()):
+                bundle.writestr(f"fixture/{name}", content)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        record = await get_artifact_store().create_build_record(
+            app_id=app, build_family="app_bundle", build_key="app_bundle", lifecycle_status="draft",
+            files_manifest=[{"path": "fixture/fixture.zip", "sha256": digest,
+                             "size_bytes": archive.stat().st_size, "content_type": "application/zip"}],
+            commit_metadata={"author_user_id": owner, "metadata": {
+                **binding.model_dump(), "bundle_name": "fixture", "artifact_path": str(archive.resolve()),
+            }},
+        )
     return registry, record.id
 
 
@@ -71,27 +85,32 @@ async def lifecycle(api, registrar, store, registry, artifact, browser_check=Non
     sandbox = None
     session = None
     async with httpx.AsyncClient(timeout=20, trust_env=False) as keycloak:
-        await registrar._authenticate(keycloak)
+        with phase("preview_registrar"):
+            await registrar._authenticate(keycloak)
         try:
-            response = await api.post(f"/api/artifacts/{artifact}/sandbox", params={"build_registry_id": registry})
-            assert response.status_code == 200, f"Studio allocation HTTP {response.status_code}"
-            sandbox = response.json()["sandboxId"]
-            state = await store.get(sandbox)
-            assert state["provider"] == "docker"
-            session = state["session_id"]
-            assert container_exists(session)
-            response = await api.post(f"/api/sandbox/{sandbox}/start")
-            assert response.status_code == 200, f"Studio start HTTP {response.status_code}"
-            result = response.json()
-            assert result["status"] == "running"
-            preview = urlsplit(result["previewUrl"])
-            assert preview.scheme == "http" and preview.hostname in {"localhost", "127.0.0.1"}
-            expected = f"{preview.scheme}://{preview.netloc}/auth/callback"
-            client = await registrar._lookup(keycloak, sandbox)
-            assert client and client["redirectUris"] == [expected]
+            with phase("preview_allocation"):
+                response = await api.post(f"/api/artifacts/{artifact}/sandbox", params={"build_registry_id": registry})
+                assert response.status_code == 200, f"Studio allocation HTTP {response.status_code}"
+                sandbox = response.json()["sandboxId"]
+                state = await store.get(sandbox)
+                assert state["provider"] == "docker"
+                session = state["session_id"]
+                assert container_exists(session)
+            with phase("preview_start"):
+                response = await api.post(f"/api/sandbox/{sandbox}/start")
+                assert response.status_code == 200, f"Studio start HTTP {response.status_code}"
+                result = response.json()
+                assert result["status"] == "running"
+            with phase("preview_callback"):
+                preview = urlsplit(result["previewUrl"])
+                assert preview.scheme == "http" and preview.hostname in {"localhost", "127.0.0.1"}
+                expected = f"{preview.scheme}://{preview.netloc}/auth/callback"
+                client = await registrar._lookup(keycloak, sandbox)
+                assert client and client["redirectUris"] == [expected]
             print(json.dumps({"phase": "managed_preview", "callback_exact": True, "container_present": True}))
             if browser_check:
-                await browser_check(preview.geturl(), sandbox, client["clientId"])
+                with phase("member_browser_assertions"):
+                    await browser_check(preview.geturl(), sandbox, client["clientId"])
         finally:
             if sandbox:
                 try:
@@ -102,7 +121,10 @@ async def lifecycle(api, registrar, store, registry, artifact, browser_check=Non
                     client_absent = await registrar._lookup(keycloak, sandbox) is None
                 except Exception:
                     client_absent = False
-                container_absent = bool(session) and not container_exists(session)
+                try:
+                    container_absent = bool(session) and not container_exists(session)
+                except (OSError, subprocess.SubprocessError, AssertionError):
+                    container_absent = False
                 print(json.dumps({"phase": "managed_preview_cleanup", "stop_status": stop_status,
                                   "client_absent": client_absent, "container_absent": container_absent}))
                 assert stop_status == 200 and client_absent and container_absent
@@ -113,24 +135,26 @@ async def main(root):
     from mozaiksai.core.sandbox.preview_sessions import MongoPreviewStore
 
     # File is created by the owned runner from the same synthetic browser login.
-    path = root / "owner-session.json"
-    assert not path.is_symlink() and stat.S_IMODE(path.stat().st_mode) == 0o600
-    try:
-        inputs = json.loads(path.read_text())
-    finally:
-        path.unlink()
-    assert inputs["origin"] == "http://127.0.0.1:8187"
+    with phase("fixture_owner_handoff"):
+        path = root / "owner-session.json"
+        assert not path.is_symlink() and stat.S_IMODE(path.stat().st_mode) == 0o600
+        try:
+            inputs = json.loads(path.read_text())
+        finally:
+            path.unlink()
+        assert inputs["origin"] == "http://127.0.0.1:8187"
     registrar = resolve_keycloak_preview_registrar()
     assert registrar is not None, "Native Studio registrar configuration is required"
     check = None
     identities = None
     if node := os.getenv("NATIVE_PRIVATE_NODE"):
-        private_path = root / "private-identities.json"
-        assert not private_path.is_symlink() and stat.S_IMODE(private_path.stat().st_mode) == 0o600
-        try:
-            identities = json.loads(private_path.read_text())
-        finally:
-            private_path.unlink()
+        with phase("fixture_members_handoff"):
+            private_path = root / "private-identities.json"
+            assert not private_path.is_symlink() and stat.S_IMODE(private_path.stat().st_mode) == 0o600
+            try:
+                identities = json.loads(private_path.read_text())
+            finally:
+                private_path.unlink()
 
         async def check(preview, sandbox, client_id):
             fixture = {"preview": preview, "issuer": os.environ["NATIVE_PRIVATE_ISSUER"],
