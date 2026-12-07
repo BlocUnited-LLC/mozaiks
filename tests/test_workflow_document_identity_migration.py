@@ -70,12 +70,14 @@ def test_historical_document_migration_corpus_keeps_units_plans_graph_and_payloa
     from tests.service_package_marker_migration_helpers import (
         corpus_plan_before_service_package_markers,
         registry_before_runtime_admission,
+        registry_without_families,
     )
 
     before = BASELINE["corpus"]
     graph, payloads = _corpus_graph()
     plan = derive_compilation_plan(
-        graph=graph, payloads=payloads, registry=registry_before_runtime_admission(),
+        graph=graph, payloads=payloads,
+        registry=registry_without_families(".dockerignore", registry=registry_before_runtime_admission()),
     )
     records = [
         {

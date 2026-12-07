@@ -45,6 +45,7 @@ CANONICAL_APP_CONFIG_FILES = frozenset(
 CANONICAL_APP_ROOT_FILES = frozenset(
     {
         "Dockerfile",
+        ".dockerignore",
         ".env.example",
         ".env.production.example",
         ".env.staging.example",

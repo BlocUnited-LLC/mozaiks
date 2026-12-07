@@ -38,6 +38,7 @@ A production build writes these files at the bundle root:
 | File | What it does |
 | --- | --- |
 | `Dockerfile` | Builds on `python:3.13-slim`, installs `requirements.txt`, runs as user `10001`, exposes `8000`, and starts `mozaiks serve . --host platform --listen 0.0.0.0 --port 8000`. |
+| `.dockerignore` | Keeps `.env` and `.env.*` files (except the generated placeholders), `.git`, `.venv`, Python caches and `logs/` out of the image. |
 | `docker-compose.yml` (optional) | One `app` service built from the `Dockerfile`, reading `.env`, publishing `8000:8000`. It contains no database. |
 | `.env.example`, `.env.staging.example`, `.env.production.example` | Variable names with placeholders. Never real values. |
 | `deployment.manifest.json` | Required, secret and public variable names, auth requirements, port, health path and readiness checks. |
@@ -235,18 +236,25 @@ so mapping it to Key Vault has no effect: inject it as an environment variable.
 **Keep `.env` out of the image.** The generated `Dockerfile` copies the whole
 bundle directory into the image (`COPY . .`). At startup, `mozaiks serve`
 loads `.env` from that directory without overriding variables already set, and
-creates it from `.env.example` when it is missing. The bundle does not include
-a `.dockerignore`, so add one that excludes `.env` and `.env.*` while keeping
-the `.env*.example` placeholders:
+creates it from `.env.example` when it is missing.
+
+The generated `.dockerignore` keeps `.env` and `.env.*` files out of the image,
+in every folder, while keeping the three generated placeholders. When an
+export finds an existing `.dockerignore`, it keeps your rules and puts these
+exclusions last, so they still apply: in a `.dockerignore` the last matching
+rule wins. A bundle generated before this file existed has none. Add one that
+ends with these rules:
 
 ```text
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
-!.env.*.example
+!.env.staging.example
+!.env.production.example
 ```
 
-Never build the image from a directory whose real `.env` would be copied in.
 Inject values through your platform's secret store instead.
 
 **Checklist**
