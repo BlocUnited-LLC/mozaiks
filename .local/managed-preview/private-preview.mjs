@@ -10,6 +10,30 @@ function loopback(value) {
   return url;
 }
 
+async function waitForReadiness(page, predicate, accepts, { timeout = 10_000, interval = 50 } = {}) {
+  const deadline = performance.now() + timeout;
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('Preview readiness timed out')), timeout);
+  });
+  try {
+    while (performance.now() < deadline) {
+      const result = await Promise.race([page.evaluate(predicate), expired]);
+      if (accepts(result)) return result;
+      await Promise.race([new Promise(resolve => setTimeout(resolve, interval)), expired]);
+    }
+    throw Error('Preview readiness timed out');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForSignedIn(page) {
+  await waitForReadiness(page,
+    async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id),
+    result => result === true);
+}
+
 export async function signIn(page, preview, issuer, actor, setStep) {
   setStep('open_login');
   const response = await page.goto(new URL('/login', preview).href);
@@ -27,7 +51,7 @@ export async function signIn(page, preview, issuer, actor, setStep) {
   setStep('generated_landing');
   await page.waitForURL(url => url.origin === preview.origin && url.pathname === '/tasks');
   setStep('generated_session');
-  await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
+  await waitForSignedIn(page);
 }
 
 export async function previewClaimChecks({ email, issuer, clientId, apiAudience }) {
@@ -157,17 +181,15 @@ export async function verifyOwnReload(page, id, setStep, report) {
   const response = await page.reload();
   assert(response?.ok(), 'Unexpected reload document status');
   setStep('reload_session');
-  await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
+  await waitForSignedIn(page);
   setStep('reload_token');
-  const ready = await page.waitForFunction(async () => {
+  const { timeOrigin } = await waitForReadiness(page, async () => {
     const adapter = window.mozaiksAuth;
     const token = await adapter?.getAccessToken();
     if (typeof token !== 'string' || token.length === 0) return false;
     window[Symbol.for('mozaiks.fixture.reload-ready')] = adapter;
     return { timeOrigin: performance.timeOrigin };
-  });
-  const { timeOrigin } = await ready.jsonValue();
-  await ready.dispose();
+  }, result => Number.isFinite(result?.timeOrigin));
   setStep('own_read_after_reload');
   await read(page, id, true, report, timeOrigin);
 }
@@ -309,10 +331,26 @@ async function selfTestReloadObserver() {
   }
 }
 
+async function selfTestReadiness() {
+  let polls = 0;
+  const ready = { timeOrigin: 10 };
+  const page = { evaluate: async () => [false, { timeOrigin: undefined }, ready][polls++] };
+  assert.equal(await waitForReadiness(page, () => {}, result => Number.isFinite(result?.timeOrigin),
+    { timeout: 500, interval: 1 }), ready);
+  assert.equal(polls, 3);
+  polls = 0;
+  await assert.rejects(waitForReadiness({ evaluate: async () => { polls++; return false; } },
+    () => {}, result => result === true, { timeout: 30, interval: 1 }), /readiness timed out/);
+  assert(polls > 0);
+  await assert.rejects(waitForReadiness({ evaluate: () => new Promise(() => {}) },
+    () => {}, result => result === true, { timeout: 20, interval: 1 }), /readiness timed out/);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === '--self-test') {
     await selfTestReadReceipts();
     await selfTestReloadObserver();
+    await selfTestReadiness();
     process.exit(0);
   }
   let browser;
