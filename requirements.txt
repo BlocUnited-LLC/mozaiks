@@ -6,7 +6,7 @@ fastapi>=0.100.0
 # OpenTelemetry 1.46.0 (2026-12-04) made get_logger's version and logger_provider
 # arguments keyword-only. FastAPI 0.165.1's built-in telemetry still passes them
 # positionally, so every request fails. Remove once FastAPI works with 1.46.
-opentelemetry-api<1.46
+opentelemetry-api<1.47
 opentelemetry-sdk<1.46
 uvicorn[standard]>=0.20.0
 websockets>=11.0
