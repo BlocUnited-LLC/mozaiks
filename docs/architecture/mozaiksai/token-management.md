@@ -106,9 +106,10 @@ and [Responses API](https://developers.openai.com/api/reference/python/resources
 output or SDK retry behavior, not cumulative input, workflow turns, AG2 retry
 middleware, parallel calls, provider tool charges, or USD spending. The current
 wallet preflight is a balance check, not an atomic reservation. It runs before
-every provider attempt: the usage middleware sits inside AG2's
-`RetryMiddleware`, so a retry is checked again and, once the wallet is empty,
-never reaches the provider. A post-response
+every AG2 attempt: the usage middleware sits inside AG2's `RetryMiddleware`,
+so an AG2 retry is checked again and, once the wallet is empty, never reaches
+the provider. An SDK's own retries (`max_retries` above) happen inside one
+checked attempt; set it to 0 to have every provider request checked. A post-response
 debit can take only what the balance still holds, so calls already running when
 it runs out are not fully charged. Sponsored builds must not be opened
 to unsupervised public use on the assumption that the existing balance check or
