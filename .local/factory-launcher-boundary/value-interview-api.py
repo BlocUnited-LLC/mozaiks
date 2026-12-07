@@ -111,11 +111,15 @@ async def receive_turn(launch):
                     raise Stop(stage, reason=socket_error(data), counts=counts)
                 elif category == "awaiting_reply":
                     pause_agent = data.get("source_agent")
-                elif category == "text":
-                    agent = data.get("agent") or data.get("sender") or data.get("name")
-                    content = data.get("content") or data.get("full_content")
+                elif category == "tool":
+                    payload = data.get("payload")
                     saw_opener |= (
-                        agent == "ValueInterviewAgent" and not data.get("_mozaiks_hide") and content == OPENER
+                        data.get("tool_name") == "record_value_interview"
+                        and data.get("agent") == "ValueInterviewAgent"
+                        and data.get("interaction_type") == "auto_tool"
+                        and data.get("awaiting_response") is False
+                        and isinstance(payload, dict)
+                        and payload.get("agent_message") == OPENER
                     )
                 elif category == "run_complete":
                     status = str(data.get("status") or "").strip().lower()
