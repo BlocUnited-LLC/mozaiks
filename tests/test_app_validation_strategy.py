@@ -1352,6 +1352,103 @@ def test_an_untried_task_goes_before_a_retry_and_the_retry_waits_for_budget():
     assert third["active"]["previous_rejection"] == "schemas.py: bad import"
 
 
+def test_a_rejected_repair_keeps_its_one_retry_when_the_budget_is_spent():
+    # Live run 53 (mozaiks#1198): the page task took attempt 1 and the contract
+    # task's fixture candidate was rejected on attempt 2 for its record binding.
+    # Nothing was saved, so the promised retry naming that rule was the only
+    # thing that could fix it, and the spent budget blocked it: the build ended
+    # with the contract diagnostics marked rejected_retry_pending.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/dispatch.yaml"
+    fixtures = "modules/requests/contracts/fixtures.yaml"
+    _accept_tasks(context, {}, {
+        "a_page": ("AppSchemaAgent", [page]),
+        "b_contract": ("ConfigMiddlewareAgent", [fixtures]),
+    })
+    first = prepare_bundle_repair(
+        {"passed": False, "diagnostics": [{"path": page, "error": "delete has no entry point"}]}, context,
+    )
+    assert first["active"]["task_id"] == "a_page"
+
+    def settle(status, error=None):
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": status, **({"error": error} if error else {})}
+        context.set("bundle_repair_result", state)
+
+    settle("responded")
+    failures = {"passed": False, "diagnostics": [{"path": fixtures, "error": "get_requests: expected A's record, got 404"}]}
+    second = prepare_bundle_repair(failures, context)
+    assert second["active"]["task_id"] == "b_contract" and second["attempt"] == second["max_attempts"] == 2
+
+    rejection = "smoke fixture 'get_requests' requires exactly one declared input bound with source=record"
+    settle("rejected", rejection)
+    retry = prepare_bundle_repair(failures, context)
+
+    assert retry["status"] == "needs_revision" and retry["attempt"] == 3
+    assert retry["active"]["task_id"] == "b_contract"
+    assert retry["active"]["previous_rejection"] == rejection
+    assert rejection in retry["repair_request"]
+
+    settle("rejected", rejection)
+    blocked = prepare_bundle_repair(failures, context)
+
+    assert blocked["status"] == "blocked" and blocked["repairable"] is False
+    assert blocked["diagnostics"][0]["block_reason"] == "interrupted_or_no_progress"
+
+
+def test_a_spent_retry_does_not_let_the_task_past_the_budget_again():
+    # Codex review of the retry fix: "any rejection in history" exempted the
+    # task from the cap forever; each new diagnostic selected it again.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+
+    def failing(error):
+        return {"passed": False, "diagnostics": [{"path": service, "error": error}]}
+
+    def settle(status, error=None):
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": status, **({"error": error} if error else {})}
+        context.set("bundle_repair_result", state)
+
+    prepare_bundle_repair(failing("one"), context)
+    settle("responded")
+    prepare_bundle_repair(failing("two"), context)
+    settle("rejected", "repo.py: invalid syntax")
+    retry = prepare_bundle_repair(failing("two"), context)
+    assert retry["attempt"] == 3 and retry["active"]["previous_rejection"] == "repo.py: invalid syntax"
+    settle("responded")
+    # A nonselecting call drops the active proposal; the spent retry must survive it.
+    prepare_bundle_repair(failing("three"), context, select_repairs=False)
+    assert context.get("bundle_repair_result")["retried_task_ids"] == ["services"]
+
+    for error in ("four", "five"):
+        after = prepare_bundle_repair(failing(error), context)
+        assert after["status"] == "blocked" and after["active"] is None and after["attempt"] == 3
+        assert after["diagnostics"][0].get("block_reason") != "rejected_retry_pending"
+
+
+def test_a_task_that_responded_still_waits_on_the_spent_budget():
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+    prepare_bundle_repair({"passed": False, "diagnostics": [{"path": service, "error": "first"}]}, context, max_attempts=1)
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "responded"}
+    context.set("bundle_repair_result", state)
+
+    again = prepare_bundle_repair({"passed": False, "diagnostics": [{"path": service, "error": "second"}]}, context,
+                                  max_attempts=1)
+
+    assert again["status"] == "blocked" and again["active"] is None
+
+
 def test_missing_accepted_task_evidence_blocks_an_apparently_repairable_file():
     from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 
