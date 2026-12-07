@@ -182,10 +182,14 @@ def prepare_bundle_repair(
     # is recorded in selected_task_ids, which survives the nonselecting calls
     # that drop the active proposal, so each task is selected at most once
     # beyond the budget and the total stays bounded by the approved inventory.
+    # A rejected candidate saved nothing, so its one retry is that same repair,
+    # not another: it too runs beyond the budget (live run 53: the contract
+    # task's fixture was rejected on the last attempt, and its retry naming the
+    # record-binding rule never ran). A second rejection blocks it above.
     tried = {str(task_id) for task_id in prior.get("selected_task_ids") or []}
     for task_id, fingerprint, retry, rejection in candidates:
         items = grouped[task_id]
-        if chosen is not None or (attempts >= max_attempts and task_id in tried):
+        if chosen is not None or (attempts >= max_attempts and task_id in tried and not retry):
             if retry:
                 for item in items:
                     item["block_reason"] = "rejected_retry_pending"

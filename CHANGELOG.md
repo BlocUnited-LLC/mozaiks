@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A rejected repair now gets its one retry even when the repair budget is
+  spent. In a live maintenance-request build, the last repair attempt went to
+  the module's test data, which was rejected for how it named the record to
+  read. Nothing was saved, and the retry that would have named that rule never
+  ran, so the build ended. A second rejection still stops the task.
 - A generated workflow's event trigger is now wired by the module that produces
   the event, and a missing trigger can be repaired. Every module contract was
   told only to declare the workflow "in the module assigned the binding". In a
