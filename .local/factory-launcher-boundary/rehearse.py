@@ -152,14 +152,21 @@ def browser_turn(identity, owner):
             ["docker", "--config", config, "--host", "unix:///var/run/docker.sock",
              "exec", "-i", identity, "node", "/opt/mozaiks-fixture/studio-value-interview.mjs",
              "/opt/mozaiks/web_shell/package.json", "--stdin"],
-            input=owner.read_text(), text=True, capture_output=True, timeout=70,
+            input=owner.read_text() if owner else json.dumps({"mode": "local-development", "studio": "http://127.0.0.1:4187"}), text=True, capture_output=True, timeout=70,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
         )
     if result.returncode or json.loads(result.stdout) != {
         "phase": "studio_value_interview", "typed_ack_visible": True,
-        "synthetic_posts": 1, "admitted": 1,
+        "synthetic_posts": 1, "admitted": 1, "oversize_denied": True,
     }:
-        raise RuntimeError("authenticated_studio_turn")
+        try:
+            stage = json.loads(result.stdout).get("failed_stage")
+        except (ValueError, AttributeError):
+            stage = None
+        if isinstance(stage, str) and stage in {"driver_setup", "studio_login", "factory_launch",
+                                                 "factory_turn", "gateway_receipt", "oversize"}:
+            print(json.dumps({"phase": "studio_value_interview", "failed_stage": stage}), flush=True)
+        raise RuntimeError("studio_turn")
     print(result.stdout.strip(), flush=True)
 
 
@@ -191,7 +198,13 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
         net = json.loads(docker("network", "inspect", network).stdout)[0]
         if not isolated_network(net, network):
             raise RuntimeError("network_boundary")
-        realm_path = (identity_dir / "realm.json").resolve(strict=True)
+        realm_path = (identity_dir / "realm.json").resolve(strict=True) if identity_dir else None
+        studio_env = STUDIO_ENV
+        if identity_dir is None:
+            studio_env = {key: value for key, value in STUDIO_ENV.items()
+                          if not key.startswith(("KEYCLOAK_", "VITE_OIDC_", "MOZAIKS_OIDC_"))}
+            studio_env.update(ENVIRONMENT="development", ENV="development", AUTH_ENABLED="false",
+                              AUTH_PROVIDER="none", AUTH_ANON_ACCESS="local", AUTH_ANON_ROLES="admin,user")
         realm_mount = "/opt/keycloak/data/import/native-fixture.json"
         settings = [
             ("fixture-mongo", image, "timeout", ["-k", "5s", "150s", "mongod", "--dbpath", "/tmp",
@@ -203,13 +216,15 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
               "--hostname", "http://fixture-keycloak:8080"], {},
              ["--tmpfs", "/opt/keycloak/data:rw,nosuid,nodev,size=128m,mode=1777",
               "--mount", f"type=bind,source={realm_path},target={realm_mount},readonly"]),
-            ("studio", image, "timeout", STUDIO_COMMAND, STUDIO_ENV,
+            ("studio", image, "timeout", STUDIO_COMMAND, studio_env,
              ["--workdir", "/opt/mozaiks",
               "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite:rw,nosuid,nodev,size=128m,mode=1777",
               "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite-temp:rw,nosuid,nodev,size=16m,mode=1777"]),
             ("browser", browser_image, "sleep", ["150"], {"HOME": "/tmp"}, []),
         ]
         for alias, service_image, entry, cmd, env, extra in settings:
+            if alias == "fixture-keycloak" and identity_dir is None:
+                continue
             network_mode = f"container:{owned[-1]}" if alias == "browser" else name
             identity = object_id(docker(*container_args(service_image, network_mode, label, alias, entry, cmd, env, extra)).stdout.strip())
             owned.append(identity)
@@ -231,10 +246,12 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
                 observed["NetworkSettings"]["Networks"] = {name: {}}
             if observed["Id"] != identity or not helpers.verified_config({**observed, "Mounts": []}, name):
                 raise RuntimeError("container_boundary")
-        mongo, gateway, keycloak, studio, browser = owned
-        for identity in (mongo, gateway, keycloak):
+        mongo, gateway, *identity_services, studio, browser = owned
+        for identity in (mongo, gateway, *identity_services):
             docker("start", identity)
         for stage, check in DEPENDENCIES:
+            if stage == "keycloak_ready" and identity_dir is None:
+                continue
             ready_probe(docker, gateway, stage, check)
         docker("start", studio)
         verify_host_and_outside_denied(docker, studio)
@@ -252,7 +269,7 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
                                   "exit_code": int(value)}), flush=True)
             raise
         docker("start", browser)
-        browser_turn(browser, identity_dir / "owner.json")
+        browser_turn(browser, identity_dir / "owner.json" if identity_dir else None)
         docker("kill", "--signal", "KILL", studio)
         if docker("wait", studio).stdout.strip() != "137":
             raise RuntimeError("forced_loss")
@@ -278,11 +295,16 @@ if __name__ == "__main__":
     parser.add_argument("--helpers", type=Path, required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--gateway-image", required=True)
-    parser.add_argument("--keycloak-image", required=True)
+    parser.add_argument("--keycloak-image")
     parser.add_argument("--browser-image", required=True)
-    parser.add_argument("--identity-dir", type=Path, required=True)
+    parser.add_argument("--identity-dir", type=Path)
+    parser.add_argument("--local-development", action="store_true")
     args = parser.parse_args()
-    if any(not re.fullmatch(r"sha256:[0-9a-f]{64}", image) for image in (args.image, args.gateway_image, args.keycloak_image, args.browser_image)):
+    if args.local_development == bool(args.identity_dir or args.keycloak_image):
+        parser.error("select local-development or supply both synthetic identity inputs")
+    if not args.local_development and (not args.identity_dir or not args.keycloak_image):
+        parser.error("both synthetic identity inputs are required")
+    if any(image is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", image) for image in (args.image, args.gateway_image, args.keycloak_image, args.browser_image)):
         parser.error("an immutable preloaded image ID is required")
     spec = importlib.util.spec_from_file_location("boundary", args.helpers)
     helpers = importlib.util.module_from_spec(spec)

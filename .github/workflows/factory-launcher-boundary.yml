@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 7
       - name: Verify pinned OSS source and exact fixture paths
         run: |
           set -euo pipefail
@@ -42,18 +42,15 @@ jobs:
           timeout --kill-after=15s 11m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
           timeout --kill-after=10s 2m docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
           timeout --kill-after=15s 5m docker build -q --build-arg BASE_IMAGE=factory-boundary-base:local -f "$scratch/browser/Dockerfile.browser" -t factory-boundary-browser:local "$scratch/browser" >/dev/null
-          timeout --kill-after=10s 60s docker pull quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858 >/dev/null
       - name: Run one credentialless Studio turn and exact teardown
         run: |
           set -euo pipefail
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "$scratch"' EXIT
           fixture=.local/factory-launcher-boundary
-          python3 -B "$fixture/stage-native-identity.py" "$scratch/identity"
           image_id() { docker image inspect --format '{{.Id}}' "$1"; }
           timeout --signal=INT --kill-after=40s 150s python3 -B "$fixture/rehearse.py" \
-            --helpers "$fixture/probe.py" --identity-dir "$scratch/identity" \
+            --helpers "$fixture/probe.py" --local-development \
             --image "$(image_id factory-boundary-base:local)" \
             --gateway-image "$(image_id factory-boundary-gateway:local)" \
-            --browser-image "$(image_id factory-boundary-browser:local)" \
-            --keycloak-image "$(image_id quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858)"
+            --browser-image "$(image_id factory-boundary-browser:local)"

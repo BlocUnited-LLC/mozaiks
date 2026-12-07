@@ -17,11 +17,13 @@ try {
   }
   const fixture = JSON.parse(readFileSync(fixturePath === '--stdin' ? 0 : fixturePath, 'utf8'));
   const studio = new URL(fixture.studio);
-  const issuer = new URL(fixture.issuer);
-  for (const url of [studio, issuer]) {
+  const localDevelopment = fixture.mode === 'local-development';
+  const issuer = localDevelopment ? null : new URL(fixture.issuer);
+  if (localDevelopment) assert.equal(studio.origin, 'http://127.0.0.1:4187');
+  for (const url of issuer ? [studio, issuer] : [studio]) {
     assert(url.protocol === 'http:' && !url.username && !url.password && !url.search && !url.hash);
   }
-  const allowed = new Set([studio.origin, issuer.origin]);
+  const allowed = new Set(issuer ? [studio.origin, issuer.origin] : [studio.origin]);
   const require = createRequire(resolve(packagePath));
   const { chromium } = require('@playwright/test');
   browser = await chromium.launch({ timeout: 15_000 });
@@ -43,16 +45,18 @@ try {
   assert.deepEqual(before, { ready: true, synthetic_posts: 0, admitted: 0 });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
-  stage = 'studio_login';
-  await page.goto(new URL('/login', studio).href, { timeout: 10_000 });
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.waitForURL(url => url.origin === issuer.origin
-    && url.pathname === issuer.pathname + '/protocol/openid-connect/auth');
-  await page.getByLabel('Username or email', { exact: true }).fill(fixture.username);
-  await page.getByLabel('Password', { exact: true }).fill(fixture.password);
-  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await page.waitForURL(url => url.origin === studio.origin && url.pathname !== '/auth/callback'
-    && url.pathname !== '/login');
+  if (issuer) {
+    stage = 'studio_login';
+    await page.goto(new URL('/login', studio).href, { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.waitForURL(url => url.origin === issuer.origin
+      && url.pathname === issuer.pathname + '/protocol/openid-connect/auth');
+    await page.getByLabel('Username or email', { exact: true }).fill(fixture.username);
+    await page.getByLabel('Password', { exact: true }).fill(fixture.password);
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+    await page.waitForURL(url => url.origin === studio.origin && url.pathname !== '/auth/callback'
+      && url.pathname !== '/login');
+  }
   stage = 'factory_launch';
   await page.goto(new URL('/create', studio).href, { timeout: 10_000 });
   await page.getByRole('button', { name: 'Start Build', exact: true }).first().click();
@@ -64,8 +68,16 @@ try {
   await page.getByText(ACK, { exact: true }).first().waitFor({ state: 'visible', timeout: 20_000 });
   stage = 'gateway_receipt';
   assert.deepEqual(await gatewayState(), { ready: true, synthetic_posts: 1, admitted: 1 });
+  stage = 'oversize';
+  const oversized = await context.request.post('http://fixture-gateway:8765/v1/chat/completions', {
+    timeout: 2_000, maxRedirects: 0, headers: { Authorization: 'Bearer factory-inert-fixture' },
+    data: { model: 'gpt-5-nano', messages: [{ role: 'user', content: 'Synthetic limit check' }],
+      max_completion_tokens: 4097 },
+  });
+  assert.equal(oversized.status(), 400);
+  assert.deepEqual(await gatewayState(), { ready: true, synthetic_posts: 1, admitted: 1 });
   console.log(JSON.stringify({ phase: 'studio_value_interview', typed_ack_visible: true,
-    synthetic_posts: 1, admitted: 1 }));
+    synthetic_posts: 1, admitted: 1, oversize_denied: true }));
 } catch {
   console.log(JSON.stringify({ phase: 'studio_value_interview', failed_stage: stage }));
   process.exitCode = 1;
