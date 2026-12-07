@@ -15,13 +15,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 11
+          fetch-depth: 12
       - name: Verify exact auth source and harness-only overlay
         run: |
           set -euo pipefail
           source=25be603fed81bdb004cc91aee8095e2260e36b09
-          test "$(git rev-parse HEAD^)" = "ea1ffaf7936956e993c3e44c6cb131572dc74137"
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = "$source"
+          test "$(git rev-parse HEAD^)" = "c1942dfa7e278f3fc22c4d3ed582b912d502f445"
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = "$source"
           diff -u <(printf '%s\n' .github/workflows/native-rehearsal.yml .local/managed-preview/private-preview.mjs .local/managed-preview/rehearse.py .local/managed-preview/test_rehearse.py .local/native-studio/bootstrap.sh .local/native-studio/dashboard-renewal.mjs .local/native-studio/test-bootstrap.py) <(git diff --name-only "$source" HEAD)
       - uses: actions/setup-python@v7
         with:

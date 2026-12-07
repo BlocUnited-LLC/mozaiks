@@ -96,32 +96,50 @@ async function save(page, title) {
   return body.thread.thread_id;
 }
 
-async function read(page, id, expected, report = () => {}) {
+async function read(page, id, expected, report = () => {}, readyDocument = null) {
   let receipt;
   try {
-    receipt = await page.evaluate(async ({ id, expected }) => {
+    receipt = await page.evaluate(async ({ id, expected, readyDocument }) => {
+      const adapter = window.mozaiksAuth;
+      const prior = window[Symbol.for('mozaiks.fixture.reload-ready')];
+      const observer = readyDocument === null ? {} : {
+        token_ready: true,
+        same_document: performance.timeOrigin === readyDocument,
+        expected_route: window.location.pathname === '/tasks',
+        adapter_present: Boolean(adapter),
+        adapter_replaced: Boolean(prior && adapter && prior !== adapter),
+        getter_present: typeof adapter?.getAccessToken === 'function',
+        getter_threw: false,
+        token_present: false,
+      };
+      const diagnose = outcome => ({ ...outcome, ...observer });
       let token;
-      try { token = await window.mozaiksAuth?.getAccessToken(); }
-      catch { return { stage: 'token_acquisition' }; }
-      if (typeof token !== 'string' || !token) return { stage: 'token_acquisition' };
+      try { token = await adapter?.getAccessToken(); }
+      catch {
+        if (readyDocument !== null) observer.getter_threw = true;
+        return diagnose({ stage: 'token_acquisition' });
+      }
+      const present = typeof token === 'string' && token.length > 0;
+      if (readyDocument !== null) observer.token_present = present;
+      if (!present) return diagnose({ stage: 'token_acquisition' });
       let response;
       try {
         response = await fetch('/api/modules/messages/get_thread', {
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           redirect: 'error', method: 'POST', body: JSON.stringify({ params: { thread_id: id } }),
         });
-      } catch { return { stage: 'fetch' }; }
+      } catch { return diagnose({ stage: 'fetch' }); }
       const family = Math.floor(response.status / 100);
       const status_family = [1, 2, 3, 4, 5].includes(family) ? family : 0;
       const http_ok = response.status === 200;
       let body;
       try { body = await response.json(); }
-      catch { return { stage: 'response_json', status_family, http_ok }; }
+      catch { return diagnose({ stage: 'response_json', status_family, http_ok }); }
       const result_ok = expected ? body?.thread?.thread_id === id : body?.thread === null
         && Array.isArray(body.messages) && body.messages.length === 0;
-      return { stage: !http_ok ? 'http_status' : result_ok ? 'complete' : 'response_shape',
-        status_family, http_ok, result_ok };
-    }, { id, expected });
+      return diagnose({ stage: !http_ok ? 'http_status' : result_ok ? 'complete' : 'response_shape',
+        status_family, http_ok, result_ok });
+    }, { id, expected, readyDocument });
   } catch {
     let expected_route = false;
     try { expected_route = new URL(page.url()).pathname === '/tasks'; } catch {}
@@ -141,12 +159,17 @@ export async function verifyOwnReload(page, id, setStep, report) {
   setStep('reload_session');
   await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
   setStep('reload_token');
-  await page.waitForFunction(async () => {
-    const token = await window.mozaiksAuth?.getAccessToken();
-    return typeof token === 'string' && token.length > 0;
+  const ready = await page.waitForFunction(async () => {
+    const adapter = window.mozaiksAuth;
+    const token = await adapter?.getAccessToken();
+    if (typeof token !== 'string' || token.length === 0) return false;
+    window[Symbol.for('mozaiks.fixture.reload-ready')] = adapter;
+    return { timeOrigin: performance.timeOrigin };
   });
+  const { timeOrigin } = await ready.jsonValue();
+  await ready.dispose();
   setStep('own_read_after_reload');
-  await read(page, id, true, report);
+  await read(page, id, true, report, timeOrigin);
 }
 
 export async function checkPrivatePreview(browser, fixture) {
@@ -246,9 +269,50 @@ async function selfTestReadReceipts() {
   }
 }
 
+async function selfTestReloadObserver() {
+  for (const scenario of ['stable', 'absence', 'replacement', 'missing', 'throw', 'navigation']) {
+    let document = { timeOrigin: 10 };
+    const adapter = { getCurrentUser: async () => ({ id: 'synthetic' }), getAccessToken: () => 'synthetic' };
+    let browser = { mozaiksAuth: adapter, location: { pathname: '/tasks' } };
+    const evaluate = (fn, args) => new Function('window', 'performance', 'fetch', 'args',
+      'return (' + fn + ')(args)')(browser, document,
+      async () => ({ status: 200, json: async () => ({ thread: { thread_id: 'synthetic' } }) }), args);
+    const page = {
+      evaluate, reload: async () => ({ ok: () => true }),
+      waitForFunction: async fn => {
+        const value = await evaluate(fn);
+        assert(value);
+        return { jsonValue: async () => value, dispose: async () => {} };
+      },
+    };
+    let receipt;
+    const run = verifyOwnReload(page, 'synthetic', step => {
+      if (step !== 'own_read_after_reload') return;
+      if (scenario === 'absence') delete browser.mozaiksAuth;
+      if (scenario === 'replacement') browser.mozaiksAuth = { getAccessToken: () => null };
+      if (scenario === 'missing') adapter.getAccessToken = () => null;
+      if (scenario === 'throw') adapter.getAccessToken = () => { throw Error('synthetic'); };
+      if (scenario === 'navigation') {
+        document = { timeOrigin: 11 };
+        browser = { location: { pathname: '/login' } };
+      }
+    }, value => { receipt = value; });
+    if (scenario === 'stable') await run; else await assert.rejects(run);
+    assert.equal(receipt.token_ready, true);
+    assert.equal(receipt.token_present, scenario === 'stable');
+    assert.equal(receipt.adapter_replaced, scenario === 'replacement');
+    assert.equal(receipt.getter_threw, scenario === 'throw');
+    assert.equal(receipt.same_document, scenario !== 'navigation');
+    assert.equal(receipt.expected_route, scenario !== 'navigation');
+    assert.equal(receipt.adapter_present, !['absence', 'navigation'].includes(scenario));
+    assert(!JSON.stringify(receipt).includes('synthetic'));
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === '--self-test') {
     await selfTestReadReceipts();
+    await selfTestReloadObserver();
     process.exit(0);
   }
   let browser;

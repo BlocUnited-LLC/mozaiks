@@ -195,7 +195,9 @@ async def main(root):
                         if event["phase"] == "member_private_reload" and isinstance(event.get("read_checks"), dict):
                             read_checks = event["read_checks"]
                             receipt["read_checks"] = {
-                                key: read_checks[key] for key in ("http_ok", "result_ok", "expected_route")
+                                key: read_checks[key] for key in ("http_ok", "result_ok", "expected_route",
+                                            "token_ready", "same_document", "adapter_present",
+                                            "adapter_replaced", "getter_present", "getter_threw", "token_present")
                                 if type(read_checks.get(key)) is bool
                             }
                             stage = read_checks.get("stage")
