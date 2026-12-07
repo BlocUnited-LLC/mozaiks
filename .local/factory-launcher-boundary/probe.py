@@ -1,122 +1,140 @@
-"""Credentialless kernel boundary canary. Only synthetic local sockets are used."""
-import errno
+"""Test-only Docker network witness. Run with an already-loaded Python image ID."""
+import argparse
 import json
-import os
-from pathlib import Path
-import selectors
+import re
 import signal
-import socket
 import subprocess
-import sys
 import tempfile
+import uuid
 
 
-def probe_outside(address, port):
-    with socket.socket() as candidate:
-        candidate.settimeout(1)
-        try:
-            candidate.connect((address, port))
-        except OSError as exc:
-            return exc.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
-    return False
+GATEWAY = """
+import socket
+with socket.socket() as listener:
+    listener.settimeout(25)
+    listener.bind(('0.0.0.0', 8765))
+    listener.listen()
+    with listener.accept()[0] as client:
+        client.settimeout(2)
+        if client.recv(16) != b'fixture':
+            raise SystemExit(1)
+        client.sendall(b'ok')
+"""
 
-
-STAGES = {"namespace_setup", "loopback_setup", "denied_route", "loopback_probe",
-          "child_identification", "teardown", "receipt", "invocation"}
-
-
-class BoundaryFailure(RuntimeError):
-    def __init__(self, stage):
-        self.stage = stage if stage in STAGES else "receipt"
-
-
-def inside(address, port):
-    # Dependencies are installed before namespace entry. Only loopback is brought up.
+WORKER = """
+import errno, socket, time
+with socket.socket() as direct:
+    direct.settimeout(2)
     try:
-        subprocess.run(["ip", "link", "set", "lo", "up"], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-        if {name for _, name in socket.if_nameindex()} != {"lo"}:
-            raise BoundaryFailure("loopback_setup")
-    except (OSError, subprocess.SubprocessError):
-        raise BoundaryFailure("loopback_setup") from None
+        direct.connect(('192.0.2.1', 9))
+    except OSError as failure:
+        if failure.errno not in {errno.ENETUNREACH, errno.EHOSTUNREACH}:
+            raise
+    else:
+        raise SystemExit('unexpected route')
+for attempt in range(12):
     try:
-        if not probe_outside(address, port):
-            raise BoundaryFailure("denied_route")
-    except OSError:
-        raise BoundaryFailure("denied_route") from None
-    try:
-        with socket.socket() as gateway:
-            gateway.bind(("127.0.0.1", 0))
-            gateway.listen()
-            with socket.create_connection(gateway.getsockname(), timeout=1):
-                peer, _ = gateway.accept()
-                peer.close()
-            print(json.dumps({"loopback_reachable": True, "outside_route_denied": True}), flush=True)
-            signal.pause()
-    except OSError:
-        raise BoundaryFailure("loopback_probe") from None
+        with socket.create_connection(('gateway', 8765), timeout=1) as channel:
+            channel.sendall(b'fixture')
+            if channel.recv(8) != b'ok':
+                raise SystemExit(1)
+        break
+    except ConnectionRefusedError:
+        time.sleep(0.25)
+else:
+    raise SystemExit(1)
+"""
 
 
-def run():
-    # A non-loopback TEST-NET address is used only inside the interface-free namespace.
-    with tempfile.TemporaryDirectory(prefix="factory-egress-") as scratch:
-        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": scratch, "TMPDIR": scratch,
-               "PYTHON_DOTENV_DISABLED": "1"}
-        process = subprocess.Popen(
-            ["unshare", "--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=SIGKILL",
-             "--mount-proc", "--", sys.executable, "-B", str(Path(__file__).resolve()),
-             "--inside", "192.0.2.1", "9"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+def docker(*args, check=True):
+    with tempfile.TemporaryDirectory(prefix="fixture-docker-config-") as config:
+        return subprocess.run(
+            ["docker", "--config", config, "--host", "unix:///var/run/docker.sock", *args],
+            check=check, timeout=15, text=True, stdin=subprocess.DEVNULL, capture_output=True,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
         )
-        child_fd = None
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                if not selector.select(8):
-                    raise BoundaryFailure("namespace_setup")
-            line = process.stdout.readline()
-            if not line:
-                raise BoundaryFailure("namespace_setup")
-            value = json.loads(line)
-            if isinstance(value, dict) and value.get("stage") in STAGES:
-                raise BoundaryFailure(value["stage"])
-            if value != {"loopback_reachable": True, "outside_route_denied": True}:
-                raise BoundaryFailure("receipt")
-            try:
-                owned = Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
-                if len(owned) != 1:
-                    raise BoundaryFailure("child_identification")
-                child_fd = os.pidfd_open(int(owned[0]))
-            except (OSError, ValueError):
-                raise BoundaryFailure("child_identification") from None
-            try:
-                process.kill()
-                process.wait(timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                raise BoundaryFailure("teardown") from None
-            with selectors.DefaultSelector() as selector:
-                selector.register(child_fd, selectors.EVENT_READ)
-                if not selector.select(5):
-                    raise BoundaryFailure("teardown")
-            print(json.dumps({**value, "namespace_init_exited_after_wrapper_kill": True}))
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
-            if child_fd is not None:
-                os.close(child_fd)
+
+
+def object_id(value):
+    if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError("unexpected Docker object identity")
+    return value
+
+
+def verified_config(container, network):
+    host = container["HostConfig"]
+    config = container["Config"]
+    return (set(container["NetworkSettings"]["Networks"]) == {network}
+            and host["CapDrop"] == ["ALL"] and not host["CapAdd"]
+            and not host["Privileged"] and not container["Mounts"]
+            and not host["PortBindings"] and host["ReadonlyRootfs"]
+            and host["RestartPolicy"]["Name"] == "no"
+            and "no-new-privileges" in host["SecurityOpt"]
+            and config["User"] == "65534:65534")
+
+
+def main(image):
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", image) is None:
+        raise ValueError("use an already-loaded immutable local image ID")
+    if (data := json.loads(docker("image", "inspect", image).stdout)[0])["Id"] != image or data["Config"].get("Volumes"):
+        raise RuntimeError("approved image identity and no declared volumes required")
+    label = "org.mozaiks.test-boundary=" + uuid.uuid4().hex
+    network_name = "factory-boundary-" + label.split("=")[1]
+    owned = []
+    network_id = None
+    try:
+        network_id = object_id(docker("network", "create", "--internal", "--label", label, network_name).stdout.strip())
+        net = json.loads(docker("network", "inspect", network_id).stdout)[0]
+        if net["Id"] != network_id or net["Internal"] is not True or net["EnableIPv6"]:
+            raise RuntimeError("internal-only IPv4 network required")
+        for alias, script in [("gateway", GATEWAY), ("worker", WORKER)]:
+            identity = object_id(docker(
+                "create", "--pull=never", "--network", network_name, "--network-alias", alias,
+                "--label", label, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--read-only", "--user", "65534:65534", "--restart=no",
+                "--pids-limit=32", "--memory=128m", "--entrypoint", "python3", image,
+                "-I", "-B", "-c", script,
+            ).stdout.strip())
+            owned.append(identity)
+            data = json.loads(docker("inspect", identity).stdout)[0]
+            if data["Id"] != identity or not verified_config(data, network_name):
+                raise RuntimeError("container isolation differs")
+        for identity in owned:
+            docker("start", identity)
+        for identity in reversed(owned):
+            if docker("wait", identity).stdout.strip() != "0":
+                raise RuntimeError("boundary probe failed")
+        print(json.dumps({"inert_gateway_reached": True, "direct_route_denied": True}))
+    finally:
+        # Host supervisor owns removal, independent of the two workload processes.
+        # The workloads do not have a daemon socket or any credentials.
+        for identity in reversed(owned):
+            docker("rm", "-f", identity, check=False)
+        if network_id:
+            docker("network", "rm", network_id, check=False)
+        gone = all(not docker("ps", "-aq", "--no-trunc", "--filter", f"id={identity}").stdout.strip()
+                   for identity in owned)
+        gone = gone and (network_id is None or not docker("network", "ls", "-q", "--no-trunc",
+                                                         "--filter", f"id={network_id}").stdout.strip())
+        if not gone:
+            raise RuntimeError("exact owned cleanup not verified")
+        print(json.dumps({"owned_resources_absent": True}))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("image")
+    def stop(_signum, _frame):
+        raise SystemExit(124)
+    signal.signal(signal.SIGTERM, stop)
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == "--inside":
-            inside(sys.argv[2], int(sys.argv[3]))
-        elif len(sys.argv) == 1:
-            run()
-        else:
-            raise BoundaryFailure("invocation")
-    except (BoundaryFailure, OSError, ValueError, subprocess.SubprocessError) as exc:
-        stage = exc.stage if isinstance(exc, BoundaryFailure) else "receipt"
-        print(json.dumps({"boundary_passed": False, "stage": stage}), flush=True)
+        main(parser.parse_args().image)
+    except subprocess.CalledProcessError as error:
+        # No captured daemon output or object identifier enters the public log.
+        print(json.dumps({"boundary_passed": False, "failure": "docker_command",
+                          "operation": error.cmd[5] if len(error.cmd) > 5 and error.cmd[5] in
+                          {"image", "network", "create", "inspect", "start", "wait", "rm", "ps"} else "unknown"}))
+        raise SystemExit(1) from None
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+        print(json.dumps({"boundary_passed": False, "failure": "probe_or_cleanup"}))
         raise SystemExit(1) from None

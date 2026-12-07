@@ -1,4 +1,4 @@
-name: Factory launcher kernel canary
+name: Factory launcher Docker boundary
 on:
   push:
     branches: [test/factory-launcher-boundary]
@@ -8,19 +8,24 @@ on:
 permissions:
   contents: read
 jobs:
-  kernel-canary:
+  docker-canary:
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify exact source and canary-only overlay
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "1fc0d710bf774b9890b387aa12063bef3e0d9046" HEAD
           diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/factory-launcher-boundary/probe.py) <(git diff --name-only "1fc0d710bf774b9890b387aa12063bef3e0d9046" HEAD)
-      - name: Run inert namespace and wrapper-loss canary
-        run: timeout --kill-after=5s 25s python3 -B .local/factory-launcher-boundary/probe.py
+      - name: Load public fixture image
+        run: timeout --kill-after=5s 60s docker pull python:3.12-slim >/dev/null
+      - name: Verify isolated Docker fixture and exact cleanup
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect --format '{{.Id}}' python:3.12-slim)"
+          timeout --kill-after=45s 70s python3 -B .local/factory-launcher-boundary/probe.py "$image"
