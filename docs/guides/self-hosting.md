@@ -4,6 +4,10 @@ Mozaiks can run on your own machine, server, or cloud account. This guide walks
 through every option from the simplest single-container start to a scalable
 production setup — with plain explanations of the technology at each step.
 
+To run an app you generated with Mozaiks, see
+[Running a Generated App in Production](production-responsibilities.md) for
+what Mozaiks provides and what you provide.
+
 ---
 
 ## What You're Running
