@@ -1413,7 +1413,9 @@ async def _run_one_task(
                     runner_result = await AG2TaskBatchRunner().run(request)
             if runner_result.status is not RunStatus.COMPLETED:
                 last_error = runner_result.error or runner_result.status.value
-                if runner_result.close_reason == "file_choice_failed":
+                # A provider refusal (no credits, rejected key, denied model)
+                # fails every further attempt the same way until the operator acts.
+                if runner_result.close_reason in {"file_choice_failed", "provider_refused"}:
                     raise _TaskRejected(TaskBatchFailure(
                         task_id=str(task["task_id"]), worker_agent=agent_name, failure_kind="execution_failed",
                         error=last_error, attempts=_attempt + 1,

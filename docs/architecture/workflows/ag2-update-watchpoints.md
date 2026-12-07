@@ -111,6 +111,7 @@ intent below remain authoritative for maintainers.
 | `AG2-WP-011` | Typed one-shot Consulting | `AG2StructuredAgentRunner` performs refinement LLM checkpoints while Mozaiks retains artifact policy. | Adopt Consulting when it supports a typed one-question/one-response contract. | `WATCH` | 1.3.4 | `test_ag2_agent_runner.py` |
 | `AG2-WP-012` | App-scoped channel events | Mozaiks projects AG2 WAL events into app-scoped websocket and chat persistence contracts. | Shrink WAL polling when native subscriptions preserve those product boundaries. | `WATCH` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
 | `AG2-WP-013` | Durable human attachment | `_attach_human_client` reconnects hydrated human identity because AG2 lacks public `HubClient.attach_human(...)`. | Delete the private fallback when AG2 exposes public human reattachment. | `ACTIVE` | 1.3.4 | `test_ag2_network_execution_alignment.py` |
+| `AG2-WP-017` | Retry of a refused provider call | `ProviderRefusalMiddleware`, innermost on every workflow agent, raises a provider's refusal of the account or model (HTTP 401, 402, 403 or 404, OpenAI's `insufficient_quota` 429, or Google's `API_KEY_INVALID` 400) as `ModelProviderRefused`, with a fixed provider-neutral message. Task batches close it as `provider_refused` and do not attempt the task again; a refused workflow turn fails the run with that message. AG2's `RetryMiddleware` takes only the exception types to retry, so it still repeats a refused call twice before the refusal reaches Mozaiks. | When `RetryMiddleware` can skip non-retryable errors, or AG2 provider clients raise a typed refusal, stop the repeat and delete the classification. | `ACTIVE` | 1.3.4 | `test_provider_refusal.py` |
 | `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.3.4 | `test_ag2_on_accepted_recall.py` |
 
 For `AG2-WP-003`, also recheck explicit broadcast audiences for declared
@@ -184,6 +185,7 @@ it does not justify retaining both paths.
 | `AG2-WP-010` / `AG2-WP-011` | Direct one-shot agent runners | Consulting lacks the verified typed response and close contract needed here. | Stable typed Consulting primitive; replace direct one-shot calls. | Slice 5B / control-plane alignment |
 | `AG2-WP-012` | WAL polling for product event projection | Native subscriptions do not carry Mozaiks app/transport persistence scope. | App-scoped listener contract; shrink to event conversion. | Runtime alignment |
 | `AG2-WP-013` | Private human-client reattachment fallback | No public durable human attach API exists. | Public `attach_human(...)`; delete all three private-member accesses together. | AG2 compatibility |
+| `AG2-WP-017` | Provider refusal classification and the repeated refused call | `RetryMiddleware` has no way to leave an error unretried, and AG2 has no typed error for a refused account or model. | A retry exclusion or predicate, or a typed provider refusal; delete the classification and the repeat. | AG2 compatibility |
 | `AG2-WP-016` | Second `on_accepted` call for user-bound packets | The hub dispatches a packet before applying the close its accept decided. | AG2 reports that close before dispatch; delete the second call. | AG2 compatibility |
 
 ## Auxiliary Usage Provenance
@@ -798,3 +800,7 @@ Use these with the AG2 team when planning the next alignment pass:
    channel-of-channels or journey primitive), or is the intended pattern
    application-owned sequencing that opens one Workflow channel per step, as
    Mozaiks does today through `extension_registry.json` workflow sequences?
+7. Could `RetryMiddleware` accept errors it must not retry (an exclusion list
+   or a predicate), and could provider clients raise one typed error for a
+   refused account or model (no credits, rejected key, denied or retired
+   model)? Mozaiks classifies these by HTTP status today (`AG2-WP-017`).
