@@ -1,0 +1,26 @@
+name: Factory launcher kernel canary
+on:
+  push:
+    branches: [test/factory-launcher-boundary]
+    paths:
+      - '.github/workflows/factory-launcher-boundary.yml'
+      - '.local/factory-launcher-boundary/probe.py'
+permissions:
+  contents: read
+jobs:
+  kernel-canary:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and canary-only overlay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "1fc0d710bf774b9890b387aa12063bef3e0d9046"
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/factory-launcher-boundary/probe.py) <(git diff --name-only HEAD^ HEAD)
+      - name: Run inert namespace and wrapper-loss canary
+        run: timeout --kill-after=5s 25s python3 -B .local/factory-launcher-boundary/probe.py
