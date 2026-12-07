@@ -172,6 +172,26 @@ def test_a_segment_naming_two_fields_is_not_condensed():
     assert "left out" not in message
 
 
+class ExtraKeyed(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=lambda name: "payload" if name == "first" else name, extra="allow", populate_by_name=False,
+    )
+    __pydantic_extra__: dict[str, dict[str, dict[str, int]]] = Field(init=False)
+    first: A | B
+
+
+def test_a_model_that_allows_extra_data_is_not_condensed():
+    # Codex review round 4: "first" here is extra data, not the aliased field,
+    # and its three errors were taken for union members.
+    with pytest.raises(ValidationError) as caught:
+        ExtraKeyed.model_validate({"payload": {"z": 1}, "first": {"A": {"x": "bad", "y": "bad"}, "B": {"z": "bad"}}})
+    message = describe_validation_error(caught.value, ExtraKeyed)
+
+    assert message.startswith("3 validation errors for ExtraKeyed")
+    assert "first.A.x" in message and "first.A.y" in message and "first.B.z" in message
+    assert "left out" not in message
+
+
 class PathAliased(BaseModel):
     first: A | B = Field(alias="payload")
     second: A = Field(validation_alias=AliasPath("payload", "A"))

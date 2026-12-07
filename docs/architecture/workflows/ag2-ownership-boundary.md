@@ -47,8 +47,9 @@ Where a value fits no member of a union, that feedback keeps only the errors
 of the closest member types and names them in each path
 (`describe_validation_error`). Union sites come from walking each error's
 location along the model's own annotations; where the schema cannot be
-followed unambiguously (a dict key error, a segment naming two fields, a
-discriminated union, a member tag that is not a class name) the walk stops and
+followed unambiguously (a dict key error, a segment claimed by two fields or
+by an alias path, a model that allows extra data, a discriminated union, a
+member tag that is not a class name) the walk stops and
 those errors are kept whole. Closest means the value is the member's kind (not
 rejected at the member's root), then the fewest errors; it is a deterministic
 ranking, not proof of intent, so the number left out is always stated.

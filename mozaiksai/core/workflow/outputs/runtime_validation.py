@@ -151,9 +151,10 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
     value type. Only where the schema is a union is the next segment a member
     tag, so a dict key or field that happens to share a model's name is never
     mistaken for one (Codex review of #1218). Where the schema cannot be
-    followed unambiguously (a dict key error, a segment that names two fields,
-    a discriminated union, a member tag that is not a class name) the walk
-    stops, and the rest of the location is never condensed.
+    followed unambiguously (a dict key error, a segment claimed by two fields or
+    by an alias path, a model that allows extra data, a discriminated union, a
+    member tag that is not a class name) the walk stops, and the rest of the
+    location is never condensed.
     """
     sites: list[tuple[tuple[Any, ...], str]] = []
     annotation: Any = model_cls
@@ -176,6 +177,10 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
                 return sites  # A non-model member's tag cannot be followed further.
             continue
         if _is_model(annotation):
+            if annotation.model_config.get("extra") == "allow":
+                # Extra data may sit under any key, even an aliased field's own
+                # name (Codex review round 4), so no segment names a field for sure.
+                return sites
             claims = [(direct, field) for name, field in annotation.model_fields.items()
                       for direct in [segment in _direct_keys(name, field)]
                       if direct or segment in _path_heads(field)]
