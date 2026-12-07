@@ -198,8 +198,8 @@ Code that reads a secret through this contract (`resolve_secret` in
 1. The environment variable itself, if it is set.
 2. With `provider.type: env`, nothing else: the value is missing.
 3. Otherwise, an Azure Key Vault secret, when `<NAME>_SECRET_NAME` is set in
-   the environment or the entry declares `azure_key_vault.secret_name`. The
-   vault is, in order: `AZURE_KEY_VAULT_URL`, a `vault_url` declared under
+   the environment or the entry declares `azure_key_vault.secret_name`. If
+   both are set, the environment variable wins. The vault is, in order: `AZURE_KEY_VAULT_URL`, a `vault_url` declared under
    `provider.azure_key_vault`, then a vault name from `AZURE_KEY_VAULT_NAME` or
    a declared `vault_name` (as `https://<name>.vault.azure.net/`).
 
