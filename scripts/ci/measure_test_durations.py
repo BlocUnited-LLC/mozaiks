@@ -17,7 +17,9 @@ name, a tab and a timestamp.  Only jobs whose name starts with ``--job-prefix``
 the Docker isolation proof, is not counted twice.  A test's time is the gap
 between its result line and the previous result line in the same job, so
 setup and teardown are counted with the test that follows them; the first
-result is measured from the job's ``collected N items`` line.  Each test's
+result is measured from the job's ``collected N items`` line, and the time
+from the last result to the next line of output (the final teardown, which
+also holds any session-wide teardown) is counted with the last result.  Each test's
 time is added to its top-level collection unit, ``tests/<file>`` or
 ``tests/<directory>``: the units split_tests.py splits.  Run it from a
 checkout of the run's commit: every unit of that checkout's ``tests/`` that
@@ -35,7 +37,7 @@ from pathlib import Path
 
 from split_tests import collection_units, python_file_patterns
 
-_STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z (.*)$")
+_STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z(?: (.*))?$")
 _RESULT = re.compile(r"^(tests/[^:\s]+)::.*? (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?: |$)")
 _COLLECTED = re.compile(r"^collected \d+ items?")
 
@@ -52,6 +54,11 @@ def collection_unit(test_path: str) -> str:
 def measure(lines: list[str], job_prefix: str) -> dict[str, float]:
     """Seconds per collection unit across every matching job in the log."""
     previous: dict[str, datetime] = {}
+    last_unit: dict[str, str] = {}
+    # The gap from a job's latest result to the next line after it. Only the
+    # final result's gap is kept: it is that unit's teardown (Codex review of
+    # #1220), which no later result would otherwise count.
+    tail: dict[str, tuple[str, float]] = {}
     seconds: dict[str, float] = {}
     for line in lines:
         fields = line.split("\t", 2)
@@ -62,17 +69,23 @@ def measure(lines: list[str], job_prefix: str) -> dict[str, float]:
         if match is None:
             continue
         moment = _timestamp(match.group(1), match.group(2))
-        message = match.group(3)
+        message = match.group(3) or ""
         if _COLLECTED.match(message):
             previous[job] = moment
             continue
         result = _RESULT.match(message)
         if result is None:
+            if job in last_unit and job not in tail:
+                tail[job] = (last_unit[job], max(0.0, (moment - previous[job]).total_seconds()))
             continue
+        tail.pop(job, None)
         unit = collection_unit(result.group(1))
         start = previous.get(job, moment)
         seconds[unit] = seconds.get(unit, 0.0) + max(0.0, (moment - start).total_seconds())
         previous[job] = moment
+        last_unit[job] = unit
+    for unit, gap in tail.values():
+        seconds[unit] += gap
     return seconds
 
 

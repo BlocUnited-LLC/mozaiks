@@ -50,9 +50,11 @@ import argparse
 import bisect
 import configparser
 import json
+import math
 import statistics
 import sys
 import tomllib
+import traceback
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import NoReturn
@@ -60,6 +62,9 @@ from typing import NoReturn
 IGNORED_DIRS = {"__pycache__"}
 
 DEFAULT_DURATIONS = Path(__file__).with_name("test_durations.json")
+
+# Printed in place of a selection when this script fails; see run().
+FAILED_SELECTION = "tests/split_tests.py-failed-see-its-error-above"
 
 # pytest's built-in default for python_files, used only when the active
 # configuration does not set the key.
@@ -133,10 +138,10 @@ def load_durations(path: Path) -> dict[str, float]:
         _fail(f"test durations file is not valid JSON: {path}: {exc}")
     seconds = document.get("seconds") if isinstance(document, dict) else None
     if not isinstance(seconds, dict) or not all(
-        isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
         for value in seconds.values()
     ):
-        _fail(f"test durations file needs a 'seconds' object of non-negative numbers: {path}")
+        _fail(f"test durations file needs a 'seconds' object of finite non-negative numbers: {path}")
     return {str(unit): float(value) for unit, value in seconds.items()}
 
 
@@ -270,5 +275,26 @@ def main() -> int:
     return 0
 
 
+def run() -> int:
+    """main(), failing closed through the caller's command substitution.
+
+    ci.yml runs ``pytest $(python scripts/ci/split_tests.py ...)``, where this
+    script's exit status is never checked: with no paths printed, pytest
+    would fall back to its configured ``testpaths`` and run the whole suite in
+    every shard (Codex review of #1220). So on any failure this prints a path
+    that cannot exist, and pytest stops with an error naming it.
+    """
+    try:
+        code = main()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+    except Exception:  # noqa: BLE001 - any failure must reach the job as a failure
+        traceback.print_exc()
+        code = 1
+    if code:
+        print(FAILED_SELECTION)
+    return code
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run())

@@ -11,6 +11,7 @@ import importlib.util
 import itertools
 import json
 import random
+import subprocess
 import sys
 from pathlib import Path
 
@@ -158,17 +159,63 @@ def test_a_new_unit_is_named_on_stderr(tmp_path, monkeypatch, capsys):
     assert "1 test unit(s) have no measured duration" in err
 
 
-@pytest.mark.parametrize("document", [None, "not json", {"seconds": {"tests/test_a.py": -1}}, {"seconds": []}])
+_MALFORMED = [
+    None,
+    "not json",
+    '{"seconds": {"tests/test_a.py": -1}}',
+    '{"seconds": {"tests/test_a.py": 1e309}}',
+    '{"seconds": []}',
+]
+
+
+@pytest.mark.parametrize("document", _MALFORMED)
 def test_a_missing_or_malformed_durations_file_fails_closed(tmp_path, monkeypatch, capsys, document):
     root = _workspace(tmp_path, {"tests/test_a.py": 1, "tests/test_b.py": 1}, None)
     if document is not None:
-        text = document if isinstance(document, str) else json.dumps(document)
-        (root / "durations.json").write_text(text, encoding="utf-8")
+        (root / "durations.json").write_text(document, encoding="utf-8")
 
     with pytest.raises(SystemExit) as stopped:
         _run_shard(monkeypatch, capsys, root, 0, 2)
 
     assert stopped.value.code == 2
+
+
+@pytest.mark.parametrize("document", [None, '{"seconds": {"tests/test_a.py": 1e309}}'])
+def test_a_failed_split_makes_the_shards_pytest_fail_instead_of_running_everything(tmp_path, monkeypatch, capsys, document):
+    # Codex review of #1220: ci.yml runs `pytest $(split_tests.py ...)` and
+    # never checks the script's exit status. An empty selection made pytest
+    # run its configured testpaths, the whole suite, in every shard.
+    root = _workspace(tmp_path, {"tests/test_a.py": 1, "tests/test_b.py": 1}, None)
+    if document is not None:
+        (root / "durations.json").write_text(document, encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "argv", [
+        "split_tests.py", "--shard", "0", "--num-shards", "2", "--durations", "durations.json",
+    ])
+
+    assert split.run() == 2
+    selection = capsys.readouterr().out.split()
+    assert selection == [split.FAILED_SELECTION]
+
+    pytest_run = subprocess.run(
+        [sys.executable, "-m", "pytest", *selection, "-q", "-p", "no:cacheprovider", "--no-header"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+    )
+    assert pytest_run.returncode != 0
+    assert "test_ok" not in pytest_run.stdout
+    assert split.FAILED_SELECTION in pytest_run.stdout + pytest_run.stderr
+
+
+def test_an_unexpected_error_also_prints_the_failed_selection(monkeypatch, capsys):
+    def explode():
+        raise OverflowError("boom")
+
+    monkeypatch.setattr(split, "main", explode)
+
+    assert split.run() == 1
+    captured = capsys.readouterr()
+    assert captured.out.split() == [split.FAILED_SELECTION]
+    assert "OverflowError" in captured.err
 
 
 def test_the_committed_durations_split_this_suite_into_eight_shards():
@@ -200,6 +247,21 @@ def test_measured_time_is_the_gap_to_the_previous_result_in_the_same_job():
     seconds = measure.measure(lines, "test-shard")
 
     assert seconds == {"tests/test_a.py": 11.0, "tests/sub": 30.0, "tests/test_b.py": 60.0}
+
+
+def test_the_last_results_teardown_counts_toward_its_unit():
+    # Codex review of #1220: 601 seconds elapsed, 1 was counted.
+    lines = [
+        _log("test-shard (0)", "00:00", "collected 2 items"),
+        _log("test-shard (0)", "00:01", "tests/test_a.py::test_one PASSED [ 50%]"),
+        _log("test-shard (0)", "00:02", "tests/test_b.py::test_two PASSED [100%]"),
+        _log("test-shard (0)", "10:02", ""),
+        _log("test-shard (0)", "10:03", "===== 2 passed in 603.00s ====="),
+    ]
+
+    seconds = measure.measure(lines, "test-shard")
+
+    assert seconds == {"tests/test_a.py": 1.0, "tests/test_b.py": 601.0}
 
 
 def test_the_refresh_records_units_without_results_as_zero(tmp_path, monkeypatch, capsys):
