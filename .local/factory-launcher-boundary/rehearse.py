@@ -187,12 +187,17 @@ def api_turn(identity, driver):
         status = receipt.get("http_status")
         if isinstance(stage, str) and stage in {
             "gateway_before", "selector_contract", "app_registration", "app_registration_shape",
+            "app_registration_scope",
             "greenfield_transition", "transition_workflow", "transition_socket", "transition_chat",
             "value_engine_socket", "value_engine_prompt", "value_engine_ack",
             "gateway_after", "oversize", "oversize_forwarded", "unexpected_transport",
         }:
+            reason = receipt.get("reason")
             print(json.dumps({"phase": "studio_value_interview", "failed_stage": stage,
-                              "http_status": status if type(status) is int and 100 <= status <= 599 else None}), flush=True)
+                              "http_status": status if type(status) is int and 100 <= status <= 599 else None,
+                              "reason": reason if stage == "greenfield_transition" and reason in (
+                                  "wallet_balance", "model", "target_state", "validation", "other",
+                              ) else None}), flush=True)
         raise RuntimeError("studio_api_turn")
     if receipt != {"phase": "studio_value_interview", "typed_ack_observed": True,
                    "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}:
@@ -249,7 +254,8 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
             studio_env = {key: value for key, value in STUDIO_ENV.items()
                           if not key.startswith(("KEYCLOAK_", "VITE_OIDC_", "MOZAIKS_OIDC_"))}
             studio_env.update(ENVIRONMENT="development", ENV="development", AUTH_ENABLED="false",
-                              AUTH_PROVIDER="none", AUTH_ANON_ACCESS="local", AUTH_ANON_ROLES="admin,user")
+                              AUTH_PROVIDER="none", AUTH_ANON_ACCESS="local", AUTH_ANON_ROLES="admin,user",
+                              MOZAIKS_DEFAULT_USER_ID="anonymous")
         realm_mount = "/opt/keycloak/data/import/native-fixture.json"
         settings = [
             ("fixture-mongo", image, "timeout", ["-k", "5s", "150s", "mongod", "--dbpath", "/tmp",
