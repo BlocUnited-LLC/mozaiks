@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- When an agent's output does not fit any of the shapes a field accepts, it
+  is now told what is wrong with the closest shape instead of with every
+  shape. In a live volunteer-shift build, a page agent added one unknown field
+  to a table, and the error came back as 428 errors, one for each mismatched
+  field of every page component type. Three attempts repeated the field, and
+  the build ended. The same mistake is now reported as one error that names
+  the table type, and the number of errors left out is stated.
 - A rejected repair now gets its one retry even when the repair budget is
   spent. In a live maintenance-request build, the last repair attempt went to
   the module's test data, which was rejected for how it named the record to
