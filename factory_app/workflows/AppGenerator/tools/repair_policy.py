@@ -157,6 +157,10 @@ def prepare_bundle_repair(
     # rejection (live run 28a: a correct fix was rejected for a stray token
     # in another file, and the task was blocked for good). Untried tasks go
     # first so a retry never starves another lane of the shared budget.
+    # retried_task_ids records each spent retry; like selected_task_ids it
+    # survives the nonselecting calls that drop the active proposal, so a
+    # rejection in history pends exactly one retry.
+    retried = {str(task_id) for task_id in prior.get("retried_task_ids") or []}
     candidates: list[tuple[str, str, bool, str]] = []
     for task_id in sorted(grouped) if select_repairs else []:
         items = grouped[task_id]
@@ -173,8 +177,9 @@ def prepare_bundle_repair(
             for item in items:
                 item["block_reason"] = "interrupted_or_no_progress"
             continue
-        candidates.append((task_id, fingerprint, bool(rejected), str(rejected[-1].get("error") or "") if rejected else ""))
-    candidates.sort(key=lambda candidate: candidate[2])  # Untried tasks first; stable by task id.
+        pending = bool(rejected) and task_id not in retried
+        candidates.append((task_id, fingerprint, pending, str(rejected[-1].get("error") or "") if pending else ""))
+    candidates.sort(key=lambda candidate: candidate[2])  # Pending retries last; stable by task id.
     # max_attempts bounds repeated repairs. A task never selected before is not
     # starved by other lanes having spent the budget: live run 39 (mozaiks#1198)
     # spent both attempts on the page and contract tasks, and the eligible
@@ -182,10 +187,11 @@ def prepare_bundle_repair(
     # is recorded in selected_task_ids, which survives the nonselecting calls
     # that drop the active proposal, so each task is selected at most once
     # beyond the budget and the total stays bounded by the approved inventory.
-    # A rejected candidate saved nothing, so its one retry is that same repair,
-    # not another: it too runs beyond the budget (live run 53: the contract
-    # task's fixture was rejected on the last attempt, and its retry naming the
-    # record-binding rule never ran). A second rejection blocks it above.
+    # A rejected candidate saved nothing, so its one pending retry is that same
+    # repair, not another: it too runs beyond the budget (live run 53: the
+    # contract task's fixture was rejected on the last attempt, and its retry
+    # naming the record-binding rule never ran). Choosing it spends it, and a
+    # second rejection blocks the task above.
     tried = {str(task_id) for task_id in prior.get("selected_task_ids") or []}
     for task_id, fingerprint, retry, rejection in candidates:
         items = grouped[task_id]
@@ -244,6 +250,7 @@ def prepare_bundle_repair(
         "failure_fingerprint": chosen["failure_fingerprint"] if chosen else active.get("failure_fingerprint"),
         "no_progress": no_progress, "active": chosen, "history": history,
         "selected_task_ids": sorted(tried | ({chosen["task_id"]} if chosen else set())),
+        "retried_task_ids": sorted(retried | ({chosen["task_id"]} if chosen and "previous_rejection" in chosen else set())),
     }
     for suffix, value in {
         "status": status, "target": result["target_agent"], "attempt_count": attempts,

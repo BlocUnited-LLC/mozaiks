@@ -1398,6 +1398,40 @@ def test_a_rejected_repair_keeps_its_one_retry_when_the_budget_is_spent():
     assert blocked["diagnostics"][0]["block_reason"] == "interrupted_or_no_progress"
 
 
+def test_a_spent_retry_does_not_let_the_task_past_the_budget_again():
+    # Codex review of the retry fix: "any rejection in history" exempted the
+    # task from the cap forever; each new diagnostic selected it again.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+
+    def failing(error):
+        return {"passed": False, "diagnostics": [{"path": service, "error": error}]}
+
+    def settle(status, error=None):
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": status, **({"error": error} if error else {})}
+        context.set("bundle_repair_result", state)
+
+    prepare_bundle_repair(failing("one"), context)
+    settle("responded")
+    prepare_bundle_repair(failing("two"), context)
+    settle("rejected", "repo.py: invalid syntax")
+    retry = prepare_bundle_repair(failing("two"), context)
+    assert retry["attempt"] == 3 and retry["active"]["previous_rejection"] == "repo.py: invalid syntax"
+    settle("responded")
+    # A nonselecting call drops the active proposal; the spent retry must survive it.
+    prepare_bundle_repair(failing("three"), context, select_repairs=False)
+    assert context.get("bundle_repair_result")["retried_task_ids"] == ["services"]
+
+    for error in ("four", "five"):
+        after = prepare_bundle_repair(failing(error), context)
+        assert after["status"] == "blocked" and after["active"] is None and after["attempt"] == 3
+        assert after["diagnostics"][0].get("block_reason") != "rejected_retry_pending"
+
+
 def test_a_task_that_responded_still_waits_on_the_spent_budget():
     from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 
