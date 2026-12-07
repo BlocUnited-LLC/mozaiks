@@ -174,7 +174,14 @@ async def main(root):
                     except json.JSONDecodeError:
                         continue
                     if isinstance(event, dict) and event.get("phase") in allowed and event.get("status") == "failed":
-                        print(json.dumps({"phase": event["phase"], "status": "failed"}))
+                        steps = {"open_login", "preview_sign_in_button", "provider_authorize",
+                                 "provider_form", "provider_submit", "generated_landing",
+                                 "generated_session"}
+                        receipt = {"phase": event["phase"], "status": "failed"}
+                        step = event.get("step")
+                        if isinstance(step, str) and step in steps:
+                            receipt["step"] = step
+                        print(json.dumps(receipt))
                 raise RuntimeError("Managed private browser failed")
             print(json.dumps({"phase": "managed_private_browser", "owner_admin": True,
                               "members_admin_denied": 2, "private_records_reloaded": 2,

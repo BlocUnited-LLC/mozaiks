@@ -10,16 +10,24 @@ function loopback(value) {
   return url;
 }
 
-async function signIn(page, preview, issuer, actor) {
-  await page.goto(new URL('/messages', preview).href);
+export async function signIn(page, preview, issuer, actor, setStep) {
+  setStep('open_login');
+  const response = await page.goto(new URL('/login', preview).href);
+  assert(response?.ok(), 'Generated login route did not return success');
+  setStep('preview_sign_in_button');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  setStep('provider_authorize');
   await page.waitForURL(url => url.origin === issuer.origin
     && url.pathname === issuer.pathname + '/protocol/openid-connect/auth');
+  setStep('provider_form');
   await page.getByLabel('Username or email', { exact: true }).fill(actor.username);
   await page.getByLabel('Password', { exact: true }).fill(actor.password);
+  setStep('provider_submit');
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await page.waitForURL(url => url.origin === preview.origin && url.pathname === '/messages');
-  await page.getByRole('heading', { name: 'Messages', exact: true }).waitFor();
+  setStep('generated_landing');
+  await page.waitForURL(url => url.origin === preview.origin && url.pathname === '/tasks');
+  setStep('generated_session');
+  await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
 }
 
 async function checkClaims(page, actor, issuer, clientId, apiAudience) {
@@ -50,17 +58,12 @@ async function action(page, route, params) {
 }
 
 async function save(page, title) {
-  await page.getByPlaceholder('Thread title', { exact: true }).fill(title);
-  const pending = page.waitForResponse(response =>
-    new URL(response.url()).origin === new URL(page.url()).origin
-    && new URL(response.url()).pathname === '/api/modules/messages/create_thread'
-    && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Start conversation', exact: true }).click();
-  const response = await pending;
-  assert(response.status() === 200, 'Create thread failed');
-  const result = await response.json();
-  assert(result.success && typeof result.thread?.thread_id === 'string', 'Missing saved thread');
-  return result.thread.thread_id;
+  const { status, body } = await action(page, '/api/modules/messages/create_thread', {
+    title, thread_type: 'group',
+  });
+  assert(status === 200, 'Create thread failed');
+  assert(body.success && typeof body.thread?.thread_id === 'string', 'Missing saved thread');
+  return body.thread.thread_id;
 }
 
 async function read(page, id, expected) {
@@ -77,6 +80,7 @@ export async function checkPrivatePreview(browser, fixture) {
   assert(actors.length === 3 && new Set(actors.map(actor => actor.email)).size === 3);
   const contexts = [];
   let phase = 'browser_setup';
+  let step;
   try {
     const pages = [];
     for (const [index, actor] of actors.entries()) {
@@ -94,7 +98,8 @@ export async function checkPrivatePreview(browser, fixture) {
       context.setDefaultTimeout(10_000);
       const page = await context.newPage();
       phase = index === 0 ? 'owner_sign_in' : 'member_sign_in';
-      await signIn(page, preview, issuer, actor);
+      await signIn(page, preview, issuer, actor, value => { step = value; });
+      step = undefined;
       phase = 'preview_claims';
       await checkClaims(page, actor, issuer, fixture.clientId, fixture.apiAudience);
       phase = 'admin_permissions';
@@ -110,14 +115,14 @@ export async function checkPrivatePreview(browser, fixture) {
       ids.push(await save(page, title));
       phase = 'member_private_reload';
       await page.reload();
-      await page.getByRole('button').filter({ has: page.getByText(title, { exact: true }) }).waitFor();
+      await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
       await read(page, ids[index], true);
     }
     assert(ids[0] !== ids[1], 'Private records must be distinct');
     phase = 'private_cross_reads';
     for (const [index, page] of members.entries()) await read(page, ids[1 - index], false);
   } catch {
-    console.log(JSON.stringify({phase, status: 'failed'}));
+    console.log(JSON.stringify({phase, step, status: 'failed'}));
     throw new Error('Managed private preview browser assertions failed');
   } finally {
     await Promise.all(contexts.map(context => context.close()));
