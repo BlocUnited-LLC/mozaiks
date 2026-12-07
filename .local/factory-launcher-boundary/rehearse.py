@@ -284,7 +284,7 @@ def api_turn(identity, driver):
                               ) if type(count := counters.get(key)) is int and 0 <= count <= 100000}
                               if isinstance(counters := receipt.get("event_counts"), dict) else None}), flush=True)
         raise RuntimeError("studio_api_turn")
-    if receipt != {"phase": "studio_value_interview", "typed_ack_observed": True,
+    if receipt != {"phase": "studio_value_interview", "startup_prompt_observed": True,
                    "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}:
         raise RuntimeError("studio_api_receipt")
     print(json.dumps(receipt), flush=True)

@@ -8,8 +8,7 @@ import websockets
 
 BASE = "http://127.0.0.1:8000"
 GATEWAY = "http://fixture-gateway:8765"
-BRIEF = "Build a private reading list for readers to save books and make a short reading plan."
-ACK = "I have enough detail to plan the reading list."
+OPENER = "What would you like to build?"
 
 
 class Stop(RuntimeError):
@@ -64,7 +63,7 @@ def socket_path(launch):
     return "ws://127.0.0.1:8000" + path
 
 
-EVENTS = ("meta", "ping", "awaiting_reply", "run_complete", "text", "tool", "error", "other", "submitted")
+EVENTS = ("meta", "ping", "awaiting_reply", "run_complete", "text", "tool", "error", "other")
 
 def socket_error(data):
     code = data.get("error_code") or data.get("code")
@@ -83,7 +82,7 @@ def socket_error(data):
 
 
 async def receive_turn(launch):
-    sent = False
+    saw_opener = False
     counts = dict.fromkeys(EVENTS, 0)
     pause_agent = None
     chat = launch.get("chat_id")
@@ -112,35 +111,21 @@ async def receive_turn(launch):
                     raise Stop(stage, reason=socket_error(data), counts=counts)
                 elif category == "awaiting_reply":
                     pause_agent = data.get("source_agent")
+                elif category == "text":
+                    agent = data.get("agent") or data.get("sender") or data.get("name")
+                    content = data.get("content") or data.get("full_content")
+                    saw_opener |= (
+                        agent == "ValueInterviewAgent" and not data.get("_mozaiks_hide") and content == OPENER
+                    )
                 elif category == "run_complete":
                     status = str(data.get("status") or "").strip().lower()
                     if status == "failed" or data.get("failed") is True:
                         raise Stop(stage, reason=socket_error(data), counts=counts)
-                    if not sent and (status == "paused" or data.get("awaiting_user_input") is True):
-                        if (data.get("chat_id") or chat) != chat or (data.get("agent") or pause_agent) not in (
-                            None, "", "ValueInterviewAgent",
-                        ):
+                    if status == "paused" or data.get("awaiting_user_input") is True:
+                        if ((data.get("chat_id") or chat) != chat
+                                or (data.get("agent") or pause_agent) != "ValueInterviewAgent"
+                                or not saw_opener):
                             raise Stop(stage, reason="prompt_mismatch", counts=counts)
-                        await asyncio.sleep(2)
-                        await ws.send(json.dumps({"type": "user.input.submit", "chat_id": chat, "text": BRIEF,
-                                                  "context": {"source": "live_journey_driver",
-                                                              "conversation_mode": "workflow"}}))
-                        sent = True
-                        counts["submitted"] = 1
-                        stage = "value_engine_ack"
-                elif not sent and category == "tool" and (
-                    data.get("interaction_type") == "input_request" or data.get("component_type") == "UserInputRequest"
-                ) and data.get("awaiting_response") is True:
-                    await ws.send(json.dumps({"type": "tool_call_response", "tool_call_id": data["tool_call_id"],
-                                              "response": {"status": "submitted", "text": BRIEF,
-                                                           "user_input": BRIEF, "user_response": BRIEF}}))
-                    sent = True
-                    counts["submitted"] = 1
-                    stage = "value_engine_ack"
-                elif sent and category == "text":
-                    agent = data.get("agent") or data.get("sender") or data.get("name")
-                    content = data.get("content") or data.get("full_content")
-                    if agent == "ValueInterviewAgent" and not data.get("_mozaiks_hide") and content == ACK:
                         return
     except TimeoutError:
         raise Stop(stage, reason="no_event" if not sum(counts.values()) else "prompt_mismatch", counts=counts) from None
@@ -180,7 +165,7 @@ async def main():
             raise Stop("oversize", response.status_code)
         if await request(client, "GET", GATEWAY + "/fixture/ready", "gateway_after") != after:
             raise Stop("oversize_forwarded")
-        print(json.dumps({"phase": "studio_value_interview", "typed_ack_observed": True,
+        print(json.dumps({"phase": "studio_value_interview", "startup_prompt_observed": True,
                           "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}))
 
 

@@ -71,7 +71,7 @@ def fixture_reply(payload):
     if set(fields) == {"agent_message", "outcome"} and set(fields["outcome"].get("enum", [])) == {
         "needs_input", "ready"
     }:
-        return {"agent_message": "I have enough detail to plan the reading list.", "outcome": "ready"}
+        return {"agent_message": "What would you like to build?", "outcome": "needs_input"}
     if not schema:
         return {}
     raise ValueError("unexpected structured fixture contract")
