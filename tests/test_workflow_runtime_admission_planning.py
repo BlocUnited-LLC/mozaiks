@@ -28,9 +28,14 @@ from mozaiksai.core.validation import (
 from tests.service_package_marker_migration_helpers import (
     RUNTIME_ADMISSION_PATHS,
     registry_before_runtime_admission,
+    registry_without_families,
 )
 from tests.test_app_family_materialization_b2a import _extended_fixture
-from tests.test_compilation_plan import _PRE_RUNTIME_ADMISSION_PLAN_DIGEST, _corpus_graph
+from tests.test_compilation_plan import (
+    _PRE_RUNTIME_ADMISSION_PLAN_DIGEST,
+    _RUNTIME_ADMISSION_PLAN_DIGEST,
+    _corpus_graph,
+)
 from tests.test_generated_workflow_validation_public_api import _files
 
 
@@ -44,14 +49,16 @@ def _runtime_row_digests(registry):
 
 def test_runtime_rows_preserve_every_prior_unit_and_exact_registry_migration():
     graph, payloads = _corpus_graph()
-    prior_registry = registry_before_runtime_admission()
-    current_registry = build_app_layout_registry()
+    # The later .dockerignore row adds a unit and carries its own proof.
+    prior_registry = registry_without_families(".dockerignore", registry=registry_before_runtime_admission())
+    current_registry = registry_without_families(".dockerignore", registry=build_app_layout_registry())
     previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=prior_registry)
     current = derive_compilation_plan(graph=graph, payloads=payloads, registry=current_registry)
     added_rows = _runtime_row_digests(current_registry)
     assert len(added_rows) == 3
     assert len(current_registry.families) == len(prior_registry.families) + 3
     assert previous.plan_digest == _PRE_RUNTIME_ADMISSION_PLAN_DIGEST
+    assert current.plan_digest == _RUNTIME_ADMISSION_PLAN_DIGEST
     assert len(previous.units) == 61
     assert len(current.units) == 64
     retained = [unit for unit in current.units if unit.family_identity_digest not in added_rows]

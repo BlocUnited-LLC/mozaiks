@@ -35,7 +35,10 @@ from mozaiksai.core.semantics.plan_authority import (
     build_compilation_plan_authority_inputs,
     validate_compilation_plan_against_authority,
 )
-from tests.service_package_marker_migration_helpers import registry_before_runtime_admission
+from tests.service_package_marker_migration_helpers import (
+    registry_before_runtime_admission,
+    registry_without_families,
+)
 from tests.test_compilation_plan import _corpus_graph, _registry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,7 +244,8 @@ def test_every_preexisting_corpus_unit_keeps_exact_bytes_and_identity() -> None:
     # rather than relying solely on the aggregate plan's serialization digest.
     graph, payloads = _corpus_graph()
     historical = derive_compilation_plan(
-        graph=graph, payloads=payloads, registry=registry_before_runtime_admission(),
+        graph=graph, payloads=payloads,
+        registry=registry_without_families(".dockerignore", registry=registry_before_runtime_admission()),
     )
     rows = [
         {
