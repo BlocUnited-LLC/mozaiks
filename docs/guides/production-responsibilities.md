@@ -275,8 +275,10 @@ authentication, and `ENVIRONMENT=production` switches to production logging.
 **Public apps** (`authRequired: false`). The bundle sets
 `AUTH_ANON_ACCESS=public` in the `Dockerfile` and every `.env*.example`.
 Visitors are anonymous, have no roles, and stay subject to module permissions
-and entitlement gates. Leave `ENV` unset: the runtime refuses `public` with
-`ENV=production`. Admin pages of a public app still need real authentication.
+and entitlement gates. Leave both `ENV` and `ENVIRONMENT` unset, or set them
+to `development`, `local` or `test`: the runtime refuses to start without
+authentication when either names a deployed environment such as `production`.
+Admin pages of a public app still need real authentication.
 See the [public app contract](../architecture/deployment/generated-app-deployment-contract.md#public-app-contract).
 
 Provider setup, social login and other identity providers:
@@ -303,11 +305,14 @@ that instance; chat history stays in MongoDB.
 **More than one instance.** Each instance keeps some state in its own memory:
 
 - **Rate limits.** Set `REDIS_URL` so limits apply across instances, and
-  install a Redis client (the `mozaiks[monitoring]` extra includes one).
-  Without a reachable Redis, each instance limits on its own.
-- **Module events.** `EVENT_BUS_BACKEND` defaults to `noop`, which keeps module
-  events inside one instance. Set `mongo` (MongoDB change streams) or `redis`
-  to share them.
+  install a Redis client (the `mozaiks[monitoring]` extra includes one). If
+  Redis is unreachable when an instance starts, that instance limits on its
+  own. If Redis becomes unreachable after startup, requests are not limited
+  until it recovers, so monitor Redis like the database.
+- **Module events.** A module event reaches only the reactions in the instance
+  that emitted it. Mozaiks does not yet deliver module events across
+  instances, so do not rely on an event raised on one instance being handled
+  on another.
 - **Files.** Generated media (`MOZAIKS_MEDIA_CONTENT_BACKEND`, default
   `local`) and chat uploads (`UPLOAD_STORAGE_DIR`, default `uploads/` in the
   working directory, `/app` in the image) live on the container's disk. They
@@ -324,8 +329,8 @@ that instance; chat history stays in MongoDB.
 - Run at least two instances behind a load balancer if you need rolling
   deploys. See
   [Deploying a New Version](https://github.com/BlocUnited-LLC/mozaiks/blob/main/docs/operations/zero-downtime-deploy.md).
-- For more than one instance, set `REDIS_URL` and `EVENT_BUS_BACKEND`, and move
-  media and uploads off the container disk.
+- For more than one instance, set `REDIS_URL`, monitor Redis, and move media
+  and uploads off the container disk.
 
 ---
 
@@ -538,16 +543,17 @@ CI step. See the [CLI reference](../cli-reference.md#migrations-status).
     provider.
 5. Authenticated app: OIDC issuer, API audience, browser client and HTTPS
     callback configured, `ENV=production` and `ENVIRONMENT=production` set,
-    and a real sign-in tested. Public app: `AUTH_ANON_ACCESS=public` and `ENV`
-    unset.
+    and a real sign-in tested. Public app: `AUTH_ANON_ACCESS=public`, with
+    `ENV` and `ENVIRONMENT` unset or set to a local value.
 6. `MOZAIKS_STARTUP_CHECKS=strict` and
     `MOZAIKS_DATABASE_STARTUP_POLICY=required`.
 7. `INTERNAL_API_KEY` set to at least 32 random characters.
 8. HTTPS in front of port `8000`, WebSockets forwarded, and
     `RATE_LIMIT_CLIENT_HEADER` set for the proxy.
 9. Liveness on `/api/health/live`, readiness on `/api/health/readiness`.
-10. More than one instance: `REDIS_URL`, `EVENT_BUS_BACKEND`, and media and
-    uploads off the container disk.
+10. More than one instance: `REDIS_URL` set and monitored, media and uploads
+    off the container disk, and no reliance on module events crossing
+    instances.
 11. Logs collected, alerts on the events above, and an uptime check.
 12. Backups scheduled and one restore tested.
 13. `evaluate_readiness_requirements` reports `ready`, and
