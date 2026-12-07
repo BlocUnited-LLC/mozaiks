@@ -139,6 +139,16 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
     assert "Dockerfile" not in without["artifacts"] and ".dockerignore" not in without["artifacts"]
 
 
+def test_a_dockerignore_alone_does_not_require_the_deployment_scaffold() -> None:
+    from factory_app.workflows.AppGenerator.tools.app_validation import (
+        _requires_deployment_artifacts,
+    )
+
+    # A user's own .dockerignore is not evidence that deployment artifacts were requested.
+    assert _requires_deployment_artifacts({".dockerignore": ".env"}, {}) is False
+    assert _requires_deployment_artifacts({"Dockerfile": "FROM python:3.13-slim"}, {}) is True
+
+
 def test_generate_artifacts_include_workflow_when_requested() -> None:
     result = generate_deployment_artifacts(
         app_id="demo_app",
