@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import functools
 import hashlib
 import json
 import logging
@@ -881,6 +883,19 @@ def _workspace_build_context_root(context_variables: Any | None) -> Path | None:
 _ASSEMBLING_WORKFLOW = "AppGenerator"
 
 
+@functools.lru_cache(maxsize=4)
+def _parsed_declarations(text: str) -> Any:
+    """``yaml.safe_load(text)``, parsed once per distinct text; callers take a copy.
+
+    One assembly checks its selected packs' workspace registration dozens of
+    times, and each check re-parsed AppGenerator's 79 KB declarations: 59
+    parses, 23 of a profiled test's 47 seconds. The file is still read on
+    every call, so an edited file is parsed afresh, and the policy is still
+    built on every call: only the parse is shared.
+    """
+    return yaml.safe_load(text)
+
+
 def _assembling_workflow_policy() -> Any | None:
     """AppGenerator's context authority policy, from the declarations the installed factory ships; None when unreadable.
 
@@ -893,7 +908,7 @@ def _assembling_workflow_policy() -> Any | None:
         return None
     path = Path(factory_root) / "workflows" / _ASSEMBLING_WORKFLOW / "context_variables.yaml"
     try:
-        declarations = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        declarations = copy.deepcopy(_parsed_declarations(path.read_text(encoding="utf-8"))) or {}
     except (OSError, yaml.YAMLError):
         return None
     definitions = declarations.get("definitions") if isinstance(declarations, dict) else None
