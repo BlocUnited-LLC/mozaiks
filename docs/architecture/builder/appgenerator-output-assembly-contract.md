@@ -1714,7 +1714,14 @@ after other tasks have spent the shared two-proposal budget. The budget bounds
 repeat proposals for tasks already tried, so the total stays bounded by the
 approved task inventory. Live run 39 (mozaiks#1198) spent both proposals on
 its page and contract tasks, and its service task's one-line defect ended the
-build unrepaired. A diagnostic must name an exact owned path to be repaired. A
+build unrepaired. A rejected proposal saves nothing, so its one retry, which
+names the rejection, is the same repair rather than another, and it also runs
+after the budget is spent. Choosing the retry spends it (`retried_task_ids`
+survives the calls that drop the active proposal), so the task returns to the
+budget afterwards, and a second rejection blocks the task. Live run 53
+spent its last proposal on a contract task whose fixture was rejected for its
+record binding, and the retry naming that rule never ran. A diagnostic must
+name an exact owned path to be repaired. A
 missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
 module that declares the workflow capability, the module assigned the binding.
 One rule (`workflow_binding_module`) assigns a workflow binding to a module.
