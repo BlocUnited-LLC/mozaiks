@@ -130,6 +130,22 @@ def planned_page_path(page: dict[str, Any]) -> str:
     return f"ui/pages/{stem}.yaml"
 
 
+def page_path_collisions(pages: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Page files that more than one page materializes to, with those pages' routes.
+
+    A page file is named from the last segment of its route, so ``/shifts``
+    and ``/manage/shifts`` are the same file (mozaiks#1198 run 50).
+    """
+    routes: dict[str, list[str]] = {}
+    for page in pages:
+        routes.setdefault(planned_page_path(page), []).append(str(page.get("route") or page.get("name") or ""))
+    return {path: found for path, found in routes.items() if len(found) > 1}
+
+
+def describe_page_path_collisions(collisions: dict[str, list[str]]) -> str:
+    return "; ".join(f"{' and '.join(routes)} both become {path}" for path, routes in sorted(collisions.items()))
+
+
 def _build_custom_route_manifest_json(custom_route_bundle: dict[str, Any]) -> dict[str, Any]:
     from .page_plan_utils import _normalize_custom_route_bundle
 
