@@ -752,7 +752,7 @@ def build_deploy_target_spec(
 
     outputs = [*_ENV_EXAMPLE_PATHS, "deployment.manifest.json"]
     if dockerfiles:
-        outputs.append("Dockerfile")
+        outputs.extend(["Dockerfile", ".dockerignore"])
     if _bool(include_compose, False):
         outputs.append("docker-compose.yml")
     if readiness_workflow:
@@ -1232,6 +1232,26 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
             f"USER {app_owner}",
             f"EXPOSE {port}",
             f"CMD {start_command}",
+            "",
+        ]
+    )
+
+
+def _render_dockerignore() -> str:
+    # The Dockerfile copies the whole bundle (COPY . .). A developer's real .env
+    # must never reach the image. The .env*.example placeholders stay: the host
+    # creates .env from .env.example when it is missing.
+    return "\n".join(
+        [
+            ".env",
+            ".env.*",
+            "!.env.example",
+            "!.env.*.example",
+            ".git",
+            ".venv",
+            "__pycache__/",
+            "*.pyc",
+            "logs/",
             "",
         ]
     )
@@ -1749,6 +1769,7 @@ def generate_deployment_artifacts(
     files: dict[str, str] = _render_env_examples(spec)
     if dockerfiles:
         files["Dockerfile"] = _render_dockerfile(spec)
+        files[".dockerignore"] = _render_dockerignore()
     if _bool(include_compose, False):
         files["docker-compose.yml"] = _render_compose(spec)
     if readiness_workflow:

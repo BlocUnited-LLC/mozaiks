@@ -1174,6 +1174,7 @@ def _requires_deployment_artifacts(
         return True
     deployment_paths = {
         "Dockerfile",
+        ".dockerignore",
         "docker-compose.yml",
         "deployment.manifest.json",
         ".github/workflows/readiness.yml",

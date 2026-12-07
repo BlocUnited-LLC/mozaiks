@@ -112,6 +112,33 @@ def test_generate_artifacts_include_dockerfile_when_requested() -> None:
     assert "deployment.manifest.json" in artifacts
 
 
+def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() -> None:
+    for profile, dockerfiles in (("generic_container", True), ("production_container", False)):
+        result = generate_deployment_artifacts(
+            app_id="demo_app",
+            deployment_profile=profile,
+            include_dockerfiles=dockerfiles,
+            include_workflow=False,
+            include_compose=False,
+        )
+        artifacts = result["artifacts"]
+
+        assert "COPY" in artifacts["Dockerfile"]
+        rules = artifacts[".dockerignore"].splitlines()
+        # The real .env never reaches the image; the placeholders do.
+        assert rules[:4] == [".env", ".env.*", "!.env.example", "!.env.*.example"]
+        assert ".dockerignore" in result["deployment_manifest"]["generated_files"]
+
+    without = generate_deployment_artifacts(
+        app_id="demo_app",
+        deployment_profile="generic_container",
+        include_dockerfiles=False,
+        include_workflow=False,
+        include_compose=False,
+    )
+    assert "Dockerfile" not in without["artifacts"] and ".dockerignore" not in without["artifacts"]
+
+
 def test_generate_artifacts_include_workflow_when_requested() -> None:
     result = generate_deployment_artifacts(
         app_id="demo_app",
