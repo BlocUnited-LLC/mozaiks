@@ -22,6 +22,9 @@ fixture. Reference-bearing schemas remain conservative and require an explicit
 fixture, without remote schema resolution during this proof. Get actions still
 require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
+Assembly closes each module manifest again together with its authored
+`contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
+same proof at assembly. Assembly reads the fixtures and never rewrites them.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain
@@ -583,6 +586,20 @@ next-page query, including empty search and a representative nonempty query when
 search is enabled. Extra required inputs cannot be supplied
 by this fixed query contract. Internal-only actions are not browser endpoints.
 
+The module contract task enforces the same query on the actions the approved
+plan shows in a table. When an AppBuildPlan page's `sections_hint` binds a
+DataTable or ResourceTable to an action that takes integer `page` and
+`page_size` and returns a required row array beside a required integer
+`total`, that action must also declare string `search`. Otherwise the task
+output is refused, naming the input. The rule is `planned_table_bindings` and
+`paged_read_query_error` in
+`mozaiksai/core/workflow/generator_support/page_data_bindings.py`, applied by
+`close_module_actions`. The page task cannot change a module contract, so a
+missing `search` found only at page review could not be repaired. Actions no
+planned table shows, and envelopes that do not oblige server paging, are not
+affected. The rule checks only the plan's explicit `sections_hint` bindings; a
+table bound later is still checked at page review.
+
 `data_key` and `total_key` resolve through required inline object properties to
 an array of explicitly typed objects and an integer respectively. Schema references are not supported in this
 bounded binding contract and are never fetched. Missing or incompatible bindings
@@ -714,6 +731,19 @@ bounded repair policy, and partial batches retain their bounded task recovery.
 After a repair changes the inputs, assembly must succeed before validation.
 Unattributable failures and exhausted repairs terminate with `workflow_failed`
 and preserve the real cause; user replies cannot retry unchanged assembly inputs.
+A bounded repair changes only its allowed paths and cannot break what accepted
+pages outside them bind. When a candidate changes a `module.yaml`,
+`validate_repair_candidate` checks every accepted page outside the repair's
+paths against the module contracts before and after the candidate. The checks
+cover table and metric fields, server-query inputs, and the actions the page
+reads or posts to, using the wiring gate's own checks. Each data-bound section
+is checked on its own. A data or query check that the section passed before and
+fails after, or a bound action the candidate removes, rejects the candidate
+whole. A section that already failed a check stays with its page owner, whose
+repair sees every failure. Those checks can stop at a section's first problem,
+so a repair that fixes one of them is not blamed for the next one shown. The
+task's one retry names each broken binding and its valid fields, so a contract
+repair cannot spend a page task's repair.
 Auth scaffolding uses an assembled
 `app.json` when present. A rejected or empty plan cannot fall through to standalone
 page generation.
@@ -804,7 +834,7 @@ blank id, or would close a dependency cycle is left to those checks.
 Selected pack inventory is resolved before coverage construction.
 Canonical worker mapping and selected subscription, refinement, and split-admin
 task file requirements are also shared with validation. Explicit approved action
-names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup and a natural key there is never replaced by a generated id. Canonical get falls back to the record id canonical create assigns, the same key update and delete address; a collection without canonical create falls back to Mongo `_id`, the only key every record carries. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
+names reach module workers. Module materialization constructs canonical reads and, for module-written collections, canonical create/update/delete actions with their implementations and schemas from declared collection ownership and typed list/detail intent. The generated record id is the declared `<entity>_id` field (else `id`, else `_id`); `search_by` is only the get lookup: a unique field such as `email` is never replaced by a generated id, and DesignDocs save clears a `search_by` no unique index keys (see the data contract revision contract). Canonical get falls back to the record id canonical create assigns, the same key update and delete address; a collection without canonical create falls back to Mongo `_id`, the only key every record carries. Read schemas and responses retain a string `_id` when either generated identity or get lookup needs it. Runtime acceptance checks get using the stored lookup value and mutation using the generated identity; these values may differ.
 Subscription providers must be explicit or already selected, and facade/client
 dependencies follow registered bindings rather than task prose.
 Section hints bind only to actions that exist. A `sections_hint[].data_source`
@@ -1678,8 +1708,36 @@ existing batch rather than artifact repair. `app_task_recovery_result` retains
 the outcome; `app_task_recovery_status` projects completed/partial progress back
 to assembly. Unknown root diagnostics are never reconstructed.
 
-Accepted tasks may receive a scoped artifact correction. The same two-proposal
-budget covers all artifact diagnostics. A saved proposal that leaves the same
+Accepted tasks may receive a scoped artifact correction, one task per cycle.
+Every task that owns an eligible diagnostic is repaired at least once, even
+after other tasks have spent the shared two-proposal budget. The budget bounds
+repeat proposals for tasks already tried, so the total stays bounded by the
+approved task inventory. Live run 39 (mozaiks#1198) spent both proposals on
+its page and contract tasks, and its service task's one-line defect ended the
+build unrepaired. A rejected proposal saves nothing, so its one retry, which
+names the rejection, is the same repair rather than another, and it also runs
+after the budget is spent. Choosing the retry spends it (`retried_task_ids`
+survives the calls that drop the active proposal), so the task returns to the
+budget afterwards, and a second rejection blocks the task. Live run 53
+spent its last proposal on a contract task whose fixture was rejected for its
+record binding, and the retry naming that rule never ran. A diagnostic must
+name an exact owned path to be repaired. A
+missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
+module that declares the workflow capability, the module assigned the binding.
+One rule (`workflow_binding_module`) assigns a workflow binding to a module.
+A module whose `module.yaml` already declares the workflow capability owns it.
+With none, the approved plan's single `event_flows` producer of its trigger
+events does. Factory-wired result workflows are excluded. The module contract
+prompt tells the assigned module to keep or add the workflow capability and its
+reactions, and tells every other module not to declare them. The module file
+manifest guard lists that module's `contracts/reactions.yaml` as an allowed
+companion; live run 47 lost a repair round when the guard forbade it. The
+missing-capability and missing-reaction diagnostics name the same module's
+`module.yaml` and `contracts/reactions.yaml`, so repair is asked for what the
+prompt allows. Live run 45 (mozaiks#1198) had both diagnostics as globs, with
+no single owner, and its build ended unrepaired. Several declarers or several
+producers leave the owner undetermined and keep the glob.
+A saved proposal that leaves the same
 diagnostics (no progress), an interrupted proposal, or a second rejected one
 blocks its lane. A proposal rejected at save wrote nothing, so its lane gets one
 retry whose request names the rejection, after every untried eligible owner has

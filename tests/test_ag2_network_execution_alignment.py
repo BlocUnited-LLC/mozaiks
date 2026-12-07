@@ -1683,13 +1683,16 @@ async def test_ag2_network_runner_reports_invalid_initial_agent() -> None:
 
 @pytest.mark.anyio
 async def test_ag2_network_runner_fails_invalid_structured_output_contract() -> None:
+    planner = _DeterministicAgent("PlannerAgent", '{"unexpected": true}')
+    twin = _DeterministicAgent("PlannerAgent", '{"unexpected": true}')
+    planner._mozaiks_correction_agent = twin  # the factory's tool-less twin
     result = await AG2NetworkRunner().run(
         AG2NetworkRunnerRequest(
             workflow_name="AlignmentSmoke",
             chat_id="chat-1",
             app_id="app-1",
             agents={
-                "PlannerAgent": _DeterministicAgent("PlannerAgent", '{"unexpected": true}'),
+                "PlannerAgent": planner,
             },
             transition_rules=[
                 {
@@ -1709,6 +1712,14 @@ async def test_ag2_network_runner_fails_invalid_structured_output_contract() -> 
     assert result.channel_id
     assert result.close_reason == "workflow_complete"
     assert "structured output validation failed for PlannerAgent" in str(result.error)
+    # AG2-WP-007: one turn, then two bounded corrections by the tool-less twin.
+    assert len(planner.ask_calls) == 1
+    assert len(twin.ask_calls) == 2
+    for call in twin.ask_calls:
+        [request] = call["msg"]
+        assert "could not be validated as _PlannerOutput" in request
+        assert '{"unexpected": true}' in request
+        assert [type(factory).__name__ for factory in call["kwargs"]["middleware"]] == ["Middleware"]
 
 
 @pytest.mark.anyio

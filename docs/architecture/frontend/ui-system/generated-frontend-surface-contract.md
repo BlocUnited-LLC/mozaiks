@@ -37,6 +37,16 @@ for the approved route. Plan review rejects a changed rendering contract before
 tasks run, with the required path and repair guidance. Prompt path guidance uses
 the same `planned_page_path` materializer as validation and task ownership.
 
+A page file is named from the last segment of its route: `/manage/shifts`
+materializes to `ui/pages/shifts.yaml`. App planning must keep every approved
+route, so two approved pages that materialize to one file leave no valid plan.
+DesignDocs therefore refuses an ExperienceSpec whose pages share a page file,
+names the routes, and asks for distinct last segments; plan review names them
+as well (live run 50, mozaiks#1198: `/shifts` and `/manage/shifts`). DesignDocs
+checks the pages left after ownership normalization removes platform-owned
+pages, and only where plan review checks page files: a new app, not a
+brownfield build or a revision of an accepted app, whose pages keep their files.
+
 A custom page may have empty `sections` or valid primitive composition hints.
 Its `intent` retains the required interaction; fake primitive config cannot stand
 in for state and event handlers. One page task owns the custom JSX files,
@@ -141,6 +151,22 @@ expressions. `total_key` is not valid in client mode. ResourceTable supports
 client mode only: its resource filters/sorts are not a server query contract,
 and server mode is rejected before materialization or fetch. Use DataTable for
 server-paged lists.
+
+Page compilation writes this paging when the bound action determines it. A
+DataTable whose action declares `page`, `page_size` and `search` with their
+types and returns required `items` and `total` gets `pagination_mode: server`,
+`pagination: true`, `total_key: total` and, when omitted, the primitive's default
+`page_size: 20`, logged as `PAGE_TABLE_PAGING_MATERIALIZED`. Client mode cannot
+reach later pages of such a read, so nothing else is valid. The fill happens
+only when the result passes the server paging check
+(`page_data_bindings.determined_server_paging`). These are still refused with
+the valid choices:
+
+- an optional or nullable envelope;
+- an action missing a query input, or one that rejects typed search while the
+  table leaves `search` at its default of on;
+- an explicit `page_size` that the action or the 1-100 bound rejects;
+- a ResourceTable.
 
 ```yaml
 primitive: DataTable

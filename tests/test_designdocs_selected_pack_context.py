@@ -46,6 +46,15 @@ def _prompt(runner):
     return asyncio.run(runner._run_prompt_middleware(SimpleNamespace(variables={}, prompt=[])))
 
 
+def _pack_actions(prompt, module):
+    """The action ids the prompt lists for one pack module, exactly as written."""
+    header = f"Pack module actions (module {module})."
+    if header not in prompt:
+        return set()
+    block = prompt.split(header, 1)[1].split("\n\n", 1)[0]
+    return {line.strip().split(":", 1)[0] for line in block.splitlines()[1:] if line.startswith("  ")}
+
+
 def test_trusted_content_contract_reaches_the_real_design_prompt_without_template_code(tmp_path, monkeypatch):
     root = tmp_path / "build_context"
     shutil.copytree(PACK, root / "content", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -63,8 +72,9 @@ def test_trusted_content_contract_reaches_the_real_design_prompt_without_templat
     assert "content.entries.read" in prompt
     assert "content.entries.manage" in prompt
     assert "source_capability_packs" in prompt
-    for action in ("list_entries", "get_entry", "create_entry", "update_entry", "archive_entry"):
-        assert f"content.{action}" in prompt
+    assert {"list_entries", "get_entry", "create_entry", "update_entry", "archive_entry"} <= _pack_actions(
+        prompt, "content",
+    )
     assert "content.manage" in prompt
     for rule in trusted["operator_contracts"][0]["runtime_boundaries"]:
         assert rule["rule"] in prompt
@@ -129,7 +139,10 @@ def test_managed_facade_and_local_pack_keep_their_distinct_design_boundaries(tmp
     assert "billing_portal" in prompt
     assert "start_subscription_checkout" in prompt
     assert "subscription_management" in prompt
-    assert "content.create_entry" in prompt
+    assert "create_entry" in _pack_actions(prompt, "content")
+    # Run 34 (#1198): the agent copied a "module.action" listing into fields
+    # that accept only the bare action id.
+    assert "content.create_entry" not in prompt
     assert "a pack does not prescribe the app's layout or visual identity" in prompt
     assert str(root) not in prompt
 
@@ -150,7 +163,7 @@ def test_same_pack_preserves_distinct_approved_experience_inputs(tmp_path, monke
     for prompt, brief, other in zip(prompts, briefs, reversed(briefs), strict=True):
         assert brief in prompt
         assert other not in prompt
-        assert "content.list_entries" in prompt
+        assert "list_entries" in _pack_actions(prompt, "content")
         assert "do not invent roles or grants" in prompt
 
 
@@ -174,7 +187,7 @@ def test_operator_selection_resolves_the_shipped_pack_before_prompting(tmp_path,
     assert [pack["id"] for pack in trusted["capability_packs"]] == ["content"]
     prompt = _prompt(_prompt_runner(ContextVariablesBridge(_choose(trusted, ["content"]))))
     assert "Pack: content (source: generated_module)" in prompt
-    assert "content.list_entries" in prompt
+    assert "list_entries" in _pack_actions(prompt, "content")
     assert "Pack: mozaikspay" not in prompt
 
 
@@ -200,13 +213,14 @@ def test_shipped_root_selection_controls_design_prompt(tmp_path, monkeypatch, se
     trusted = load_trusted_build_context(policy, build_context_root=root)
     prompt = _prompt(_prompt_runner(ContextVariablesBridge(_choose(trusted, selected))))
 
-    for pack, action in {
-        "content": "content.list_entries",
-        "social": "friends.send_friend_request",
-        "messaging": "messages.send_message",
-        "support": "support.create_support_request",
+    for pack, (module, action) in {
+        "content": ("content", "list_entries"),
+        "social": ("friends", "send_friend_request"),
+        "messaging": ("messages", "send_message"),
+        "support": ("support", "create_support_request"),
     }.items():
-        assert (action in prompt) == (pack in selected)
+        assert (action in _pack_actions(prompt, module)) == (pack in selected)
+        assert f"{module}.{action}" not in prompt
     assert (HEADER in prompt) == bool(selected)
 
 
@@ -267,5 +281,5 @@ def test_selected_pack_guidance_composes_with_all_declared_design_middleware(tmp
     assert "[EXISTING APP ENHANCEMENT]" in prompt
     assert "[UI SURFACE TAXONOMY]" in prompt
     assert prompt.count(HEADER) == 1
-    assert "content.list_entries" in prompt
+    assert "list_entries" in _pack_actions(prompt, "content")
     assert bridge.snapshot() == context

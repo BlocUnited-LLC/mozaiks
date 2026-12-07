@@ -47,6 +47,7 @@ from ..context.context_utils import (
 from ..context.frozen import detach, freeze
 from ..context.schema import load_context_variables_config
 from ..context.structured_output_overlay import StructuredOutputOverlay
+from ..outputs.runtime_validation import structured_model_for_agent
 from ..outputs.structured import (
     get_provider_response_model,
     get_structured_outputs_for_workflow,
@@ -924,7 +925,7 @@ async def create_agents(
 
         # Tool binding (skip for auto_tool_call agents — they don't call tools directly)
         auto_tool_call_enabled = agent_name in auto_tool_agent_names
-        structured_model_cls = structured_registry.get(agent_name) if structured_registry else None
+        structured_model_cls = structured_model_for_agent(structured_registry, agent_name)
 
         if auto_tool_call_enabled and structured_model_cls is None:
             raise ValueError(
@@ -1165,10 +1166,9 @@ async def create_agents(
             )
 
         # RetryMiddleware covers provider/network exceptions raised during the
-        # AG2 LLM call. Schema correction is owned by AG2 AgentReply.content();
-        # this factory only supplies the validated response_schema.
-        if beta_response_schema is not None:
-            middleware.append(RetryMiddleware(max_retries=2))
+        # AG2 LLM call of every agent, with or without a response_schema.
+        # Schema correction is owned by AG2 AgentReply.content().
+        middleware.append(RetryMiddleware(max_retries=2))
 
         if statusbar_variables:
             from ..execution.middleware import build_statusbar_middleware
@@ -1194,6 +1194,20 @@ async def create_agents(
             middleware=middleware,
             observers=observers,
         )
+
+        # AG2-WP-007: the same contract-bound agent without tools. A structured reply
+        # that fails validation is corrected by this twin, so a correction can never
+        # be offered, let alone run, a tool: provider-executed built-ins (MCP, shell,
+        # image generation) would bypass any execution middleware.
+        if structured_model_cls is not None:
+            agent._mozaiks_correction_agent = Agent(
+                agent_name,
+                prompt=system_message,
+                config=model_config,
+                response_schema=beta_response_schema,
+                middleware=middleware,
+                observers=observers,
+            )
 
         # Store Mozaiks metadata
         if prompt_sections and isinstance(prompt_sections, Sequence):

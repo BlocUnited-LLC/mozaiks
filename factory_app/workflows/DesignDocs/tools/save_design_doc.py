@@ -13,6 +13,10 @@ from factory_app.workflows._shared.document_revision import (
     document_revision_context,
 )
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.revision_app_source import (
+    design_revision_source,
+    revision_baseline_required,
+)
 from factory_app.workflows._shared.surface_ownership import (
     declare_collection_entities,
     entity_ownership_facts,
@@ -34,9 +38,14 @@ from mozaiksai.core.runtime.persistence.intent_loader import (
     validate_collection_ownership,
 )
 from mozaiksai.core.workflow.context.frozen import detach
-from mozaiksai.core.workflow.generator_support.code_files import compile_data_contract
+from mozaiksai.core.workflow.generator_support.code_files import (
+    compile_data_contract,
+    describe_page_path_collisions,
+    page_path_collisions,
+)
 from mozaiksai.core.workflow.generator_support.data_contract_fields import (
     canonical_write_fields,
+    normalize_search_by,
     normalize_structured_defaults,
     validate_collection_fields,
 )
@@ -829,6 +838,9 @@ def _validate_design_collections(
             logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
             field_normalizations.append(message)
         validate_collection_fields(collection, path)
+        for message in normalize_search_by(collection, path):
+            logger.warning(f"DATA_CONTRACT_FIELD_NORMALIZED: {message}")
+            field_normalizations.append(message)
         writes = canonical_write_fields(collection)
         if writes is not None:
             disabled = {canonical_write_action_id(collection["entity"], op) for op in CANONICAL_WRITE_OPERATIONS if op not in writes}
@@ -921,6 +933,45 @@ def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict
         "brand_direction": brand_direction,
         "pages": pages,
     }
+
+
+async def _plan_review_checks_page_files(context_variables: Any) -> bool:
+    """Whether app plan review will hold this design's pages to distinct files.
+
+    validate_plan_coverage skips page files for a brownfield build and for a
+    revision of an accepted app (revision_baseline_required), whose pages keep
+    the files they already have. AppGenerator settles the second only in
+    hydrate_revision_files: a design revision whose design has no
+    implementation yet is a first generation, planned like a new app.
+    DesignDocs runs before that hydration, so it asks the same question.
+    """
+    if _cv_get(context_variables, "brownfield_build_path"):
+        return False
+    if not revision_baseline_required(context_variables):
+        return True
+    return (
+        context_variables.get("workflow_sequence") == "design_revision"
+        and await design_revision_source(context_variables) is None
+    )
+
+
+async def _validate_distinct_page_files(experience_spec: dict[str, Any], context_variables: Any) -> None:
+    """Every approved page needs its own page file.
+
+    App planning must keep each approved route, so two routes that materialize
+    to one file leave it no valid plan (mozaiks#1198 run 50: /shifts and
+    /manage/shifts). Routes are chosen here, where they can still change. Run
+    it on the pages left after ownership normalization, which removes
+    platform-owned pages.
+    """
+    collisions = page_path_collisions(experience_spec["pages"])
+    if collisions and await _plan_review_checks_page_files(context_variables):
+        raise ValueError(
+            "experience_spec pages must materialize to distinct page files: "
+            f"{describe_page_path_collisions(collisions)}. A page file is named from the last "
+            "segment of its route, so give each of these pages a distinct last segment and use "
+            "that route everywhere the design names the page."
+        )
 
 
 def _validate_app_button_writes(
@@ -1316,6 +1367,7 @@ async def save_design_docs_bundle(
             data_contract=data_contract,
             experience_spec=experience_spec,
         )
+        await _validate_distinct_page_files(experience_spec, context_variables)
         data_contract = _compose_reviewed_pack_data(data_contract, surface_map, pack_authorization)
         if not data_contract["surfaces"]:
             raise ValueError("data_contract.surfaces must be a non-empty list")

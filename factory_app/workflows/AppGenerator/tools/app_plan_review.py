@@ -68,6 +68,8 @@ from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
 from mozaiksai.core.workflow.generator_support.code_files import (
+    describe_page_path_collisions,
+    page_path_collisions,
     planned_page_path,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
@@ -2488,9 +2490,10 @@ def validate_plan_coverage(plan: dict[str, Any], context: Any) -> None:
     planned_pages = {(page["name"], page["route"]) for page in pages}
     if expected_pages and (expected_pages - planned_pages or planned_pages - expected_pages - pack_pages):
         errors.append(f"pages must preserve the approved name/route inventory: {sorted(expected_pages)}")
-    all_page_paths = _required_page_paths(plan)[1:]
-    if len(set(all_page_paths)) != len(all_page_paths):
-        errors.append("page routes resolve to colliding materialized filenames")
+    if collisions := page_path_collisions(pages):
+        errors.append(
+            f"page routes resolve to colliding materialized filenames: {describe_page_path_collisions(collisions)}"
+        )
     required_page_paths = _authored_page_paths(plan, pack_paths)
     page_paths = [path for path in required_page_paths if path != "app.json"]
     page_owned = {

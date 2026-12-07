@@ -7,7 +7,7 @@ backstop before rendering canonical writes.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from datetime import date, datetime
 from typing import Any
 
@@ -113,6 +113,61 @@ def generated_record_key(collection: Mapping[str, Any]) -> str:
         if operations is None or "create" in operations:
             return record_id_field(collection, sorted(field["name"] for field in collection.get("fields") or []))
     return "_id"
+
+
+def _search_by_is_unique(collection: Mapping[str, Any], search_by: str) -> bool:
+    """A unique index keys search_by alone within the scope every read already carries.
+
+    Runtime persistence filters every read by the context app_id, and an owned
+    collection's reads by its owner field unless a read grant widens them (an
+    owned unique key is also compounded with the owner field before it is
+    created). Those keys scope the index; once they are removed, search_by must
+    be the only key left. The owner field counts as search_by only when an index
+    keeps it to one record per owner, as the account split's per-user
+    collections declare.
+    """
+    owner = collection.get("owner_field")
+    scope = {"app_id"} | ({owner} if owner and owner != search_by and not collection.get("read_grant") else set())
+    for index in collection.get("indexes") or []:
+        if not isinstance(index, Mapping) or index.get("unique") is not True:
+            continue
+        keys = [key.get("field") for key in index.get("keys") or [] if isinstance(key, Mapping)]
+        if [key for key in keys if key not in scope] == [search_by]:
+            return True
+    return False
+
+
+def normalize_search_by(collection: MutableMapping[str, Any], location: str) -> list[str]:
+    """Clear a search_by that can match more than one record; return what was cleared.
+
+    The canonical get reads one record by search_by, and runtime smoke probes it
+    that way, so search_by must be the generated record key or a field a unique
+    index makes identify one record. Live run 40 (mozaiks#1198) declared
+    tools.search_by: name. Names repeat, the authored get looked tools up by
+    tool_id, and no repair could reconcile the two. Null is always correct (get
+    reads use the generated record key), so the save records the change rather
+    than sending the design back. Only DesignDocs save calls this: an accepted
+    design keeps compiling exactly as it was saved.
+
+    A collection whose record key cannot be named (an entity such as 'Borrow
+    Request' is not an identifier) is left as it is: this normalization adds no
+    refusal, and the canonical write checks name that defect.
+    """
+    search_by = collection.get("search_by")
+    if search_by is None or _search_by_is_unique(collection, search_by):
+        return []
+    try:
+        record_key = generated_record_key(collection)
+    except DataContractFieldError:
+        return []
+    if search_by == record_key:
+        return []
+    collection["search_by"] = None
+    reason = (
+        "is the owner field and no unique index keeps it to one record per owner"
+        if search_by == collection.get("owner_field") else "is not unique: no unique index keys it alone"
+    )
+    return [f"{location}: search_by {search_by!r} {reason} -> null (get reads look records up by {record_key!r})"]
 
 
 def read_lookup_field(collection: Mapping[str, Any]) -> str:
@@ -288,6 +343,7 @@ __all__ = [
     "field_type",
     "generated_record_key",
     "is_managed_timestamp",
+    "normalize_search_by",
     "normalize_structured_defaults",
     "parse_default",
     "read_lookup_field",

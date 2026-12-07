@@ -15,6 +15,10 @@ from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context impor
     bind_retained_feature_login,
 )
 from mozaiksai.core.runtime.persistence.adapter import PersistenceCollection
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    approved_write_request,
+    canonical_write_action_id,
+)
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.naming import collection_name_for
 from mozaiksai.core.workflow.context.frozen import detach
@@ -33,6 +37,7 @@ from mozaiksai.core.workflow.generator_support.module_account_data import (
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
     canonical_read_actions_for_surface,
+    canonical_write_operations,
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
@@ -116,6 +121,29 @@ def _format_list_block(title: str, items: list[str]) -> list[str]:
     lines = [title]
     lines.extend(f"  - {item}" for item in items)
     return lines
+
+
+def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
+    """The exact request each reviewed lifecycle.module_writes approves for the module's canonical writes.
+
+    The module loader admits a canonical write only with this request. Run 36
+    (2026-12-05) was never shown it: the contract task addressed update_tool and
+    delete_tool by ``id`` instead of the record id ``tool_id`` and spent its one
+    correction on another problem.
+    """
+    contract = detach(data_contract)
+    if not isinstance(contract, dict):
+        return []
+    requests = []
+    for owner, kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
+        if owner != module_id or kind != "module":
+            continue
+        for operation in canonical_write_operations(collection):
+            request = approved_write_request(collection, operation)
+            if request is not None:
+                action_id = canonical_write_action_id(collection["entity"], operation)
+                requests.append(f"{action_id}: {json.dumps(request, separators=(',', ':'))}")
+    return requests
 
 
 def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
@@ -235,6 +263,13 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 f"Exact canonical read ids for {surface_id}; preserve the collection name, including its plural spelling:",
                 reads,
             ))
+            if agent_name == "ConfigMiddlewareAgent":
+                lines.extend(_format_list_block(
+                    f"Reviewed canonical write requests for {surface_id}. lifecycle.module_writes fixes each one "
+                    "exactly: a module.yaml declaration of these writes uses these field names, types and required "
+                    "list, nothing narrower or wider, and update/delete address the record by the id field named here:",
+                    _reviewed_write_requests(surface_id, _context_get(context, "data_contract")),
+                ))
         if inventory:
             lines.append(
                 "Use only the listed action ids; do not infer alternate names from an entity or page, or keep obsolete spellings after a repair. "
@@ -243,6 +278,8 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 "permissions, api_surface, handler_method and input/output schemas; code does not infer read access. "
                 "Code constructs owner-scoped reads and ordinary unprotected app-wide reads. "
                 "Constructed get_<collection> takes id and returns item; list_<collection> takes page/page_size/search and returns items/total. "
+                "Canonical update_<entity> and delete_<entity> instead address the record by the collection's record id field: "
+                "<entity>_id when the collection declares it, else id, else _id. "
                 "On a verified_teammate collection, Factory constructs the reviewed grant_<entity>_read and revoke_<entity>_read. "
                 "Preserve their permissions, approved gates and explicit event bindings. Grant takes the record key and reader_user_id, "
                 "revoke takes only the record key, and each returns its granted or revoked boolean. Their events carry the record key. "

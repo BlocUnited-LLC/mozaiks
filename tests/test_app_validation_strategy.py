@@ -1021,6 +1021,10 @@ async def test_app_bundle_acceptance_blocks_bundle_repair_after_max_attempts() -
     )
 
     _accept_support_tasks(context, files)
+    # Both attempts were spent repairing these tasks: repeats wait on the cap.
+    context.set("bundle_repair_result", {"selected_task_ids": [
+        task["task_id"] for task in context.get("app_build_plan")["build_tasks"]
+    ]})
     result = await module.run_app_bundle_acceptance_gate(files=files, context_variables=context)
 
     assert result["passed"] is False
@@ -1198,6 +1202,92 @@ def test_independent_owned_repair_can_use_budget_after_another_target_blocks(fir
     assert any(item.get("block_reason") for item in second["diagnostics"] if item["path"] == models)
 
 
+def test_every_owned_task_gets_one_repair_after_the_shared_budget_is_spent():
+    # Live run 39 (2026-12-05, mozaiks#1198): the page and contract tasks used both
+    # attempts. The service task's `except Exception: pass` was eligible, never
+    # attempted, and ended the build. Repeats stay bounded by max_attempts.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/tools.yaml"
+    contract = "modules/reservations/module.yaml"
+    service = "modules/reservations/backend/service.py"
+    _accept_tasks(context, {}, {
+        "a_pages": ("AppSchemaAgent", [page]),
+        "b_contract": ("ConfigMiddlewareAgent", [contract]),
+        "c_services": ("ServiceAgent", [service]),
+    })
+    page_error = {"path": page, "error": "update_tool has no page entry point"}
+    contract_error = {"path": contract, "error": "approve_reservation has no fixture"}
+    service_error = {"path": service, "error": "mark_tool_returned contains pass"}
+
+    def responded() -> None:
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": "responded"}
+        context.set("bundle_repair_result", state)
+
+    first = prepare_bundle_repair({"passed": False, "diagnostics": [page_error, contract_error, service_error]}, context)
+    responded()
+    second = prepare_bundle_repair({"passed": False, "diagnostics": [contract_error, service_error]}, context)
+    responded()
+    third = prepare_bundle_repair({"passed": False, "diagnostics": [service_error]}, context)
+
+    assert [first["target_agent"], second["target_agent"], third["target_agent"]] == [
+        "AppSchemaAgent", "ConfigMiddlewareAgent", "ServiceAgent",
+    ]
+    assert third["attempt"] == 3 and third["max_attempts"] == 2
+    assert third["active"]["allowed_paths"] == [service]
+
+    responded()
+    changed = {"path": contract, "error": "decline_reservation has no fixture"}
+    blocked = prepare_bundle_repair({"passed": False, "diagnostics": [changed]}, context)
+
+    assert blocked["status"] == "blocked" and blocked["target_agent"] is None  # a tried task waits on the cap
+
+
+def test_a_nonselecting_validation_between_repairs_does_not_make_a_task_untried_again():
+    # #1205 review: deterministic acceptance passes and calls the policy without
+    # selecting, which drops the active proposal from history; build validation
+    # then fails the same owned file again. The selection record must still cap it.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/tools.yaml"
+    _accept_tasks(context, {}, {"pages": ("AppSchemaAgent", [page])})
+    failure = {"passed": False, "diagnostics": [{"path": page, "error": "frontend build failed"}]}
+    selections = []
+    for _ in range(6):
+        repair = prepare_bundle_repair(failure, context)
+        selections.append(repair["target_agent"])
+        if repair["active"]:
+            state = context.get("bundle_repair_result")
+            state["active"] = {**state["active"], "status": "responded"}
+            context.set("bundle_repair_result", state)
+        prepare_bundle_repair({"passed": True, "diagnostics": []}, context, select_repairs=False)
+
+    assert selections == ["AppSchemaAgent", "AppSchemaAgent", None, None, None, None]
+    assert context.get("bundle_repair_result")["selected_task_ids"] == ["pages"]
+
+
+def test_a_reaction_diagnostic_naming_its_module_has_one_repair_owner():
+    # Live run 39: `modules/*/contracts/reactions.yaml` matched two module contract
+    # tasks, so the missing workflow reaction had no owner and was never repaired.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import owned_diagnostics
+
+    context = _Context()
+    _accept_tasks(context, {}, {
+        "notifications_contract": ("ConfigMiddlewareAgent", ["modules/notification_settings/contracts/reactions.yaml"]),
+        "reservations_contract": ("ConfigMiddlewareAgent", ["modules/reservations/contracts/reactions.yaml"]),
+    })
+    error = "Workflow trigger event 'domain.reservations.loan_overdue_flagged' is not routed."
+
+    [glob] = owned_diagnostics(context, [{"path": "modules/*/contracts/reactions.yaml", "error": error}])
+    [named] = owned_diagnostics(context, [{"path": "modules/reservations/contracts/reactions.yaml", "error": error}])
+
+    assert glob["block_reason"] == "missing_or_ambiguous_owner"
+    assert named["task_id"] == "reservations_contract" and not named.get("block_reason")
+
+
 def test_a_rejected_repair_gets_one_retry_that_names_the_rejection():
     # Live run 28a (2026-12-05): ServiceAgent fixed service.py but a stray
     # token in repo.py rejected the whole candidate. Nothing was saved, so the
@@ -1260,6 +1350,103 @@ def test_an_untried_task_goes_before_a_retry_and_the_retry_waits_for_budget():
     third = prepare_bundle_repair({"passed": False, "diagnostics": [failures["diagnostics"][0]]}, context, max_attempts=3)
     assert third["target_agent"] == "ModelAgent"
     assert third["active"]["previous_rejection"] == "schemas.py: bad import"
+
+
+def test_a_rejected_repair_keeps_its_one_retry_when_the_budget_is_spent():
+    # Live run 53 (mozaiks#1198): the page task took attempt 1 and the contract
+    # task's fixture candidate was rejected on attempt 2 for its record binding.
+    # Nothing was saved, so the promised retry naming that rule was the only
+    # thing that could fix it, and the spent budget blocked it: the build ended
+    # with the contract diagnostics marked rejected_retry_pending.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    page = "ui/pages/dispatch.yaml"
+    fixtures = "modules/requests/contracts/fixtures.yaml"
+    _accept_tasks(context, {}, {
+        "a_page": ("AppSchemaAgent", [page]),
+        "b_contract": ("ConfigMiddlewareAgent", [fixtures]),
+    })
+    first = prepare_bundle_repair(
+        {"passed": False, "diagnostics": [{"path": page, "error": "delete has no entry point"}]}, context,
+    )
+    assert first["active"]["task_id"] == "a_page"
+
+    def settle(status, error=None):
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": status, **({"error": error} if error else {})}
+        context.set("bundle_repair_result", state)
+
+    settle("responded")
+    failures = {"passed": False, "diagnostics": [{"path": fixtures, "error": "get_requests: expected A's record, got 404"}]}
+    second = prepare_bundle_repair(failures, context)
+    assert second["active"]["task_id"] == "b_contract" and second["attempt"] == second["max_attempts"] == 2
+
+    rejection = "smoke fixture 'get_requests' requires exactly one declared input bound with source=record"
+    settle("rejected", rejection)
+    retry = prepare_bundle_repair(failures, context)
+
+    assert retry["status"] == "needs_revision" and retry["attempt"] == 3
+    assert retry["active"]["task_id"] == "b_contract"
+    assert retry["active"]["previous_rejection"] == rejection
+    assert rejection in retry["repair_request"]
+
+    settle("rejected", rejection)
+    blocked = prepare_bundle_repair(failures, context)
+
+    assert blocked["status"] == "blocked" and blocked["repairable"] is False
+    assert blocked["diagnostics"][0]["block_reason"] == "interrupted_or_no_progress"
+
+
+def test_a_spent_retry_does_not_let_the_task_past_the_budget_again():
+    # Codex review of the retry fix: "any rejection in history" exempted the
+    # task from the cap forever; each new diagnostic selected it again.
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+
+    def failing(error):
+        return {"passed": False, "diagnostics": [{"path": service, "error": error}]}
+
+    def settle(status, error=None):
+        state = context.get("bundle_repair_result")
+        state["active"] = {**state["active"], "status": status, **({"error": error} if error else {})}
+        context.set("bundle_repair_result", state)
+
+    prepare_bundle_repair(failing("one"), context)
+    settle("responded")
+    prepare_bundle_repair(failing("two"), context)
+    settle("rejected", "repo.py: invalid syntax")
+    retry = prepare_bundle_repair(failing("two"), context)
+    assert retry["attempt"] == 3 and retry["active"]["previous_rejection"] == "repo.py: invalid syntax"
+    settle("responded")
+    # A nonselecting call drops the active proposal; the spent retry must survive it.
+    prepare_bundle_repair(failing("three"), context, select_repairs=False)
+    assert context.get("bundle_repair_result")["retried_task_ids"] == ["services"]
+
+    for error in ("four", "five"):
+        after = prepare_bundle_repair(failing(error), context)
+        assert after["status"] == "blocked" and after["active"] is None and after["attempt"] == 3
+        assert after["diagnostics"][0].get("block_reason") != "rejected_retry_pending"
+
+
+def test_a_task_that_responded_still_waits_on_the_spent_budget():
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+
+    context = _Context()
+    service = "modules/support/backend/service.py"
+    _accept_tasks(context, {}, {"services": ("ServiceAgent", [service])})
+    prepare_bundle_repair({"passed": False, "diagnostics": [{"path": service, "error": "first"}]}, context, max_attempts=1)
+    state = context.get("bundle_repair_result")
+    state["active"] = {**state["active"], "status": "responded"}
+    context.set("bundle_repair_result", state)
+
+    again = prepare_bundle_repair({"passed": False, "diagnostics": [{"path": service, "error": "second"}]}, context,
+                                  max_attempts=1)
+
+    assert again["status"] == "blocked" and again["active"] is None
 
 
 def test_missing_accepted_task_evidence_blocks_an_apparently_repairable_file():

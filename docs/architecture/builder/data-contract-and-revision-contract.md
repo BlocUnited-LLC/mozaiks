@@ -328,6 +328,13 @@ the baseline for deciding whether the proposed design widens a write.
 The record key selects a row for an update and is added to the generated action
 schema. A workflow that saves a computed field uses its reviewed internal
 result action. The public update entry lists only the fields a person can edit.
+Each declared operation therefore has exactly one admissible request
+(`approved_write_request`), and the module loader refuses any other. The
+module contract task's prompt lists these requests for its module, and a
+module contract that declares one of these writes with a different request is
+refused at that task. The refusal lists every mismatched write of the
+collection, each with its exact approved request, because a failed task gets
+a single correction.
 When a journey supplies a design ID, SubscriptionContractDesigner resolves that record
 and checks its owner, build, manifest and reviewed fields before offering
 pricing features or saving the contract. Its prompt receives the eligible
@@ -343,8 +350,16 @@ derive from the declared `entity`, so DesignDocs may list them in
 `owned_mutations` or omit them; custom mutations and custom reads remain declared
 design work implemented by ServiceAgent. Canonical create assigns the generated
 record id, which is the declared `<entity>_id` field, else `id`, else Mongo
-`_id`; clients never supply it. `search_by` is the canonical get lookup and may
-be a user-entered natural key, which is never overwritten with a generated id.
+`_id`; clients never supply it. `search_by` is the canonical get lookup and
+must identify one record. It may name the generated record id, which is the
+same as null, or a user-entered key such as `email`, which is never overwritten
+with a generated id. A user-entered key qualifies only when a unique index keys it
+alone apart from the scope every read already carries: `app_id`, and the owner
+field of an owned collection without a read grant. The owner field itself
+counts only when an index keeps it to one record per owner, as the account
+split's per-user collections declare. DesignDocs save clears any other
+`search_by` to null and records the change in `field_normalizations`; a
+recorded design is compiled as saved and is not re-checked.
 Canonical get resolves `search_by`, then the record id canonical create assigns
 (`<entity>_id`, else `id`), the same key update and delete address. A collection
 without canonical create (workflow- or platform-written) resolves Mongo `_id`,

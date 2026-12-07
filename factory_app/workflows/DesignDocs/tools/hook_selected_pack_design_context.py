@@ -163,7 +163,13 @@ def inject_selected_pack_design_context(agent: Any, messages: list[dict[str, Any
                     "do not invent its actions; the unusable contract requires validation."
                 )
                 continue
-            lines = [f"Pack module actions ({module.module.id}):"]
+            # Bare ids: owned_mutations, custom_reads and grant actions accept no
+            # module prefix. Run 34 (#1198) lost DesignDocs after copying a
+            # "module.action" listing into all three.
+            lines = [
+                f"Pack module actions (module {module.module.id}). Write each id exactly as listed, "
+                "without the module name, wherever an action id is asked for:"
+            ]
             for action in module.actions:
                 details = {
                     "api_surface": action.api_surface,
@@ -171,7 +177,7 @@ def inject_selected_pack_design_context(agent: Any, messages: list[dict[str, Any
                     "required_inputs": action.input_schema.get("required") or [],
                     "events": action.emits,
                 }
-                lines.append(f"  {module.module.id}.{action.id}: " + json.dumps(details, separators=(",", ":")))
+                lines.append(f"  {action.id}: " + json.dumps(details, separators=(",", ":")))
             blocks.append("\n".join(lines))
         intro = (
             "These are verified selected-pack contracts. For surfaces that use a pack, preserve its exact "

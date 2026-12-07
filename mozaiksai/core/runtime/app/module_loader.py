@@ -37,10 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.runtime.persistence.collection_writes import (
     CANONICAL_WRITE_OPERATIONS,
+    approved_write_request,
     canonical_write_action_id,
     canonical_write_fields,
-    canonical_write_input_schema,
-    record_id_field,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import (
     DataContract,
@@ -564,8 +563,6 @@ def validate_collection_write_actions(definition: ModuleDefinition, data_contrac
         operations = canonical_write_fields(collection)
         if operations is None:
             continue
-        fields = collection["fields"]
-        identity = record_id_field(collection, [field["name"] for field in fields])
         for op in CANONICAL_WRITE_OPERATIONS:
             action_id = canonical_write_action_id(collection["entity"], op)
             action = actions.get(action_id)
@@ -575,7 +572,7 @@ def validate_collection_write_actions(definition: ModuleDefinition, data_contrac
                 continue
             if action is None:
                 raise ValueError(f"{owner}.{action_id} is required by lifecycle.module_writes")
-            expected = canonical_write_input_schema(op, fields, operations[op], identity)
+            expected = approved_write_request(collection, op) or {}
             if import_closed_contract_schema(action.input_schema) != import_closed_contract_schema(expected):
                 raise ValueError(f"{owner}.{action_id} inputs must match the approved collection contract {expected}")
 

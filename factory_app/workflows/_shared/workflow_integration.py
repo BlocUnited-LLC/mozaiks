@@ -399,6 +399,74 @@ def extract_workflow_integration_metadata_from_bundle_entries(
     )
 
 
+def workflow_binding_declarers(files: Any, capability_id: str, workflow_name: str) -> set[str]:
+    """Module directories whose ``module.yaml`` already declares this workflow capability."""
+    declarers: set[str] = set()
+    for path, content in (files.items() if isinstance(files, Mapping) else ()):
+        parts = str(path).split("/")
+        if len(parts) != 3 or parts[0] != "modules" or parts[2] != "module.yaml" or not isinstance(content, str):
+            continue
+        try:
+            document = yaml.safe_load(content)
+        except yaml.YAMLError:
+            continue
+        capabilities = document.get("capabilities") if isinstance(document, Mapping) else None
+        if any(
+            isinstance(capability, Mapping) and capability.get("kind") == "workflow"
+            and str(capability.get("capability_id") or "").strip() == capability_id
+            and str(capability.get("target") or "").strip() == workflow_name
+            for capability in (capabilities if isinstance(capabilities, list) else [])
+        ):
+            declarers.add(parts[1])
+    return declarers
+
+
+def workflow_binding_module(plan: Any, capability_id: str, declarers: set[str] | frozenset[str] = frozenset()) -> str | None:
+    """The module assigned a workflow binding.
+
+    A module that already declares the workflow capability owns the binding,
+    and validation names its reactions companion. With no declarer, the
+    approved plan's ``event_flows`` name the module that produces the trigger
+    events, and that module declares the capability and routes its reactions.
+    Live tool-lending run 45 (mozaiks#1198) left the binding undeclared because
+    every module contract task was told only "the module contract assigned the
+    binding". Several declarers or several producers leave the owner
+    undetermined.
+    """
+    if declarers:
+        return next(iter(declarers)) if len(declarers) == 1 else None
+    flows = plan.get("event_flows") if isinstance(plan, Mapping) else None
+    producers = {
+        flow.get("producer_pack_id") for flow in (flows if isinstance(flows, (list, tuple)) else [])
+        if isinstance(flow, Mapping) and capability_id in (flow.get("workflow_capability_ids") or [])
+    }
+    producer = next(iter(producers)) if len(producers) == 1 else None
+    return producer if isinstance(producer, str) and producer else None
+
+
+def workflow_binding_assignments(context_variables: Any) -> dict[str, str]:
+    """The module assigned each event-bound workflow capability, by ``workflow_binding_module``.
+
+    Factory wires a result-bearing workflow's capability and reaction itself,
+    so no module contract is assigned one.
+    """
+    metadata = workflow_integration_metadata_from_context(context_variables)
+    plan = _context_get(context_variables, "app_build_plan")
+    files = _context_get(context_variables, "generated_files")
+    assignments: dict[str, str] = {}
+    for workflow in (metadata or {}).get("workflows") or []:
+        if not isinstance(workflow, Mapping) or workflow.get("result_write_plans"):
+            continue
+        capability_id = str(workflow.get("capability_id") or "").strip()
+        workflow_name = str(workflow.get("workflow_name") or "").strip()
+        if not capability_id or not workflow_name:
+            continue
+        declarers = workflow_binding_declarers(files, capability_id, workflow_name)
+        if module := workflow_binding_module(plan, capability_id, declarers):
+            assignments[capability_id] = module
+    return assignments
+
+
 def workflow_integration_metadata_from_context(context_variables: Any | None) -> dict[str, Any] | None:
     raw_metadata = _context_get(context_variables, "workflow_integration_metadata")
     metadata = normalize_workflow_integration_metadata(raw_metadata)
@@ -826,6 +894,9 @@ __all__ = [
     "read_verified_workflow_archive",
     "require_workflow_bundle_provenance",
     "validate_pricing_workflow_features",
+    "workflow_binding_assignments",
+    "workflow_binding_declarers",
+    "workflow_binding_module",
     "workflow_integration_metadata_from_artifact",
     "workflow_integration_source_error",
     "workflow_integration_source_pin",

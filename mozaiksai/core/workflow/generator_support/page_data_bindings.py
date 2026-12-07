@@ -166,6 +166,95 @@ def _required_output_type(schema: Any, key_path: Any, expected: str) -> bool:
     return True
 
 
+# Every request a server-paged table sends, even with its search box off.
+TABLE_QUERY_INPUTS = (("page", "integer"), ("page_size", "integer"), ("search", "string"))
+
+
+TABLE_PRIMITIVES = frozenset({"DataTable", "ResourceTable"})
+
+
+def planned_table_bindings(app_build_plan: Any) -> frozenset[tuple[str, str]]:
+    """The (module_id, action_id) pairs the approved plan binds to a table section."""
+    pages = app_build_plan.get("pages") if isinstance(app_build_plan, dict) else None
+    return frozenset(
+        (source["module_id"], source["action_id"])
+        for page in pages or [] if isinstance(page, dict)
+        for section in page.get("sections_hint") or []
+        if isinstance(section, dict) and section.get("primitive") in TABLE_PRIMITIVES
+        and isinstance(source := section.get("data_source"), dict)
+        and isinstance(source.get("module_id"), str) and isinstance(source.get("action_id"), str)
+    )
+
+
+def _required_properties(schema: Any) -> dict[str, Any]:
+    """Required properties by name, from JSON Schema or the contract task's typed {name, type, required} rows."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if isinstance(properties, list):
+        return {
+            row["name"]: row for row in properties
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and row.get("required") is True
+        }
+    if not isinstance(properties, dict):
+        return {}
+    required = schema.get("required") or []
+    return {name: row for name, row in properties.items() if name in required}
+
+
+def _named_properties(schema: Any) -> dict[str, Any]:
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if isinstance(properties, list):
+        return {row["name"]: row for row in properties if isinstance(row, dict) and isinstance(row.get("name"), str)}
+    return properties if isinstance(properties, dict) else {}
+
+
+def _returns_rows_and_total(schema: Any, depth: int = 0) -> bool:
+    """A response object requiring a row array beside an integer total, at most three levels down.
+
+    This is the envelope ``_declares_paged_rows`` recognizes; the table's data_key
+    is not chosen yet when the module contract is written.
+    """
+    required = _required_properties(schema)
+    total = required.get("total")
+    if isinstance(total, dict) and total.get("type") == "integer" and any(
+        isinstance(row, dict) and row.get("type") == "array" for name, row in required.items() if name != "total"
+    ):
+        return True
+    return depth < 3 and any(
+        isinstance(row, dict) and row.get("type") == "object" and _returns_rows_and_total(row, depth + 1)
+        for row in required.values()
+    )
+
+
+def paged_read_query_error(action: Any) -> str | None:
+    """A table-bound paged list read must accept the whole query a server-paged table sends.
+
+    Call it only for actions the approved plan binds to a table section
+    (``planned_table_bindings``). Page review requires a server-paged table for
+    integer page and page_size inputs with a required row array and integer total,
+    and that table always sends search. Run 35 (#1198) planned "My Reservations"
+    as a DataTable over list_my_reservations, declared without search; the page
+    task had no binding left and the build failed after four attempts. The module
+    contract task owns the action, so the contract is refused there instead.
+    """
+    if not isinstance(action, dict):
+        return None
+    inputs = _named_properties(action.get("input_schema"))
+    if any(not isinstance(inputs.get(name), dict) or inputs[name].get("type") != "integer"
+           for name in ("page", "page_size")):
+        return None
+    if not _returns_rows_and_total(action.get("output_schema")):
+        return None
+    search = inputs.get("search")
+    if isinstance(search, dict) and search.get("type") == "string":
+        return None
+    return (
+        "the approved plan shows it in a table, and it takes integer page and page_size and returns rows "
+        "with a total, so page review requires a server-paged table, which always sends page, page_size "
+        "and search (string). Declare search (string) in input_schema.properties; the service may ignore "
+        "it when the read has nothing to search."
+    )
+
+
 def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any]) -> str | None:
     surface = action.get("api_surface")
     if surface is not None and not isinstance(surface, str):
@@ -181,13 +270,16 @@ def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any])
         Draft202012Validator.check_schema(inputs)
         Draft202012Validator.check_schema(outputs)
         properties = inputs.get("properties", {})
-        for field, expected in (("page", "integer"), ("page_size", "integer"), ("search", "string")):
+        for field, expected in TABLE_QUERY_INPUTS:
             declaration = properties.get(field, {})
             if declaration.get("type") != expected:
                 return f"Server paging requires an explicit {expected} input named {field}."
         validator = Draft202012Validator(inputs)
         queries = [(1, ""), (2, "")]
-        if config.get("search"):
+        # The renderer shows the search box unless the table turns it off
+        # (SectionRenderer: `search: config.search ?? true`), so an omitted
+        # search sends typed text too.
+        if config.get("search") is not False:
             queries.append((1, "a"))
         for page, search in queries:
             if not validator.is_valid({"page": page, "page_size": config.get("page_size"), "search": search}):
@@ -222,6 +314,39 @@ def _declares_paged_rows(config: dict[str, Any], action: dict[str, Any]) -> bool
         row_path.rsplit(".", 1)[0] + ".total" if "." in row_path else "total"
     )
     return _required_output_type(outputs, total_path, "integer")
+
+
+def determined_server_paging(config: dict[str, Any], action: dict[str, Any], *, default_page_size: int) -> dict[str, Any]:
+    """The paging keys a DataTable must gain when its read admits nothing but server paging.
+
+    Client controls cannot reach later pages of a read that declares paged
+    rows, so ``page_query_binding_errors`` refuses every other mode. When
+    server mode, pagination, the canonical total key and an omitted page size
+    together make a table that same check admits, the keys that differ are
+    returned. Otherwise nothing is, and the check still names the gap: an
+    optional or nullable envelope, a missing query input, or an explicit page
+    size the read or the 1-100 bound rejects is a decision this fill does not
+    make.
+    """
+    row_path = config.get("data_key")
+    outputs = action.get("output_schema")
+    total_key = config.get("total_key")
+    if not isinstance(row_path, str):
+        return {}
+    if not (isinstance(total_key, str) and _required_output_type(outputs, total_key, "integer")):
+        total_key = row_path.rsplit(".", 1)[0] + ".total" if "." in row_path else "total"
+    page_size = default_page_size if config.get("page_size") is None else config["page_size"]
+    candidate = {**config, "pagination_mode": "server", "pagination": True, "page_size": page_size, "total_key": total_key}
+    if (
+        type(page_size) is not int or not 1 <= page_size <= 100
+        or not _declares_paged_rows(candidate, action)
+        or _server_table_contract_error(candidate, action) is not None
+    ):
+        return {}
+    return {
+        key: candidate[key] for key in ("pagination_mode", "pagination", "page_size", "total_key")
+        if config.get(key) != candidate[key]
+    }
 
 
 def page_query_binding_errors(document: Any, contracts: dict[str, dict[str, Any]]) -> list[dict[str, str]]:

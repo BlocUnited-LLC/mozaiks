@@ -55,6 +55,9 @@ required_outputs:
       user_data_scope: true. No entitlement_gate — all users may manage
       their own preferences.
 
+  - path: modules/notification_settings/backend/__init__.py
+    owner: templates
+
   - path: modules/notification_settings/backend/base_handler.py
     owner: templates
     notes: DO NOT EDIT — regenerated from contract. NotificationSettingsBaseHandler base class.
@@ -78,6 +81,14 @@ required_outputs:
   - path: modules/notification_settings/backend/schemas.py
     owner: templates
     notes: notification_preferences_doc, preferences_response typed helpers with per-channel opt-in booleans.
+
+  - path: modules/notification_settings/backend/policy.py
+    owner: templates
+    notes: >
+      Ownership preflight for the preferences collection, identical to what the
+      compiler renders from data/contract.json. Shipping it completes the module
+      from templates, so a build never compiles canonical code over the pack's
+      own service, repo and schemas.
 
   - path: modules/notification_settings/backend/account_data_handler.py
     owner: templates
