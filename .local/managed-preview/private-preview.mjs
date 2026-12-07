@@ -96,11 +96,31 @@ async function save(page, title) {
   return body.thread.thread_id;
 }
 
-async function read(page, id, expected) {
+async function read(page, id, expected, report = () => {}) {
   const { status, body } = await action(page, '/api/modules/messages/get_thread', { thread_id: id });
-  assert(status === 200, 'Unexpected private-read status');
-  assert(expected ? body.thread?.thread_id === id : body.thread === null
-    && Array.isArray(body.messages) && body.messages.length === 0, 'Unexpected private-read result');
+  const httpOk = status === 200;
+  const resultOk = expected ? body?.thread?.thread_id === id : body?.thread === null
+    && Array.isArray(body.messages) && body.messages.length === 0;
+  report({ http_ok: httpOk, result_ok: resultOk });
+  assert(httpOk, 'Unexpected private-read status');
+  assert(resultOk, 'Unexpected private-read result');
+}
+
+export async function verifyOwnReload(page, id, setStep, report) {
+  setStep('own_read_before_reload');
+  await read(page, id, true, report);
+  setStep('reload_document');
+  const response = await page.reload();
+  assert(response?.ok(), 'Unexpected reload document status');
+  setStep('reload_session');
+  await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
+  setStep('reload_token');
+  await page.waitForFunction(async () => {
+    const token = await window.mozaiksAuth?.getAccessToken();
+    return typeof token === 'string' && token.length > 0;
+  });
+  setStep('own_read_after_reload');
+  await read(page, id, true, report);
 }
 
 export async function checkPrivatePreview(browser, fixture) {
@@ -112,6 +132,7 @@ export async function checkPrivatePreview(browser, fixture) {
   let phase = 'browser_setup';
   let step;
   let claimChecks;
+  let readChecks;
   try {
     const pages = [];
     for (const [index, actor] of actors.entries()) {
@@ -147,16 +168,18 @@ export async function checkPrivatePreview(browser, fixture) {
       phase = 'member_private_save';
       ids.push(await save(page, title));
       phase = 'member_private_reload';
-      await page.reload();
-      await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
-      await read(page, ids[index], true);
+      await verifyOwnReload(page, ids[index], value => { step = value; readChecks = undefined; },
+        flags => { readChecks = flags; });
+      step = undefined;
+      readChecks = undefined;
     }
     assert(ids[0] !== ids[1], 'Private records must be distinct');
     phase = 'private_cross_reads';
     for (const [index, page] of members.entries()) await read(page, ids[1 - index], false);
   } catch {
     console.log(JSON.stringify({phase, step, status: 'failed',
-      ...(phase === 'preview_claims' && claimChecks ? {checks: claimChecks} : {})}));
+      ...(phase === 'preview_claims' && claimChecks ? {checks: claimChecks} : {}),
+      ...(phase === 'member_private_reload' && readChecks ? {read_checks: readChecks} : {})}));
     throw new Error('Managed private preview browser assertions failed');
   } finally {
     await Promise.all(contexts.map(context => context.close()));

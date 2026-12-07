@@ -184,13 +184,20 @@ async def main(root):
                     if isinstance(event, dict) and event.get("phase") in allowed and event.get("status") == "failed":
                         steps = {"open_login", "preview_sign_in_button", "provider_authorize",
                                  "provider_form", "provider_submit", "generated_landing",
-                                 "generated_session"}
+                                 "generated_session", "own_read_before_reload", "reload_document",
+                                 "reload_session", "reload_token", "own_read_after_reload"}
                         receipt = {"phase": event["phase"], "status": "failed"}
                         step = event.get("step")
                         if isinstance(step, str) and step in steps:
                             receipt["step"] = step
                         if checks := safe_claim_checks(event):
                             receipt["checks"] = checks
+                        if event["phase"] == "member_private_reload" and isinstance(event.get("read_checks"), dict):
+                            read_checks = event["read_checks"]
+                            receipt["read_checks"] = {
+                                key: read_checks[key] for key in ("http_ok", "result_ok")
+                                if type(read_checks.get(key)) is bool
+                            }
                         print(json.dumps(receipt))
                 raise RuntimeError("Managed private browser failed")
             print(json.dumps({"phase": "managed_private_browser", "owner_admin": True,
