@@ -135,3 +135,42 @@ def test_the_page_task_is_refused_while_it_can_still_correct_it():
         task_batches._normalize_owned_page_files_from_plan(
             code_files, task={"task_id": "inventory_page", "owned_paths": []}, base_context=_context(_GENERATED),
         )
+
+
+def test_a_route_entry_found_at_validation_is_repaired_by_its_custom_page_task():
+    """The backstop: wiring names a route entry by its path; repair resolves the page task that owns it."""
+    from factory_app.workflows.AppGenerator.tools.app_validation import _wiring_repair_errors
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+    from factory_app.workflows.AppGenerator.tools.validate_wiring import (
+        _ask_context_binding_errors,
+        _generated_module_action_contracts,
+    )
+    from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+
+    page = {"name": "Inventory", "route": "/inventory", "ui_surface": "custom_react_page"}
+    page_path = planned_page_path(page)
+    contract_path = "modules/tool_catalog/module.yaml"
+    manifest = _routes({"module": "tool_catalog", "action": "list_tools"})
+    files = {**_GENERATED, "ui/route_manifest.json": manifest, page_path: "export default function Inventory() {}\n"}
+    context = {
+        "app_build_plan": {"pages": [page], "build_tasks": [
+            {"task_id": "catalog_contract", "task_type": "module_contract",
+             "initial_agent": "ConfigMiddlewareAgent", "owned_paths": [contract_path], "depends_on": []},
+            {"task_id": "inventory_page", "task_type": "page_bundle",
+             "initial_agent": "AppSchemaAgent", "owned_paths": [page_path], "depends_on": ["catalog_contract"]},
+        ]},
+        "app_task_batch_results": {
+            "catalog_contract": {"code_files": [{"filename": contract_path, "content": _GENERATED[contract_path]}]},
+            "inventory_page": {"code_files": [{"filename": page_path, "content": files[page_path]}]},
+        },
+    }
+    failures = _ask_context_binding_errors(json.loads(manifest)["pages"], _generated_module_action_contracts(files))
+    assert [failure["page"] for failure in failures] == ["/inventory"]
+
+    errors = _wiring_repair_errors({"passed": False, "failed_tests": failures}, files, context)
+    result = prepare_bundle_repair({"passed": False, "errors": errors}, context)
+
+    assert errors == [f"{page_path}: {failures[0]['error']} {failures[0]['fix_suggestion']}"]
+    assert result["status"] == "needs_revision"
+    assert result["target_agent"] == "AppSchemaAgent"
+    assert result["active"]["allowed_paths"] == [page_path]
