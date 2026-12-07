@@ -396,3 +396,65 @@ def test_autonomous_empty_partition_cannot_complete_when_save_fails(monkeypatch)
     assert result["outcome"] == ctx.get("workflow_review_outcome") == "blocked"
     persist.assert_awaited_once()
     ui.assert_not_awaited()
+
+
+def _dispatch_board_design(owned_mutations=("create_maintenance_request", "update_maintenance_request")):
+    """Live run 58's design: the board owns maintenance requests and starts the triage workflow."""
+    base = surface_map("module")["surfaces"][0]
+    board = {**base, "surface_id": "manager_dispatch_board", "label": "Dispatch board",
+             "primary_entities": ["MaintenanceRequest"], "owned_mutations": list(owned_mutations),
+             "workflow_triggers": ["issue_triage_assistant"]}
+    triage = {**base, "surface_id": "issue_triage_assistant", "label": "Triage", "surface_kind": "workflow"}
+    return {"surfaces": [board, triage]}
+
+
+def _triage_writing_through(action, source_action="create_maintenance_request"):
+    write = {"source_action": source_action, "action": action, "collection": "maintenance_requests",
+             "record_key": "maintenance_request_id", "fields": ["category", "urgency"]}
+    return {**workflow(), "result_write_plans": [{
+        "agent": "TriageAgent", "event_type": "domain.maintenance.ticket_created",
+        "module_id": "manager_dispatch_board", "result_write": write,
+    }]}
+
+
+@pytest.mark.parametrize(
+    ("action", "reason"),
+    [
+        ("update_maintenance_request", "generated create, update or delete action"),
+        ("delete_maintenance_request", "generated create, update or delete action"),
+        ("create_maintenance_request", "source action that inserts the record"),
+    ],
+)
+def test_a_workflow_result_cannot_take_an_action_the_module_already_owns(action, reason):
+    """Run 58: the receiver reused update_maintenance_request, and no module contract could be both."""
+    ctx = Context({"design_surface_map": _dispatch_board_design()})
+
+    with pytest.raises(ValueError) as refused:
+        partition.validate_selection(selection([_triage_writing_through(action)]), ctx)
+
+    message = str(refused.value)
+    assert f"manager_dispatch_board.{action} cannot receive the TriageAgent result" in message
+    assert reason in message
+    assert "apply_triage_result" in message
+
+
+def test_the_planner_is_told_to_rename_the_receiver_instead_of_approving_it():
+    ctx = Context({"design_surface_map": _dispatch_board_design()})
+
+    result = partition.pattern_selection(
+        PatternSelection=selection([_triage_writing_through("update_maintenance_request")]), context_variables=ctx,
+    )
+
+    assert result["outcome"] == "invalid"
+    assert "update_maintenance_request cannot receive" in ctx.get("pattern_selection_feedback")
+    assert ctx.get("PatternSelection") is None
+
+
+@pytest.mark.parametrize("owned", [(), ("create_maintenance_request", "apply_triage_result")])
+def test_a_workflow_result_with_its_own_internal_action_is_accepted(owned):
+    """A dedicated receiver passes, including one the design already lists for the module."""
+    ctx = Context({"design_surface_map": _dispatch_board_design(owned)})
+
+    accepted = partition.validate_selection(selection([_triage_writing_through("apply_triage_result")]), ctx)
+
+    assert accepted["workflows"][0]["result_write_plans"][0]["result_write"]["action"] == "apply_triage_result"

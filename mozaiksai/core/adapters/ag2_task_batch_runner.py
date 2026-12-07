@@ -22,6 +22,7 @@ from ag2.stream import MemoryStream
 from ag2.task import Task, TaskSpec
 from pydantic import BaseModel
 
+from mozaiksai.core.adapters.provider_refusal import refusal_in
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow.context.authority import (
     CONTEXT_AUTHORITY_WRITER_DEP,
@@ -161,13 +162,16 @@ class AG2TaskBatchRunner:
                         exc,
                         exc_info=True,
                     )
+                    # A refusal of the account or model is reported in its own
+                    # words and closes as provider_refused, which is not retried.
+                    refusal = refusal_in(exc)
                     return _result_from_task(
                         status=RunStatus.FAILED,
                         task=active_task,
                         capability=capability,
                         lifecycle_events=lifecycle_events,
-                        close_reason="worker_failed",
-                        error="internal_error",
+                        close_reason="provider_refused" if refusal else "worker_failed",
+                        error=refusal.message if refusal else "internal_error",
                     )
 
                 validation = validate_agent_structured_output(
