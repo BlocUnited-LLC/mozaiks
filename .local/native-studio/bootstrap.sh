@@ -4,17 +4,17 @@ umask 077
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
 mode=${1:-dashboard}
-case "$mode" in dashboard|managed-preview) ;; *) exit 2 ;; esac
+case "$mode" in dashboard|managed-preview|managed-private) ;; *) exit 2 ;; esac
 python_bin=$(command -v python)
 node_bin=$(command -v node)
 command -v docker >/dev/null
 mongo_image=mongo:7
 keycloak_image=quay.io/keycloak/keycloak:26.0
 timeout 10 docker image inspect "$mongo_image" "$keycloak_image" >/dev/null
-if [[ "$mode" == managed-preview ]]; then
+if [[ "$mode" != dashboard ]]; then
     source=25be603fed81bdb004cc91aee8095e2260e36b09
     git merge-base --is-ancestor "$source" HEAD
-    if git diff --name-only "$source" HEAD | grep -Ev '^(\.github/workflows/native-rehearsal\.yml|\.local/native-studio/(bootstrap\.sh|dashboard-renewal\.mjs|test-bootstrap\.py)|\.local/managed-preview/(rehearse\.py|test_rehearse\.py))$' | grep -q .; then exit 1; fi
+    if git diff --name-only "$source" HEAD | grep -Ev '^(\.github/workflows/native-rehearsal\.yml|\.local/native-studio/(bootstrap\.sh|dashboard-renewal\.mjs|test-bootstrap\.py)|\.local/managed-preview/(rehearse\.py|test_rehearse\.py|private-preview\.mjs))$' | grep -q .; then exit 1; fi
     git diff --quiet HEAD --
     [[ ${NATIVE_PREVIEW_IMAGE_ID:-} =~ ^sha256:[0-9a-f]{64}$ ]]
     timeout 10 docker image inspect "$NATIVE_PREVIEW_IMAGE_ID" >/dev/null
@@ -63,7 +63,7 @@ cleanup() {
         fi
     done
     rm -f -- "$scratch/realm.json" "$scratch/api.log" "$scratch/web.log" || scratch_status=1
-    if [[ "$mode" == managed-preview ]]; then
+    if [[ "$mode" != dashboard ]]; then
         "$python_bin" -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$scratch" || scratch_status=1
     else
         rmdir -- "$scratch" || scratch_status=1
@@ -85,16 +85,16 @@ issuer="$identity/realms/native-fixture"
 username="fixture-$run"
 password=$("$python_bin" -c 'import secrets; print(secrets.token_urlsafe(24))')
 registrar_secret=
-if [[ "$mode" == managed-preview ]]; then
+if [[ "$mode" != dashboard ]]; then
     registrar_secret=$("$python_bin" -c 'import secrets; print(secrets.token_urlsafe(32))')
 fi
 NATIVE_REALM_PASSWORD="$password" NATIVE_REALM_REGISTRAR="$registrar_secret" \
-    "$python_bin" - "$scratch/realm.json" "$web" "$username" <<'PY'
+    "$python_bin" - "$scratch/realm.json" "$web" "$username" "$mode" <<'PY'
 import json
 import os
 import sys
 from pathlib import Path
-target, web, username = sys.argv[1:]
+target, web, username, mode = sys.argv[1:]
 password = os.environ["NATIVE_REALM_PASSWORD"]
 registrar = os.environ["NATIVE_REALM_REGISTRAR"]
 mappers = [
@@ -123,13 +123,42 @@ if registrar:
     realm["users"].append({"username": "service-account-fixture-registrar", "enabled": True,
                            "serviceAccountClientId": "fixture-registrar",
                            "clientRoles": {"realm-management": ["manage-clients"]}})
+if mode == "managed-private":
+    import secrets
+    from copy import deepcopy
+    owner = realm["users"][0]
+    identities = [{"username": username, "email": owner["email"], "password": password}]
+    for number in (1, 2):
+        member = deepcopy(owner)
+        member["username"] = f"{username}-member-{number}"
+        member["email"] = member["username"] + "@example.test"
+        member["credentials"][0]["value"] = secrets.token_urlsafe(24)
+        realm["users"].append(member)
+        identities.append({"username": member["username"], "email": member["email"],
+                           "password": member["credentials"][0]["value"]})
+    # The admitted paired fixture grants Messaging only to role user.
+    # This disposable realm emits that baseline role and never emits admin.
+    baseline = json.loads(Path("examples/canonical-apps/community/tests/identity-realm.json").read_text())
+    realm["clientScopes"] = [scope for scope in baseline["clientScopes"]
+                             if scope["name"] in {"basic", "profile", "email"}]
+    assert {scope["name"] for scope in realm["clientScopes"]} == {"basic", "profile", "email"}
+    profile = next(scope for scope in realm["clientScopes"] if scope["name"] == "profile")
+    profile["protocolMappers"].append({"name": "paired fixture user", "protocol": "openid-connect",
+        "protocolMapper": "oidc-hardcoded-claim-mapper",
+        "config": {"claim.name": "roles", "claim.value": "user",
+                   "jsonType.label": "String", "access.token.claim": "true"}})
+    realm["defaultDefaultClientScopes"] = ["basic", "profile", "email"]
+    fd = os.open(Path(target).with_name("private-identities.json"),
+                 os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(identities, stream)
 Path(target).write_text(json.dumps(realm))
 PY
 # The Keycloak container runs as a different user. Parent scratch stays private.
 chmod 644 "$scratch/realm.json"
 timeout 20 docker run --pull=never -d --name "$mongo" --label "$label" -p 127.0.0.1:27028:27017 "$mongo_image" >/dev/null
 keycloak_ports=()
-if [[ "$mode" == managed-preview ]]; then keycloak_ports=(-p "$gateway:8188:8080"); fi
+if [[ "$mode" != dashboard ]]; then keycloak_ports=(-p "$gateway:8188:8080"); fi
 timeout 20 docker run --pull=never -d --name "$keycloak" --label "$label" -p 127.0.0.1:8188:8080 "${keycloak_ports[@]}" \
     --mount "type=bind,source=$scratch/realm.json,target=/opt/keycloak/data/import/native-fixture.json,readonly" \
     "$keycloak_image" start-dev --import-realm --hostname "$identity" >/dev/null
@@ -149,7 +178,7 @@ isolated=(env -i "PATH=$PATH" "TMPDIR=/tmp" PYTHON_DOTENV_DISABLED=1 AUTH_ENABLE
     "MOZAIKS_OIDC_AUTHORITY=$issuer" "VITE_OIDC_AUTHORITY=$issuer" VITE_OIDC_CLIENT_ID=native-studio
     "VITE_OIDC_REDIRECT_URI=$web/auth/callback" "FRONTEND_URL=$web" "REACT_DEV_ORIGIN=$web"
     "MOZAIKS_BACKEND_URL=$api" MONGO_URI=mongodb://127.0.0.1:27028/mozaiksai)
-if [[ "$mode" == managed-preview ]]; then
+if [[ "$mode" != dashboard ]]; then
     isolated+=(MOZAIKS_PREVIEW_PROVIDER=docker "DOCKER_SANDBOX_IMAGE=$NATIVE_PREVIEW_IMAGE_ID"
         MOZAIKS_KEYCLOAK_PREVIEW_REGISTRAR_CLIENT_ID=fixture-registrar
         "MOZAIKS_KEYCLOAK_PREVIEW_REGISTRAR_CLIENT_SECRET=$registrar_secret"
@@ -165,11 +194,15 @@ ready "$api/api/shell-config"
 ) >"$scratch/web.log" 2>&1 &
 web_pid=$!
 ready "$web/login"
-if [[ "$mode" == managed-preview ]]; then
+if [[ "$mode" != dashboard ]]; then
     timeout --kill-after=5 50 env -i "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
         AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
         "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
         "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "$node_bin" .local/native-studio/dashboard-renewal.mjs
+    if [[ "$mode" == managed-private ]]; then
+        isolated+=("NATIVE_PRIVATE_NODE=$node_bin" "NATIVE_PRIVATE_ISSUER=$issuer"
+                   "PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}")
+    fi
     timeout --kill-after=35 300 "${isolated[@]}" "$python_bin" -B .local/managed-preview/rehearse.py "$scratch"
     exit
 fi

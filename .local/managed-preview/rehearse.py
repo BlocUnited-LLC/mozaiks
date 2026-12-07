@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -13,13 +14,27 @@ from zipfile import ZipFile
 import httpx
 
 
-async def seed(owner, scratch):
+async def seed(owner, scratch, owner_email=None):
     from factory_app.app.modules.app_registry.backend.service import AppRegistryService
     from mozaiksai.core.artifacts import get_artifact_store
     from mozaiksai.core.session.build_binding import RunBuildBinding
-    from tests.test_paired_experience_demo_960 import _scripted_replay
+    from tests import test_paired_experience_demo_960 as replay
+    from unittest.mock import patch
 
-    files, context = await _scripted_replay("A", build_context_root=scratch / "build_context")
+    original = replay._candidate_files
+
+    def candidate(presentation):
+        files = original(presentation)
+        manifest = json.loads(files["app.json"])
+        manifest["admins"] = [owner_email]
+        files["app.json"] = json.dumps(manifest)
+        return files
+
+    from contextlib import nullcontext
+    with patch.object(replay, "_candidate_files", candidate) if owner_email else nullcontext():
+        files, context = await replay._scripted_replay("A", build_context_root=scratch / "build_context")
+    if owner_email:
+        assert json.loads(files["app.json"])["admins"] == [owner_email]
     assert context["app_task_batch_status"] == "completed"
     app = json.loads(files["app.json"])["appId"]
     created = await AppRegistryService().create_app_record(
@@ -52,7 +67,7 @@ def container_exists(session_id):
     return session_id in result.stdout.splitlines()
 
 
-async def lifecycle(api, registrar, store, registry, artifact):
+async def lifecycle(api, registrar, store, registry, artifact, browser_check=None):
     sandbox = None
     session = None
     async with httpx.AsyncClient(timeout=20, trust_env=False) as keycloak:
@@ -75,6 +90,8 @@ async def lifecycle(api, registrar, store, registry, artifact):
             client = await registrar._lookup(keycloak, sandbox)
             assert client and client["redirectUris"] == [expected]
             print(json.dumps({"phase": "managed_preview", "callback_exact": True, "container_present": True}))
+            if browser_check:
+                await browser_check(preview.geturl(), sandbox, client["clientId"])
         finally:
             if sandbox:
                 try:
@@ -105,10 +122,45 @@ async def main(root):
     assert inputs["origin"] == "http://127.0.0.1:8187"
     registrar = resolve_keycloak_preview_registrar()
     assert registrar is not None, "Native Studio registrar configuration is required"
-    registry, artifact = await seed(inputs["subject"], root)
+    check = None
+    identities = None
+    if node := os.getenv("NATIVE_PRIVATE_NODE"):
+        private_path = root / "private-identities.json"
+        assert not private_path.is_symlink() and stat.S_IMODE(private_path.stat().st_mode) == 0o600
+        try:
+            identities = json.loads(private_path.read_text())
+        finally:
+            private_path.unlink()
+
+        async def check(preview, sandbox, client_id):
+            fixture = {"preview": preview, "issuer": os.environ["NATIVE_PRIVATE_ISSUER"],
+                       "clientId": client_id, "apiAudience": f"mozaiks-preview-api-{sandbox}",
+                       "owner": identities[0], "members": identities[1:]}
+            env = {key: os.environ[key] for key in ("PATH", "PLAYWRIGHT_BROWSERS_PATH")}
+            result = await asyncio.to_thread(
+                subprocess.run, ["timeout", "--kill-after=5", "105", node,
+                                 str(Path(__file__).with_name("private-preview.mjs"))],
+                input=json.dumps(fixture), text=True, capture_output=True, timeout=115, env=env)
+            if result.returncode:
+                allowed = {"browser_setup", "owner_sign_in", "member_sign_in", "preview_claims",
+                           "admin_permissions", "member_private_save", "member_private_reload", "private_cross_reads"}
+                for line in result.stdout.splitlines():
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(event, dict) and event.get("phase") in allowed and event.get("status") == "failed":
+                        print(json.dumps({"phase": event["phase"], "status": "failed"}))
+                raise RuntimeError("Managed private browser failed")
+            print(json.dumps({"phase": "managed_private_browser", "owner_admin": True,
+                              "members_admin_denied": 2, "private_records_reloaded": 2,
+                              "cross_reads_denied": 2}))
+
+    registry, artifact = await seed(inputs["subject"], root,
+                                    owner_email=identities[0]["email"] if identities else None)
     async with httpx.AsyncClient(base_url=inputs["origin"], trust_env=False, timeout=180,
                                  headers={"Authorization": "Bearer " + inputs["access_token"]}) as api:
-        await lifecycle(api, registrar, MongoPreviewStore(), registry, artifact)
+        await lifecycle(api, registrar, MongoPreviewStore(), registry, artifact, browser_check=check)
 
 
 if __name__ == "__main__":
