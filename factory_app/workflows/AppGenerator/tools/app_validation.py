@@ -1875,7 +1875,7 @@ def _wiring_repair_errors(
         kind = failure.get("test")
         if kind not in {
             "wiring_page_output", "wiring_page_workflow", "wiring_unreachable_gated_action",
-            "wiring_unreachable_canonical_write",
+            "wiring_unreachable_canonical_write", "wiring_ask_context",
         }:
             continue
         if kind == "wiring_unreachable_gated_action":
