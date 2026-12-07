@@ -185,8 +185,9 @@ def prepare_bundle_repair(
     # spent both attempts on the page and contract tasks, and the eligible
     # service task's one-line defect ended the build unrepaired. Every selection
     # is recorded in selected_task_ids, which survives the nonselecting calls
-    # that drop the active proposal, so each task is selected at most once
-    # beyond the budget and the total stays bounded by the approved inventory.
+    # that drop the active proposal, so beyond the budget a task gets at most its
+    # first proposal plus, if that is rejected, its one retry, and the total
+    # stays bounded by the approved inventory.
     # A rejected candidate saved nothing, so its one pending retry is that same
     # repair, not another: it too runs beyond the budget (live run 53: the
     # contract task's fixture was rejected on the last attempt, and its retry
