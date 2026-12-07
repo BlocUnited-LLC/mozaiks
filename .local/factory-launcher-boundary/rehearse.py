@@ -243,12 +243,12 @@ def report_gateway_failure(docker, identity):
                 "unaffordable_or_stopped", "other_refusal"}
         if (counts.keys() == keys and all(type(v) is int and 0 <= v <= 100000 for v in counts.values())
                 and all(type(row[k]) is int and 0 <= row[k] <= 100000 for k in ("admitted", "synthetic_posts"))):
-            print(json.dumps({"phase": "inert_gateway_failure", "counters": counts,
+            print(json.dumps({"phase": "inert_gateway_counters", "counters": counts,
                               "admitted": row["admitted"], "synthetic_posts": row["synthetic_posts"]}), flush=True)
             return
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
         pass
-    print(json.dumps({"phase": "inert_gateway_failure", "diagnostic_unavailable": True}), flush=True)
+    print(json.dumps({"phase": "inert_gateway_counters", "diagnostic_unavailable": True}), flush=True)
 
 
 def api_turn(identity, driver):
@@ -398,6 +398,7 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
         if api_driver:
             try:
                 api_turn(studio, api_driver)
+                report_gateway_failure(docker, studio)
             except RuntimeError:
                 report_backend_failure(docker, studio)
                 report_gateway_failure(docker, studio)

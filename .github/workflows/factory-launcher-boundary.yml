@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 15
       - name: Verify pinned OSS source and exact fixture paths
         run: |
           set -euo pipefail
@@ -30,6 +30,23 @@ jobs:
           fixture=.local/factory-launcher-boundary
           mkdir "$scratch/base" "$scratch/gateway" "$scratch/browser" "$scratch/gateway/scripts"
           git archive 1fc0d710bf774b9890b387aa12063bef3e0d9046 | tar -x -C "$scratch/base"
+          python3 -B - "$scratch/base/mozaiksai/core/workflow/llm_config.py" <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          import sys
+          
+          path = Path(sys.argv[1])
+          original = path.read_bytes()
+          if hashlib.sha256(original).hexdigest() != "148bb41811dccaf9aa3fb4515ff917a1aae0efa0b63caae9e0b81a66cd08243d":
+              raise SystemExit("output-bound candidate base mismatch")
+          old = "            limit_name = \"max_output_tokens\" if api_type == \"google\" or (api_type == \"openai\" and responses) else \"max_tokens\"\n"
+          new = "            if api_type == \"google\" or (api_type == \"openai\" and responses):\n                limit_name = \"max_output_tokens\"\n            elif api_type == \"openai\" and selected.get(\"model\") == \"gpt-5-nano\":\n                limit_name = \"max_completion_tokens\"\n            else:\n                limit_name = \"max_tokens\"\n"
+          candidate = original.decode().replace(old, new, 1).encode()
+          if hashlib.sha256(candidate).hexdigest() != "b1f99ae1dcbe24e39973d668fd238112a02a221d093796880dff5ab74ea550e7":
+              raise SystemExit("output-bound candidate result mismatch")
+          path.write_bytes(candidate)
+          print("Verified output-bound source overlay")
+          PYTHON
           cp "$fixture/gateway.py" "$fixture/nano_reservation.py" "$scratch/gateway/"
           cp "$fixture/journey_provider_meter.py" "$scratch/gateway/scripts/"
           cat > "$scratch/gateway/Dockerfile" <<'DOCKER'
