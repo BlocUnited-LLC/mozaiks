@@ -30,18 +30,48 @@ export async function signIn(page, preview, issuer, actor, setStep) {
   await page.waitForFunction(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id));
 }
 
-async function checkClaims(page, actor, issuer, clientId, apiAudience) {
-  const matches = await page.evaluate(async ({ email, issuer, clientId, apiAudience }) => {
-    const token = await window.mozaiksAuth.getAccessToken();
-    const part = token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
-    const claims = JSON.parse(atob(part));
-    const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    return claims.iss === issuer && claims.azp === clientId && audience.includes(apiAudience)
-      && (claims.roles === 'user' || (Array.isArray(claims.roles) && claims.roles.length === 1 && claims.roles[0] === 'user'))
-      && claims.email === email && claims.email_verified === true
-      && typeof claims.sub === 'string' && claims.sub.length > 0;
-  }, { email: actor.email, issuer: issuer.href, clientId, apiAudience });
-  assert(matches, 'Preview issuer, audience or verified email mismatch');
+export async function previewClaimChecks({ email, issuer, clientId, apiAudience }) {
+  // Runs in the browser. The only values returned across the boundary are booleans.
+  const checks = { token_read: false, token_parse: false, issuer: false,
+    authorized_party: false, audience: false, role: false, email: false,
+    verified_email: false, subject: false };
+  let parts;
+  try {
+    const token = await window.mozaiksAuth?.getAccessToken();
+    if (typeof token !== 'string' || !token) return checks;
+    checks.token_read = true;
+    parts = token.split('.');
+  } catch {
+    return checks;
+  }
+  let claims;
+  try {
+    if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) return checks;
+    const bytes = Uint8Array.from(atob(parts[1].replaceAll('-', '+').replaceAll('_', '/')),
+      character => character.charCodeAt(0));
+    claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return checks;
+  } catch {
+    return checks;
+  }
+  checks.token_parse = true;
+  checks.issuer = claims.iss === issuer;
+  checks.authorized_party = claims.azp === clientId;
+  checks.audience = Array.isArray(claims.aud) ? claims.aud.includes(apiAudience) : claims.aud === apiAudience;
+  checks.role = claims.roles === 'user'
+    || (Array.isArray(claims.roles) && claims.roles.length === 1 && claims.roles[0] === 'user');
+  checks.email = claims.email === email;
+  checks.verified_email = claims.email_verified === true;
+  checks.subject = typeof claims.sub === 'string' && claims.sub.length > 0;
+  return checks;
+}
+
+async function checkClaims(page, actor, issuer, clientId, apiAudience, report) {
+  const checks = await page.evaluate(previewClaimChecks, { email: actor.email, issuer: issuer.href, clientId, apiAudience });
+  const keys = ["token_read","token_parse","issuer","authorized_party","audience","role","email","verified_email","subject"];
+  const flags = Object.fromEntries(keys.map(key => [key, checks?.[key] === true]));
+  report(flags);
+  assert(Object.values(flags).every(Boolean), 'Preview claim checks failed');
 }
 
 async function action(page, route, params) {
@@ -81,6 +111,7 @@ export async function checkPrivatePreview(browser, fixture) {
   const contexts = [];
   let phase = 'browser_setup';
   let step;
+  let claimChecks;
   try {
     const pages = [];
     for (const [index, actor] of actors.entries()) {
@@ -101,7 +132,9 @@ export async function checkPrivatePreview(browser, fixture) {
       await signIn(page, preview, issuer, actor, value => { step = value; });
       step = undefined;
       phase = 'preview_claims';
-      await checkClaims(page, actor, issuer, fixture.clientId, fixture.apiAudience);
+      claimChecks = undefined;
+      await checkClaims(page, actor, issuer, fixture.clientId, fixture.apiAudience,
+        flags => { claimChecks = flags; });
       phase = 'admin_permissions';
       const admin = await action(page, '/api/admin/health');
       assert(admin.status === (index === 0 ? 200 : 403), 'Unexpected Admin authorization');
@@ -122,7 +155,8 @@ export async function checkPrivatePreview(browser, fixture) {
     phase = 'private_cross_reads';
     for (const [index, page] of members.entries()) await read(page, ids[1 - index], false);
   } catch {
-    console.log(JSON.stringify({phase, step, status: 'failed'}));
+    console.log(JSON.stringify({phase, step, status: 'failed',
+      ...(phase === 'preview_claims' && claimChecks ? {checks: claimChecks} : {})}));
     throw new Error('Managed private preview browser assertions failed');
   } finally {
     await Promise.all(contexts.map(context => context.close()));

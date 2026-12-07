@@ -130,6 +130,14 @@ async def lifecycle(api, registrar, store, registry, artifact, browser_check=Non
                 assert stop_status == 200 and client_absent and container_absent
 
 
+def safe_claim_checks(event):
+    keys = ("token_read", "token_parse", "issuer", "authorized_party", "audience", "role", "email", "verified_email", "subject")
+    checks = event.get("checks")
+    if event.get("phase") != "preview_claims" or not isinstance(checks, dict):
+        return {}
+    return {key: checks[key] for key in keys if type(checks.get(key)) is bool}
+
+
 async def main(root):
     from mozaiksai.core.sandbox.keycloak_registration import resolve_keycloak_preview_registrar
     from mozaiksai.core.sandbox.preview_sessions import MongoPreviewStore
@@ -181,6 +189,8 @@ async def main(root):
                         step = event.get("step")
                         if isinstance(step, str) and step in steps:
                             receipt["step"] = step
+                        if checks := safe_claim_checks(event):
+                            receipt["checks"] = checks
                         print(json.dumps(receipt))
                 raise RuntimeError("Managed private browser failed")
             print(json.dumps({"phase": "managed_private_browser", "owner_admin": True,
