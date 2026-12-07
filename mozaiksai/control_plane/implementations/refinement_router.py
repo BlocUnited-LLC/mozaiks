@@ -1444,6 +1444,15 @@ class RefinementTriggerRouteResolver:
             and request.build_family == "app_bundle"
             and change_class != ChangeClass.CORE
         )
+        if (
+            request.build_family == "app_bundle"
+            and change_class in (ChangeClass.PATCH, ChangeClass.DESIGN)
+            and branding_intent is None
+            and not requires_workflow_revision
+            and getattr(classification, "existing_presentation_only", False) is True
+        ):
+            change_class = ChangeClass.PATCH
+            requires_app_contract_revision = False
         if requires_workflow_revision or requires_app_contract_revision:
             change_class = ChangeClass.FEATURE
             branding_intent = None

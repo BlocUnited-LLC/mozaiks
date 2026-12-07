@@ -211,6 +211,39 @@ async def test_structured_provider_returns_completed_scoped_proposal() -> None:
 
 
 @pytest.mark.asyncio
+async def test_structured_provider_repairs_a_failed_anchor_once() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from mozaiksai.control_plane.implementations.structured_coding_provider import (
+        _ProviderCodingPlan,
+    )
+
+    bad = _ProviderCodingPlan.model_validate({
+        **_GOOD_PLAN.model_dump(exclude={"updated_files"}),
+        "updated_files": [{"path": _SCOPED_PATH, "replacements": [
+            {"old_text": "missing", "new_text": "new"}
+        ]}],
+    })
+    good = _ProviderCodingPlan.model_validate({
+        **_GOOD_PLAN.model_dump(exclude={"updated_files"}),
+        "updated_files": [{"path": _SCOPED_PATH, "replacements": [
+            {"old_text": "Dashboard", "new_text": "Overview"}
+        ]}],
+    })
+    runner = SimpleNamespace(run=AsyncMock(side_effect=[bad, good]))
+    provider = StructuredOutputCodingProvider(
+        agent_runner=runner, config_loader=_enabled_control_plane, pack_loader=_pack,
+        tool_executor=_FakeToolExecutor(),
+    )
+    proposal = await provider.execute(_request())
+    assert proposal.status == "completed"
+    assert "Overview" in proposal.changed_files[0].content
+    assert runner.run.await_count == 2
+    assert "old_text must match exactly once" in runner.run.await_args.kwargs["user_prompt"]
+
+
+@pytest.mark.asyncio
 async def test_structured_provider_uses_current_binding_and_host_owner() -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -581,11 +614,12 @@ async def test_numbered_source_round_trips_and_targets_only_the_selected_form():
     wire["updated_files"][0]["replacements"] = [
         {"line_number": number, "old_text": "Save", "new_text": "Save changes"} for number in (7, 5)
     ] + [{"line_number": 6, "old_text": r"\n", "new_text": r"\t"}]
+    wire["updated_files"][0]["replacements"][0]["new_text"] = "Save changes\r\n  cancel: Back"
     result = await _provider(wire).execute(request)
     assert result.status == "completed", result.error
     assert result.changed_files[0].content == (
         "create:\r\n  label: Save\r\n\r\nedit:\n  label: Save changes\n  other: \\t|Save\r"
-        "  submit: Save changes"
+        "  submit: Save changes\r\n  cancel: Back"
     )
 
 
@@ -597,7 +631,6 @@ async def test_numbered_source_round_trips_and_targets_only_the_selected_form():
     ([{"line_number": 0, "old_text": "Edit", "new_text": "X"}], "greater than or equal"),
     ([{"line_number": "2", "old_text": "Edit", "new_text": "X"}], "valid integer"),
     ([{"line_number": 2, "old_text": "Edit\n", "new_text": "X"}], "line endings"),
-    ([{"line_number": 2, "old_text": "Edit", "new_text": "X\r\nY"}], "line endings"),
     ([{"line_number": 2, "old_text": "Edit", "new_text": "Update"},
       {"old_text": "\nEdit: ", "new_text": "\nModify: "}], "overlap"),
     ([{"line_number": 2, "old_text": "Save", "new_text": "Save"}], "no change"),

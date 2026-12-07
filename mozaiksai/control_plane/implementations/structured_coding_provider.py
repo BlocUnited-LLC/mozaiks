@@ -63,8 +63,8 @@ class _AnchoredFileUpdate(BaseModel):
                 location = f"original line {edit.line_number}"
                 if edit.line_number > len(line_bounds):
                     raise ValueError(f"{self.path}: {location} is outside the scoped file")
-                if any(char in value for value in (edit.old_text, edit.new_text) for char in "\r\n"):
-                    raise ValueError(f"{self.path}: a line replacement cannot contain line endings")
+                if any(char in edit.old_text for char in "\r\n"):
+                    raise ValueError(f"{self.path}: a line replacement anchor cannot contain line endings")
                 left, right = line_bounds[edit.line_number - 1]
             start = original.find(edit.old_text, left, right)
             if start < 0 or original.find(edit.old_text, start + 1, right) >= 0:
@@ -143,7 +143,28 @@ class StructuredOutputCodingProvider:
                 llm_config=llm_config,
                 response_schema=_ProviderCodingPlan,
             )
-            resolved_plan = self._materialize_plan(request=request, plan=plan)
+            try:
+                resolved_plan = self._materialize_plan(request=request, plan=plan)
+            except ValueError as exc:
+                if "old_text must match exactly once" not in str(exc):
+                    raise
+                repair_prompt = (
+                    user_prompt + "\n\nThe previous response could not be applied: " + str(exc)
+                    + "\nReturn a corrected complete plan. Copy exact text from the original input files. "
+                    "All replacements must still target the original files and the same allowed scope."
+                )
+                plan = await self._agent_runner.run(
+                    usage_context=resolve_auxiliary_usage_context(
+                        app_id=request.app_id, user_id=request.user_id, context=request.usage_context,
+                        target_app_id=request.artifact_app_id, run_build_binding=request.run_build_binding,
+                    ),
+                    agent_name="CodingWorker",
+                    system_prompt=system_prompt,
+                    user_prompt=repair_prompt,
+                    llm_config=llm_config,
+                    response_schema=_ProviderCodingPlan,
+                )
+                resolved_plan = self._materialize_plan(request=request, plan=plan)
         except Exception as exc:
             return StagedPatchProposal(
                 proposal_id=uuid.uuid4().hex,
@@ -314,7 +335,8 @@ class StructuredOutputCodingProvider:
             "",
             "Copy old_text from the intended input file. When it occurs only once, omit line_number. "
             "For repeated text, extend the exact match or copy the N from its N|text entry as line_number. "
-            "Exclude the N| prefix. Numbered replacements must each match once on that line and contain no line endings.",
+            "Exclude the N| prefix. A numbered old_text must match once on that line and contain no line endings. "
+            "Use literal line breaks and preserve indentation in new_text when inserting a block.",
             "All replacements refer independently to the original file and may not overlap.",
             "A file entry may instead contain path and full content when the selected harness requires complete files.",
             "JSON shape for anchored edits:",

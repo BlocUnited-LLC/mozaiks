@@ -42,6 +42,14 @@ async def get_app_intelligence_context(
     )
     if planning:
         catalog = _planning_catalog(snapshot)
+        if tool_context.checkpoint == "request_submitted" and loaded.get("graph") is not None:
+            catalog["declared_actions"] = [
+                {"module_id": node.metadata["module_id"], "action_id": node.metadata["action_id"]}
+                for node in loaded["graph"].nodes
+                if node.metadata.get("contract_role") == "module_action"
+                and isinstance(node.metadata.get("module_id"), str)
+                and isinstance(node.metadata.get("action_id"), str)
+            ][:100]
     elif compact:
         frameworks = snapshot.architecture.get("frameworks")
         catalog = {
@@ -122,6 +130,7 @@ async def _load_app_intelligence_snapshot(
             "present": True,
             "source": loaded["workspace"]["source"],
             "snapshot": loaded["app_intelligence_snapshot"],
+            "graph": loaded["graph"],
             "provenance": loaded["provenance"],
             "warnings": list(loaded.get("warnings") or []),
         }
