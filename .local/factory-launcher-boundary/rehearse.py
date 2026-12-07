@@ -33,6 +33,7 @@ STUDIO_ENV = {
     "MOZAIKS_PREVIEW_PROVIDER": "docker",
     "LLM_PRIMARY_API_TYPE": "openai", "LLM_PRIMARY_MODEL": "gpt-5-nano",
     "LLM_PRIMARY_BASE_URL": "http://fixture-gateway:8765/v1",
+    "OPENAI_BASE_URL": "http://fixture-gateway:8765/v1",
     "LLM_PRIMARY_API_KEY": "factory-inert-fixture", "LLM_MAX_TOKENS": "4096",
 }
 
