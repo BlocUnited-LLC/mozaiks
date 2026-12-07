@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, get_args
+from types import UnionType
+from typing import Annotated, Any, Union, get_args, get_origin
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
 
 @dataclass(slots=True)
@@ -79,27 +80,85 @@ def structured_model_for_agent(structured_registry: Mapping[str, Any] | None, ag
     return None
 
 
-def _model_names(model_cls: Any) -> frozenset[str]:
-    """Every model class name reachable from ``model_cls``'s fields.
+def _is_model(value: Any) -> bool:
+    try:
+        return isinstance(value, type) and issubclass(value, BaseModel)
+    except TypeError:
+        return False
 
-    Pydantic tags each member of a failing union with its class name in the
-    error location, so these names are exactly the union member tags.
-    """
-    names: set[str] = set()
-    stack: list[Any] = [model_cls]
-    while stack:
-        item = stack.pop()
-        try:
-            is_model = isinstance(item, type) and issubclass(item, BaseModel)
-        except TypeError:
-            is_model = False
-        if is_model:
-            if item.__name__ not in names:
-                names.add(item.__name__)
-                stack.extend(field.annotation for field in item.model_fields.values())
+
+def _union_members(annotation: Any) -> tuple[Any, ...]:
+    """The non-None members of a union of two or more types, else ()."""
+    if get_origin(annotation) not in (Union, UnionType):
+        return ()
+    members = tuple(arg for arg in get_args(annotation) if arg is not type(None))
+    return members if len(members) > 1 else ()
+
+
+def _strip(annotation: Any) -> Any:
+    """Unwrap Annotated and a single-member Optional, which add no location segment."""
+    while True:
+        if get_origin(annotation) is Annotated:
+            annotation = get_args(annotation)[0]
+        elif get_origin(annotation) in (Union, UnionType) and not _union_members(annotation):
+            members = [arg for arg in get_args(annotation) if arg is not type(None)]
+            if len(members) != 1:
+                return annotation
+            annotation = members[0]
         else:
-            stack.extend(get_args(item))
-    return frozenset(names)
+            return annotation
+
+
+def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, ...], str]]:
+    """Each (location prefix, member tag) where ``loc`` passes through a union in the schema.
+
+    The location is walked alongside the model's own annotations: a field name
+    into its annotation, a list index into the item type, a dict key into the
+    value type. Only where the schema is a union is the next segment a member
+    tag, so a dict key or field that happens to share a model's name is never
+    mistaken for one (Codex review of #1218).
+    """
+    sites: list[tuple[tuple[Any, ...], str]] = []
+    annotation: Any = model_cls
+    index = 0
+    while True:
+        annotation = _strip(annotation)
+        if _is_model(annotation) and issubclass(annotation, RootModel):
+            annotation = annotation.model_fields["root"].annotation
+            continue
+        if index >= len(loc):
+            return sites
+        segment = loc[index]
+        if members := _union_members(annotation):
+            sites.append((tuple(loc[:index]), str(segment)))
+            annotation = next((member for member in members if _is_model(member) and member.__name__ == segment), None)
+            index += 1
+            if annotation is None:
+                return sites  # A non-model member's tag cannot be followed further.
+            continue
+        if _is_model(annotation):
+            field = next((field for name, field in annotation.model_fields.items()
+                          if segment in (name, field.alias)), None)
+            if field is None:
+                return sites
+            annotation = field.annotation
+        elif get_origin(annotation) is tuple and isinstance(segment, int):
+            args = get_args(annotation)
+            if len(args) == 2 and args[1] is Ellipsis:
+                annotation = args[0]
+            elif 0 <= segment < len(args):
+                annotation = args[segment]
+            else:
+                return sites
+        elif get_origin(annotation) in (list, set, frozenset, Sequence) and isinstance(segment, int):
+            args = get_args(annotation)
+            annotation = args[0] if args else Any
+        elif get_origin(annotation) in (dict, Mapping):
+            args = get_args(annotation)
+            annotation = args[1] if len(args) == 2 else Any
+        else:
+            return sites
+        index += 1
 
 
 def _short_input(value: Any) -> str:
@@ -113,29 +172,28 @@ def describe_validation_error(exc: ValidationError, model_cls: Any) -> str:
     A value that fits no member of a union fails every member, and pydantic
     lists each member's errors. For a union of many page configs, one invented
     field became 428 errors and the one that mattered was buried (live run 55,
-    mozaiks#1198). At each union, only the member type(s) with the fewest
-    errors are kept; its name stays in each error path. Errors outside unions
-    are all kept, and the number left out is stated.
+    mozaiks#1198). At each union in the schema, only the closest member types
+    are kept, and their names stay in each error path. Closest means: the value
+    is the member's kind (it was not rejected at the member's own root), then
+    the fewest errors. Errors outside unions are all kept, and the number left
+    out is stated.
     """
-    names = _model_names(model_cls)
     errors = exc.errors(include_url=False)
+    sites_of = {index: _union_sites(model_cls, tuple(error["loc"])) for index, error in enumerate(errors)}
 
-    def unions(loc: tuple[Any, ...]) -> list[tuple[tuple[Any, ...], str]]:
-        return [(tuple(loc[:index]), part) for index, part in enumerate(loc)
-                if index and isinstance(part, str) and part in names]
-
-    counts: dict[tuple[Any, ...], dict[str, int]] = {}
-    for error in errors:
-        for site, member in unions(error["loc"]):
-            members = counts.setdefault(site, {})
-            members[member] = members.get(member, 0) + 1
+    scores: dict[tuple[Any, ...], dict[str, list[int]]] = {}
+    for index, error in enumerate(errors):
+        for site, member in sites_of[index]:
+            score = scores.setdefault(site, {}).setdefault(member, [0, 0])
+            score[0] |= int(len(error["loc"]) == len(site) + 1)  # The member rejected the value outright.
+            score[1] += 1
     closest = {
-        site: {member for member, count in members.items() if count == min(members.values())}
-        for site, members in counts.items() if len(members) > 1
+        site: {member for member, score in members.items() if score == min(members.values())}
+        for site, members in scores.items() if len(members) > 1
     }
     kept = [
-        error for error in errors
-        if all(member in closest.get(site, {member}) for site, member in unions(error["loc"]))
+        error for index, error in enumerate(errors)
+        if all(member in closest.get(site, {member}) for site, member in sites_of[index])
     ]
     lines = [f"{len(kept)} validation error{'' if len(kept) == 1 else 's'} for {model_cls.__name__}"]
     for error in kept:

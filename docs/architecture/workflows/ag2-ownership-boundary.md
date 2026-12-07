@@ -44,8 +44,11 @@ materialization, task identity, and file ownership. A rejected response supplies
 bounded validation feedback to the next attempt at the same task; it does not
 change the task's ownership or create an unlimited repair loop.
 Where a value fits no member of a union, that feedback keeps only the errors
-of the closest member type and names it in each path
-(`describe_validation_error`): live run 55's one invented page-config field
+of the closest member types and names them in each path
+(`describe_validation_error`). Union sites come from the model's own
+annotations; closest means the value is the member's kind (not rejected at the
+member's root), then the fewest errors, and the number left out is stated.
+Live run 55's one invented page-config field
 came back as 428 errors, one per field of every page primitive config, and
 three attempts and a task recovery repeated it.
 For materialization/ownership failures, that retry also receives the rejected

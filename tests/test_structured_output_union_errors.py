@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, RootModel, ValidationError
 
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     describe_validation_error,
@@ -83,6 +83,55 @@ def test_types_that_fit_equally_well_are_all_shown():
 
     assert "config.Header.title" in message and "config.Table.columns" in message
     assert "config.Chart" not in message
+
+
+class A(_Strict):
+    x: int
+    y: int
+
+
+class B(_Strict):
+    z: int
+
+
+class Keyed(_Strict):
+    items: dict[str, A]
+    other: B | None = None
+
+
+def test_a_dict_key_that_shares_a_model_name_is_not_a_union():
+    # Codex review of #1218: matching class names anywhere in a location
+    # dropped items.A's errors as if "A" and "B" were competing union members.
+    message = _errors_for(Keyed, {"items": {"A": {"x": "bad", "y": "bad"}, "B": {"x": 1, "y": "bad"}}})
+
+    assert message.startswith("3 validation errors for Keyed")
+    assert "items.A.x" in message and "items.A.y" in message and "items.B.y" in message
+    assert "left out" not in message
+
+
+class EitherRoot(RootModel[A | B]):
+    pass
+
+
+def test_a_root_union_reports_its_closest_type():
+    message = _errors_for(EitherRoot, {})
+
+    assert message.startswith("1 validation error for EitherRoot")
+    assert "B.z\n  Field required" in message
+    assert "A.x" not in message and "A.y" not in message
+
+
+class Either(_Strict):
+    v: A | int
+
+
+def test_a_member_that_rejects_the_value_outright_is_not_the_closest():
+    # A dict is A's kind, so A's field errors are the useful ones, although
+    # int has fewer errors (one: "Input should be a valid integer").
+    message = _errors_for(Either, {"v": {}})
+
+    assert "v.A.x" in message and "v.A.y" in message
+    assert "v.int" not in message
 
 
 def test_the_agent_validator_reports_run_55s_section_config_by_its_closest_type():
