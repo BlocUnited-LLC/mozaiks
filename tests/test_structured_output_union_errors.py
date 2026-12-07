@@ -12,7 +12,15 @@ from __future__ import annotations
 from typing import Literal
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, ValidationError
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    ValidationError,
+)
 
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     describe_validation_error,
