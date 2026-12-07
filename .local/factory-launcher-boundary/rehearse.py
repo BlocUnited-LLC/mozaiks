@@ -227,6 +227,30 @@ def report_backend_failure(docker, identity):
     print(json.dumps({"phase": "studio_backend_failure", "diagnostic_unavailable": True}), flush=True)
 
 
+GATEWAY_FAILURE_PROBE = """import json
+import urllib.request
+with urllib.request.urlopen('http://fixture-gateway:8765/fixture/ready?diagnostics=true', timeout=2) as response:
+    print(json.dumps(json.load(response)))
+"""
+
+
+def report_gateway_failure(docker, identity):
+    try:
+        result = docker("exec", identity, "python3", "-B", "-c", GATEWAY_FAILURE_PROBE, check=False)
+        row = json.loads(result.stdout) if result.returncode == 0 else {}
+        counts = row["counters"]
+        keys = {"arrived", "auth_or_endpoint", "output_bound", "unexpected_tools", "unexpected_fields",
+                "unaffordable_or_stopped", "other_refusal"}
+        if (counts.keys() == keys and all(type(v) is int and 0 <= v <= 100000 for v in counts.values())
+                and all(type(row[k]) is int and 0 <= row[k] <= 100000 for k in ("admitted", "synthetic_posts"))):
+            print(json.dumps({"phase": "inert_gateway_failure", "counters": counts,
+                              "admitted": row["admitted"], "synthetic_posts": row["synthetic_posts"]}), flush=True)
+            return
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
+        pass
+    print(json.dumps({"phase": "inert_gateway_failure", "diagnostic_unavailable": True}), flush=True)
+
+
 def api_turn(identity, driver):
     with tempfile.TemporaryDirectory(prefix="fixture-docker-config-") as config:
         result = subprocess.run(
@@ -376,6 +400,7 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
                 api_turn(studio, api_driver)
             except RuntimeError:
                 report_backend_failure(docker, studio)
+                report_gateway_failure(docker, studio)
                 raise
         else:
             launch_browser(docker, studio, owned[-1], identity_dir)
