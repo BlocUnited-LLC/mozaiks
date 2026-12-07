@@ -10,6 +10,12 @@ from factory_app.workflows._shared.workflow_integration import (
     validate_pricing_workflow_features,
     workflow_result_write_plans,
 )
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    CANONICAL_WRITE_OPERATIONS,
+    DataContractFieldError,
+    canonical_write_action_id,
+    entity_identifier,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
@@ -17,6 +23,47 @@ from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
 
 def selection_fingerprint(selection: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def _reject_taken_result_actions(workflows: list[dict[str, Any]], surfaces: list[dict[str, Any]]) -> None:
+    """A workflow result is committed through its own internal action.
+
+    Live run 58 (mozaiks#1198): the triage workflow saved its result through
+    manager_dispatch_board.update_maintenance_request, the name the module's
+    generated update action already owns. That action takes the client's whole
+    edit request with its grants; the receiver takes exactly the result fields
+    with none. No module contract is both, so every AppGenerator attempt at the
+    module was refused and the build failed.
+    """
+    modules = {surface["surface_id"]: surface for surface in surfaces if surface.get("surface_kind") == "module"}
+    for item in workflows:
+        for plan in item.get("result_write_plans") or []:
+            write = plan["result_write"]
+            action = write["action"]
+            generated: set[str] = set()
+            for entity in (modules.get(plan["module_id"]) or {}).get("primary_entities") or []:
+                try:
+                    generated.update(canonical_write_action_id(entity, op) for op in CANONICAL_WRITE_OPERATIONS)
+                except DataContractFieldError:
+                    continue
+            if action == write["source_action"]:
+                reason = "it is the source action that inserts the record"
+            elif action in generated:
+                reason = (
+                    "that name belongs to the module's generated create, update or delete action, "
+                    "which takes the client's request with its grants"
+                )
+            else:
+                continue
+            try:
+                stem = entity_identifier(plan["agent"]).removesuffix("_agent") or "workflow"
+            except DataContractFieldError:
+                stem = "workflow"
+            raise ValueError(
+                f"{plan['module_id']}.{action} cannot receive the {plan['agent']} result: {reason}. "
+                "Set result_write.action to a new internal action name on the same module that names this "
+                f"result, for example apply_{stem}_result."
+            )
 
 
 def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, Any]:
@@ -49,6 +96,7 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
         if bool(workflows) != has_workflows:
             expected = "at least one declared AI workflow" if has_workflows else "workflows: [] (no AI workflows)"
             raise ValueError(f"The canonical design surface map requires {expected}")
+        _reject_taken_result_actions(workflows, surfaces)
     validate_pricing_workflow_features(context_variables)
     return selection
 

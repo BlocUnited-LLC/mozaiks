@@ -38,6 +38,13 @@ This project follows a practical pre-1.0 changelog format:
   provider's raw response, which named the provider and its console. Each task
   now stops after its first refused attempt, and the run's failure reason is
   one provider-neutral sentence telling the operator what to restore.
+- An AI workflow that saves its result onto the record that started it now
+  gets its own action for that save. In a live maintenance-request build,
+  the triage workflow chose `update_maintenance_request`, the name of the
+  manager's edit action. One action cannot accept both the manager's edit
+  and the triage result, so the module was refused on every attempt and the
+  build failed. Workflow planning now rejects that choice and asks for a new
+  name such as `apply_triage_result`.
 - When an agent's output does not fit any of the shapes a field accepts, it
   is now told what is wrong with the closest shape instead of with every
   shape. In a live volunteer-shift build, a page agent added one unknown field
