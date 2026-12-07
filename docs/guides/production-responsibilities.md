@@ -16,7 +16,7 @@ starts it. To run Mozaiks itself, including Studio, see
 | Area | What Mozaiks provides | What you provide |
 | --- | --- | --- |
 | **Database (MongoDB)** | Connects through `MONGO_URI`. At startup it creates the indexes declared in `app/data/contract.json` and applies the additive migrations in `app/data/migrations/`. The CLI refuses to start the app when MongoDB is unreachable. | The MongoDB server or service, sized for the number of collections. A dedicated database user. Network access rules. |
-| **Secrets** | A names-only contract in `app/security/secrets.yaml`. Each name resolves from the environment first, then from Azure Key Vault when mapped. Generated files carry variable names, never values. | The real values, a place to keep them, and a way to inject them into the container. Azure credentials if you use Key Vault. |
+| **Secrets** | A names-only contract in `app/security/secrets.yaml`. Generated files carry variable names, never values. `MONGO_URI`, the model key and app code that reads through the contract can resolve from Azure Key Vault; everything else is read from the environment. | The real values, a place to keep them, and a way to inject them into the container. Azure credentials if you use Key Vault. |
 | **Authentication (OIDC)** | Validates access tokens: issuer, signing keys, audience and token type. Refuses to start with an incomplete auth configuration or none at all. Grants Admin to verified emails listed in `app/app.json` `admins`. | An OIDC provider, the API audience, a public browser client, exact callback URLs, user accounts and email verification. |
 | **Hosting, containers and scaling** | A `Dockerfile` that runs as a non-root user on port `8000`, an optional `docker-compose.yml` with the app service only, health endpoints, and a MongoDB lease so only one instance runs a given chat. | A container registry, a place to run the image, a load balancer, the instance count, Redis for shared rate limits, and persistent storage for local files. |
 | **Domain and TLS** | Plain HTTP on port `8000`. | The domain, DNS, certificate, and a reverse proxy or load balancer that terminates HTTPS and forwards WebSockets. |
@@ -179,7 +179,8 @@ secrets:
   - env: OPENAI_API_KEY
 ```
 
-The runtime resolves each name in this order:
+Code that reads a secret through this contract (`resolve_secret` in
+`mozaiksai.core.secrets`) resolves it in this order:
 
 1. The environment variable itself, if it is set.
 2. With `provider.type: env`, nothing else: the value is missing.
@@ -205,6 +206,12 @@ change the pin in `requirements.txt` to `mozaiks[azure]==<version>`.
 `required: true` documents a deployment need. It does not make startup fetch
 the value; the feature that uses the secret enforces it.
 
+**Only some settings go through the contract.** `MONGO_URI`, the selected model
+provider's key, and app code that calls `resolve_secret` (for example the
+notifications pack's `SMTP_PASSWORD`) can come from Key Vault. Every other
+setting, including `INTERNAL_API_KEY`, is read straight from the environment,
+so mapping it to Key Vault has no effect: inject it as an environment variable.
+
 **Keep `.env` out of the image.** The generated `Dockerfile` copies the whole
 bundle directory into the image (`COPY . .`). At startup, `mozaiks serve`
 loads `.env` from that directory without overriding variables already set, and
@@ -227,8 +234,8 @@ Inject values through your platform's secret store instead.
 - Collect every name from `deployment.manifest.json` (`required_env`,
   `secret_env`) and `app/config/integrations.yaml`.
 - Store the values in your platform's secret store and inject them as
-  environment variables, or map them to Key Vault through
-  `app/security/secrets.yaml`.
+  environment variables. You may map `MONGO_URI`, the model key and values your
+  app code reads with `resolve_secret` to Key Vault instead.
 - Set `INTERNAL_API_KEY` to a random value of at least 32 characters, for
   example `openssl rand -hex 32`. It protects service-to-service endpoints such
   as billing fulfillment.
@@ -307,8 +314,9 @@ that instance; chat history stays in MongoDB.
 - **Rate limits.** Set `REDIS_URL` so limits apply across instances, and
   install a Redis client (the `mozaiks[monitoring]` extra includes one). If
   Redis is unreachable when an instance starts, that instance limits on its
-  own. If Redis becomes unreachable after startup, requests are not limited
-  until it recovers, so monitor Redis like the database.
+  own for as long as it runs, even after Redis recovers: restart it. If Redis
+  becomes unreachable after startup, requests are not limited until it
+  recovers, so monitor Redis like the database.
 - **Module events.** A module event reaches only the reactions in the instance
   that emitted it. Mozaiks does not yet deliver module events across
   instances, so do not rely on an event raised on one instance being handled
