@@ -43,6 +43,19 @@ The declared task retry budget covers response validation, deterministic file
 materialization, task identity, and file ownership. A rejected response supplies
 bounded validation feedback to the next attempt at the same task; it does not
 change the task's ownership or create an unlimited repair loop.
+Where a value fits no member of a union, that feedback keeps only the errors
+of the closest member types and names them in each path
+(`describe_validation_error`). Union sites come from walking each error's
+location along the model's own annotations; where the schema cannot be
+followed unambiguously (a dict key error, a segment claimed by two fields or
+by an alias path, a model that allows extra data, a discriminated union, a
+member tag that is not a class name) the walk stops and
+those errors are kept whole. Closest means the value is the member's kind (not
+rejected at the member's root), then the fewest errors; it is a deterministic
+ranking, not proof of intent, so the number left out is always stated.
+Live run 55's one invented page-config field
+came back as 428 errors, one per field of every page primitive config, and
+three attempts and a task recovery repeated it.
 For materialization/ownership failures, that retry also receives the rejected
 candidate as explicitly non-authoritative data: AG2 task attempts have independent
 streams, so error text alone cannot show the worker what needs correcting. The
