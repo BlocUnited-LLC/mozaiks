@@ -14,7 +14,7 @@ from uuid import uuid4
 
 
 STUDIO_ENV = {
-    "HOME": "/tmp", "PYTHON_DOTENV_DISABLED": "1",
+    "HOME": "/tmp", "PYTHON_DOTENV_DISABLED": "1", "PYTHONPATH": "/opt/mozaiks",
     "AUTH_ENABLED": "true", "AUTH_PROVIDER": "keycloak",
     "KEYCLOAK_URL": "http://fixture-keycloak:8080",
     "KEYCLOAK_REALM": "native-fixture", "KEYCLOAK_CLIENT_ID": "native-studio",
@@ -50,22 +50,62 @@ def container_args(image, network, label, alias, entry, command, settings, extra
     return [*args, *extra, "--entrypoint", entry, image, *command]
 
 
-def readiness(docker, identity, *, gateway=False):
+def ready_probe(docker, identity, stage, code):
     deadline = time.monotonic() + 30
-    check = """import urllib.request
-with urllib.request.urlopen('http://127.0.0.1:8000/api/shell-config', timeout=2) as response:
-    assert response.status == 200
-"""
-    if gateway:
-        check = """import json, urllib.request
+    while time.monotonic() < deadline:
+        state = json.loads(docker("inspect", identity).stdout)[0]["State"]
+        if state["Running"] is not True:
+            code_value = state.get("ExitCode")
+            print(json.dumps({"phase": stage, "result": "container_exited",
+                              "exit_code": code_value if type(code_value) is int else None}), flush=True)
+            raise RuntimeError(stage)
+        result = docker("exec", identity, "python3", "-B", "-c", code, check=False)
+        if result.returncode == 0:
+            print(json.dumps({"phase": stage, "result": "ready"}), flush=True)
+            return
+        time.sleep(0.5)
+    print(json.dumps({"phase": stage, "result": "readiness_timeout"}), flush=True)
+    raise RuntimeError(stage)
+
+
+GATEWAY_READY = """import json, urllib.request
 with urllib.request.urlopen('http://fixture-gateway:8765/fixture/ready', timeout=2) as response:
     assert json.load(response) == {'ready': True, 'synthetic_posts': 0, 'admitted': 0}
 """
-    while time.monotonic() < deadline:
-        if docker("exec", identity, "python3", "-I", "-B", "-c", check, check=False).returncode == 0:
-            return
-        time.sleep(0.5)
-    raise RuntimeError("gateway_readiness" if gateway else "studio_readiness")
+
+DEPENDENCIES = [
+    ("mongo_ready", """from pymongo import MongoClient
+with MongoClient('mongodb://fixture-mongo:27017', serverSelectionTimeoutMS=1000) as client:
+    assert client.admin.command('ping')['ok'] == 1
+"""),
+    ("keycloak_ready", """import json, urllib.request
+issuer = 'http://fixture-keycloak:8080/realms/native-fixture'
+with urllib.request.urlopen(issuer + '/.well-known/openid-configuration', timeout=2) as response:
+    assert json.load(response)['issuer'] == issuer
+"""),
+]
+
+LAYOUT_CHECK = """import importlib.util, importlib.metadata, os, sys
+from pathlib import Path
+assert Path.cwd() == Path('/opt/mozaiks')
+assert sys.version_info[:2] >= (3, 11)
+assert importlib.metadata.version('ag2') == '1.3.4'
+assert str(importlib.util.find_spec('mozaiksai').origin).startswith('/opt/mozaiks/')
+assert Path('/opt/mozaiks/factory_app/app').is_dir()
+assert os.access('/tmp', os.W_OK)
+for suffix in ('.vite', '.vite-temp'):
+    assert os.access('/opt/mozaiks/web_shell/node_modules/' + suffix, os.W_OK)
+"""
+
+BACKEND_READY = """import urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8000/api/shell-config', timeout=2) as response:
+    assert response.status == 200
+"""
+
+FRONTEND_READY = """import urllib.request
+with urllib.request.urlopen('http://127.0.0.1:4187/login', timeout=2) as response:
+    assert response.status == 200
+"""
 
 
 ISOLATED_OPTION = "com.docker.network.bridge.gateway_mode_ipv4"
@@ -123,11 +163,13 @@ def browser_turn(identity, owner):
     print(result.stdout.strip(), flush=True)
 
 
-STUDIO_COMMAND = """
-set -eu
-python3 -B -m uvicorn mozaiksai.hosts.studio:app --host 127.0.0.1 --port 8000 --no-access-log &
-cd /opt/mozaiks/web_shell
-exec npm run dev -- --host 127.0.0.1 --port 4187 --strictPort
+STUDIO_COMMAND = ["-k", "5s", "150s", "python3", "-B", "-m", "uvicorn",
+                  "mozaiksai.hosts.studio:app", "--host", "127.0.0.1", "--port", "8000", "--no-access-log"]
+FRONTEND_COMMAND = """cd /opt/mozaiks/web_shell
+npm run dev -- --host 127.0.0.1 --port 4187 --strictPort >/tmp/frontend.log 2>&1
+status=$?
+printf '%s\n' "$status" >/tmp/frontend-exit
+exit "$status"
 """
 
 
@@ -161,8 +203,10 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
               "--hostname", "http://fixture-keycloak:8080"], {},
              ["--tmpfs", "/opt/keycloak/data:rw,nosuid,nodev,size=128m,mode=1777",
               "--mount", f"type=bind,source={realm_path},target={realm_mount},readonly"]),
-            ("studio", image, "timeout", ["-k", "5s", "150s", "sh", "-c", STUDIO_COMMAND],
-             STUDIO_ENV, ["--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite:rw,nosuid,nodev,size=128m,mode=1777"]),
+            ("studio", image, "timeout", STUDIO_COMMAND, STUDIO_ENV,
+             ["--workdir", "/opt/mozaiks",
+              "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite:rw,nosuid,nodev,size=128m,mode=1777",
+              "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite-temp:rw,nosuid,nodev,size=16m,mode=1777"]),
             ("browser", browser_image, "sleep", ["150"], {"HOME": "/tmp"}, []),
         ]
         for alias, service_image, entry, cmd, env, extra in settings:
@@ -188,26 +232,26 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
             if observed["Id"] != identity or not helpers.verified_config({**observed, "Mounts": []}, name):
                 raise RuntimeError("container_boundary")
         mongo, gateway, keycloak, studio, browser = owned
-        for identity in (mongo, gateway, keycloak, studio, browser):
+        for identity in (mongo, gateway, keycloak):
             docker("start", identity)
+        for stage, check in DEPENDENCIES:
+            ready_probe(docker, gateway, stage, check)
+        docker("start", studio)
         verify_host_and_outside_denied(docker, studio)
-        readiness(docker, studio, gateway=True)
-        print(json.dumps({"phase": "inert_gateway_ready"}), flush=True)
-        readiness(docker, studio)
-        print(json.dumps({"phase": "studio_shell_ready"}), flush=True)
-        wait_code = """import json, urllib.request
-with urllib.request.urlopen('http://fixture-keycloak:8080/realms/native-fixture/.well-known/openid-configuration', timeout=2) as token:
-    assert json.load(token)['issuer'] == 'http://fixture-keycloak:8080/realms/native-fixture'
-with urllib.request.urlopen('http://127.0.0.1:4187/login', timeout=2) as frontend:
-    assert frontend.status == 200
-"""
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if docker("exec", studio, "python3", "-I", "-B", "-c", wait_code, check=False).returncode == 0:
-                break
-            time.sleep(0.5)
-        else:
-            raise RuntimeError("browser_fixture_readiness")
+        ready_probe(docker, studio, "fixture_layout", LAYOUT_CHECK)
+        ready_probe(docker, studio, "inert_gateway", GATEWAY_READY)
+        ready_probe(docker, studio, "studio_backend", BACKEND_READY)
+        docker("exec", "-d", studio, "sh", "-c", FRONTEND_COMMAND)
+        try:
+            ready_probe(docker, studio, "studio_frontend", FRONTEND_READY)
+        except RuntimeError:
+            exit_code = docker("exec", studio, "cat", "/tmp/frontend-exit", check=False)
+            value = exit_code.stdout.strip()
+            if exit_code.returncode == 0 and re.fullmatch(r"[0-9]{1,3}", value):
+                print(json.dumps({"phase": "studio_frontend", "result": "process_exited",
+                                  "exit_code": int(value)}), flush=True)
+            raise
+        docker("start", browser)
         browser_turn(browser, identity_dir / "owner.json")
         docker("kill", "--signal", "KILL", studio)
         if docker("wait", studio).stdout.strip() != "137":
