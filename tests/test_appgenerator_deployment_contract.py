@@ -112,18 +112,38 @@ def test_generate_artifacts_include_dockerfile_when_requested() -> None:
     assert "deployment.manifest.json" in artifacts
 
 
-def _dockerignored(rules: str, path: str) -> bool:
-    """Docker's .dockerignore matching for root-level paths: the last matching rule wins."""
-    import fnmatch
+def _docker_pattern(pattern: str):
+    """A .dockerignore pattern as a regex: ** spans folders, * and ? stay within one."""
+    import re
 
+    out, index = "", 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            out, index = out + "(?:.*/)?", index + 3
+        elif pattern.startswith("**", index):
+            out, index = out + ".*", index + 2
+        elif pattern[index] == "*":
+            out, index = out + "[^/]*", index + 1
+        elif pattern[index] == "?":
+            out, index = out + "[^/]", index + 1
+        else:
+            out, index = out + re.escape(pattern[index]), index + 1
+    return re.compile(out)
+
+
+def _dockerignored(rules: str, path: str) -> bool:
+    """Docker's .dockerignore matching: a rule also covers everything under a matched
+    folder, and the last matching rule wins."""
+    parts = path.split("/")
+    candidates = ["/".join(parts[: n + 1]) for n in range(len(parts))]
     ignored = False
     for raw in rules.splitlines():
         rule = raw.strip()
         if not rule or rule.startswith("#"):
             continue
         negated = rule.startswith("!")
-        pattern = (rule[1:] if negated else rule).rstrip("/")
-        if fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern + "/"):
+        regex = _docker_pattern((rule[1:] if negated else rule).strip("/"))
+        if any(regex.fullmatch(candidate) for candidate in candidates):
             ignored = not negated
     return ignored
 
@@ -153,11 +173,14 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
         assert "COPY" in artifacts["Dockerfile"]
         assert ".dockerignore" in result["deployment_manifest"]["generated_files"]
         # Real environment files never reach the image; the generated placeholders do.
-        for secret_file in (".env", ".env.local", ".env.production", ".env.private.example"):
+        for secret_file in (
+            ".env", ".env.local", ".env.production", ".env.private.example",
+            "app/services/.env", "workflows/example/.env.local", "app/.env.example",
+        ):
             assert _dockerignored(rules, secret_file), secret_file
         for placeholder in ENV_EXAMPLE_PATHS:
             assert placeholder in artifacts and not _dockerignored(rules, placeholder), placeholder
-        for convenience in (".git/HEAD", ".venv/bin/python", "logs/mozaiks.log"):
+        for convenience in (".git/HEAD", ".venv/bin/python", "logs/mozaiks.log", "app/__pycache__/x.pyc"):
             assert _dockerignored(rules, convenience), convenience
         assert not _dockerignored(rules, "app/app.json")
 
@@ -186,6 +209,7 @@ def test_export_keeps_an_apps_own_dockerignore_rules_and_the_env_rules_still_win
         assert _dockerignored(merged, kept_out), kept_out
     # The required block ends the file, so the app's "!.env" cannot let .env back in.
     assert _dockerignored(merged, ".env")
+    assert _dockerignored(merged, "app/services/.env")
     for placeholder in ENV_EXAMPLE_PATHS:
         assert not _dockerignored(merged, placeholder), placeholder
     assert merge_dockerignore(merged) == merged  # a repeated export does not grow the file

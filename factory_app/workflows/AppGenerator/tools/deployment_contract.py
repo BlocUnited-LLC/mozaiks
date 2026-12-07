@@ -1244,8 +1244,11 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
 DOCKERIGNORE_REQUIRED_MARKER = "# Added by Mozaiks: keep local .env files out of the image. Keep these lines last."
 # Only the placeholders this renderer writes are re-included, so an app that
 # excludes another .env.*.example file keeps it out.
-DOCKERIGNORE_REQUIRED_RULES = (".env", ".env.*", *(f"!{path}" for path in _ENV_EXAMPLE_PATHS))
-_DOCKERIGNORE_DEFAULT_RULES = (".git", ".venv", "__pycache__/", "*.pyc", "logs/")
+DOCKERIGNORE_REQUIRED_RULES = (
+    ".env", ".env.*", "**/.env", "**/.env.*",  # at the root and in any folder
+    *(f"!{path}" for path in _ENV_EXAMPLE_PATHS),
+)
+_DOCKERIGNORE_DEFAULT_RULES = (".git", ".venv", "**/__pycache__", "**/*.pyc", "logs/")
 
 
 def _dockerignore_required_block() -> list[str]:
