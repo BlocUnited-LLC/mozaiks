@@ -441,6 +441,8 @@ This contract supports self-hosting through the same generic artifact outputs:
 Self-host users consume generated artifacts and provide their own infrastructure and secret stores.
 They can evaluate the manifest readiness section with
 `mozaiksai.core.runtime.readiness.evaluate_readiness_requirements`.
+[Running a Generated App in Production](../../guides/production-responsibilities.md)
+lists, area by area, what Mozaiks provides and what self-host users provide.
 
 ## Hosted Product Handoff
 
