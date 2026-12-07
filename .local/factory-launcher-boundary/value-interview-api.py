@@ -13,8 +13,9 @@ ACK = "I have enough detail to plan the reading list."
 
 
 class Stop(RuntimeError):
-    def __init__(self, stage, status=None, reason=None):
+    def __init__(self, stage, status=None, reason=None, counts=None):
         self.stage, self.status, self.reason = stage, status, reason
+        self.counts = counts
 
 
 def transition_reason(response):
@@ -63,8 +64,28 @@ def socket_path(launch):
     return "ws://127.0.0.1:8000" + path
 
 
+EVENTS = ("meta", "ping", "awaiting_reply", "run_complete", "text", "tool", "error", "other", "submitted")
+
+def socket_error(data):
+    code = data.get("error_code") or data.get("code")
+    message = " ".join(str(data.get(key) or "") for key in ("message", "error", "close_reason")).lower()
+    if any(value in message for value in ("token balance", "balance exhausted", "insufficient tokens")):
+        return "wallet_balance"
+    if code in ("WORKFLOW_PREREQS_NOT_MET", "PREREQ_VALIDATION_ERROR"):
+        return "prerequisites"
+    if code in ("WORKFLOW_EXECUTION_FAILED", "WORKFLOW_SESSION_TERMINAL"):
+        return "workflow_refused"
+    if code in ("CHAT_BUSY", "SCHEMA_VALIDATION_FAILED"):
+        return "input_refused"
+    if "provider key" in message or "selected model" in message:
+        return "model"
+    return "server_error"
+
+
 async def receive_turn(launch):
     sent = False
+    counts = dict.fromkeys(EVENTS, 0)
+    pause_agent = None
     chat = launch.get("chat_id")
     if not isinstance(chat, str) or not chat:
         raise Stop("transition_chat")
@@ -78,33 +99,54 @@ async def receive_turn(launch):
                 frame = json.loads(raw)
                 kind = frame.get("type")
                 data = frame.get("data") or {}
-                if kind == "ping":
+                category = {
+                    "chat_meta": "meta", "ping": "ping", "chat.awaiting_reply": "awaiting_reply",
+                    "chat.run_complete": "run_complete", "chat.tool_call": "tool",
+                    "chat.text": "text", "chat.stream_end": "text", "chat.print": "text",
+                    "error": "error", "chat.error": "error", "chat.failed": "error",
+                }.get(kind, "other")
+                counts[category] += 1
+                if category == "ping":
                     await ws.send(json.dumps({"type": "client.pong", "chat_id": chat}))
-                elif kind in {"error", "chat.error", "chat.failed"}:
-                    raise Stop(stage)
-                elif kind == "chat.run_complete" and (
-                    str(data.get("status", "")).lower() == "paused" or data.get("awaiting_user_input") is True
-                ) and not sent:
-                    await ws.send(json.dumps({"type": "user.input.submit", "chat_id": chat, "text": BRIEF,
-                                              "context": {"source": "live_journey_driver",
-                                                          "conversation_mode": "workflow"}}))
-                    sent = True
-                    stage = "value_engine_ack"
-                elif kind == "chat.tool_call" and data.get("component_type") == "UserInputRequest" \
-                        and data.get("awaiting_response") is True and not sent:
+                elif category == "error":
+                    raise Stop(stage, reason=socket_error(data), counts=counts)
+                elif category == "awaiting_reply":
+                    pause_agent = data.get("source_agent")
+                elif category == "run_complete":
+                    status = str(data.get("status") or "").strip().lower()
+                    if status == "failed" or data.get("failed") is True:
+                        raise Stop(stage, reason=socket_error(data), counts=counts)
+                    if not sent and (status == "paused" or data.get("awaiting_user_input") is True):
+                        if (data.get("chat_id") or chat) != chat or (data.get("agent") or pause_agent) not in (
+                            None, "", "ValueInterviewAgent",
+                        ):
+                            raise Stop(stage, reason="prompt_mismatch", counts=counts)
+                        await asyncio.sleep(2)
+                        await ws.send(json.dumps({"type": "user.input.submit", "chat_id": chat, "text": BRIEF,
+                                                  "context": {"source": "live_journey_driver",
+                                                              "conversation_mode": "workflow"}}))
+                        sent = True
+                        counts["submitted"] = 1
+                        stage = "value_engine_ack"
+                elif not sent and category == "tool" and (
+                    data.get("interaction_type") == "input_request" or data.get("component_type") == "UserInputRequest"
+                ) and data.get("awaiting_response") is True:
                     await ws.send(json.dumps({"type": "tool_call_response", "tool_call_id": data["tool_call_id"],
                                               "response": {"status": "submitted", "text": BRIEF,
                                                            "user_input": BRIEF, "user_response": BRIEF}}))
                     sent = True
+                    counts["submitted"] = 1
                     stage = "value_engine_ack"
-                elif sent and kind in {"chat.text", "chat.stream_end", "chat.print"}:
+                elif sent and category == "text":
                     agent = data.get("agent") or data.get("sender") or data.get("name")
                     content = data.get("content") or data.get("full_content")
                     if agent == "ValueInterviewAgent" and not data.get("_mozaiks_hide") and content == ACK:
                         return
-    except (TimeoutError, OSError, ValueError, websockets.exceptions.WebSocketException):
-        raise Stop(stage) from None
-    raise Stop(stage)
+    except TimeoutError:
+        raise Stop(stage, reason="no_event" if not sum(counts.values()) else "prompt_mismatch", counts=counts) from None
+    except (OSError, ValueError, websockets.exceptions.WebSocketException):
+        raise Stop(stage, reason="socket_error", counts=counts) from None
+    raise Stop(stage, reason="socket_closed", counts=counts)
 
 
 async def main():
@@ -147,7 +189,7 @@ if __name__ == "__main__":
         asyncio.run(main())
     except Stop as error:
         print(json.dumps({"phase": "studio_value_interview", "failed_stage": error.stage,
-                          "http_status": error.status, "reason": error.reason}))
+                          "http_status": error.status, "reason": error.reason, "event_counts": error.counts}))
         raise SystemExit(1) from None
     except (httpx.HTTPError, OSError, ValueError, AttributeError, KeyError, TypeError):
         print(json.dumps({"phase": "studio_value_interview", "failed_stage": "unexpected_transport"}))

@@ -195,9 +195,16 @@ def api_turn(identity, driver):
             reason = receipt.get("reason")
             print(json.dumps({"phase": "studio_value_interview", "failed_stage": stage,
                               "http_status": status if type(status) is int and 100 <= status <= 599 else None,
-                              "reason": reason if stage == "greenfield_transition" and reason in (
+                              "reason": reason if reason in (
                                   "wallet_balance", "model", "target_state", "validation", "other",
-                              ) else None}), flush=True)
+                                  "prerequisites", "workflow_refused", "input_refused", "server_error",
+                                  "prompt_mismatch", "no_event", "socket_error", "socket_closed",
+                              ) else None,
+                              "event_counts": {key: count for key in (
+                                  "meta", "ping", "awaiting_reply", "run_complete", "text", "tool",
+                                  "error", "other", "submitted",
+                              ) if type(count := counters.get(key)) is int and 0 <= count <= 100000}
+                              if isinstance(counters := receipt.get("event_counts"), dict) else None}), flush=True)
         raise RuntimeError("studio_api_turn")
     if receipt != {"phase": "studio_value_interview", "typed_ack_observed": True,
                    "synthetic_posts": 1, "admitted": 1, "oversize_denied": True}:
