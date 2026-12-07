@@ -97,13 +97,39 @@ async function save(page, title) {
 }
 
 async function read(page, id, expected, report = () => {}) {
-  const { status, body } = await action(page, '/api/modules/messages/get_thread', { thread_id: id });
-  const httpOk = status === 200;
-  const resultOk = expected ? body?.thread?.thread_id === id : body?.thread === null
-    && Array.isArray(body.messages) && body.messages.length === 0;
-  report({ http_ok: httpOk, result_ok: resultOk });
-  assert(httpOk, 'Unexpected private-read status');
-  assert(resultOk, 'Unexpected private-read result');
+  let receipt;
+  try {
+    receipt = await page.evaluate(async ({ id, expected }) => {
+      let token;
+      try { token = await window.mozaiksAuth?.getAccessToken(); }
+      catch { return { stage: 'token_acquisition' }; }
+      if (typeof token !== 'string' || !token) return { stage: 'token_acquisition' };
+      let response;
+      try {
+        response = await fetch('/api/modules/messages/get_thread', {
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          redirect: 'error', method: 'POST', body: JSON.stringify({ params: { thread_id: id } }),
+        });
+      } catch { return { stage: 'fetch' }; }
+      const family = Math.floor(response.status / 100);
+      const status_family = [1, 2, 3, 4, 5].includes(family) ? family : 0;
+      const http_ok = response.status === 200;
+      let body;
+      try { body = await response.json(); }
+      catch { return { stage: 'response_json', status_family, http_ok }; }
+      const result_ok = expected ? body?.thread?.thread_id === id : body?.thread === null
+        && Array.isArray(body.messages) && body.messages.length === 0;
+      return { stage: !http_ok ? 'http_status' : result_ok ? 'complete' : 'response_shape',
+        status_family, http_ok, result_ok };
+    }, { id, expected });
+  } catch {
+    let expected_route = false;
+    try { expected_route = new URL(page.url()).pathname === '/tasks'; } catch {}
+    receipt = { stage: 'browser_evaluation', expected_route };
+  }
+  report(receipt);
+  assert(receipt.http_ok === true, 'Unexpected private-read status');
+  assert(receipt.result_ok === true, 'Unexpected private-read result');
 }
 
 export async function verifyOwnReload(page, id, setStep, report) {
@@ -186,7 +212,45 @@ export async function checkPrivatePreview(browser, fixture) {
   }
 }
 
+async function selfTestReadReceipts() {
+  const sentinel = 'synthetic-private';
+  const cases = [
+    ['browser_evaluation', null, 0, null],
+    ['token_acquisition', null, 0, null],
+    ['fetch', sentinel, 0, null],
+    ['http_status', sentinel, 403, {}],
+    ['response_json', sentinel, 502, null],
+    ['response_shape', sentinel, 200, { thread: null }],
+    ['complete', sentinel, 200, { thread: { thread_id: sentinel } }],
+  ];
+  for (const [stage, token, status, body] of cases) {
+    globalThis.window = { mozaiksAuth: { getAccessToken: () => token } };
+    globalThis.fetch = async () => {
+      if (!status) throw Error(sentinel);
+      return { status, json: async () => { if (!body) throw Error(sentinel); return body; } };
+    };
+    const page = {
+      url: () => 'http://localhost/login',
+      evaluate: (fn, args) => {
+        if (stage === 'browser_evaluation') throw Error(sentinel);
+        return fn(args);
+      },
+    };
+    let receipt;
+    const run = read(page, sentinel, true, value => { receipt = value; });
+    if (stage === 'complete') await run; else await assert.rejects(run);
+    assert.equal(receipt.stage, stage);
+    assert(!JSON.stringify(receipt).includes(sentinel));
+    if (status) assert.equal(receipt.status_family, Math.floor(status / 100));
+    if (stage === 'browser_evaluation') assert.equal(receipt.expected_route, false);
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv[2] === '--self-test') {
+    await selfTestReadReceipts();
+    process.exit(0);
+  }
   let browser;
   try {
     const require = createRequire(new URL('../../web_shell/package.json', import.meta.url));

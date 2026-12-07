@@ -195,9 +195,18 @@ async def main(root):
                         if event["phase"] == "member_private_reload" and isinstance(event.get("read_checks"), dict):
                             read_checks = event["read_checks"]
                             receipt["read_checks"] = {
-                                key: read_checks[key] for key in ("http_ok", "result_ok")
+                                key: read_checks[key] for key in ("http_ok", "result_ok", "expected_route")
                                 if type(read_checks.get(key)) is bool
                             }
+                            stage = read_checks.get("stage")
+                            if isinstance(stage, str) and stage in {
+                                "browser_evaluation", "token_acquisition", "fetch",
+                                "http_status", "response_json", "response_shape", "complete",
+                            }:
+                                receipt["read_checks"]["stage"] = stage
+                            family = read_checks.get("status_family")
+                            if type(family) is int and 0 <= family <= 5:
+                                receipt["read_checks"]["status_family"] = family
                         print(json.dumps(receipt))
                 raise RuntimeError("Managed private browser failed")
             print(json.dumps({"phase": "managed_private_browser", "owner_admin": True,
