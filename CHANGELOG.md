@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A rejected repair now gets its one retry even when the repair budget is
+  spent. In a live maintenance-request build, the last repair attempt went to
+  the module's test data, which was rejected for how it named the record to
+  read. Nothing was saved, and the retry that would have named that rule never
+  ran, so the build ended. A second rejection still stops the task.
 - A page repair no longer fails because of a form on another page. App
   generation adds Create and Edit forms to pages and writes their submitted
   values as key/value entries, which the app runtime accepts. A repair re-checks
