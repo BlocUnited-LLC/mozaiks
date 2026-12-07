@@ -30,6 +30,7 @@ import inspect
 import json
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -229,7 +230,30 @@ def _validate_schema(value: Any, schema: dict[str, Any] | bool | None) -> str | 
 
 
 class ModuleInputValidationError(ValueError):
-    """Expected service-level input rejection before persistence or side effects."""
+    """Expected service-level input rejection before persistence or side effects.
+
+    The message is the reason the caller is given (``INVALID_PARAMS``, HTTP
+    400), so write it for the person who sent the input, about that input. It
+    must not carry another record's data, internal identifiers, or secrets.
+    """
+
+
+_INPUT_REASON_MAX_LENGTH = 300
+
+
+def _input_rejection_reason(exc: ModuleInputValidationError, action: str) -> str:
+    """The module's own reason for refusing its input, as the caller receives it.
+
+    Control and format characters become spaces, whitespace runs collapse, and
+    the text is bounded. An empty reason falls back to the generic one.
+    """
+    text = "".join(" " if unicodedata.category(char).startswith("C") else char for char in str(exc))
+    text = " ".join(text.split())
+    if not text:
+        return f"Invalid parameters for action '{action}'"
+    if len(text) > _INPUT_REASON_MAX_LENGTH:
+        return text[: _INPUT_REASON_MAX_LENGTH - 3] + "..."
+    return text
 
 
 class ModuleRecordNotFoundError(LookupError):
@@ -777,14 +801,20 @@ class ModuleExecutor:
                 error="Record not found",
                 error_code="RECORD_NOT_FOUND",
             )
-        except ModuleInputValidationError:
+        except ModuleInputValidationError as exc:
+            # The reason goes to the caller, who sent the input; it is kept out
+            # of the server log and the audit record, which name only the code.
             logger.info(
                 "MODULE_INPUT_INVALID: module=%s action=%s user=%s",
                 request.module, request.action, request.user_id,
             )
+            await self._finalize_dispatch_audit(
+                replace(dispatch_audit, outcome="failed", reason="INVALID_PARAMS"),
+                error="INVALID_PARAMS",
+            )
             return ModuleResult(
                 success=False,
-                error=f"Invalid parameters for action '{request.action}'",
+                error=_input_rejection_reason(exc, request.action),
                 error_code="INVALID_PARAMS",
             )
         except TypeError as exc:

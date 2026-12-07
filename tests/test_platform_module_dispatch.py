@@ -23,8 +23,9 @@ def test_service_business_validation_uses_existing_http_error_contract(monkeypat
     class Handler:
         async def create(self, ctx, *, name):
             if not name.strip():
-                error_type = ModuleInputValidationError if failure == "input" else ValueError
-                raise error_type("private invalid value")
+                if failure == "input":
+                    raise ModuleInputValidationError("Name must not be blank")
+                raise ValueError("private invalid value")
             writes.append(name)
             return {"name": name}
 
@@ -37,10 +38,12 @@ def test_service_business_validation_uses_existing_http_error_contract(monkeypat
     response = _client().post("/api/modules/records/create", json={"name": "   "})
     assert response.status_code == status
     if failure == "input":
+        # The module's own reason is the error the caller reads.
         assert response.json()["detail"]["error_code"] == code
+        assert response.json()["detail"]["error"] == "Name must not be blank"
     else:
         assert response.json()["detail"] == "Internal server error"
-    assert "private invalid value" not in response.text
+        assert "private invalid value" not in response.text
     assert writes == []
 
 

@@ -1957,8 +1957,12 @@ gate rejects access to that nonexistent event bus. Input constraints belong in
 the closed action request contract where supported. Additional business checks
 such as nonblank names run in service code before mutations and raise
 `mozaiksai.core.runtime.ModuleInputValidationError` for `INVALID_PARAMS`/HTTP 400.
-The executor does not expose the exception message or classify arbitrary
-`ValueError` bugs as client mistakes. Expected ownership denials use `PermissionError` so
+The exception message is the reason the caller receives, with control
+characters removed and the length bounded to 300 characters, so it is written
+for the person who sent the input and never carries another record's data.
+The message stays out of the server log and the dispatch audit, which record
+only `INVALID_PARAMS`. The executor does not classify arbitrary `ValueError`
+bugs as client mistakes. Expected ownership denials use `PermissionError` so
 the module API returns a permission response instead of an internal error.
 
 `api_surface` is a finite runtime contract. Omitted/null is distinct from the

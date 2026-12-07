@@ -165,21 +165,54 @@ class TestActionErrorHandling:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("asynchronous", [False, True])
-    async def test_expected_business_input_error_is_not_an_execution_failure(self, asynchronous):
+    async def test_expected_business_input_error_returns_the_modules_reason_and_is_audited(
+        self, asynchronous, caplog,
+    ):
+        # mozaiks#1198 run 46: a generated booking hook refused a request with
+        # "Tool is not available for the requested date range"; the caller and
+        # the build's repair step saw only "Invalid parameters".
         class Handler:
             def reject(self, ctx, **params):
-                raise ModuleInputValidationError("private input value must not reach client")
+                raise ModuleInputValidationError("Tool is not available for the requested date range")
 
             async def reject_async(self, ctx, **params):
                 self.reject(ctx, **params)
 
         ex = ModuleExecutor()
         ex.register("contacts", Handler(), action_method_map={"create": "reject_async" if asynchronous else "reject"})
-        result = await ex.execute(_request(action="create", params={"name": "   "}))
+        ex._finalize_dispatch_audit = AsyncMock()
+        with caplog.at_level("INFO"):
+            result = await ex.execute(_request(action="create", params={"name": "   "}))
         assert result.success is False
         assert result.error_code == "INVALID_PARAMS"
-        assert result.error == "Invalid parameters for action 'create'"
+        assert result.error == "Tool is not available for the requested date range"
         assert result.data is None
+        audit = ex._finalize_dispatch_audit.await_args
+        assert (audit.args[0].outcome, audit.args[0].reason) == ("failed", "INVALID_PARAMS")
+        assert audit.kwargs["error"] == "INVALID_PARAMS"
+        # The reason reaches the caller only: not the server log, not the audit.
+        assert "date range" not in caplog.text
+        assert "date range" not in repr(audit)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ("Shift end\nmust be\x00 after​ its start\t ", "Shift end must be after its start"),
+            ("x" * 400, "x" * 297 + "..."),
+            ("", "Invalid parameters for action 'create'"),
+            (" \n\x07 ", "Invalid parameters for action 'create'"),
+        ],
+    )
+    async def test_the_returned_reason_is_single_line_bounded_and_never_empty(self, message, expected):
+        class Handler:
+            def reject(self, ctx, **params):
+                raise ModuleInputValidationError(message)
+
+        ex = ModuleExecutor()
+        ex.register("contacts", Handler(), action_method_map={"create": "reject"})
+        result = await ex.execute(_request(action="create", params={}))
+        assert (result.error_code, result.error) == ("INVALID_PARAMS", expected)
 
     @pytest.mark.asyncio
     async def test_exception_in_action_returns_execution_error(self):
