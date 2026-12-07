@@ -108,7 +108,7 @@ monitoring = [
 ]
 tracing = [
     "opentelemetry-sdk>=1.27.0,<1.46",
-    "opentelemetry-exporter-otlp>=1.27.0,<1.46",
+    "opentelemetry-exporter-otlp>=1.27.0,<1.47",
 ]
 e2b = [
     "e2b-code-interpreter>=2.10.0,<3",
