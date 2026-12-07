@@ -1905,9 +1905,10 @@ def _wiring_repair_errors(
             path = authored[0] if authored else _gated_action_owner_page(
                 str(failure.get("action") or ""), page_paths, generated_files, template_paths, context_variables,
             )
-        elif kind == "wiring_ask_context" and str(failure.get("page") or "") not in page_paths:
-            # A route manifest entry is named by its route path; the custom page
-            # its plan approves for that route is the file a page task owns.
+        elif kind == "wiring_ask_context" and failure.get("source") == "route":
+            # A route manifest entry is named by its route path, never looked up
+            # among schema-page names: the custom page its plan approves for
+            # that route is the file a page task owns. Without one it stays unowned.
             path = _custom_route_page_paths(context_variables).get(str(failure.get("page") or ""))
         else:
             path = page_paths.get(str(failure.get("page") or ""))

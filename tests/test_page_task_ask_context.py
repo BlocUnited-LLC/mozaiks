@@ -164,7 +164,9 @@ def test_a_route_entry_found_at_validation_is_repaired_by_its_custom_page_task()
             "inventory_page": {"code_files": [{"filename": page_path, "content": files[page_path]}]},
         },
     }
-    failures = _ask_context_binding_errors(json.loads(manifest)["pages"], _generated_module_action_contracts(files))
+    failures = _ask_context_binding_errors(
+        json.loads(manifest)["pages"], _generated_module_action_contracts(files), source="route",
+    )
     assert [failure["page"] for failure in failures] == ["/inventory"]
 
     errors = _wiring_repair_errors({"passed": False, "failed_tests": failures}, files, context)
@@ -174,3 +176,40 @@ def test_a_route_entry_found_at_validation_is_repaired_by_its_custom_page_task()
     assert result["status"] == "needs_revision"
     assert result["target_agent"] == "AppSchemaAgent"
     assert result["active"]["allowed_paths"] == [page_path]
+
+
+@pytest.mark.parametrize("route", ["/inventory", "/login"])
+def test_a_route_is_never_resolved_among_schema_page_names(route):
+    """Codex review: a schema page literally named like a route must not take its repair."""
+    from factory_app.workflows.AppGenerator.tools.app_validation import _wiring_repair_errors
+    from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+
+    custom = {"name": "Inventory", "route": "/inventory", "ui_surface": "custom_react_page"}
+    files = {**_GENERATED, "ui/pages/decoy.yaml": yaml.safe_dump({"name": route, "sections": []})}
+    context = {"app_build_plan": {"pages": [custom], "build_tasks": []}}
+    failure = {"test": "wiring_ask_context", "source": "route", "page": route,
+               "error": "Ask context requires an action with ask_context_safe: true and permissions: [].",
+               "fix_suggestion": "Omit it."}
+
+    [error] = _wiring_repair_errors({"passed": False, "failed_tests": [failure]}, files, context)
+
+    assert not error.startswith("ui/pages/decoy.yaml")
+    if route == "/inventory":
+        assert error.startswith(f"{planned_page_path(custom)}: ")
+    else:  # No approved custom page: recorded, left unowned for repair policy.
+        assert error.startswith("Ask context requires")
+
+
+def test_a_schema_page_failure_still_reaches_its_own_page_file():
+    from factory_app.workflows.AppGenerator.tools.app_validation import _wiring_repair_errors
+
+    files = {**_GENERATED, "ui/pages/inventory.yaml": yaml.safe_dump({"name": "Inventory", "sections": []})}
+    context = {"app_build_plan": {"pages": [{"name": "Inventory", "route": "Inventory",
+                                             "ui_surface": "custom_react_page"}], "build_tasks": []}}
+    failure = {"test": "wiring_ask_context", "source": "page", "page": "Inventory",
+               "error": "Ask context requires an action with ask_context_safe: true and permissions: [].",
+               "fix_suggestion": "Omit it."}
+
+    [error] = _wiring_repair_errors({"passed": False, "failed_tests": [failure]}, files, context)
+
+    assert error.startswith("ui/pages/inventory.yaml: ")
