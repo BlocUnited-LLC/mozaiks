@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel, ValidationError
 
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     describe_validation_error,
@@ -161,6 +161,28 @@ def test_a_segment_naming_two_fields_is_not_condensed():
     message = describe_validation_error(caught.value, Aliased)
 
     assert message.startswith(f"{len(caught.value.errors())} validation errors for Aliased")
+    assert "left out" not in message
+
+
+class PathAliased(BaseModel):
+    first: A | B = Field(alias="payload")
+    second: A = Field(validation_alias=AliasPath("payload", "A"))
+
+
+class ChoiceAliased(BaseModel):
+    first: A | B = Field(alias="payload")
+    second: A = Field(validation_alias=AliasChoices("fallback", AliasPath("payload", "A")))
+
+
+@pytest.mark.parametrize("model", [PathAliased, ChoiceAliased])
+def test_an_alias_path_that_shares_a_first_step_is_not_condensed(model):
+    # Codex review round 3: second's errors are located at payload.A.*, under
+    # first's alias, and were dropped as if they were union member A's.
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate({"payload": {"A": {}, "z": "bad"}})
+    message = describe_validation_error(caught.value, model)
+
+    assert message.startswith(f"{len(caught.value.errors())} validation errors for {model.__name__}")
     assert "left out" not in message
 
 

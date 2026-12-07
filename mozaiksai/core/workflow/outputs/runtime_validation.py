@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import UnionType
 from typing import Annotated, Any, Union, get_args, get_origin
 
-from pydantic import BaseModel, Discriminator, RootModel, ValidationError
+from pydantic import AliasChoices, AliasPath, BaseModel, Discriminator, RootModel, ValidationError
 
 
 @dataclass(slots=True)
@@ -123,6 +123,26 @@ def _strip(annotation: Any) -> Any:
             return annotation
 
 
+def _direct_keys(name: str, field: Any) -> set[Any]:
+    """Single-segment keys a field's errors are located under."""
+    keys: set[Any] = {name}
+    for alias in (field.alias, field.validation_alias):
+        if isinstance(alias, str):
+            keys.add(alias)
+        elif isinstance(alias, AliasChoices):
+            keys.update(choice for choice in alias.choices if isinstance(choice, str))
+    return keys
+
+
+def _path_heads(field: Any) -> set[Any]:
+    """First segments of a field's multi-segment validation alias paths."""
+    alias = field.validation_alias
+    paths = [alias] if isinstance(alias, AliasPath) else (
+        [choice for choice in alias.choices if isinstance(choice, AliasPath)]
+        if isinstance(alias, AliasChoices) else [])
+    return {path.path[0] for path in paths if path.path}
+
+
 def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, ...], str]]:
     """Each (location prefix, member tag) where ``loc`` passes through a union in the schema.
 
@@ -156,11 +176,15 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
                 return sites  # A non-model member's tag cannot be followed further.
             continue
         if _is_model(annotation):
-            fields = [field for name, field in annotation.model_fields.items()
-                      if segment in (name, field.alias, field.validation_alias)]
-            if len(fields) != 1 or _discriminated(fields[0]):
-                return sites  # Unknown, or ambiguous between fields, or discriminated.
-            annotation = fields[0].annotation
+            claims = [(direct, field) for name, field in annotation.model_fields.items()
+                      for direct in [segment in _direct_keys(name, field)]
+                      if direct or segment in _path_heads(field)]
+            if len(claims) != 1 or not claims[0][0] or _discriminated(claims[0][1]):
+                # Unknown; claimed by two fields or by an alias path's first step
+                # (Codex review round 3: AliasPath("payload", "A") beside an alias
+                # "payload"); or discriminated.
+                return sites
+            annotation = claims[0][1].annotation
         elif get_origin(annotation) is tuple and isinstance(segment, int):
             args = get_args(annotation)
             if len(args) == 2 and args[1] is Ellipsis:
