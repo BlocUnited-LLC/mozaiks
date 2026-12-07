@@ -1237,24 +1237,42 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
     )
 
 
+# The Dockerfile copies the whole bundle (COPY . .). A developer's real .env must
+# never reach the image. The .env*.example placeholders stay: the host creates .env
+# from .env.example when it is missing. In a .dockerignore the last matching rule
+# wins, so the required block always ends the file.
+DOCKERIGNORE_REQUIRED_MARKER = "# Added by Mozaiks: keep local .env files out of the image. Keep these lines last."
+DOCKERIGNORE_REQUIRED_RULES = (".env", ".env.*", "!.env.example", "!.env.*.example")
+_DOCKERIGNORE_DEFAULT_RULES = (".git", ".venv", "__pycache__/", "*.pyc", "logs/")
+
+
+def _dockerignore_required_block() -> list[str]:
+    return [DOCKERIGNORE_REQUIRED_MARKER, *DOCKERIGNORE_REQUIRED_RULES]
+
+
 def _render_dockerignore() -> str:
-    # The Dockerfile copies the whole bundle (COPY . .). A developer's real .env
-    # must never reach the image. The .env*.example placeholders stay: the host
-    # creates .env from .env.example when it is missing.
-    return "\n".join(
-        [
-            ".env",
-            ".env.*",
-            "!.env.example",
-            "!.env.*.example",
-            ".git",
-            ".venv",
-            "__pycache__/",
-            "*.pyc",
-            "logs/",
-            "",
-        ]
-    )
+    return "\n".join([*_DOCKERIGNORE_DEFAULT_RULES, "", *_dockerignore_required_block(), ""])
+
+
+def merge_dockerignore(existing: str) -> str:
+    """Keep an app's own .dockerignore rules and end the file with the required block.
+
+    Earlier copies of the block are removed, so a repeated export does not grow the
+    file, and the block's rules win over any earlier rule that re-includes .env.
+    """
+    block = _dockerignore_required_block()
+    lines = str(existing or "").splitlines()
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        if lines[index:index + len(block)] == block:
+            index += len(block)
+            continue
+        kept.append(lines[index])
+        index += 1
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join([*kept, "", *block, ""]) if kept else "\n".join([*block, ""])
 
 
 def _render_compose(spec: dict[str, Any]) -> str:

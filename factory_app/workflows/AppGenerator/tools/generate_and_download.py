@@ -34,6 +34,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
 from factory_app.workflows.AppGenerator.tools.deployment_contract import (
     PRODUCTION_DEPLOYMENT_PROFILES,
     generate_deployment_artifacts,
+    merge_dockerignore,
 )
 from factory_app.workflows.AppGenerator.tools.export_app_code import (
     export_app_code_to_github,
@@ -916,6 +917,10 @@ async def generate_and_download(
         )
         deployment_files = deployment_contract.get("artifacts") if isinstance(deployment_contract, dict) else {}
         if isinstance(deployment_files, dict):
+            existing_ignore = files_map.get(".dockerignore")
+            if ".dockerignore" in deployment_files and isinstance(existing_ignore, str) and existing_ignore.strip():
+                # Keep the app's own exclusions; the required .env rules still come last.
+                deployment_files = {**deployment_files, ".dockerignore": merge_dockerignore(existing_ignore)}
             files_map.update({k: str(v) for k, v in deployment_files.items()})
         if context_variables is not None and hasattr(context_variables, "set"):
             try:

@@ -125,8 +125,10 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
 
         assert "COPY" in artifacts["Dockerfile"]
         rules = artifacts[".dockerignore"].splitlines()
-        # The real .env never reaches the image; the placeholders do.
-        assert rules[:4] == [".env", ".env.*", "!.env.example", "!.env.*.example"]
+        # The real .env never reaches the image; the placeholders do. In a
+        # .dockerignore the last match wins, so the required rules end the file.
+        assert rules[-4:] == [".env", ".env.*", "!.env.example", "!.env.*.example"]
+        assert ".git" in rules and "logs/" in rules
         assert ".dockerignore" in result["deployment_manifest"]["generated_files"]
 
     without = generate_deployment_artifacts(
@@ -137,6 +139,37 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
         include_compose=False,
     )
     assert "Dockerfile" not in without["artifacts"] and ".dockerignore" not in without["artifacts"]
+
+
+def test_an_apps_own_dockerignore_rules_survive_export_and_the_env_rules_still_win() -> None:
+    from factory_app.workflows.AppGenerator.tools.deployment_contract import (
+        DOCKERIGNORE_REQUIRED_MARKER,
+        DOCKERIGNORE_REQUIRED_RULES,
+        merge_dockerignore,
+    )
+
+    required = [DOCKERIGNORE_REQUIRED_MARKER, *DOCKERIGNORE_REQUIRED_RULES]
+    own = "secrets/\n*.pem\n!.env\n"
+
+    merged = merge_dockerignore(own)
+    lines = merged.splitlines()
+    assert lines[:3] == ["secrets/", "*.pem", "!.env"]  # the app's rules are kept
+    assert lines[-len(required):] == required  # and the required block comes last, so .env stays out
+    assert merge_dockerignore(merged) == merged  # a repeated export does not grow the file
+
+    generated = generate_deployment_artifacts(
+        app_id="demo_app",
+        deployment_profile="generic_container",
+        include_dockerfiles=True,
+        include_workflow=False,
+        include_compose=False,
+    )["artifacts"][".dockerignore"]
+    assert merge_dockerignore(generated) == generated  # our own default is already merged
+
+
+def test_export_merges_an_existing_dockerignore_instead_of_replacing_it() -> None:
+    source = _read("factory_app/workflows/AppGenerator/tools/generate_and_download.py")
+    assert "merge_dockerignore(existing_ignore)" in source
 
 
 def test_a_dockerignore_alone_does_not_require_the_deployment_scaffold() -> None:
