@@ -6,9 +6,9 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 
 @dataclass(slots=True)
@@ -79,6 +79,77 @@ def structured_model_for_agent(structured_registry: Mapping[str, Any] | None, ag
     return None
 
 
+def _model_names(model_cls: Any) -> frozenset[str]:
+    """Every model class name reachable from ``model_cls``'s fields.
+
+    Pydantic tags each member of a failing union with its class name in the
+    error location, so these names are exactly the union member tags.
+    """
+    names: set[str] = set()
+    stack: list[Any] = [model_cls]
+    while stack:
+        item = stack.pop()
+        try:
+            is_model = isinstance(item, type) and issubclass(item, BaseModel)
+        except TypeError:
+            is_model = False
+        if is_model:
+            if item.__name__ not in names:
+                names.add(item.__name__)
+                stack.extend(field.annotation for field in item.model_fields.values())
+        else:
+            stack.extend(get_args(item))
+    return frozenset(names)
+
+
+def _short_input(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def describe_validation_error(exc: ValidationError, model_cls: Any) -> str:
+    """Pydantic's errors, keeping only the closest member type of each union.
+
+    A value that fits no member of a union fails every member, and pydantic
+    lists each member's errors. For a union of many page configs, one invented
+    field became 428 errors and the one that mattered was buried (live run 55,
+    mozaiks#1198). At each union, only the member type(s) with the fewest
+    errors are kept; its name stays in each error path. Errors outside unions
+    are all kept, and the number left out is stated.
+    """
+    names = _model_names(model_cls)
+    errors = exc.errors(include_url=False)
+
+    def unions(loc: tuple[Any, ...]) -> list[tuple[tuple[Any, ...], str]]:
+        return [(tuple(loc[:index]), part) for index, part in enumerate(loc)
+                if index and isinstance(part, str) and part in names]
+
+    counts: dict[tuple[Any, ...], dict[str, int]] = {}
+    for error in errors:
+        for site, member in unions(error["loc"]):
+            members = counts.setdefault(site, {})
+            members[member] = members.get(member, 0) + 1
+    closest = {
+        site: {member for member, count in members.items() if count == min(members.values())}
+        for site, members in counts.items() if len(members) > 1
+    }
+    kept = [
+        error for error in errors
+        if all(member in closest.get(site, {member}) for site, member in unions(error["loc"]))
+    ]
+    lines = [f"{len(kept)} validation error{'' if len(kept) == 1 else 's'} for {model_cls.__name__}"]
+    for error in kept:
+        lines.append(".".join(str(part) for part in error["loc"]) or "(root)")
+        lines.append(f"  {error['msg']} [type={error['type']}, input_value={_short_input(error.get('input'))}]")
+    if omitted := len(errors) - len(kept):
+        paths = ", ".join(sorted(".".join(str(part) for part in site) for site in closest))
+        lines.append(
+            f"{omitted} errors for types that fit {paths} less closely were left out; "
+            "each path above names the closest type."
+        )
+    return "\n".join(lines)
+
+
 def validate_agent_structured_output(
     *,
     agent_name: str,
@@ -117,7 +188,7 @@ def validate_agent_structured_output(
             raw_data=dict(raw_data),
             structured_data=None,
             validation_passed=False,
-            error=str(exc),
+            error=describe_validation_error(exc, model_cls) if isinstance(exc, ValidationError) else str(exc),
         )
 
     return StructuredOutputValidation(
@@ -131,6 +202,7 @@ def validate_agent_structured_output(
 
 __all__ = [
     "StructuredOutputValidation",
+    "describe_validation_error",
     "normalize_json_candidate_text",
     "reply_body_to_data",
     "structured_model_for_agent",

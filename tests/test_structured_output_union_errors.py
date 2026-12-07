@@ -1,0 +1,115 @@
+"""Structured output errors name the closest type of each union, not every type.
+
+Live run 55 (mozaiks#1198): AppSchemaAgent wrote a ResourceTable section config
+with one invented field, `data: []`. The section config is a union of 30 page
+primitive configs, so pydantic reported 428 errors, one per failing field of
+every type. The one that mattered (`AppResourceTableConfig.data: Extra inputs
+are not permitted`) was buried; three attempts and a task recovery repeated
+the field, and the build ended.
+"""
+from __future__ import annotations
+
+from typing import Literal
+
+import pytest
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from mozaiksai.core.workflow.outputs.runtime_validation import (
+    describe_validation_error,
+    validate_agent_structured_output,
+)
+from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Header(_Strict):
+    title: str
+    subtitle: str | None = None
+
+
+class Table(_Strict):
+    columns: list[str]
+    search: bool = False
+
+
+class Chart(_Strict):
+    kind: Literal["bar", "line"]
+    series: list[float]
+
+
+class Section(_Strict):
+    id: str
+    config: Header | Table | Chart
+
+
+class Page(_Strict):
+    name: str
+    sections: list[Section]
+
+
+def _errors_for(model, data) -> str:
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate(data)
+    return describe_validation_error(caught.value, model)
+
+
+def test_a_union_reports_only_its_closest_type():
+    message = _errors_for(Page, {"name": "Roster", "sections": [
+        {"id": "ok", "config": {"title": "Roster"}},
+        {"id": "table", "config": {"columns": ["name"], "data": []}},
+    ]})
+
+    assert message.startswith("1 validation error for Page")
+    assert "sections.1.config.Table.data\n  Extra inputs are not permitted" in message
+    assert "Header" not in message.split("\n", 1)[1].replace("closest type", "")
+    assert "Chart." not in message
+    assert "7 errors for types that fit sections.1.config less closely were left out" in message
+
+
+def test_errors_outside_unions_are_all_kept():
+    message = _errors_for(Page, {"name": 7, "sections": [{"id": "a", "config": {"title": "T", "extra": 1}}]})
+
+    assert message.startswith("2 validation errors for Page")
+    assert "name\n  Input should be a valid string" in message
+    assert "sections.0.config.Header.extra\n  Extra inputs are not permitted" in message
+
+
+def test_types_that_fit_equally_well_are_all_shown():
+    # One error for each of Header (missing title) and Table (missing columns).
+    message = _errors_for(Section, {"id": "s", "config": {}})
+
+    assert "config.Header.title" in message and "config.Table.columns" in message
+    assert "config.Chart" not in message
+
+
+def test_the_agent_validator_reports_run_55s_section_config_by_its_closest_type():
+    models, registry = load_workflow_structured_outputs("AppGenerator")
+    section = models["AppPageChildSection"]
+    config = {
+        "columns": [{"key": "volunteer_name", "label": "Volunteer"}],
+        "data": [], "search_placeholder": "Search registration",
+    }
+    with pytest.raises(ValidationError) as caught:
+        section.model_validate({"id": "roster", "primitive": "ResourceTable", "config": config})
+    assert len(caught.value.errors()) > 40
+
+    message = describe_validation_error(caught.value, section)
+
+    assert message.startswith("1 validation error for AppPageChildSection")
+    assert "config.AppResourceTableConfig.data\n  Extra inputs are not permitted" in message
+    assert "AppPageHeaderConfig" not in message
+
+
+def test_validate_agent_structured_output_uses_the_closest_type_message():
+    registry = {"PageAgent": Page}
+    result = validate_agent_structured_output(
+        agent_name="PageAgent", structured_registry=registry,
+        reply={"name": "Roster", "sections": [{"id": "t", "config": {"columns": ["a"], "data": []}}]},
+    )
+
+    assert result is not None and result.validation_passed is False
+    assert result.error.startswith("1 validation error for Page")
+    assert "sections.0.config.Table.data" in result.error

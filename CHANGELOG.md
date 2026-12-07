@@ -15,6 +15,12 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- When an agent's output does not fit any of the shapes a field accepts, it
+  is now told what is wrong with the closest shape instead of with every
+  shape. In a live volunteer-shift build, a page agent added one unknown field
+  to a table, and the error came back as 428 lines, one for each field of every
+  page component type. Three attempts repeated the field, and the build ended.
+  The same mistake is now reported as one error that names the table type.
 - A generated workflow's event trigger is now wired by the module that produces
   the event, and a missing trigger can be repaired. Every module contract was
   told only to declare the workflow "in the module assigned the binding". In a
