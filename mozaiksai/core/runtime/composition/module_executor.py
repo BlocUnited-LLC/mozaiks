@@ -185,12 +185,19 @@ class ModuleResult:
     ``rejected_events`` names the events the action emitted that were not
     dispatched because they failed their declared contract. They never change
     ``success``: an action whose handler completed has committed its writes.
+
+    ``error`` is safe to log and to show. ``caller_reason`` is set only when
+    the module refused the caller's input with a ``ModuleInputValidationError``
+    message: it is the module's own reason, for the caller who sent that
+    input, and is never logged or audited. Surfaces that answer the caller
+    show it in place of ``error``.
     """
     success: bool
     data: Any = None
     error: str | None = None
     error_code: str | None = None
     rejected_events: tuple[ModuleEventRejection, ...] = ()
+    caller_reason: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -232,25 +239,37 @@ def _validate_schema(value: Any, schema: dict[str, Any] | bool | None) -> str | 
 class ModuleInputValidationError(ValueError):
     """Expected service-level input rejection before persistence or side effects.
 
-    The message is the reason the caller is given (``INVALID_PARAMS``, HTTP
-    400), so write it for the person who sent the input, about that input. It
-    must not carry another record's data, internal identifiers, or secrets.
+    Raised with one plain string, that string is the reason the caller is
+    given (``INVALID_PARAMS``, HTTP 400), so write it for the person who sent
+    the input, about that input. It must not carry another record's data,
+    internal identifiers, or secrets. Any other shape gives the caller only
+    the generic message.
     """
 
 
 _INPUT_REASON_MAX_LENGTH = 300
+# BaseException's own descriptor for the stored constructor arguments, which a
+# subclass cannot redefine.
+_STORED_EXCEPTION_ARGS: Any = vars(BaseException)["args"]
 
 
-def _input_rejection_reason(exc: ModuleInputValidationError, action: str) -> str:
-    """The module's own reason for refusing its input, as the caller receives it.
+def _input_rejection_reason(exc: ModuleInputValidationError) -> str | None:
+    """The module's own reason for refusing its input, or None.
 
-    Control and format characters become spaces, whitespace runs collapse, and
-    the text is bounded. An empty reason falls back to the generic one.
+    Only a single plain ``str`` argument counts, read from the exception's
+    stored arguments: ``str(exc)``, a subclass's ``__str__`` or ``args``
+    property, and non-string arguments are never consulted, so no formatting
+    code runs and nothing but the module's literal message can surface (Codex
+    review of #1222). Control and format characters become spaces, whitespace
+    runs collapse, and the text is bounded.
     """
-    text = "".join(" " if unicodedata.category(char).startswith("C") else char for char in str(exc))
+    args = _STORED_EXCEPTION_ARGS.__get__(exc, type(exc))
+    if len(args) != 1 or type(args[0]) is not str:
+        return None
+    text = "".join(" " if unicodedata.category(char).startswith("C") else char for char in args[0])
     text = " ".join(text.split())
     if not text:
-        return f"Invalid parameters for action '{action}'"
+        return None
     if len(text) > _INPUT_REASON_MAX_LENGTH:
         return text[: _INPUT_REASON_MAX_LENGTH - 3] + "..."
     return text
@@ -802,8 +821,8 @@ class ModuleExecutor:
                 error_code="RECORD_NOT_FOUND",
             )
         except ModuleInputValidationError as exc:
-            # The reason goes to the caller, who sent the input; it is kept out
-            # of the server log and the audit record, which name only the code.
+            # The module's reason goes only to the caller, who sent the input
+            # (caller_reason). The log, the audit and `error` stay generic.
             logger.info(
                 "MODULE_INPUT_INVALID: module=%s action=%s user=%s",
                 request.module, request.action, request.user_id,
@@ -814,8 +833,9 @@ class ModuleExecutor:
             )
             return ModuleResult(
                 success=False,
-                error=_input_rejection_reason(exc, request.action),
+                error=f"Invalid parameters for action '{request.action}'",
                 error_code="INVALID_PARAMS",
+                caller_reason=_input_rejection_reason(exc),
             )
         except TypeError as exc:
             logger.warning(

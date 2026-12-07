@@ -165,7 +165,7 @@ class TestActionErrorHandling:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("asynchronous", [False, True])
-    async def test_expected_business_input_error_returns_the_modules_reason_and_is_audited(
+    async def test_expected_business_input_error_gives_the_caller_the_modules_reason_and_is_audited(
         self, asynchronous, caplog,
     ):
         # mozaiks#1198 run 46: a generated booking hook refused a request with
@@ -185,12 +185,13 @@ class TestActionErrorHandling:
             result = await ex.execute(_request(action="create", params={"name": "   "}))
         assert result.success is False
         assert result.error_code == "INVALID_PARAMS"
-        assert result.error == "Tool is not available for the requested date range"
+        assert result.caller_reason == "Tool is not available for the requested date range"
+        # `error` stays generic: it is what logs and other surfaces record.
+        assert result.error == "Invalid parameters for action 'create'"
         assert result.data is None
         audit = ex._finalize_dispatch_audit.await_args
         assert (audit.args[0].outcome, audit.args[0].reason) == ("failed", "INVALID_PARAMS")
         assert audit.kwargs["error"] == "INVALID_PARAMS"
-        # The reason reaches the caller only: not the server log, not the audit.
         assert "date range" not in caplog.text
         assert "date range" not in repr(audit)
 
@@ -198,13 +199,14 @@ class TestActionErrorHandling:
     @pytest.mark.parametrize(
         ("message", "expected"),
         [
-            ("Shift end\nmust be\x00 after​ its start\t ", "Shift end must be after its start"),
+            ("Shift end\nmust be\x00 after" + chr(0x200B) + " its start\t ", "Shift end must be after its start"),
+            ("Bidi" + chr(0x202E) + "override", "Bidi override"),
             ("x" * 400, "x" * 297 + "..."),
-            ("", "Invalid parameters for action 'create'"),
-            (" \n\x07 ", "Invalid parameters for action 'create'"),
+            ("", None),
+            (" \n\x07 ", None),
         ],
     )
-    async def test_the_returned_reason_is_single_line_bounded_and_never_empty(self, message, expected):
+    async def test_the_callers_reason_is_single_line_bounded_and_never_empty(self, message, expected):
         class Handler:
             def reject(self, ctx, **params):
                 raise ModuleInputValidationError(message)
@@ -212,7 +214,9 @@ class TestActionErrorHandling:
         ex = ModuleExecutor()
         ex.register("contacts", Handler(), action_method_map={"create": "reject"})
         result = await ex.execute(_request(action="create", params={}))
-        assert (result.error_code, result.error) == ("INVALID_PARAMS", expected)
+        assert (result.error_code, result.caller_reason) == ("INVALID_PARAMS", expected)
+        assert result.error == "Invalid parameters for action 'create'"
+
 
     @pytest.mark.asyncio
     async def test_exception_in_action_returns_execution_error(self):
@@ -245,6 +249,72 @@ class TestActionErrorHandling:
         assert result.error_code == "PERMISSION_DENIED"
         # Generic message returned — internal permission names are not leaked to callers.
         assert result.error == "Permission denied."
+
+
+class _Secret:
+    def __str__(self):
+        return "DB password=secret"
+
+
+class _StrSubclass(str):
+    pass
+
+
+class _CustomStr(ModuleInputValidationError):
+    def __str__(self):
+        return "computed internal secret"
+
+
+class _RaisingStr(ModuleInputValidationError):
+    def __str__(self):
+        raise RuntimeError("format failed")
+
+
+class _ArgsProperty(ModuleInputValidationError):
+    @property
+    def args(self):
+        return ("internal secret via args",)
+
+
+class TestOnlyALiteralMessageReachesTheCaller:
+    # Codex review of #1222: str(exc) turned non-string arguments and a
+    # subclass's __str__ into caller-visible text, and a raising __str__
+    # escaped the executor after the audit had been written.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_error",
+        [
+            lambda: ModuleInputValidationError(_Secret()),
+            lambda: ModuleInputValidationError("name", {"password": "secret"}),
+            lambda: ModuleInputValidationError(_StrSubclass("subclassed secret")),
+            lambda: ModuleInputValidationError(),
+        ],
+        ids=["object", "two-args", "str-subclass", "no-args"],
+    )
+    async def test_any_other_shape_gives_only_the_generic_message(self, make_error):
+        class Handler:
+            def reject(self, ctx, **params):
+                raise make_error()
+
+        ex = ModuleExecutor()
+        ex.register("contacts", Handler(), action_method_map={"create": "reject"})
+        result = await ex.execute(_request(action="create", params={}))
+        assert (result.error_code, result.caller_reason) == ("INVALID_PARAMS", None)
+        assert result.error == "Invalid parameters for action 'create'"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error_type", [_CustomStr, _RaisingStr, _ArgsProperty])
+    async def test_a_subclass_gives_its_stored_message_and_its_own_formatting_never_runs(self, error_type):
+        class Handler:
+            def reject(self, ctx, **params):
+                raise error_type("Pick a later date")
+
+        ex = ModuleExecutor()
+        ex.register("contacts", Handler(), action_method_map={"create": "reject"})
+        # A raising __str__ must not escape the executor.
+        result = await ex.execute(_request(action="create", params={}))
+        assert (result.error_code, result.caller_reason) == ("INVALID_PARAMS", "Pick a later date")
+        assert "internal secret" not in repr(result)
 
 
 # ---------------------------------------------------------------------------
