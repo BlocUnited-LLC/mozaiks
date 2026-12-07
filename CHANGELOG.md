@@ -20,6 +20,14 @@ This project follows a practical pre-1.0 changelog format:
   the module's test data, which was rejected for how it named the record to
   read. Nothing was saved, and the retry that would have named that rule never
   ran, so the build ended. A second rejection still stops the task.
+- A page repair no longer fails because of a form on another page. App
+  generation adds Create and Edit forms to pages and writes their submitted
+  values as key/value entries, which the app runtime accepts. A repair re-checks
+  every page with a stricter rule that accepted only an object, so in a live
+  maintenance-request build it refused a form on a page the repair was not
+  allowed to change, and the build ended. Every validated build checked had
+  such forms on two or three pages. The repair check now accepts what the
+  runtime accepts.
 - A generated workflow's event trigger is now wired by the module that produces
   the event, and a missing trigger can be repaired. Every module contract was
   told only to declare the workflow "in the module assigned the binding". In a
@@ -30,6 +38,14 @@ This project follows a practical pre-1.0 changelog format:
   other module is told not to. If it still leaves the binding out, repair goes
   to that module. A module that already declares the workflow keeps it, and
   the assigned module is no longer told not to write the file that routes it.
+- A design can no longer approve two pages that would be saved to the same
+  file. A page file is named from the last part of its route, so a volunteer
+  shift board's approved `/shifts` and `/manage/shifts` pages were both
+  `ui/pages/shifts.yaml`. App planning must keep every approved route, so no
+  plan could pass, and the build ended. When it designs a new app, the design
+  step now refuses such pages and names the routes to change, and plan review
+  names them too. A page the platform takes over, such as an app sign-in page,
+  no longer counts.
 - A repair of one part of a generated app no longer breaks pages that were
   already accepted. A live tool-lending build's contract repair was asked to
   fix smoke fixtures. It also dropped two read fields that accepted page tables

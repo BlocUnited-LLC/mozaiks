@@ -37,6 +37,16 @@ for the approved route. Plan review rejects a changed rendering contract before
 tasks run, with the required path and repair guidance. Prompt path guidance uses
 the same `planned_page_path` materializer as validation and task ownership.
 
+A page file is named from the last segment of its route: `/manage/shifts`
+materializes to `ui/pages/shifts.yaml`. App planning must keep every approved
+route, so two approved pages that materialize to one file leave no valid plan.
+DesignDocs therefore refuses an ExperienceSpec whose pages share a page file,
+names the routes, and asks for distinct last segments; plan review names them
+as well (live run 50, mozaiks#1198: `/shifts` and `/manage/shifts`). DesignDocs
+checks the pages left after ownership normalization removes platform-owned
+pages, and only where plan review checks page files: a new app, not a
+brownfield build or a revision of an accepted app, whose pages keep their files.
+
 A custom page may have empty `sections` or valid primitive composition hints.
 Its `intent` retains the required interaction; fake primitive config cannot stand
 in for state and event handlers. One page task owns the custom JSX files,
