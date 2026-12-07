@@ -95,6 +95,64 @@ async def test_workflow_agent_without_a_schema_retries_a_transient_provider_fail
     assert provider.calls == 2
 
 
+async def _writer_with_guard(monkeypatch, provider, guard):
+    from mozaiksai.core.tokens.guard import TokenUsageGuard
+    from mozaiksai.core.workflow import llm_config
+    from mozaiksai.core.workflow.agents import tools
+    from mozaiksai.core.workflow.outputs import structured
+
+    config = {
+        "agents": {"agents": {
+            "Writer": {"name": "Writer", "system_message": "Write the reply.", "structured_outputs_required": False},
+        }},
+        "context_variables": {"definitions": {}, "agents": {}},
+    }
+    monkeypatch.setattr(factory, "workflow_manager", SimpleNamespace(
+        get_config=lambda _: config, get_auto_tool_agents=lambda _: set(),
+    ))
+    monkeypatch.setattr(factory, "get_structured_outputs_for_workflow", lambda _: {})
+    monkeypatch.setattr(factory, "llm_config_to_ag2_config", lambda _: provider)
+    stub_config = AsyncMock(return_value=(None, {"config_list": [{"model": provider.model, "api_key": "test"}]}))
+    monkeypatch.setattr(llm_config, "get_llm_config", stub_config)
+    monkeypatch.setattr(structured, "get_llm_for_workflow", stub_config)
+    monkeypatch.setattr(TokenUsageGuard, "check_or_raise", guard)
+    monkeypatch.setattr(tools, "load_agent_tool_functions", lambda _: {})
+    agents = await factory.create_agents("RetryFlow", context_variables={})
+    return agents["Writer"]
+
+
+@pytest.mark.asyncio
+async def test_every_provider_attempt_passes_the_wallet_preflight(monkeypatch) -> None:
+    """A retry is a new provider call, so it is checked against the wallet again."""
+    provider = _FlakyProvider()
+    guard = AsyncMock()
+    writer = await _writer_with_guard(monkeypatch, provider, guard)
+
+    reply = await writer.ask("Write it.")
+
+    assert reply.body == "Completed."
+    assert provider.calls == 2
+    assert guard.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_retry_never_reaches_the_provider_once_the_wallet_is_empty(monkeypatch) -> None:
+    """Another call can empty the wallet between attempts; the retry is then refused."""
+    from mozaiksai.core.tokens.guard import TokenUsageDecision, TokenUsageDenied
+
+    denied = TokenUsageDenied(TokenUsageDecision(
+        allowed=False, reason="insufficient_tokens", error_code="INSUFFICIENT_TOKENS",
+    ))
+    provider = _FlakyProvider()
+    guard = AsyncMock(side_effect=[None, denied, denied])
+    writer = await _writer_with_guard(monkeypatch, provider, guard)
+
+    with pytest.raises(TokenUsageDenied):
+        await writer.ask("Write it.")
+
+    assert provider.calls == 1
+
+
 def _completion_json(text: str) -> dict:
     return {
         "id": "chatcmpl-retry",

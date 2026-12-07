@@ -450,12 +450,14 @@ async def test_retry_middleware_and_content_retries_are_configured_separately() 
         schema_validation_retries=5,
     )
 
-    # Verify RetryMiddleware received retry_count=3
+    # Verify RetryMiddleware received retry_count=3. It is outermost, so the
+    # usage middleware (and its wallet preflight) runs inside every attempt.
     middleware_list = created[0].middleware
     assert len(middleware_list) == 2
-    retry_mw = middleware_list[1]
+    retry_mw = middleware_list[0]
     assert isinstance(retry_mw, RetryMiddleware)
     assert retry_mw._max_retries == 3  # noqa: SLF001
+    assert not isinstance(middleware_list[1], RetryMiddleware)
 
     # Verify content() received schema_validation_retries=5
     assert reply.retries_received == 5
@@ -477,7 +479,7 @@ async def test_schema_validation_retries_passed_correctly_with_default_retry_cou
         schema_validation_retries=4,
     )
 
-    retry_mw = created[0].middleware[1]
+    retry_mw = created[0].middleware[0]
     assert retry_mw._max_retries == 2  # default retry_count  # noqa: SLF001
     assert reply.retries_received == 4  # schema_validation_retries is independent
 
