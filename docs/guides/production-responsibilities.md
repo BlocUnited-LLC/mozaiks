@@ -79,7 +79,11 @@ confirms the database connection. The model-key line only confirms that some
 model configuration is available, which can also come from an environment
 variable or from a configuration stored in MongoDB. For each value you keep in
 Key Vault, leave its environment variable unset (an environment value always
-wins) and make sure the app's Azure identity can read the vault secret. Set an evidence stamp such as `APP_HEALTHCHECK_VERIFIED_AT` only
+wins) and make sure the app's Azure identity can read the vault secret. For
+the model key, the runtime tries the provider's variables in the order listed
+under [LLM Provider Keys and Spend](#llm-provider-keys-and-spend) and uses the
+first one that resolves, so also leave every variable ahead of your mapped one
+unset and unmapped. Set an evidence stamp such as `APP_HEALTHCHECK_VERIFIED_AT` only
 after the check it names has passed. The
 [deployment contract](../architecture/deployment/generated-app-deployment-contract.md#readiness-requirements)
 describes each default check.
