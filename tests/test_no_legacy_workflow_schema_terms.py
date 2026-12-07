@@ -58,6 +58,9 @@ SKIP_FILES = {
     # Quality gate validates that generated bundles do NOT emit stale files
     # by checking for their presence and flagging them as errors.
     "factory_app/workflows/AgentGenerator/tools/workflow_quality_gate.py",
+    # Measured CI seconds keyed by tests/ paths; the guard test named after a
+    # retired term (tests/test_update_agent_state_pattern.py) is listed there.
+    "scripts/ci/test_durations.json",
 }
 
 TEXT_SUFFIXES = {
