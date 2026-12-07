@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import UnionType
 from typing import Annotated, Any, Union, get_args, get_origin
 
-from pydantic import BaseModel, RootModel, ValidationError
+from pydantic import BaseModel, Discriminator, RootModel, ValidationError
 
 
 @dataclass(slots=True)
@@ -95,11 +95,25 @@ def _union_members(annotation: Any) -> tuple[Any, ...]:
     return members if len(members) > 1 else ()
 
 
+_STOP = object()  # The walk cannot follow the schema further; keep these errors as they are.
+
+
+def _discriminated(metadata: Any) -> bool:
+    return isinstance(metadata, Discriminator) or getattr(metadata, "discriminator", None) is not None
+
+
 def _strip(annotation: Any) -> Any:
-    """Unwrap Annotated and a single-member Optional, which add no location segment."""
+    """Unwrap Annotated and a single-member Optional, which add no location segment.
+
+    A discriminated union validates only its selected member, so there is
+    nothing to condense, and its tags are discriminator values that need not
+    name a member class: the walk stops there.
+    """
     while True:
         if get_origin(annotation) is Annotated:
-            annotation = get_args(annotation)[0]
+            annotation, *metadata = get_args(annotation)
+            if any(_discriminated(item) for item in metadata):
+                return _STOP
         elif get_origin(annotation) in (Union, UnionType) and not _union_members(annotation):
             members = [arg for arg in get_args(annotation) if arg is not type(None)]
             if len(members) != 1:
@@ -116,13 +130,18 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
     into its annotation, a list index into the item type, a dict key into the
     value type. Only where the schema is a union is the next segment a member
     tag, so a dict key or field that happens to share a model's name is never
-    mistaken for one (Codex review of #1218).
+    mistaken for one (Codex review of #1218). Where the schema cannot be
+    followed unambiguously (a dict key error, a segment that names two fields,
+    a discriminated union, a member tag that is not a class name) the walk
+    stops, and the rest of the location is never condensed.
     """
     sites: list[tuple[tuple[Any, ...], str]] = []
     annotation: Any = model_cls
     index = 0
     while True:
         annotation = _strip(annotation)
+        if annotation is _STOP:
+            return sites
         if _is_model(annotation) and issubclass(annotation, RootModel):
             annotation = annotation.model_fields["root"].annotation
             continue
@@ -137,11 +156,11 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
                 return sites  # A non-model member's tag cannot be followed further.
             continue
         if _is_model(annotation):
-            field = next((field for name, field in annotation.model_fields.items()
-                          if segment in (name, field.alias)), None)
-            if field is None:
-                return sites
-            annotation = field.annotation
+            fields = [field for name, field in annotation.model_fields.items()
+                      if segment in (name, field.alias, field.validation_alias)]
+            if len(fields) != 1 or _discriminated(fields[0]):
+                return sites  # Unknown, or ambiguous between fields, or discriminated.
+            annotation = fields[0].annotation
         elif get_origin(annotation) is tuple and isinstance(segment, int):
             args = get_args(annotation)
             if len(args) == 2 and args[1] is Ellipsis:
@@ -154,6 +173,8 @@ def _union_sites(model_cls: Any, loc: tuple[Any, ...]) -> list[tuple[tuple[Any, 
             args = get_args(annotation)
             annotation = args[0] if args else Any
         elif get_origin(annotation) in (dict, Mapping):
+            if loc[index + 1:index + 2] == ("[key]",):
+                return sites  # A key error: the value type is not involved.
             args = get_args(annotation)
             annotation = args[1] if len(args) == 2 else Any
         else:

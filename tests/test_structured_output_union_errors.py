@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel, ConfigDict, RootModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
 
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     describe_validation_error,
@@ -132,6 +132,57 @@ def test_a_member_that_rejects_the_value_outright_is_not_the_closest():
 
     assert "v.A.x" in message and "v.A.y" in message
     assert "v.int" not in message
+
+
+class IntKeyed(_Strict):
+    items: dict[int, A | B]
+
+
+def test_a_dict_key_error_is_never_taken_for_a_union_member():
+    # Codex review round 2: "[key]" was read as a member tag of the value union,
+    # and the invalid key's own error disappeared.
+    message = _errors_for(IntKeyed, {"items": {"bad": {}}})
+
+    assert "items.bad.[key]" in message
+    assert "items.bad.B.z" in message
+
+
+class Aliased(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    first: A | B = Field(alias="second")
+    second: A
+
+
+def test_a_segment_naming_two_fields_is_not_condensed():
+    # Codex review round 2: the alias of one field is the name of another, so
+    # "second" is ambiguous; the independent field's errors must stay.
+    with pytest.raises(ValidationError) as caught:
+        Aliased.model_validate({"second": {}})
+    message = describe_validation_error(caught.value, Aliased)
+
+    assert message.startswith(f"{len(caught.value.errors())} validation errors for Aliased")
+    assert "left out" not in message
+
+
+class Cat(_Strict):
+    kind: Literal["cat"]
+    lives: int
+
+
+class Dog(_Strict):
+    kind: Literal["dog"]
+    bark: str
+
+
+class Pet(_Strict):
+    pet: Cat | Dog = Field(discriminator="kind")
+
+
+def test_a_discriminated_union_keeps_its_errors():
+    message = _errors_for(Pet, {"pet": {"kind": "cat"}})
+
+    assert "pet.cat.lives" in message
+    assert "left out" not in message
 
 
 def test_the_agent_validator_reports_run_55s_section_config_by_its_closest_type():
