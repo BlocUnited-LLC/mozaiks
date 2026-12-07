@@ -45,6 +45,7 @@ from mozaiksai.core.adapters.ag2_transition_conditions import (
     BootstrapInitialDispatch,
 )
 from mozaiksai.core.adapters.ag2_workflow_view import WorkflowHistoryAdapter
+from mozaiksai.core.adapters.provider_refusal import refusal_in
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow.context.authority import (
     AGENT_TEXT_WRITER,
@@ -868,7 +869,7 @@ class AG2NetworkRunner:
                         context_variables=_json_safe_dict(getattr(state, "context_vars", {}) or {}),
                         agent_name_by_id=agent_name_by_id,
                         wal=[_envelope_to_dict(envelope) for envelope in wal],
-                        error=f"AG2 turn failed for {failed_agent}: {failure['error']}",
+                        error=_turn_failure_error(failure, failed_agent),
                     )
 
                 if failure_task in pending:
@@ -1342,7 +1343,7 @@ class _AG2LiveWorkflowRun:
                     failure = failure_task.result()
                     result = await self._snapshot_result(
                         status=RunStatus.FAILED,
-                        error=f"AG2 turn failed for {failure['agent_id']}: {failure['error']}",
+                        error=_turn_failure_error(failure, failure["agent_id"]),
                     )
                     return result
 
@@ -1727,6 +1728,11 @@ def _install_context_update_handler(
     client.on_envelope(_handler)
 
 
+def _turn_failure_error(failure: Mapping[str, str], agent: str) -> str:
+    """A provider refusal is reported in its own words; any other failure names its agent."""
+    return failure.get("refusal") or f"AG2 turn failed for {agent}: {failure['error']}"
+
+
 class _TurnFailureListener:
     """Capture AG2 turn failures so the Mozaiks runner can fail promptly."""
 
@@ -1741,12 +1747,14 @@ class _TurnFailureListener:
         envelope_id: str,
         exc: BaseException,
     ) -> None:
+        refusal = refusal_in(exc)
         self._failures.append(
             {
                 "channel_id": str(channel_id or ""),
                 "agent_id": str(agent_id or ""),
                 "envelope_id": str(envelope_id or ""),
                 "error": str(exc),
+                "refusal": refusal.message if refusal else "",
             }
         )
         self._event.set()
