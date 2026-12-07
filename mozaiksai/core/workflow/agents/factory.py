@@ -1182,11 +1182,18 @@ async def create_agents(
                 context_bridge=context_bridge, variables=statusbar_variables,
             ))
 
-        # Innermost: preflight and prompt projection run before UI activity,
-        # and every actual model call (including a retry) gets a fresh signal.
+        # Preflight and prompt projection run before UI activity, and every
+        # actual model call (including a retry) gets a fresh signal.
         from ..execution.middleware import build_activity_middleware
 
         middleware.append(build_activity_middleware(context_bridge=context_bridge))
+
+        # Innermost, next to the provider client, so every exception it sees is
+        # the provider's own: a refusal of the account or model becomes
+        # ModelProviderRefused, which task batches do not retry.
+        from mozaiksai.core.adapters.provider_refusal import build_provider_refusal_middleware
+
+        middleware.append(build_provider_refusal_middleware())
 
         # Create beta Agent
         agent = Agent(

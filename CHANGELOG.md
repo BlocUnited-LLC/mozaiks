@@ -30,6 +30,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- When the AI model provider refuses the account or the model (no credits
+  or quota left, a rejected API key, denied access, or a model the account
+  cannot use), the build now says so in plain words and stops asking. A live
+  build that ran out of model credits attempted every task four times, three
+  provider calls each, recorded only `internal_error`, and then showed the
+  provider's raw response, which named the provider and its console. Each task
+  now stops after its first refused attempt, and the run's failure reason is
+  one provider-neutral sentence telling the operator what to restore.
 - An AI workflow that saves its result onto the record that started it now
   gets its own action for that save. In a live maintenance-request build,
   the triage workflow chose `update_maintenance_request`, the name of the
