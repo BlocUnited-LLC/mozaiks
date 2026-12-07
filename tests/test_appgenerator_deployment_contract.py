@@ -112,6 +112,32 @@ def test_generate_artifacts_include_dockerfile_when_requested() -> None:
     assert "deployment.manifest.json" in artifacts
 
 
+def _dockerignored(rules: str, path: str) -> bool:
+    """Docker's .dockerignore matching for root-level paths: the last matching rule wins."""
+    import fnmatch
+
+    ignored = False
+    for raw in rules.splitlines():
+        rule = raw.strip()
+        if not rule or rule.startswith("#"):
+            continue
+        negated = rule.startswith("!")
+        pattern = (rule[1:] if negated else rule).rstrip("/")
+        if fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern + "/"):
+            ignored = not negated
+    return ignored
+
+
+def _generated_dockerignore() -> str:
+    return generate_deployment_artifacts(
+        app_id="demo_app",
+        deployment_profile="generic_container",
+        include_dockerfiles=True,
+        include_workflow=False,
+        include_compose=False,
+    )["artifacts"][".dockerignore"]
+
+
 def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() -> None:
     for profile, dockerfiles in (("generic_container", True), ("production_container", False)):
         result = generate_deployment_artifacts(
@@ -122,14 +148,18 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
             include_compose=False,
         )
         artifacts = result["artifacts"]
+        rules = artifacts[".dockerignore"]
 
         assert "COPY" in artifacts["Dockerfile"]
-        rules = artifacts[".dockerignore"].splitlines()
-        # The real .env never reaches the image; the placeholders do. In a
-        # .dockerignore the last match wins, so the required rules end the file.
-        assert rules[-4:] == [".env", ".env.*", "!.env.example", "!.env.*.example"]
-        assert ".git" in rules and "logs/" in rules
         assert ".dockerignore" in result["deployment_manifest"]["generated_files"]
+        # Real environment files never reach the image; the generated placeholders do.
+        for secret_file in (".env", ".env.local", ".env.production", ".env.private.example"):
+            assert _dockerignored(rules, secret_file), secret_file
+        for placeholder in ENV_EXAMPLE_PATHS:
+            assert placeholder in artifacts and not _dockerignored(rules, placeholder), placeholder
+        for convenience in (".git/HEAD", ".venv/bin/python", "logs/mozaiks.log"):
+            assert _dockerignored(rules, convenience), convenience
+        assert not _dockerignored(rules, "app/app.json")
 
     without = generate_deployment_artifacts(
         app_id="demo_app",
@@ -141,35 +171,29 @@ def test_every_generated_dockerfile_ships_a_dockerignore_that_keeps_env_out() ->
     assert "Dockerfile" not in without["artifacts"] and ".dockerignore" not in without["artifacts"]
 
 
-def test_an_apps_own_dockerignore_rules_survive_export_and_the_env_rules_still_win() -> None:
-    from factory_app.workflows.AppGenerator.tools.deployment_contract import (
-        DOCKERIGNORE_REQUIRED_MARKER,
-        DOCKERIGNORE_REQUIRED_RULES,
-        merge_dockerignore,
-    )
+def test_export_keeps_an_apps_own_dockerignore_rules_and_the_env_rules_still_win() -> None:
+    from factory_app.workflows.AppGenerator.tools.deployment_contract import merge_dockerignore
+    from factory_app.workflows.AppGenerator.tools.generate_and_download import add_deployment_files
 
-    required = [DOCKERIGNORE_REQUIRED_MARKER, *DOCKERIGNORE_REQUIRED_RULES]
-    own = "secrets/\n*.pem\n!.env\n"
+    own = "secrets/\n*.pem\n.env.private.example\n!.env\n"
+    files_map = {".dockerignore": own, "app/app.json": "{}"}
+    add_deployment_files(files_map, {"Dockerfile": "FROM python:3.13-slim\n", ".dockerignore": _generated_dockerignore()})
+    merged = files_map[".dockerignore"]
 
-    merged = merge_dockerignore(own)
-    lines = merged.splitlines()
-    assert lines[:3] == ["secrets/", "*.pem", "!.env"]  # the app's rules are kept
-    assert lines[-len(required):] == required  # and the required block comes last, so .env stays out
+    assert merged.splitlines()[:4] == ["secrets/", "*.pem", ".env.private.example", "!.env"]
+    # The app's exclusions still hold, including an example file it chose to keep out.
+    for kept_out in ("secrets/key.json", "server.pem", ".env.private.example"):
+        assert _dockerignored(merged, kept_out), kept_out
+    # The required block ends the file, so the app's "!.env" cannot let .env back in.
+    assert _dockerignored(merged, ".env")
+    for placeholder in ENV_EXAMPLE_PATHS:
+        assert not _dockerignored(merged, placeholder), placeholder
     assert merge_dockerignore(merged) == merged  # a repeated export does not grow the file
+    assert merge_dockerignore(_generated_dockerignore()) == _generated_dockerignore()
 
-    generated = generate_deployment_artifacts(
-        app_id="demo_app",
-        deployment_profile="generic_container",
-        include_dockerfiles=True,
-        include_workflow=False,
-        include_compose=False,
-    )["artifacts"][".dockerignore"]
-    assert merge_dockerignore(generated) == generated  # our own default is already merged
-
-
-def test_export_merges_an_existing_dockerignore_instead_of_replacing_it() -> None:
-    source = _read("factory_app/workflows/AppGenerator/tools/generate_and_download.py")
-    assert "merge_dockerignore(existing_ignore)" in source
+    fresh = {"app/app.json": "{}"}
+    add_deployment_files(fresh, {".dockerignore": _generated_dockerignore()})
+    assert fresh[".dockerignore"] == _generated_dockerignore()
 
 
 def test_a_dockerignore_alone_does_not_require_the_deployment_scaffold() -> None:

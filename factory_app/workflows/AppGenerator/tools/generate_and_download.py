@@ -71,6 +71,19 @@ except Exception:  # pragma: no cover
 BuilderArtifactStore = None
 
 
+
+def add_deployment_files(files_map: dict[str, str], deployment_files: dict[str, Any]) -> None:
+    """Add the rendered deployment files, keeping an app's own .dockerignore rules.
+
+    An existing .dockerignore is merged rather than replaced: the app's exclusions
+    stay, and the required .env rules end the file so they still win.
+    """
+    rendered = {key: str(value) for key, value in deployment_files.items()}
+    existing_ignore = files_map.get(".dockerignore")
+    if ".dockerignore" in rendered and isinstance(existing_ignore, str) and existing_ignore.strip():
+        rendered[".dockerignore"] = merge_dockerignore(existing_ignore)
+    files_map.update(rendered)
+
 async def _check_workbench_selection(
     context_variables: Any, *, app_id: str, user_id: str | None,
     artifact_version_id: str | None, response: dict[str, Any],
@@ -917,11 +930,7 @@ async def generate_and_download(
         )
         deployment_files = deployment_contract.get("artifacts") if isinstance(deployment_contract, dict) else {}
         if isinstance(deployment_files, dict):
-            existing_ignore = files_map.get(".dockerignore")
-            if ".dockerignore" in deployment_files and isinstance(existing_ignore, str) and existing_ignore.strip():
-                # Keep the app's own exclusions; the required .env rules still come last.
-                deployment_files = {**deployment_files, ".dockerignore": merge_dockerignore(existing_ignore)}
-            files_map.update({k: str(v) for k, v in deployment_files.items()})
+            add_deployment_files(files_map, deployment_files)
         if context_variables is not None and hasattr(context_variables, "set"):
             try:
                 context_variables.set("deploy_target_spec", deployment_contract.get("deploy_target_spec"))

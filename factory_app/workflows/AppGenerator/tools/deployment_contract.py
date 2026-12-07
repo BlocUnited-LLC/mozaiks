@@ -1242,7 +1242,9 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
 # from .env.example when it is missing. In a .dockerignore the last matching rule
 # wins, so the required block always ends the file.
 DOCKERIGNORE_REQUIRED_MARKER = "# Added by Mozaiks: keep local .env files out of the image. Keep these lines last."
-DOCKERIGNORE_REQUIRED_RULES = (".env", ".env.*", "!.env.example", "!.env.*.example")
+# Only the placeholders this renderer writes are re-included, so an app that
+# excludes another .env.*.example file keeps it out.
+DOCKERIGNORE_REQUIRED_RULES = (".env", ".env.*", *(f"!{path}" for path in _ENV_EXAMPLE_PATHS))
 _DOCKERIGNORE_DEFAULT_RULES = (".git", ".venv", "__pycache__/", "*.pyc", "logs/")
 
 
