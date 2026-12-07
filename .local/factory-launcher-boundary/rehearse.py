@@ -173,6 +173,59 @@ def browser_turn(identity, owner):
     print(result.stdout.strip(), flush=True)
 
 
+BACKEND_FAILURE_PROBE = """import json
+from pathlib import Path
+
+MARKERS = {
+    "passive_state": ("passive_start_inspection_failed",),
+    "wallet": ("token usage denied in background", "tokenusagedenied", "insufficient token balance"),
+    "model_config": ("failed to load base llm config", "selected refinement provider has no configured api key",
+                     "selected workflow model is no longer configured"),
+    "provider_transport": ("api connection error", "apiconnectionerror", "apitimeouterror",
+                            "authenticationerror", "connection refused"),
+    "provider_request": ("badrequesterror", "ratelimiterror"),
+    "workflow_bootstrap": ("auto-start failed for valueengine", "ag2_network_channel_not_found",
+                           "failed to load workflow", "failed to build network"),
+    "background_failure": ("background workflow run failed", "live ag2 workflow channel failed",
+                           "workflow_background_task_failed"),
+}
+
+def classify(log):
+    source = log.lower()
+    return {label: any(marker in source for marker in markers) for label, markers in MARKERS.items()}
+
+def receipt(path):
+    try:
+        with path.open("rb") as log:
+            log.seek(max(0, path.stat().st_size - 1024 * 1024))
+            contents = log.read(1024 * 1024).decode("utf-8", errors="replace")
+    except OSError:
+        return {"log_available": False, **classify("")}
+    return {"log_available": True, **classify(contents)}
+
+if __name__ == "__main__":
+    print(json.dumps(receipt(Path("/tmp/logs/mozaiks.log"))))
+"""
+BACKEND_FAILURE_KEYS = frozenset({
+    "log_available", "passive_state", "wallet", "model_config", "provider_transport",
+    "provider_request", "workflow_bootstrap", "background_failure",
+})
+
+
+def report_backend_failure(docker, identity):
+    try:
+        result = docker("exec", identity, "python3", "-B", "-c", BACKEND_FAILURE_PROBE, check=False)
+        receipt = json.loads(result.stdout) if result.returncode == 0 else None
+        if isinstance(receipt, dict) and receipt.keys() == BACKEND_FAILURE_KEYS and all(
+            type(value) is bool for value in receipt.values()
+        ):
+            print(json.dumps({"phase": "studio_backend_failure", **receipt}), flush=True)
+            return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    print(json.dumps({"phase": "studio_backend_failure", "diagnostic_unavailable": True}), flush=True)
+
+
 def api_turn(identity, driver):
     with tempfile.TemporaryDirectory(prefix="fixture-docker-config-") as config:
         result = subprocess.run(
@@ -318,7 +371,11 @@ def run(helpers, image, gateway_image, keycloak_image, browser_image, identity_d
         ready_probe(docker, studio, "inert_gateway", GATEWAY_READY)
         ready_probe(docker, studio, "studio_backend", BACKEND_READY)
         if api_driver:
-            api_turn(studio, api_driver)
+            try:
+                api_turn(studio, api_driver)
+            except RuntimeError:
+                report_backend_failure(docker, studio)
+                raise
         else:
             launch_browser(docker, studio, owned[-1], identity_dir)
         docker("kill", "--signal", "KILL", studio)
