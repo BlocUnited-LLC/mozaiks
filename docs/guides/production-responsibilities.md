@@ -199,8 +199,14 @@ Code that reads a secret through this contract (`resolve_secret` in
 2. With `provider.type: env`, nothing else: the value is missing.
 3. Otherwise, an Azure Key Vault secret, when `<NAME>_SECRET_NAME` is set in
    the environment or the entry declares `azure_key_vault.secret_name`. The
-   vault comes from `AZURE_KEY_VAULT_URL`, or from `AZURE_KEY_VAULT_NAME`
-   (as `https://<name>.vault.azure.net/`).
+   vault is, in order: `AZURE_KEY_VAULT_URL`, a `vault_url` declared under
+   `provider.azure_key_vault`, then a vault name from `AZURE_KEY_VAULT_NAME` or
+   a declared `vault_name` (as `https://<name>.vault.azure.net/`).
+
+These variable names are defaults. `provider.azure_key_vault` in the contract
+can rename them (`vault_url_env`, `vault_name_env`) and the `_SECRET_NAME`
+suffix (`secret_name_env_suffix`), so check an existing contract before you
+look for a mapping.
 
 ```yaml
 version: 1
