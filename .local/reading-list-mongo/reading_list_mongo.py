@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import ServerSelectionTimeoutError
 
 from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
 from mozaiksai.core.data.persistence.persistence_manager import (
@@ -25,7 +26,7 @@ from mozaiksai.core.workflow.workflow_manager import workflow_manager
 from tests.test_workflow_result_roundtrip import APP, _TenantRateLimiter
 
 
-async def verify_reading_list_persistence(root, record, data_contract, auth, monkeypatch):
+async def verify_reading_list_persistence(root, record, data_contract, auth, monkeypatch, *, preflight=False):
     from mozaiksai.hosts import platform
 
     uri = os.environ["MONGO_URI"]
@@ -46,7 +47,21 @@ async def verify_reading_list_persistence(root, record, data_contract, auth, mon
     monkeypatch.setattr(workflow_manager, "workflows_base_path", folder)
     assert not workflow_manager.reload_workflow(workflow).get("error")
     invalidate_workflow_structured_outputs(workflow)
-    client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=3000)
+    app = await AppLoader.load(str(root))
+    assert not app.failed_module_names and any(module.name == "books" for module in app.modules)
+    routes = platform._load_workflow_capability_routes(root)
+    assert "books.reading_plan" in routes
+    print("production_loader_and_routes_verified=true")
+    client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=750 if preflight else 3000)
+    if preflight:
+        try:
+            await client.admin.command("ping")
+        except ServerSelectionTimeoutError:
+            print("expected_local_mongo_connection_absent=true")
+            return
+        finally:
+            client.close()
+        raise AssertionError("The no-service preflight unexpectedly reached MongoDB")
     database = "mz_reading_fixture_" + uuid4().hex
     sessions = client[database]["ChatSessions"]
 
@@ -60,12 +75,8 @@ async def verify_reading_list_persistence(root, record, data_contract, auth, mon
         monkeypatch.setattr("mozaiksai.core.events.unified_event_dispatcher.get_event_dispatcher", lambda: dispatcher)
         executor = ModuleExecutor(data_contract=data_contract, persistence_client=client,
                                   persistence_database=database, event_emitter=dispatcher.emit)
-        app = await AppLoader.load(str(root))
-        assert not app.failed_module_names
         for module in app.modules:
             executor.register_loaded_module(module)
-        routes = platform._load_workflow_capability_routes(root)
-        assert "books.reading_plan" in routes
         guard = WorkflowTriggerGuard(claim_store=ReactionIdempotencyStore(database_name=database, client=client),
                                      rate_limiter=_TenantRateLimiter())
 

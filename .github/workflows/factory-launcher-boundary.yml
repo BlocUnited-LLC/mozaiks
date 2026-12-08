@@ -28,10 +28,10 @@ jobs:
       - name: Verify fixture scope and pinned product
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 2ccac296caf8b6c617b13e56dc246a436a7b19ce
+          test "$(git rev-parse HEAD^)" = b76c19c701503fa7a9d063a1279155e772e34707
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           fixture=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture/run.sh" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{reading_list_mongo.py,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
       - name: Run owned MongoDB and verify private result

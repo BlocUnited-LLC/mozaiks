@@ -191,8 +191,6 @@ async def test_reading_list_reaches_reviewed_design(monkeypatch, persistence, tm
         assert kwargs["session_fields"]["run_build_binding"] == BINDING
         return kwargs["session_fields"]
 
-    monkeypatch.setattr(studio.platform_hooks, "get_platform_hooks",
-                        lambda: SimpleNamespace(call_chat_session_fields=resume))
     launch = AsyncMock(return_value=SimpleNamespace(
         chat_id="reading-design", workflow_id="DesignDocs", requested_workflow_id="DesignDocs",
         journey_id="build", websocket_url="/unused", routing_explanation="transition",
@@ -203,11 +201,15 @@ async def test_reading_list_reaches_reviewed_design(monkeypatch, persistence, tm
     app.dependency_overrides[studio.require_user_scope] = lambda: studio.UserPrincipal(
         user_id=studio.USER, app_id=studio.HOST, provider="test", roles=[], scopes=["access_as_user"],
         raw_claims={}, email=None, name="Fixture Owner")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
-        response = await client.post("/api/transitions/resolve", json={
-            "transition_id": "coding_journey_selector", "source_chat_id": studio.SOURCE_CHAT,
-            "option_id": "guided", "context_variables": {"app_type": "greenfield_app"},
-            "app_id": studio.HOST, "user_id": studio.USER})
+    production_hooks = studio.platform_hooks.get_platform_hooks
+    with monkeypatch.context() as transition_hooks:
+        transition_hooks.setattr(studio.platform_hooks, "get_platform_hooks",
+                                 lambda: SimpleNamespace(call_chat_session_fields=resume))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            response = await client.post("/api/transitions/resolve", json={
+                "transition_id": "coding_journey_selector", "source_chat_id": studio.SOURCE_CHAT,
+                "option_id": "guided", "context_variables": {"app_type": "greenfield_app"},
+                "app_id": studio.HOST, "user_id": studio.USER})
     assert response.status_code == 200, response.text
     assert response.json()["workflow_id"] == "DesignDocs"
     launch.assert_awaited_once()
@@ -449,10 +451,26 @@ class BooksModule:
         await getattr(loaded.handler, loaded.action_method_map[PLAN_WRITE["action"]])(
             runtime, reading_plan="Read one chapter on Saturday.")
         runtime.commit_workflow_result.assert_awaited_once_with({"reading_plan": "Read one chapter on Saturday."})
-        if os.getenv("MOZAIKS_RUN_READING_LIST_REAL_MONGO") == "1":
+        # Import the host after the transition-only override has been restored.
+        from mozaiksai.hosts import platform
+        assert platform.get_platform_hooks is production_hooks
+        mode = os.getenv("MOZAIKS_RUN_READING_LIST_REAL_MONGO")
+        if mode in {"1", "preflight"}:
+            from motor.motor_asyncio import AsyncIOMotorClient
+            from mozaiksai.core.runtime.app.loader import AppLoader
+            from mozaiksai.core.runtime.persistence import mongo
             from reading_list_mongo import verify_reading_list_persistence
-            await verify_reading_list_persistence(runtime_root, workflow_record, approved_data,
-                                                  request.getfixturevalue("http_runtime"), monkeypatch)
+            production_db = mongo.get_mongo_client
+            production_load = AppLoader.load
+            auth = request.getfixturevalue("http_runtime")
+            # The shared HTTP helper supplies synthetic auth and an in-memory DB.
+            # Keep the auth adapter, then restore the actual production DB factory.
+            monkeypatch.setattr(mongo, "get_mongo_client", production_db)
+            assert mongo.get_mongo_client is production_db
+            assert AppLoader.load == production_load
+            assert AsyncIOMotorClient.__module__ == "motor.motor_asyncio"
+            await verify_reading_list_persistence(runtime_root, workflow_record, approved_data, auth,
+                                                  monkeypatch, preflight=mode == "preflight")
         print(f"design={design_record.id}@2 event={PLAN_EVENT} receiver={PLAN_WRITE['action']} assembled=true")
 
     intake.set("upstream_workflow_bundle_artifact_version_id", design_record.id)
