@@ -30,6 +30,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A build step whose structured reply is malformed now gets that reply
+  corrected on the spot instead of losing the whole attempt. In a live
+  maintenance-request build, a module contract's one allowed correction
+  fixed its real error and then wrapped one list entry under its own name;
+  with no attempt left, the build failed. Build tasks now ask the agent's
+  tool-less twin to correct a reply that fails its schema, at most twice and
+  within the task's time limit, as workflow conversation turns already did.
 - When the AI model provider refuses the account or the model (no credits
   or quota left, a rejected API key, denied access, or a model the account
   cannot use), the build now says so in plain words and stops asking. A live

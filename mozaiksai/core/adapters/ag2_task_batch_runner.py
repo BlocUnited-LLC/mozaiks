@@ -23,6 +23,7 @@ from ag2.task import Task, TaskSpec
 from pydantic import BaseModel
 
 from mozaiksai.core.adapters.provider_refusal import refusal_in
+from mozaiksai.core.adapters.structured_reply_correction import correct_structured_reply
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow.context.authority import (
     CONTEXT_AUTHORITY_WRITER_DEP,
@@ -117,15 +118,31 @@ class AG2TaskBatchRunner:
                             raise ValueError("This task worker cannot prepare a per-call response schema")
                         ask_options["response_schema"] = prepare(structured_model_cls=request.response_model)
                         registry = {request.agent_name: request.response_model}
-                    reply = await asyncio.wait_for(
-                        request.agent.ask(
+                    # The twin answers to the agent's own schema, so a per-call model is not corrected.
+                    correction_agent = getattr(request.agent, "_mozaiks_correction_agent", None)
+                    structured_model = (
+                        registry.get(request.agent_name) if request.response_model is None else None
+                    )
+
+                    async def _ask_and_correct() -> Any:
+                        reply = await request.agent.ask(
                             request.prompt,
                             stream=stream,
                             variables=dict(request.context_variables),
                             dependencies=dependencies,
                             **ask_options,
-                        ),
-                        timeout=float(request.timeout_seconds or 120),
+                        )
+                        if correction_agent is None or structured_model is None:
+                            return reply
+                        # AG2-WP-007: run 61's module contract lost its one correction to a reply
+                        # that wrapped one list entry under its own name.
+                        return await correct_structured_reply(
+                            reply, agent_name=request.agent_name, structured_model=structured_model,
+                            correction_agent=correction_agent, dependencies=dependencies,
+                        )
+
+                    reply = await asyncio.wait_for(
+                        _ask_and_correct(), timeout=float(request.timeout_seconds or 120),
                     )
                 except TimeoutError:
                     await active_task.expire()
