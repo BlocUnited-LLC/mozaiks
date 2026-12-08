@@ -294,6 +294,12 @@ test('the AppReview composer lets the user select a model and preserves it acros
     singleCatalog = {...singleCatalog, selected:null};
     await reloadSingle();
     await expect(select).toHaveCount(0);
+    // It hides only when that model is the one in effect. A default the host
+    // cannot run keeps the picker, so the usable model can be chosen.
+    singleCatalog = {...singleCatalog, default:'unkeyed:m0'};
+    await reloadSingle();
+    await expect(select).toHaveCount(1);
+    singleCatalog = {...singleCatalog, default:'local:m1'};
     singleCatalog = {...singleCatalog, models:[...singleCatalog.models, {id:'local:m2', label:'Second model'}]};
     await reloadSingle();
     await expect(select).toHaveValue('');
