@@ -170,6 +170,17 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   await inactive.waitFor({state: 'visible', timeout: 8000});
   assert.equal(await inactive.getByRole('link', {name: 'Open build review'}).count(), 0);
 
+  return openExactReadingBuild(page, saved, {targetAppId, stage, captureControl, captureFrameFailure});
+}
+
+export async function openExactReadingBuild(page, saved, {
+  targetAppId, stage = () => {}, captureControl, captureFrameFailure,
+} = {}) {
+  assert.match(targetAppId, /^[A-Za-z0-9_-]+$/);
+  assert.match(saved.artifactId, /^[A-Za-z0-9_-]+$/);
+  assert.match(saved.buildRegistryId, /^[A-Za-z0-9_-]+$/);
+  const origin = new URL(page.url());
+  assert(origin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(origin.hostname));
   const bundlePath = '/api/studio/build/artifacts/' + saved.artifactId + '/bundle';
   const bundle = page.waitForResponse(response => {
     const url = new URL(response.url());

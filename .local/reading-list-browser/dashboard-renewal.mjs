@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { classifyPreviewRecovery, isReadingPreviewOrigin, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
+import { classifyPreviewRecovery, isReadingPreviewOrigin, openExactReadingBuild, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
+import { assertReadingLayout, compareReadingPreviews } from '../reading-list-mongo/reading-dual-preview.mjs';
 import { createRequire } from 'node:module';
 
 function localOrigin(value) {
@@ -75,7 +76,7 @@ async function readPreviewState(scope) {
   });
 }
 
-async function exercisePreviewAccounts(browser, ownerPage, preview, actors) {
+async function exercisePreviewAccounts(browser, ownerPage, preview, actors, layout) {
   const source = new URL(await preview.getAttribute('src'));
   assert(isReadingPreviewOrigin(source, 'reading_preview_iframe'));
   const previewOrigin = source.origin;
@@ -123,6 +124,7 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors) {
       }
       const id = await waitPreviewIdentity(scope, actor);
       assert(!slots.some(slot => slot.id === id), 'Preview identity was shared across accounts');
+      if (layout) await assertReadingLayout(scope, layout);
       enter('reading_private_access_before_create');
       const initial = await readPreviewState(scope);
       console.log(JSON.stringify({phase, owner: index === 0, admin: initial.admin, books: initial.books}));
@@ -269,11 +271,17 @@ try {
     console.log(JSON.stringify({ phase: 'synthetic_owner_session', status: 200 }));
     enter('reading_list_draft_registration');
     const pkg = '.local/reading-list-mongo';
-    const seed = spawnSync(process.env.READING_FIXTURE_PYTHON, ['-B', '-m', 'pytest', '-q', '-s',
+    const dual = process.env.READING_DUAL_FIXTURE === '1';
+    const fixtureTest = dual ? '.local/transport-check/test_joined_relay_studio.py::test_joined_relay_studio_fixture_boundary'
+      : pkg + '/test_reading_list_build_handoff.py::test_reading_list_reaches_reviewed_design[True]';
+    const seed = spawnSync(process.env.READING_FIXTURE_PYTHON, ['-B', '-m', 'pytest', '-q',
       '--basetemp', join(dirname(process.env.NATIVE_OWNER_SESSION), 'pytest'), '-o', 'addopts=', '-p', 'no:cacheprovider', '--tb=short',
-      pkg + '/test_reading_list_build_handoff.py::test_reading_list_reaches_reviewed_design[True]'], {
+      fixtureTest], {
       timeout: 45000, encoding: 'utf8', env: {
-        PATH: process.env.PATH, PYTHON_DOTENV_DISABLED: '1', PYTHONPATH: process.cwd() + ':' + pkg,
+        PATH: process.env.PATH, PYTHON_DOTENV_DISABLED: '1', PYTHONPATH: process.cwd() + ':' + pkg + (dual ? ':.local/transport-check' : ''),
+        ...(dual ? { OPENAI_API_KEY: 'synthetic-only', LLM_PRIMARY_API_KEY: 'synthetic-only',
+          LLM_PRIMARY_API_TYPE: 'openai', LLM_MAX_TOKENS: '4096',
+          MOZAIKS_STUDIO_OPENAI_BOUNDED_CATALOG_URL: 'http://fixture.invalid/v1' } : {}),
         MOZAIKS_WORKFLOWS_PATH: process.cwd() + '/factory_app/workflows',
         MOZAIKS_GENERATED_ARTIFACTS_PATH: join(dirname(process.env.NATIVE_OWNER_SESSION), 'generated'),
         MONGO_URI: 'mongodb://127.0.0.1:27028/mozaiksai', MOZAIKS_LLM_CONFIG_SKIP_MONGO: '1',
@@ -294,6 +302,38 @@ try {
     const saved = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-list-workbench.json')));
     await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
     enter('reading_list_browser');
+    const identities = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'private-identities.json')));
+    if (dual) {
+      const pair = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-artifact-pair.json')));
+      assert.equal(pair.parent.artifactId, saved.artifactId);
+      await compareReadingPreviews({
+        pair,
+        request: (path, options) => page.evaluate(async ({path, method}) => {
+          const token = await window.mozaiksAuth?.getAccessToken?.();
+          if (!token || !path.startsWith('/api/studio/build/artifacts/')) throw new Error('reading_owner_request_unavailable');
+          const response = await fetch(path, {method, headers: {Authorization: `Bearer ${token}`},
+            signal: AbortSignal.timeout(60000)});
+          // Return only status and validation category to the driver.
+          const value = await response.json();
+          return {status: response.status, validation: value.validation_status ?? null};
+        }, {path, method: options.method}).then(({status, validation}) => ({
+          status: () => status, json: async () => ({validation_status: validation}),
+        })),
+        exercise: async (artifact, flags) => {
+          const preview = artifact === pair.parent
+            ? await reopenReadingWorkbench(page, saved, {subject: subject(initialPayload.access_token), stage: enter})
+            : await openExactReadingBuild(page, artifact, {targetAppId: artifact.appId, stage: enter});
+          await exercisePreviewAccounts(browser, page, preview, identities, flags);
+        },
+        release: async () => {
+          const preview = page.locator('iframe[title="Draft app preview"]');
+          if (await preview.isVisible()) {
+            await page.getByRole('button', {name: 'Stop preview', exact: true}).click({timeout: 10000});
+            await preview.waitFor({state: 'hidden', timeout: 15000});
+          }
+        },
+      });
+    } else {
     const preview = await reopenReadingWorkbench(page, saved, {
       subject: subject(initialPayload.access_token),
       stage: enter,
@@ -305,8 +345,9 @@ try {
         : undefined,
     });
     console.log(JSON.stringify({phase, workbenchReopened: true, iframeVisible: true}));
-    const identities = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'private-identities.json')));
     await exercisePreviewAccounts(browser, page, preview, identities);
+    }
+
     enter('reading_studio_short_token_renewal');
     const renew = await refreshed;
     assert.equal(renew.status(), 200);

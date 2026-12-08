@@ -201,7 +201,7 @@ ready "$web/login"
 printf 'native_loopback_services_ready=true\n'
 mkdir -m 700 "$scratch/chrome-home"
 timeout --kill-after=10 150 env -i "PATH=$PATH" "HOME=$scratch/chrome-home" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
-    AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
+    "READING_DUAL_FIXTURE=${READING_DUAL_FIXTURE:-0}" AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \
     "READING_BUTTON_SCREENSHOT=$RUNNER_TEMP/reading-preview-button.png" \
