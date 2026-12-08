@@ -534,3 +534,25 @@ async def test_actual_executor_keeps_identity_and_lifecycle_behind_authored_clos
     assert (await invoke(WRITES[1], {**identity, "reason": "post approval"})).error_code == "RECORD_NOT_FOUND"
     assert (await invoke(WRITES[2], identity)).error_code == "RECORD_NOT_FOUND"
     assert raw.rows == before
+
+
+@pytest.mark.parametrize("raw", [
+    {"additionalProperties": True},
+    {"properties": {"reason": {"type": ["string", "null"]}}},
+], ids=["open-object", "nullable-union"])
+def test_a_raw_request_the_closed_contract_cannot_import_is_replaced_too(raw, caplog):
+    """Codex review of d691b0ddd: an unsupported raw schema raised instead of being replaced."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    create = _actions(candidate)[WRITES[0]]["input_schema"]
+    for key, value in raw.items():
+        create[key] = {**create.get(key, {}), **value} if isinstance(value, dict) else value
+
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
+
+    assert _actions(closed)[WRITES[0]]["input_schema"] == approved_write_request(collection, "create")
+    assert any(f"action={WRITES[0]}" in r.getMessage() for r in caplog.records
+               if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage())

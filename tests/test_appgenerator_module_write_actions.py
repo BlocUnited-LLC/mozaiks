@@ -1568,3 +1568,37 @@ def test_a_restricted_app_wide_write_takes_its_reviewed_request_from_code(caplog
     logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
     assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == list(WRITES[:2])
     assert all("cannot be nullable" in line for line in logged)
+
+
+def test_a_restricted_app_wide_write_replaces_a_raw_request_it_cannot_import(caplog):
+    """Codex review of d691b0ddd: the app-wide site also replaces an unsupported raw schema."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    contract = _contract("app_wide")
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+        {"operation": "update", "fields": ["title", "description"]},
+        {"operation": "delete", "fields": []},
+    ]
+    declared = []
+    for name, operation in zip(WRITES, ("create", "update", "delete"), strict=True):
+        request = deepcopy(approved_write_request(collection, operation))
+        if operation == "create":
+            request["additionalProperties"] = True
+        declared.append({
+            "id": name, "description": name, "handler_method": name, "ask_context_safe": False, "emits": [],
+            "api_surface": None, "permissions": [], "input_schema": request,
+            "output_schema": {"type": "object", "properties": [], "description": None, "items_type": None},
+        })
+    output = _output([{"id": "archive_task", "handler_method": "archive_task", "api_surface": "admin_internal"}, *declared])
+    output["module_contract"]["module_yaml"]["actions"].extend(
+        action for action in _actions(_closed()).values() if action["id"] in {"get_tasks", "list_tasks"}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        closed = _closed(output, contract, subscription_contract=subscription_contract(MODULE, *WRITES))
+
+    assert _actions(closed)[WRITES[0]]["input_schema"] == approved_write_request(collection, "create")
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == [WRITES[0]]

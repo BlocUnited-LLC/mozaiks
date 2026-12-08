@@ -452,12 +452,15 @@ def _adopt_reviewed_request(
     where = f"{module_id}/{action_id}.input_schema"
     try:
         request = _materialize_schema_contract(authored, closed_request=True, where=where)
+        # A raw schema the closed contract cannot import (additionalProperties: true, a
+        # nullable union) is as replaceable as any other differing request.
+        imported = import_closed_contract_schema(request)
     except ValueError as exc:
         difference = _unreadable_request_detail(
             exc, authored, approved, exact=True, record_id=record_id, where=where,
         )
     else:
-        if import_closed_contract_schema(request) == import_closed_contract_schema(approved):
+        if imported == import_closed_contract_schema(approved):
             return request
         difference = _request_differences(request, approved, exact=True, record_id=record_id)
     action["input_schema"] = copy.deepcopy(approved)
