@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
 from mozaiksai.core.runtime.app.entitlements import ProductPlanSelection
@@ -241,3 +244,34 @@ async def test_current_user_token_wallet_summary_resolves_v2_wallet_product(monk
         config, app_id="app_1", user_id="user_1", ensure_allowances=True
     )
     assert payload["wallets"][0]["wallet_id"] == "ai_tokens"
+
+
+@pytest.mark.asyncio
+async def test_legacy_profile_token_fallback_is_private(monkeypatch, tmp_path):
+    from mozaiksai.core.auth.dependencies import UserPrincipal
+    from mozaiksai.hosts import platform
+
+    (tmp_path / "app.json").write_text('{"appName": "Test"}', encoding="utf-8")
+    monkeypatch.setenv("PLATFORM_PATH", str(tmp_path))
+    monkeypatch.setattr(platform, "executor_registry", SimpleNamespace(module_executor=None))
+    monkeypatch.setattr(
+        platform.app.state, "subscriptions_config", SimpleNamespace(token_wallets=[object()]), raising=False
+    )
+    summary = AsyncMock(return_value={"wallets": [{"wallet_id": "tokens", "balance": 42}]})
+    monkeypatch.setattr(platform, "_current_user_token_wallet_summary", summary)
+    principal = UserPrincipal(
+        user_id="wallet-user",
+        email="wallet@example.com",
+        name="Wallet User",
+        roles=[],
+        scopes=[],
+        raw_claims={},
+        app_id="example-app",
+    )
+
+    assert await platform.get_profile_tabs(user_id="another-user", principal=principal) == {"tabs": []}
+    summary.assert_not_awaited()
+
+    result = await platform.get_profile_tabs(principal=principal)
+    assert result["tabs"][0]["data"]["wallets"][0]["balance"] == 42
+    assert summary.await_args.kwargs["user_id"] == "wallet-user"
