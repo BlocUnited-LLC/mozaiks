@@ -483,6 +483,17 @@ class BooksModule:
         manifest["actions"][0]["permissions"] = [permission]
         manifest["actions"][0]["handler_method"] = "create_book"
         manifest["actions"][0]["input_schema"] = {"type": "object", "required": ["title", "book_id"]}
+        manifest["actions"][0]["output_schema"] = {
+            "type": "object", "required": ["book_id"],
+            "properties": {"book_id": {"type": "string"}},
+        }
+        from types import SimpleNamespace
+        from factory_app.workflows.AppGenerator.tools.app_runtime_smoke import _record_id
+        output_schema = manifest["actions"][0]["output_schema"]
+        entity = SimpleNamespace(id_field="book_id")
+        assert _record_id(entity, {"book_id": "synthetic-book"}, output_schema) == "synthetic-book"
+        assert _record_id(entity, {}, output_schema) is None
+        assert _record_id(entity, {"id": "synthetic-book"}, output_schema) is None
         manifest["permissions"].append({"id": "books.list_books", "description": "Read your own books"})
         manifest["actions"].append({
             "id": "list_books", "description": "Read your own books", "handler_method": "list_books",

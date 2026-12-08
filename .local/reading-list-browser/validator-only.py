@@ -60,6 +60,32 @@ def observer_category(row):
     return ("unclassified", "unknown")
 
 
+def create_outcome(row):
+    if row.get("check") != "crud.books.books.a_create":
+        return None
+    if row.get("status") == "passed":
+        return {"branch": "stored_owned_record", "http": None}
+    details = row.get("details") or {}
+    provenance = details.get("input_provenance") or {}
+    http = provenance.get("http_status")
+    http = http if type(http) is int and 100 <= http <= 599 else None
+    message = row.get("message")
+    message = message if isinstance(message, str) else ""
+    if "expected 2xx with the created record" in message:
+        branch = "non_2xx"
+    elif "without the record id" in message:
+        branch = "missing_id"
+        match = re.search(r"returned (2[0-9]{2}) without the record id", message)
+        http = int(match[1]) if match else None
+    elif "but no stored " in message:
+        branch = "missing_db_record"
+    elif "record user A created stores owner field" in message:
+        branch = "wrong_owner"
+    else:
+        branch = "unknown"
+    return {"branch": branch, "http": http}
+
+
 def main():
     scratch, username, issuer = sys.argv[1:]
     scratch = Path(scratch)
@@ -139,6 +165,7 @@ def main():
         emit("validator_persisted_child_evidence", smoke=state(smoke.get("status")),
              bundle=state(acceptance.get("status")), build=state(workbench.get("app_validation_status")),
              failed_checks=failures[:25], not_run_checks=not_run[:25],
+             book_create=[outcome for row in rows if (outcome := create_outcome(row)) is not None],
              observer_errors=[{"phase": phase, "class": name} for phase, name in categories],
              cleanup_failure_check=any(row.get("check") == "smoke.cleanup" and row.get("status") == "failed" for row in rows),
              boot_http_ready=any(row.get("check") == "boot.http_ready" and row.get("status") == "passed" for row in rows),
