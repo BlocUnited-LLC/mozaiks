@@ -12,7 +12,9 @@ another model. :class:`ProviderRefusalMiddleware` sits innermost, next to the
 provider client, so every exception it sees is the provider's own. It raises a
 refusal as :class:`ModelProviderRefused`, whose text is a fixed,
 provider-neutral message; the provider's response stays chained as
-``__cause__`` for the server log.
+``__cause__`` for the server log. The operator gets the details the user does
+not — the provider, the model and where to fix it — through
+:mod:`mozaiksai.core.usage.provider_alerts`.
 
 A refusal is HTTP 401, 402, 403 or 404, OpenAI's ``insufficient_quota`` 429,
 or Google's ``API_KEY_INVALID`` 400, each read from the SDK error's structured
@@ -25,7 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator, Sequence
-from typing import Literal
+from typing import Any, Literal
 
 from ag2 import Context
 from ag2.events import BaseEvent, ModelResponse
@@ -50,22 +52,24 @@ _QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota"})
 # reason; every other 400 is a request the caller can change.
 _INVALID_KEY_REASONS = frozenset({"API_KEY_INVALID"})
 
+# Shown to whoever started the run, who may not be the operator: neither the
+# provider nor its console is named, and the operator has been alerted.
 _MESSAGES: dict[RefusalKind, str] = {
     "credentials": (
         "The AI model provider rejected the configured credentials. "
-        "Update the model API key, then retry."
+        "The administrator has been alerted; retry once the API key is replaced."
     ),
     "billing": (
         "The AI model provider refused the request because the account has no remaining "
-        "credits or quota. Restore the provider account's billing, then retry."
+        "credits or quota. The administrator has been alerted; retry once billing is restored."
     ),
     "permission": (
         "The AI model provider denied this account access to the configured model. "
-        "Check the account's access, then retry."
+        "The administrator has been alerted; retry once access is granted."
     ),
     "model_unavailable": (
         "The AI model provider does not offer the configured model to this account. "
-        "Choose an available model, then retry."
+        "The administrator has been alerted; retry once another model is configured."
     ),
 }
 
@@ -76,12 +80,17 @@ _MAX_CHAIN = 8
 class ModelProviderRefused(Exception):
     """The model provider refused the account or model; retrying cannot help.
 
-    ``str()`` is the provider-neutral message, safe to show a user.
+    ``str()`` is the provider-neutral message, safe to show a user;
+    ``provider`` and ``model`` are for the operator only.
     """
 
-    def __init__(self, kind: RefusalKind, status: int) -> None:
+    def __init__(
+        self, kind: RefusalKind, status: int, *, provider: str | None = None, model: str | None = None,
+    ) -> None:
         self.kind: RefusalKind = kind
         self.status = status
+        self.provider = provider
+        self.model = model
         self.message = _MESSAGES[kind]
         super().__init__(self.message)
 
@@ -122,7 +131,9 @@ def _error_info_reasons(exc: BaseException) -> set[str]:
     }
 
 
-def classify_provider_refusal(exc: BaseException) -> ModelProviderRefused | None:
+def classify_provider_refusal(
+    exc: BaseException, *, provider: str | None = None, model: str | None = None,
+) -> ModelProviderRefused | None:
     """The refusal a provider client's exception reports, or ``None``.
 
     Follows explicit ``raise ... from`` links only, so an unrelated exception
@@ -138,7 +149,7 @@ def classify_provider_refusal(exc: BaseException) -> ModelProviderRefused | None
         if kind is None and status == 400 and _error_info_reasons(link) & _INVALID_KEY_REASONS:
             kind = "credentials"
         if kind is not None:
-            return ModelProviderRefused(kind, status)
+            return ModelProviderRefused(kind, status, provider=provider, model=model)
     return None
 
 
@@ -154,26 +165,74 @@ class ProviderRefusalMiddleware(BaseMiddleware):
     """Raise a provider's refusal as :class:`ModelProviderRefused`.
 
     Must be the innermost middleware: anything between it and the provider
-    client could raise an exception that is not the provider's.
+    client could raise an exception that is not the provider's. Each refusal
+    is reported to the operator; a later success closes that report.
     """
+
+    def __init__(
+        self,
+        event: BaseEvent,
+        context: Context,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        agent_name: str | None = None,
+        workflow_name: str | None = None,
+        context_variables: Any = None,
+    ) -> None:
+        super().__init__(event, context)
+        self._provider = provider
+        self._model = model
+        self._agent_name = agent_name
+        self._workflow_name = workflow_name
+        self._context_variables = context_variables
+
+    def _app_id(self) -> str | None:
+        from mozaiksai.core.utils.context_vars import context_get
+
+        return str(context_get(self._context_variables, "app_id", "") or "").strip() or None
 
     async def on_llm_call(
         self, call_next: LLMCall, events: Sequence[BaseEvent], context: Context,
     ) -> ModelResponse:
+        from mozaiksai.core.usage.provider_alerts import (
+            report_provider_refusal,
+            resolve_provider_alerts,
+        )
+
         try:
-            return await call_next(events, context)
+            response = await call_next(events, context)
         except ModelProviderRefused:
             raise
         except Exception as exc:
-            refusal = classify_provider_refusal(exc)
+            refusal = classify_provider_refusal(exc, provider=self._provider, model=self._model)
             if refusal is None:
                 raise
-            logger.warning("MODEL_PROVIDER_REFUSED kind=%s status=%s", refusal.kind, refusal.status)
+            try:
+                await report_provider_refusal(
+                    refusal, app_id=self._app_id(),
+                    agent_name=self._agent_name, workflow_name=self._workflow_name,
+                )
+            except Exception as report_exc:
+                logger.warning("Provider refusal report failed: %s", report_exc)
             raise refusal from exc
+        await resolve_provider_alerts(app_id=self._app_id(), provider=self._provider, model=self._model)
+        return response
 
 
-def build_provider_refusal_middleware() -> Middleware:
-    return Middleware(ProviderRefusalMiddleware)
+def build_provider_refusal_middleware(
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    agent_name: str | None = None,
+    workflow_name: str | None = None,
+    context_variables: Any = None,
+) -> Middleware:
+    return Middleware(
+        ProviderRefusalMiddleware,
+        provider=provider, model=model, agent_name=agent_name,
+        workflow_name=workflow_name, context_variables=context_variables,
+    )
 
 
 __all__ = [

@@ -316,6 +316,7 @@ async def test_admin_usage_endpoint_delegates_to_runtime_usage_ledger(monkeypatc
         "mozaiksai.core.usage.get_runtime_token_budget_alert_ledger",
         lambda: _FakeAlertLedger(),
     )
+    _no_provider_alerts(monkeypatch)
     async def passthrough_usage(usage):
         return usage
 
@@ -334,8 +335,85 @@ async def test_admin_usage_endpoint_delegates_to_runtime_usage_ledger(monkeypatc
         "limit": 50,
         "totals": {"total_tokens": 123},
         "token_budget_alerts": [{"app_id": "app-1", "user_id": "user-1", "limit": 50}],
+        "provider_alerts": [],
         "wallet_totals": [],
     }
+
+
+class _FakeProviderAlertLedger:
+    def __init__(self, alerts=None, error=None):
+        self.alerts, self.error, self.calls = list(alerts or []), error, []
+
+    async def active(self, *, app_id=None, limit=20, now=None):
+        self.calls.append(app_id)
+        if self.error:
+            raise self.error
+        return self.alerts
+
+
+def _no_provider_alerts(monkeypatch, ledger=None):
+    ledger = ledger or _FakeProviderAlertLedger()
+    monkeypatch.setattr("mozaiksai.core.usage.provider_alerts._global_ledger", ledger)
+    return ledger
+
+
+async def _usage_with_provider_alerts(monkeypatch, ledger):
+    class _FakeLedger:
+        async def query_usage(self, *, app_id=None, user_id=None, limit=200):
+            return {"totals": {}}
+
+    class _FakeAlertLedger:
+        async def query_alerts(self, *, app_id=None, user_id=None, limit=100):
+            return []
+
+    async def passthrough_usage(usage):
+        return usage
+
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_usage_ledger", lambda: _FakeLedger())
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_token_budget_alert_ledger", lambda: _FakeAlertLedger())
+    monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)
+    _no_provider_alerts(monkeypatch, ledger)
+    return await admin_router.get_admin_usage(app_id="app-1", user_id=None, limit=50, user=object())
+
+
+_REFUSED = {
+    "app_id": "app-1", "provider": "google", "model": "gemini-3.8-flash", "kind": "billing", "status": 402,
+    "count": 4, "first_seen": datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+    "last_seen": datetime(2026, 12, 7, 12, 5, tzinfo=UTC), "workflow_name": "AppGenerator", "agent_name": "ModuleAgent",
+}
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_tells_admins_the_model_provider_refused_without_naming_it(monkeypatch) -> None:
+    monkeypatch.delenv("MOZAIKS_PROVIDER_ALERT_DETAILS", raising=False)
+    ledger = _FakeProviderAlertLedger([_REFUSED])
+
+    response = await _usage_with_provider_alerts(monkeypatch, ledger)
+
+    assert ledger.calls == ["app-1"]
+    [alert] = response["provider_alerts"]
+    assert (alert["kind"], alert["count"], alert["last_seen"]) == ("billing", 4, "2026-12-07T12:05:00+00:00")
+    assert not {"provider", "provider_label", "model", "status", "action", "console_url"} & set(alert)
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_names_the_provider_and_its_console_when_the_deployment_opts_in(monkeypatch) -> None:
+    monkeypatch.setenv("MOZAIKS_PROVIDER_ALERT_DETAILS", "true")
+
+    response = await _usage_with_provider_alerts(monkeypatch, _FakeProviderAlertLedger([_REFUSED]))
+
+    [alert] = response["provider_alerts"]
+    assert (alert["provider_label"], alert["model"], alert["console_url"]) == (
+        "Google AI Studio", "gemini-3.8-flash", "https://ai.studio/projects",
+    )
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_still_loads_when_provider_alerts_cannot(monkeypatch) -> None:
+    response = await _usage_with_provider_alerts(monkeypatch, _FakeProviderAlertLedger(error=RuntimeError("down")))
+
+    assert response["provider_alerts"] == []
+    assert response["totals"] == {}
 
 
 @pytest.mark.asyncio
