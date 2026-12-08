@@ -206,8 +206,44 @@ async def test_a_success_closes_only_the_alerts_it_disproves(database: Any) -> N
     remaining = {(a["app_id"], a["model"]) for a in await ledger.active(now=_at(1))}
     assert remaining == {("app-1", "gemini-old"), ("app-2", "gemini-3.8-flash")}
     assert [a["app_id"] for a in await ledger.active(app_id="app-2", now=_at(1))] == ["app-2"]
-    # Nothing left open for that scope: the next success does not touch the database.
-    assert ledger.begin_close(app_id="app-1", **GOOGLE) is None
+    # Nothing left open for that scope: a success within the minute does not touch the database.
+    assert ledger.begin_close(app_id="app-1", **GOOGLE, now=_at(1.5)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_success_after_a_restart_closes_the_alert_recorded_before_it(database: Any) -> None:
+    """Recovery is seen whichever process, or which run of the server, serves the success."""
+    before_restart = RuntimeProviderAlertLedger(database=database)
+    await _refused(before_restart, 0)
+
+    after_restart = RuntimeProviderAlertLedger(database=database)  # or another worker or replica
+    await _succeeded(after_restart, 1)
+
+    assert await after_restart.active(now=_at(1)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_process_looks_again_for_alerts_recorded_elsewhere_once_a_minute(database: Any) -> None:
+    worker_a, worker_b = (RuntimeProviderAlertLedger(database=database) for _ in range(2))
+    await _succeeded(worker_b, 0)    # B looks, and finds nothing to close
+    await _refused(worker_a, 0.2)    # then A records a refusal
+
+    await _succeeded(worker_b, 0.5)  # within the minute, B does not look again
+    assert len(await worker_b.active(now=_at(0.5))) == 1
+    await _succeeded(worker_b, 1.1)  # its next look closes it
+    assert await worker_b.active(now=_at(1.1)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_look_from_another_process_spares_a_newer_refusal(database: Any) -> None:
+    recorder, other = (RuntimeProviderAlertLedger(database=database) for _ in range(2))
+    success = _at(1)
+    claim = other.begin_close(app_id="app-1", **GOOGLE, now=success)  # a success elsewhere, closing later;
+    assert claim is not None
+    await _refused(recorder, 1 + 0.5 / 60)                              # a refusal after it
+    await other.close(claim)                                            # before that close landed.
+
+    assert len(await recorder.active(now=_at(2))) == 1
 
 
 class _GatedCollection:
@@ -255,7 +291,7 @@ async def test_a_success_while_the_refusal_is_still_being_recorded_closes_it(dat
     await asyncio.gather(recording, closing)
 
     assert await ledger.active(now=_at(1)) == []
-    assert ledger.begin_close(app_id="app-1", **GOOGLE) is None
+    assert ledger.begin_close(app_id="app-1", **GOOGLE, now=_at(1.5)) is None
 
 
 class _InsertedFirstElsewhere:
@@ -423,14 +459,40 @@ async def test_an_alert_nobody_closes_stops_showing_a_day_after_its_last_refusal
     assert await ledger.active(now=T0 + timedelta(hours=25)) == []
 
 
-def test_a_success_with_no_open_alert_schedules_nothing() -> None:
-    class _Unreachable:
-        def __getitem__(self, name: str) -> Any:
-            raise AssertionError("a success with no open alert must not reach the database")
+class _CountingDatabase:
+    def __init__(self) -> None:
+        self.reads = 0
 
-    ledger = RuntimeProviderAlertLedger(database=_Unreachable())
+    def __getitem__(self, name: str) -> Any:
+        self.reads += 1
+        raise RuntimeError("database unavailable")
 
-    assert alerts.close_provider_alerts(app_id="app-1", **GOOGLE, ledger=ledger) is None
+
+@pytest.mark.asyncio
+async def test_successes_with_no_alert_here_look_in_the_database_at_most_once_a_minute() -> None:
+    database = _CountingDatabase()
+    ledger = RuntimeProviderAlertLedger(database=database)
+
+    tasks = [alerts.close_provider_alerts(app_id="app-1", **GOOGLE, ledger=ledger) for _ in range(5)]
+    await alerts.drain_provider_alerts()
+    later = alerts.close_provider_alerts(app_id="app-1", **GOOGLE, ledger=ledger)
+
+    # The first success looks (and its failure stays in the background); the rest wait for the minute.
+    assert [task is not None for task in tasks] == [True, False, False, False, False]
+    assert (later, database.reads) == (None, 1)
+    assert ledger._closing == {}
+
+
+def test_remembered_looks_are_bounded(monkeypatch) -> None:
+    monkeypatch.setattr(alerts, "_CHECKED_LIMIT", 3)
+    ledger = RuntimeProviderAlertLedger(database=_CountingDatabase())
+    for app in ("app-1", "app-2", "app-3"):
+        assert ledger.begin_close(app_id=app, **GOOGLE, now=_at(0)) is not None
+
+    assert ledger.begin_close(app_id="app-4", **GOOGLE, now=_at(2)) is not None
+
+    # Looks older than a minute no longer hold a success back, so they are forgotten.
+    assert list(ledger._checked) == [("app-4", "google", "gemini-3.8-flash")]
 
 
 # --- reporting -------------------------------------------------------------------

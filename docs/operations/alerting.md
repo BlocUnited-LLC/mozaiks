@@ -93,14 +93,17 @@ operator is told the rest in three places:
   the alert closes and reopens. A failed post is logged without the URL, which
   is a credential.
 
-An alert closes when a call to the same provider and model succeeds again in
-the process that recorded it; a refusal after that reopens it with a new
-count. Each refusal and success is timed when it happens, not when its write
-reaches the database: a success closes only refusals that came before it,
-and a refusal that came before a close does not reopen the alert, even when
-the writes arrive out of order or from another process. An alert that process
-cannot close, because another process recorded it or the server restarted,
-stops showing 24 hours after its last refusal.
+An alert closes when a call to the same provider and model succeeds again,
+in whichever worker or replica serves it, including after a restart; a
+refusal after that reopens it with a new count. The process that recorded the
+alert closes it at its next success. Any other process looks for alerts to
+close at its first success for that app, provider and model, then at most once
+a minute, so a closed banner can lag the recovery by up to a minute. Each
+refusal and success is timed when it happens, not when its write reaches the
+database: a success closes only refusals that came before it, and a refusal
+that came before a close does not reopen the alert, even when the writes
+arrive out of order or from another process. An alert nobody closes stops
+showing 24 hours after its last refusal.
 Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
 database.
 
