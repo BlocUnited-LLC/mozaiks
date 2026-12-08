@@ -1968,14 +1968,14 @@ test("app Subscription shows the selected app's plans and links to its integrati
       plans: [{ plan_id: 'starter', label: 'Starter', price: { amount_cents: 1200, currency: 'USD', interval: 'month' } }] }],
   } }));
   await page.goto(`/apps/${APP_ID}/billing`);
-  await expect(page.getByRole('heading', { name: 'Subscription', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Customer plans', exact: true })).toBeVisible();
   const plan = page.getByRole('listitem').filter({ hasText: 'Starter' });
   await expect(plan).toContainText('Default');
   await expect(plan).toContainText('$12.00 / month');
   await expect(page.getByRole('link', { name: 'Manage integrations' })).toHaveAttribute('href', `/apps/${APP_ID}/integrations`);
   await expectNoHorizontalOverflow(page);
   if (isMobile) await page.getByRole('button', { name: 'Open Studio navigation' }).click();
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Subscription', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Customer plans', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
 });
 
 test('app overview route stays responsive across desktop and mobile widths', async ({ page }) => {
