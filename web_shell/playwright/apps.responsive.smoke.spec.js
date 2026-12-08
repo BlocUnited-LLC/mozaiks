@@ -1846,7 +1846,7 @@ test('workspace AI models route stays responsive across desktop and mobile width
         allowed: ['gemini', 'openai'],
         models: [
           { id: 'gemini', label: 'Gemini 3.8 Flash', configured: true },
-          { id: 'openai', label: 'GPT-5 Nano', configured: false },
+          { id: 'openai', label: 'GPT-6 Luna', configured: false },
         ],
       },
     });
