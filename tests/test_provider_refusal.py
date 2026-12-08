@@ -65,19 +65,22 @@ class _RecordingLedger:
         self.closed: list[dict[str, Any]] = []
         self.hold: asyncio.Event | None = None
 
-    async def record(self, refusal: ModelProviderRefused, **kwargs: Any) -> bool:
+    def note_refusal(self, **kwargs: Any) -> None:
+        pass
+
+    async def record(self, refusal: ModelProviderRefused, *, now: Any, **kwargs: Any) -> bool:
         if self.hold is not None:
             await self.hold.wait()
         self.records.append({"kind": refusal.kind, "provider": refusal.provider, "model": refusal.model, **kwargs})
         return False
 
-    def begin_close(self, **kwargs: Any) -> bool:
-        return True
+    def begin_close(self, **scope: Any) -> dict[str, Any]:
+        return scope
 
-    async def close(self, **kwargs: Any) -> None:
+    async def close(self, claim: dict[str, Any]) -> None:
         if self.hold is not None:
             await self.hold.wait()
-        self.closed.append(kwargs)
+        self.closed.append(claim)
 
 
 @pytest.fixture(autouse=True)

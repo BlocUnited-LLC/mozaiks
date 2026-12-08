@@ -95,8 +95,12 @@ operator is told the rest in three places:
 
 An alert closes when a call to the same provider and model succeeds again in
 the process that recorded it; a refusal after that reopens it with a new
-count. An alert that process cannot close, because another process recorded
-it or the server restarted, stops showing 24 hours after its last refusal.
+count. Each refusal and success is timed when it happens, not when its write
+reaches the database: a success closes only refusals that came before it,
+and a refusal that came before a close does not reopen the alert, even when
+the writes arrive out of order or from another process. An alert that process
+cannot close, because another process recorded it or the server restarted,
+stops showing 24 hours after its last refusal.
 Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
 database.
 

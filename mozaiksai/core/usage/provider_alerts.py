@@ -31,12 +31,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import weakref
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, RuntimeCollections
@@ -154,8 +157,30 @@ def _scope(app_id: str | None, provider: str | None, model: str | None) -> _Aler
     return (str(app_id or ""), _provider_key(provider), str(model or ""))
 
 
+def _utc(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class CloseClaim:
+    """A success's claim to close its scope's alerts: when it happened, and after which refusal."""
+
+    scope: _AlertScope
+    at: datetime
+    generation: int
+
+
 class RuntimeProviderAlertLedger:
     """Provider refusal alerts, one document per app, provider, model and kind.
+
+    Ordering. A refusal is noted, and a success claims its close, at the moment
+    each happens. Their database writes then run one at a time per scope, in
+    that order. Each write carries its event's time: a close resolves only
+    refusals seen at or before its success, and a refusal older than a close
+    does not reopen it, so a write that reaches the database late, even from
+    another process, never hides a newer refusal or revives an older one.
 
     A closed alert keeps its document (``resolved_at`` set), so the hourly
     notification limit survives a close and reopen.
@@ -164,12 +189,23 @@ class RuntimeProviderAlertLedger:
     def __init__(self, *, database: Any | None = None) -> None:
         self._database = database
         self._indexes_ready = False
-        # Scopes with an alert this process recorded and has not closed, so a
+        # Scopes with a refusal this process noted and has not closed, so a
         # success touches the database only when there is something to close.
         self._open: set[_AlertScope] = set()
-        # Bumped on every record; a close that raced a record leaves the scope open.
+        # Bumped by every noted refusal: a close claimed before one keeps its scope open.
         self._generation: dict[_AlertScope, int] = {}
-        self._closing: set[_AlertScope] = set()
+        # The generation each queued close was claimed at; one close per generation.
+        self._closing: dict[_AlertScope, int] = {}
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[_AlertScope, asyncio.Lock]] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def _lock(self, scope: _AlertScope) -> asyncio.Lock:
+        # An asyncio lock belongs to one event loop.
+        locks = self._locks.setdefault(asyncio.get_running_loop(), {})
+        if scope not in locks:
+            locks[scope] = asyncio.Lock()
+        return locks[scope]
 
     async def _coll(self) -> Any:
         db = self._database if self._database is not None else get_mongo_client()[SYSTEM_DATABASE]
@@ -182,6 +218,12 @@ class RuntimeProviderAlertLedger:
             self._indexes_ready = True
         return coll
 
+    def note_refusal(self, *, app_id: str | None, provider: str | None, model: str | None) -> None:
+        """Mark a refusal as it happens, before its record is written."""
+        scope = _scope(app_id, provider, model)
+        self._open.add(scope)
+        self._generation[scope] = self._generation.get(scope, 0) + 1
+
     async def record(
         self,
         refusal: ModelProviderRefused,
@@ -191,73 +233,94 @@ class RuntimeProviderAlertLedger:
         workflow_name: str | None = None,
         now: datetime | None = None,
     ) -> bool:
-        """Record one refused call; return whether the operator is due a notification.
+        """Record one refused call at ``now``; return whether the operator is due a notification.
 
-        At most one caller an hour, across processes, is told it is due.
+        One atomic write reopens a closed alert with a new count, refreshes it
+        and claims the hourly notification: at most one refusal an hour, across
+        processes, is told it is due.
         """
         now = now or datetime.now(UTC)
+        stale = now - NOTIFY_INTERVAL
         scope = _scope(app_id, refusal.provider, refusal.model)
         alert_id = "|".join((*scope, refusal.kind))
-        coll = await self._coll()
-        # A closed alert that refuses again starts a new count.
-        await coll.update_one(
-            {"_id": alert_id, "resolved_at": {"$ne": None}},
-            {"$set": {"first_seen": now, "count": 0, "resolved_at": None}},
-        )
-        await coll.update_one(
-            {"_id": alert_id},
-            {
-                "$set": {
-                    "app_id": scope[0],
-                    "provider": scope[1],
-                    "model": scope[2],
-                    "kind": refusal.kind,
-                    "status": refusal.status,
-                    "agent_name": agent_name or None,
-                    "workflow_name": workflow_name or None,
-                    "last_seen": now,
-                    "resolved_at": None,
-                },
-                "$inc": {"count": 1},
-                "$setOnInsert": {"first_seen": now, "notified_at": None},
-            },
-            upsert=True,
-        )
-        self._open.add(scope)
-        self._generation[scope] = self._generation.get(scope, 0) + 1
-        claimed = await coll.update_one(
-            {
-                "_id": alert_id,
-                "$or": [{"notified_at": None}, {"notified_at": {"$lt": now - NOTIFY_INTERVAL}}],
-            },
-            {"$set": {"notified_at": now}},
-        )
-        return bool(claimed.modified_count == 1)
-
-    def begin_close(self, *, app_id: str | None, provider: str | None, model: str | None) -> bool:
-        """Whether a success should close alerts for this scope; claims the close if so."""
-        scope = _scope(app_id, provider, model)
-        if scope not in self._open or scope in self._closing:
-            return False
-        self._closing.add(scope)
-        return True
-
-    async def close(
-        self, *, app_id: str | None, provider: str | None, model: str | None, now: datetime | None = None,
-    ) -> None:
-        """Close the alerts a successful call to this provider and model disproves."""
-        scope = _scope(app_id, provider, model)
-        generation = self._generation.get(scope, 0)
-        try:
+        reopen = {"$or": [
+            {"$ne": [{"$ifNull": ["$resolved_at", None]}, None]},
+            {"$eq": [{"$ifNull": ["$first_seen", None]}, None]},
+        ]}
+        notify = {"$or": [
+            {"$eq": [{"$ifNull": ["$notified_at", None]}, None]},
+            {"$lt": ["$notified_at", {"$literal": stale}]},
+        ]}
+        update = [
+            {"$set": {"_reopen": reopen, "_notify": notify}},
+            {"$set": {
+                "app_id": {"$literal": scope[0]},
+                "provider": {"$literal": scope[1]},
+                "model": {"$literal": scope[2]},
+                "kind": {"$literal": refusal.kind},
+                "status": {"$literal": refusal.status},
+                "agent_name": {"$literal": agent_name or None},
+                "workflow_name": {"$literal": workflow_name or None},
+                "first_seen": {"$cond": ["$_reopen", {"$literal": now}, "$first_seen"]},
+                "last_seen": {"$cond": [
+                    "$_reopen", {"$literal": now}, {"$max": ["$last_seen", {"$literal": now}]},
+                ]},
+                "count": {"$cond": ["$_reopen", 1, {"$add": ["$count", 1]}]},
+                "resolved_at": None,
+                "notified_at": {"$cond": ["$_notify", {"$literal": now}, "$notified_at"]},
+            }},
+            {"$unset": ["_reopen", "_notify"]},
+        ]
+        # A refusal no later than the alert's close is older news: it matches
+        # nothing, and its upsert collides with the existing document.
+        current = {"_id": alert_id, "$or": [{"resolved_at": None}, {"resolved_at": {"$lt": now}}]}
+        async with self._lock(scope):
             coll = await self._coll()
-            await coll.update_many(
-                {"app_id": scope[0], "provider": scope[1], "model": scope[2], "resolved_at": None},
-                {"$set": {"resolved_at": now or datetime.now(UTC)}},
-            )
-            if self._generation.get(scope, 0) == generation:
+            for attempt in range(2):
+                try:
+                    before = await coll.find_one_and_update(
+                        current, update, upsert=True,
+                        projection={"notified_at": 1}, return_document=ReturnDocument.BEFORE,
+                    )
+                    break
+                except DuplicateKeyError:
+                    # Another process inserted it first (retry once), or it is older news.
+                    if attempt:
+                        return False
+        notified = _utc((before or {}).get("notified_at"))
+        return notified is None or notified < stale
+
+    def begin_close(
+        self, *, app_id: str | None, provider: str | None, model: str | None, now: datetime | None = None,
+    ) -> CloseClaim | None:
+        """A success's claim to close its scope's alerts, or ``None`` when there is nothing to close."""
+        scope = _scope(app_id, provider, model)
+        if scope not in self._open:
+            return None
+        generation = self._generation.get(scope, 0)
+        if self._closing.get(scope) == generation:
+            return None  # a close covering every refusal noted so far is already queued
+        self._closing[scope] = generation
+        return CloseClaim(scope, now or datetime.now(UTC), generation)
+
+    async def close(self, claim: CloseClaim) -> None:
+        """Close the alerts a success disproves: those last refused at or before it."""
+        scope = claim.scope
+        try:
+            async with self._lock(scope):
+                coll = await self._coll()
+                await coll.update_many(
+                    {
+                        "app_id": scope[0], "provider": scope[1], "model": scope[2],
+                        "resolved_at": None, "last_seen": {"$lte": claim.at},
+                    },
+                    {"$set": {"resolved_at": claim.at}},
+                )
+            if self._generation.get(scope, 0) == claim.generation:
                 self._open.discard(scope)
         finally:
-            self._closing.discard(scope)
+            if self._closing.get(scope) == claim.generation:
+                del self._closing[scope]
 
     async def active(
         self, *, app_id: str | None = None, limit: int = 20, now: datetime | None = None,
@@ -327,10 +390,11 @@ async def _record_and_notify(
     app_id: str | None,
     agent_name: str | None,
     workflow_name: str | None,
+    now: datetime,
 ) -> None:
     try:
         due = await asyncio.wait_for(
-            ledger.record(refusal, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name),
+            ledger.record(refusal, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now),
             timeout=LEDGER_DEADLINE_SECONDS,
         )
     except Exception as exc:
@@ -354,22 +418,20 @@ def report_provider_refusal(
     workflow_name: str | None = None,
     ledger: RuntimeProviderAlertLedger | None = None,
 ) -> asyncio.Task[None]:
-    """Log the refusal's details now; record and notify in the background."""
+    """Log the refusal's details and note it now; record and notify in the background."""
+    now = datetime.now(UTC)
     notice = operator_notice(refusal, agent_name=agent_name, workflow_name=workflow_name)
     logger.error("MODEL_PROVIDER_REFUSED %s", notice)
+    ledger = ledger or get_runtime_provider_alert_ledger()
+    ledger.note_refusal(app_id=app_id, provider=refusal.provider, model=refusal.model)
     return _spawn(_record_and_notify(
-        ledger or get_runtime_provider_alert_ledger(), refusal, notice,
-        app_id=app_id, agent_name=agent_name, workflow_name=workflow_name,
+        ledger, refusal, notice, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now,
     ))
 
 
-async def _close(
-    ledger: RuntimeProviderAlertLedger, *, app_id: str | None, provider: str | None, model: str | None,
-) -> None:
+async def _close(ledger: RuntimeProviderAlertLedger, claim: CloseClaim) -> None:
     try:
-        await asyncio.wait_for(
-            ledger.close(app_id=app_id, provider=provider, model=model), timeout=LEDGER_DEADLINE_SECONDS,
-        )
+        await asyncio.wait_for(ledger.close(claim), timeout=LEDGER_DEADLINE_SECONDS)
     except Exception as exc:
         logger.debug("Provider refusal alert not closed: %s", type(exc).__name__)
 
@@ -384,9 +446,10 @@ def close_provider_alerts(
     """After a successful call: close this scope's alerts in the background, if any are open."""
     try:
         ledger = ledger or get_runtime_provider_alert_ledger()
-        if not ledger.begin_close(app_id=app_id, provider=provider, model=model):
+        claim = ledger.begin_close(app_id=app_id, provider=provider, model=model)
+        if claim is None:
             return None
-        return _spawn(_close(ledger, app_id=app_id, provider=provider, model=model))
+        return _spawn(_close(ledger, claim))
     except Exception as exc:
         logger.debug("Provider refusal alert close not scheduled: %s", type(exc).__name__)
         return None
@@ -430,6 +493,7 @@ __all__ = [
     "DETAILS_ENV",
     "PROVIDER_CONSOLES",
     "WEBHOOK_ENV",
+    "CloseClaim",
     "RuntimeProviderAlertLedger",
     "admin_provider_alerts",
     "close_provider_alerts",
