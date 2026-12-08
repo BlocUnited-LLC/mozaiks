@@ -100,6 +100,11 @@ export function useWorkflowModelPicker({ api, appId, workflow, chatId, userId, d
   }
   const models = catalog?.models || [];
   if (!models.length && !catalog?.selected && !catalog?.locked) return { picker: null, saving };
+  // One available model leaves nothing to choose. A saved choice outside the
+  // list still shows the picker so it can be changed.
+  if (models.length === 1 && !catalog.locked && (!catalog.selected || catalog.selected === models[0].id)) {
+    return { picker: null, saving };
+  }
   const selectedModel = models.find(model => model.id === catalog.selected);
   const defaultLabel = models.find(model => model.id === catalog.default)?.label;
   if (catalog.locked) {

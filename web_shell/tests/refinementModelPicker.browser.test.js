@@ -86,8 +86,10 @@ test('the AppReview composer lets the user select a model and preserves it acros
     }
     if (request.url === '/api/studio/refinement/models') {
       response.setHeader('Content-Type', 'application/json');
+      // Bound build chats take their run model's label from the host as well.
       response.end(JSON.stringify({ default: 'default', models: [
         { id: 'default', label: 'Default model' }, { id: 'chosen', label: 'Chosen model' },
+        { id: 'gemini', label: 'Gemini 3.8 Flash' }, { id: 'openai', label: 'GPT-6 Luna' },
       ] }));
       return;
     }
@@ -233,7 +235,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await page.evaluate(() => window.changeMode('workflow'));
     await expect(runModel).toBeVisible();
     await page.evaluate(() => window.changeChat('second-chat'));
-    await expect(page.getByLabel('Run model: GPT-5 Nano')).toBeVisible();
+    await expect(page.getByLabel('Run model: GPT-6 Luna')).toBeVisible();
     await page.evaluate(() => window.changeChat('fixture-chat'));
     await expect(runModel).toBeVisible();
     await page.evaluate(() => window.changeChat('other-chat'));
@@ -259,6 +261,42 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await expect(select).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.selectedModel()), '');
     assert.equal(fallbackRequests.length, 0);
+
+    // One available refinement model is sent without a picker; a second one brings it back.
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      default:'only', models:[{id:'only', label:'Only model'}],
+    }}));
+    await page.getByRole('button', {name:'Reload models'}).click();
+    // A hidden picker looks like a loading one; the selected model shows the list arrived.
+    await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('only');
+    await expect(page.getByText('No models available.')).toHaveCount(0);
+    await expect(select).toHaveCount(0);
+    await page.unroute('**/api/studio/refinement/models');
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(select).toHaveValue('default');
+
+    // The same holds for a workflow chat's model, unless its saved choice is no longer listed.
+    let singleCatalog = {default:'local:m1', selected:'retired:old-model', locked:false,
+      models:[{id:'local:m1', label:'First model'}]};
+    const singlePath = '**/api/chats/model/app/Other/single-chat';
+    await page.route(singlePath, route => route.fulfill({json:singleCatalog}));
+    // A hidden picker looks like a loading one, so wait for each reload to render.
+    const reloadSingle = async () => {
+      const loaded = page.waitForResponse(singlePath);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await loaded;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await page.evaluate(() => { window.changeWorkflow('Other'); window.changeChat('single-chat'); });
+    await expect(select.locator('option:checked')).toHaveText('retired:old-model (unavailable)');
+    singleCatalog = {...singleCatalog, selected:null};
+    await reloadSingle();
+    await expect(select).toHaveCount(0);
+    singleCatalog = {...singleCatalog, models:[...singleCatalog.models, {id:'local:m2', label:'Second model'}]};
+    await reloadSingle();
+    await expect(select).toHaveValue('');
     assert.deepEqual(errors, []);
   }
 });

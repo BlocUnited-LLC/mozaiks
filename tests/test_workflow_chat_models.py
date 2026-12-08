@@ -203,7 +203,7 @@ async def test_locked_workflow_model_cannot_change_across_turns(room, monkeypatc
     options = await chat.get_workflow_model(*args)
     assert options == {
         "locked": True, "selected": "openai", "default": "openai",
-        "models": [{"id": "openai", "label": "GPT-5 Nano"}],
+        "models": [{"id": "openai", "label": "GPT-6 Luna"}],
     }
     with pytest.raises(HTTPException) as exc:
         await chat.set_workflow_model(*args[:3], chat.WorkflowModelSelection(model=None), args[3])
@@ -271,7 +271,10 @@ async def test_bound_model_resolves_one_provider_without_a_catalog_fallback(monk
     gemini = await llm_config.resolve_workflow_model("gemini")
     openai = await llm_config.resolve_workflow_model("openai")
     assert gemini == {"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-google"}
-    assert openai == {"api_type": "openai", "model": "gpt-5-nano", "api_key": "fake-openai"}
+    assert openai == {
+        "api_type": "openai", "model": "gpt-6-luna", "use_responses_api": True,
+        "reasoning": {"effort": "medium"}, "api_key": "fake-openai",
+    }
     del keys["openai"]
     assert await llm_config.resolve_workflow_model("openai") is None
     fallback.assert_not_awaited()
