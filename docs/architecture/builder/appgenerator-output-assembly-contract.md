@@ -363,6 +363,12 @@ ERROR with the task, chat and traceback (`TASK_OUTPUT_PROCESSING_FAILED` while
 processing an output, `TASK_EXECUTION_FAILED` otherwise). It is not reclassified
 as a repairable output error.
 
+For Python content, JSON escapes real source newlines once. A literal \n at a
+statement boundary in the decoded source is rejected with a path, line, and
+encoding hint. The bounded task recovery returns the correction to the
+original file-owning worker. Source content is never globally unescaped, so
+valid escapes inside Python strings stay intact.
+
 When revising an existing custom action, the module-contract worker receives
 its accepted action declaration from the verified source bundle. The prompt
 names required nullable response members and gives their typed property flags.

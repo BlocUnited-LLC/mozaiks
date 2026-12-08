@@ -1190,10 +1190,17 @@ async def create_agents(
 
         # Innermost, next to the provider client, so every exception it sees is
         # the provider's own: a refusal of the account or model becomes
-        # ModelProviderRefused, which task batches do not retry.
+        # ModelProviderRefused, which task batches do not retry, and the
+        # operator is told which provider and model refused.
         from mozaiksai.core.adapters.provider_refusal import build_provider_refusal_middleware
 
-        middleware.append(build_provider_refusal_middleware())
+        middleware.append(build_provider_refusal_middleware(
+            provider=_api_type,
+            model=str(_cfg_entry.get("model") or "").strip() or None,
+            agent_name=agent_name,
+            workflow_name=workflow_name,
+            context_variables=context_bridge,
+        ))
 
         # Create beta Agent
         agent = Agent(

@@ -599,12 +599,14 @@ async def test_invalid_dict_result_raises_pydantic_validation_error() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mismatch", [None, "provider", "model"])
 @pytest.mark.parametrize("capability", ["scope", "coding"])
-async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capability):
+async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capability, monkeypatch):
     from pathlib import Path
 
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
 
     app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-nano")
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API", "false")
     raw = load_control_plane_config_yaml(app_root)
     profile = raw["llm_profiles"][raw[capability]["llm_profile"]]
     profile["llm_config"] = {
@@ -617,6 +619,7 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
         "schema_validation_retries": 0,
     }
     options = ControlPlaneConfig.model_validate(raw).for_refinement_model("openai").resolve_capability_llm_config(capability)
+    assert options.pop("use_responses_api") is False
     if mismatch is None:
         assert options == profile["llm_config"]
     else:
@@ -635,3 +638,30 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     expected_retries = 0 if mismatch is None else 2
     assert created[0].middleware[0]._max_retries == expected_retries  # noqa: SLF001
     assert reply.retries_received == expected_retries
+
+
+
+@pytest.mark.parametrize("profile_responses", [True, False])
+def test_responses_model_keeps_bounds_only_from_matching_protocol(profile_responses, monkeypatch):
+    from pathlib import Path
+
+    from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
+
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API", "true")
+    app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
+    raw = load_control_plane_config_yaml(app_root)
+    transport = {
+        "base_url": "https://provider.invalid/v1",
+        "max_output_tokens": 128,
+        "store": False,
+        "max_retries": 0,
+    }
+    raw["llm_profiles"][raw["scope"]["llm_profile"]]["llm_config"] = {
+        "api_type": "openai", "model": "gpt-6-luna", "use_responses_api": profile_responses,
+        **transport, "max_completion_tokens": 256,
+    }
+    options = ControlPlaneConfig.model_validate(raw).for_refinement_model("openai").resolve_capability_llm_config("scope")
+    assert options["use_responses_api"] is True
+    assert "max_completion_tokens" not in options
+    assert {key: options[key] for key in transport if key in options} == (transport if profile_responses else {})

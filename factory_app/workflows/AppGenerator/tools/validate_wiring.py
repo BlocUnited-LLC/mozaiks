@@ -350,7 +350,14 @@ def _server_table_binding_errors(pages: list[Any], contracts: dict[str, dict[str
     ]
 
 
-def _ask_context_binding_errors(pages: list[Any], contracts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def _ask_context_binding_errors(
+    pages: list[Any], contracts: dict[str, dict[str, Any]], *, source: str = "page",
+) -> list[dict[str, Any]]:
+    """Ask-context diagnostics, tagged with their source: a schema ``page`` or a manifest ``route``.
+
+    A schema page is named by its ``name`` and a route by its ``path``; the tag
+    keeps repair from resolving one in the other's namespace.
+    """
     modules = {key.split("/", 1)[0] for key in contracts}
     action_index = {
         module: frozenset(key.split("/", 1)[1] for key in contracts if key.startswith(f"{module}/"))
@@ -374,7 +381,8 @@ def _ask_context_binding_errors(pages: list[Any], contracts: dict[str, dict[str,
         )]
         for location, message in errors:
             failures.append({
-                "test": "wiring_ask_context", "page": page.get("name") or page.get("path") or "<unnamed>",
+                "test": "wiring_ask_context", "source": source,
+                "page": page.get("name") or page.get("path") or "<unnamed>",
                 "section": location, "error": message,
                 "fix_suggestion": "Reference an existing read-only action with ask_context_safe: true and permissions: [].",
             })
@@ -530,16 +538,18 @@ async def validate_wiring(
         registry_path = app_dir.parent / "workflows" / "extended_orchestration" / "extension_registry.json"
         if registry_path.is_file():
             contract_files["workflows/extended_orchestration/extension_registry.json"] = registry_path.read_text(encoding="utf-8")
-    ask_pages = list(app_pages)
+    ask_routes: list[Any] = []
     if "ui/route_manifest.json" in contract_files:
         manifest = json.loads(contract_files["ui/route_manifest.json"])
         if isinstance(manifest, dict) and isinstance(manifest.get("pages"), list):
-            ask_pages.extend(manifest["pages"])
+            ask_routes = list(manifest["pages"])
+    ask_pages = [*app_pages, *ask_routes]
     action_contracts = _generated_module_action_contracts(contract_files)
     server_table_failures = _server_table_binding_errors(app_pages, action_contracts)
-    ask_context_failures = _ask_context_binding_errors(
-        ask_pages, action_contracts,
-    )
+    ask_context_failures = [
+        *_ask_context_binding_errors(app_pages, action_contracts, source="page"),
+        *_ask_context_binding_errors(ask_routes, action_contracts, source="route"),
+    ]
     workflow_names = generated_workflow_names(contract_files, context_variables, for_page_launch=True)
     workflow_sequences = generated_workflow_sequences(contract_files, context_variables)
     route_files = [{"filename": path, "content": content} for path, content in contract_files.items()]

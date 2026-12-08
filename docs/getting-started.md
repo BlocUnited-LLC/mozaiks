@@ -69,8 +69,12 @@ only for the current session. In a new terminal, set them again or configure the
 workspace's `.env` privately.
 
 !!! note "LLM provider"
-    Builds default to OpenAI with `gpt-5-nano`; `DEFAULT_LLM_MODEL` retains
-    that setup's model override. To choose another provider, install its
+    Studio builds use the model chosen in Studio: the free **Gemini 3.8 Flash**
+    when a Gemini key is set, otherwise the OpenAI choice, which runs
+    `gpt-6-luna`. Change the model behind each choice with
+    `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see
+    [Studio models](model-configuration.md#studio-models). Other workflows use
+    the runtime's provider settings. To choose another provider, install its
     optional package (`mozaiks[anthropic]` or `mozaiks[gemini]`), set
     `LLM_PRIMARY_API_TYPE=anthropic` or `google`, set `LLM_PRIMARY_MODEL` to
     your intended model, and supply `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
