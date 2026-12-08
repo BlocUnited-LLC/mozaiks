@@ -138,6 +138,7 @@ const AppWorkbench = ({
     payload, config, codingResult, activeArtifactVersionId, reviewedValidation
   );
 
+  const [lastVerifiedBundle, setLastVerifiedBundle] = useState(null);
   const directReview = payload.savedBuildReview === true;
   const targetAppId = payload.target_app_id;
   const currentReview = artifactReview?.artifact_version_id === reviewArtifactVersionId
@@ -149,8 +150,10 @@ const AppWorkbench = ({
   const { body: parentBundle } = useSavedArtifactBundle(targetAppId, buildRegistryId,
     directReview ? currentReview?.parent_version_id : null);
   const selectedBundle = verifiedSelected ? { artifact_version_id: reviewArtifactVersionId, generated_files: payload.generated_files }
-    : verifiedBundle(reviewedBundle) ? reviewedBundle : null;
-  const previousBundle = verifiedBundle(parentBundle) ? parentBundle : null;
+    : verifiedBundle(reviewedBundle) ? reviewedBundle.workbench : null;
+  const previousBundle = verifiedBundle(parentBundle) ? parentBundle.workbench : null;
+  const rememberedBundle = lastVerifiedBundle?.targetAppId === targetAppId
+    && lastVerifiedBundle?.registryId === buildRegistryId ? lastVerifiedBundle.bundle : null;
   const previewBundle = selectedBundle || previousBundle;
   const previewTarget = directReview ? previewBundle?.artifact_version_id : artifactVersionId;
   const retrySavedDraft = directReview && !selectedBundle && canRetrySavedValidation(currentReview);
@@ -171,9 +174,17 @@ const AppWorkbench = ({
     syncAndRestart,
   } = useSandbox(previewTarget, buildRegistryId);
 
-  const runningBundle = [selectedBundle, previousBundle].find(bundle => bundle && bundle.artifact_version_id === previewArtifactId);
+  const runningBundle = [selectedBundle, previousBundle, rememberedBundle]
+    .find(bundle => bundle && bundle.artifact_version_id === previewArtifactId);
+  useEffect(() => {
+    if (!previewBundle || (previewArtifactId && !runningBundle)) return;
+    const bundle = runningBundle || previewBundle;
+    if (bundle.artifact_version_id !== rememberedBundle?.artifact_version_id) {
+      setLastVerifiedBundle({ targetAppId, registryId: buildRegistryId, bundle });
+    }
+  }, [previewBundle, previewArtifactId, runningBundle, rememberedBundle, targetAppId, buildRegistryId]);
   const previewUrl = !directReview || runningBundle ? livePreviewUrl : null;
-  const previousWorking = directReview && previewBundle
+  const previousWorking = directReview && (previewBundle || runningBundle)
     && (!selectedBundle || (runningBundle && runningBundle.artifact_version_id !== reviewArtifactVersionId));
 
   useEffect(() => {
@@ -556,7 +567,7 @@ const AppWorkbench = ({
                 sandboxStatus={sandboxStatus}
                 sandboxSyncing={sandboxSyncing}
                 sandboxError={sandboxSyncError}
-                artifactVersionId={previewTarget}
+                artifactVersionId={directReview ? reviewArtifactVersionId : previewTarget}
                 previewArtifactId={previewArtifactId}
                 refinementPending={refinementStarting && !anotherVersionIsRefining}
                 config={config}

@@ -77,9 +77,10 @@ export default function AppReviewWorkspace({ payload = {} }) {
     const selectedIdentity = identity;
     setWorkingAction(action);
     setActionError(null);
+    const actionPath = action === 'revalidate' ? '/revalidate' : '/accept';
     try {
       const response = await studioFetch(
-        `/api/studio/build/artifacts/${encodeURIComponent(reviewedId)}/${action}?build_registry_id=${encodeURIComponent(registryId)}`,
+        `/api/studio/build/artifacts/${encodeURIComponent(reviewedId)}${actionPath}?build_registry_id=${encodeURIComponent(registryId)}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       const responseBody = await response.json().catch(() => null);

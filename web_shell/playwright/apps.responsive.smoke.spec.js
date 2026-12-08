@@ -968,8 +968,7 @@ function buildMetricDetailPayload(appId, metricId) {
   };
 }
 
-function savedBuildBundle(versionId = 'ver-17') {
-  const pending = versionId === 'ver-16';
+function savedBuildBundle(versionId = 'ver-17', { pending = versionId === 'ver-16' } = {}) {
   return {
     app_id: APP_ID,
     artifact_version_id: versionId,
@@ -987,6 +986,7 @@ function savedBuildBundle(versionId = 'ver-17') {
       integration_test_result: { passed: !pending, checks: [], failed_tests: [] },
     },
     review: {
+      artifact_version_id: versionId, app_id: APP_ID, artifact_kind: 'app_bundle',
       lifecycle_status: 'draft', validation_status: pending ? 'pending' : 'passed', review_status: pending ? 'pending' : 'validated',
       can_accept: !pending, can_reject: true, can_promote: false, changed_file_count: 1,
       validation_blocker: pending ? 'Required runtime checks have not passed.' : null,
@@ -2686,7 +2686,11 @@ test('saved build review ignores a late response from an earlier selection', asy
 
 test('saved build review retains preview ownership when switching versions', async ({ page }) => {
   const commands = [];
-  await page.route('**/preview-fixture', route => route.fulfill({
+  let pending = true;
+  const selectedBuild = () => savedBuildBundle('ver-16', { pending });
+  await page.route('**/api/studio/build/artifacts/ver-16/bundle?**', route => route.fulfill({ json: selectedBuild() }));
+  await page.route('**/api/studio/build/artifacts/ver-16/review?**', route => route.fulfill({ json: { review: selectedBuild().review } }));
+  await page.route('**/preview-fixture?**', route => route.fulfill({
     contentType: 'text/html',
     body: '<h1>Isolated preview fixture</h1><button onclick="this.textContent=\'Preview is interactive\'">Try preview</button>',
   }));
@@ -2702,7 +2706,7 @@ test('saved build review retains preview ownership when switching versions', asy
     const sandboxId = parts.at(-2);
     commands.push(`${action}:${sandboxId}`);
     await route.fulfill({ json: action === 'start' || action === 'status'
-      ? { status: 'running', previewUrl: new URL('/preview-fixture', page.url()).href }
+      ? { status: 'running', previewUrl: new URL('/preview-fixture?session=' + sandboxId, page.url()).href }
       : { status: action === 'stop' ? 'stopped' : 'synced' } });
   });
   await page.goto(`/apps/${APP_ID}/activity`);
@@ -2721,6 +2725,12 @@ test('saved build review retains preview ownership when switching versions', asy
     'allocate:ver-17', 'sync:sandbox-ver-17', 'start:sandbox-ver-17',
   ]);
   await expect(page.getByRole('button', { name: 'Start draft preview', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Update preview', exact: true })).toHaveCount(0);
+  pending = false;
+  await page.getByLabel('Starting version', { exact: true }).selectOption('ver-17');
+  await expect(page.getByText('Saved build ver-17', { exact: true })).toBeVisible();
+  await page.getByLabel('Starting version', { exact: true }).selectOption('ver-16');
+  await expect(preview.getByRole('button', { name: 'Preview is interactive', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Update preview', exact: true }).click();
   await expect(page.getByText('Preview based on version ver-16', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open draft preview', exact: true })).toBeVisible();
@@ -2738,7 +2748,11 @@ test('saved build review preserves candidate source through a failed selection a
   const nextRefinementGate = new Promise(resolve => { releaseNextRefinement = resolve; });
   const receipts = [];
   const candidateReview = {
-    ...savedBuildBundle().review, coding_summary: 'Candidate A2 review evidence',
+    ...savedBuildBundle('candidate-a2').review, coding_summary: 'Candidate A2 review evidence',
+    validation_result: {
+      validation_status: 'passed', validation_strategy: 'docker',
+      app_bundle_acceptance_result: { passed: true },
+    },
     can_accept: true, can_promote: false, lifecycle_status: 'draft',
   };
   const parentReview = { ...savedBuildBundle().review, can_accept: false, can_promote: true, lifecycle_status: 'current' };
@@ -2746,9 +2760,18 @@ test('saved build review preserves candidate source through a failed selection a
   await page.routeWebSocket('**/ws/sandbox/**', socket => socket.close());
   await page.route('**/api/studio/build/artifacts/ver-17/bundle?**', route => route.fulfill({ json: { ...savedBuildBundle(), review: parentReview } }));
   await page.route('**/api/studio/build/artifacts/ver-17/review?**', route => route.fulfill({ json: { review: parentReview } }));
+  await page.route('**/api/studio/build/artifacts/candidate-a2/bundle?**', route => {
+    const bundle = savedBuildBundle('candidate-a2');
+    bundle.workbench.generated_files = { 'README.md': '# Validated candidate A2' };
+    return route.fulfill({ json: { ...bundle, review: candidateReview } });
+  });
   await page.route('**/api/studio/build/artifacts/candidate-a2/review?**', route => route.fulfill({ json: { review: candidateReview } }));
   await page.route('**/api/studio/build/artifacts/*/accept?**', async route => {
-    acceptedVersions.push(new URL(route.request().url()).pathname.split('/').at(-2));
+    const request = route.request();
+    const url = new URL(request.url());
+    expect(request.method()).toBe('POST');
+    expect(url.searchParams.get('build_registry_id')).toBe('demo_campaign_revision');
+    acceptedVersions.push(url.pathname.split('/').at(-2));
     await route.fulfill({ json: { accepted: true, review: { ...candidateReview, can_accept: false, can_promote: true, lifecycle_status: 'current' } } });
   });
   await page.route('**/api/workflows/trigger', async route => {
@@ -2767,7 +2790,10 @@ test('saved build review preserves candidate source through a failed selection a
   });
   await page.route('**/api/studio/build/artifacts/ver-16/bundle?**', route => route.fulfill(failOtherVersion
     ? { status: 503, json: { detail: 'Version B temporarily unavailable.' } }
-    : { json: savedBuildBundle('ver-16') }));
+    : { json: savedBuildBundle('ver-16', { pending: false }) }));
+  await page.route('**/api/studio/build/artifacts/ver-16/review?**', route => route.fulfill({
+    json: { review: savedBuildBundle('ver-16', { pending: false }).review },
+  }));
   await page.route('**/api/artifacts/*/sandbox?**', async route => {
     const versionId = new URL(route.request().url()).pathname.split('/').at(-2);
     receipts.push({ action: 'allocate', versionId });
