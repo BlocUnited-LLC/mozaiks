@@ -45,7 +45,10 @@ for (const [status, body, code] of [
 let browser;
 try {
   enter('browser_startup');
-  browser = await chromium.launch({ timeout: 15000 });
+  const executablePath = process.env.READING_RUNNER_CHROME;
+  assert.equal(executablePath, '/opt/google/chrome/chrome');
+  browser = await chromium.launch({ executablePath, timeout: 15000 });
+  console.log(JSON.stringify({ phase: 'browser_runtime', version: browser.version() }));
   const page = await browser.newPage({ serviceWorkers: "block" });
   await page.routeWebSocket("**/*", socket => {
     if (new URL(socket.url()).origin === studio.replace(/^http/, "ws")) socket.connectToServer();

@@ -200,7 +200,7 @@ ready "$api/api/shell-config"
 web_pid=$!
 ready "$web/login"
 printf 'native_loopback_services_ready=true\n'
-timeout --kill-after=10 150 env -i "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+timeout --kill-after=10 150 env -i "PATH=$PATH" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
     AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \

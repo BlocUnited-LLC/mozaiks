@@ -31,11 +31,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = bf96766b3be48f96fe38338dfb37773efcb8fe3b
+          test "$(git rev-parse HEAD^)" = 22106dd7d77dbbf5e649569fbf0b84b36d88bac7
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,dashboard-renewal.mjs} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
@@ -64,10 +64,18 @@ jobs:
           export npm_config_fetch_retries=1 npm_config_fetch_timeout=15000
           install_bounded chat_ui 35s npm --prefix chat-ui ci --no-audit --no-fund
           install_bounded web_shell 40s npm --prefix web_shell ci --no-audit --no-fund
-          cd web_shell
-          export PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=15000
-          install_bounded chromium_apt 115s npx --no-install playwright install-deps chromium
-          install_bounded chromium_download 55s npx --no-install playwright install chromium
+      - name: Preflight runner Chrome without installation
+        run: |
+          set -euo pipefail
+          chrome=/opt/google/chrome/chrome
+          test -x "$chrome"
+          libraries="$(timeout 10s ldd "$chrome")"
+          if [[ "$libraries" == *"not found"* ]]; then
+            echo "::error::runner_chrome_missing_shared_library"
+            exit 1
+          fi
+          timeout 10s "$chrome" --version
+          echo "READING_RUNNER_CHROME=$chrome" >> "$GITHUB_ENV"
       - name: Load disposable images and build pinned preview runtime
         working-directory: joined-product
         run: |
@@ -88,6 +96,7 @@ jobs:
             echo "::error::rehearsal_deadline_insufficient"
             exit 1
           fi
+          test "${READING_RUNNER_CHROME:-}" = /opt/google/chrome/chrome
           NATIVE_PREVIEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "reading-preview:$GITHUB_RUN_ID")" \
             timeout --kill-after=90s 5m bash .local/reading-list-browser/bootstrap.sh
       - name: Upload the synthetic preview button if reached
