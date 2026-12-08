@@ -828,6 +828,12 @@ async def test_factory_support_page_is_discovered_and_hydrated(monkeypatch) -> N
     assert request.workspace_id == "workspace-from-membership"
     assert request.params == {}
     assert request.authority.permissions == ("workspace_support.read",)
+
+    public = await platform_app.get_profile_pages(
+        request=http_request, user_id="another-user", principal=principal
+    )
+    assert all(page["id"] != "support-tickets" for page in public["pages"])
+    assert len(executor.requests) == 1
     assert scope_calls[0]["requested_scope"]["workspace_id"] is None
     assert scope_calls[0]["principal"] is principal
     assert scope_calls[0]["request"] is http_request

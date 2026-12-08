@@ -12,6 +12,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { useChatUI } from '../../context/ChatUIContext'
 
 // ---------------------------------------------------------------------------
@@ -165,15 +166,16 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
 
   useEffect(() => { load() }, [load])
 
-  if (loading) return <Spinner />
-  if (error) return <ErrorBox message={`Could not load token balance: ${error}`} />
-  if (!wallets || wallets.length === 0) return <Empty />
-
   return (
     <div className="space-y-3">
-      {wallets.map((wallet) => (
-        <WalletRow key={wallet.wallet_id} wallet={wallet} />
-      ))}
+      {tab?.module_id === 'billing_portal' && tab.visibility === 'owner_only' && (
+        <Link to="/billing" className="inline-flex text-sm font-medium text-primary underline">
+          Manage my plan and payments
+        </Link>
+      )}
+      {loading ? <Spinner /> : error ? <ErrorBox message={`Could not load token balance: ${error}`} />
+        : !wallets?.length ? <Empty />
+          : wallets.map((wallet) => <WalletRow key={wallet.wallet_id} wallet={wallet} />)}
     </div>
   )
 }

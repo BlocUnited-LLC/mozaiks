@@ -43,12 +43,12 @@ function SelectedAppBilling({ appId }) {
     return () => controller.abort()
   }, [appId, revision])
 
-  if (error) return <StudioErrorState title="Subscription unavailable" message={error} />
+  if (error) return <StudioErrorState title="Customer plans unavailable" message={error} />
   if (!billing) return <StudioLoadingState label="Loading subscription plans…" />
   const empty = emptyStates[billing.status]
   return (
     <div className="space-y-6">
-      <PageHeader title="Subscription" subtitle={`Subscription plans for ${billing.app_name}.`} />
+      <PageHeader title="Customer plans" subtitle={`Review the plans customers can choose in ${billing.app_name}.`} />
       <SettingsResume resume={billing.resume} appId={appId} onReturned={() => setRevision(value => value + 1)} />
       {['edit_in_progress', 'edit_failed', 'edit_completed'].includes(billing.status) ? null : empty ? (
         <StudioInlineEmptyState title={empty[0]} description={empty[1]} />

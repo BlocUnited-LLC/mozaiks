@@ -1381,6 +1381,8 @@ async def get_profile_pages(
 
     hydrated: list[dict[str, Any]] = []
     for page in raw_pages:
+        if page.get("visibility") == "owner_only" and subject_user_id != viewer_user_id:
+            continue
         action = page.get("action")
         page_out: dict[str, Any] = {**page, "data": None, "error": None}
 
