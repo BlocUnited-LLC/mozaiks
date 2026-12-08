@@ -7,5 +7,4 @@ pages:
     section: settings
     order: 80
     visibility: owner_only
-    action: get_token_status
     component: TokenStatusTab

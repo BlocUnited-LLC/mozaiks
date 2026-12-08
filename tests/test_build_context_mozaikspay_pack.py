@@ -371,7 +371,7 @@ def test_billing_portal_profile_page_is_private() -> None:
     page, = profile["pages"]
     assert page["id"] == page["route"] == "tokens"
     assert page["visibility"] == "owner_only"
-    assert page["action"] == "get_token_status"
+    assert "action" not in page
     assert page["component"] == "TokenStatusTab"
 
 
