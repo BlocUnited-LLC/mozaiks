@@ -29,11 +29,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 46d4c862ed737f037de6385abd6bf4b63a09552f
+          test "$(git rev-parse HEAD^)" = bd3453db95e5b7f4c78f52facf38229dfc6338f6
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "$m"/{browser-journey.mjs,reading_list_chat.py,reading_list_runner.py,surface-capture.mjs,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,dashboard-renewal.mjs} "$m/browser-journey.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
@@ -66,3 +66,11 @@ jobs:
           set -euo pipefail
           NATIVE_PREVIEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "reading-preview:$GITHUB_RUN_ID")" \
             timeout --kill-after=90s 5m bash .local/reading-list-browser/bootstrap.sh
+      - name: Upload the synthetic preview button if reached
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reading-preview-control
+          path: ${{ runner.temp }}/reading-preview-button.png
+          if-no-files-found: ignore
+          retention-days: 1

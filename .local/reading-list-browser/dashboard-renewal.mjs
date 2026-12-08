@@ -46,7 +46,7 @@ try {
   await page.route('**/*', route => {
     const origin = new URL(route.request().url()).origin;
     const url = new URL(origin);
-    const previewLoopback = phase === 'reading_list_browser' && url.protocol === 'http:' &&
+    const previewLoopback = (phase === 'reading_list_browser' || phase.startsWith('reading_')) && url.protocol === 'http:' &&
       url.hostname === '127.0.0.1' && Number(url.port) >= 32768;
     return [studio, keycloak].includes(origin) || previewLoopback ? route.continue() : route.abort();
   });
@@ -125,7 +125,13 @@ try {
     const saved = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-list-workbench.json')));
     await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
     enter('reading_list_browser');
-    await reopenReadingWorkbench(page, saved);
+    await reopenReadingWorkbench(page, saved, {
+      subject: subject(initialPayload.access_token),
+      stage: enter,
+      captureControl: process.env.READING_BUTTON_SCREENSHOT
+        ? control => control.screenshot({path: process.env.READING_BUTTON_SCREENSHOT, timeout: 3000, animations: 'disabled'})
+        : undefined,
+    });
     console.log(JSON.stringify({phase, workbenchReopened: true, iframeVisible: true}));
   } else {
   const lifetime = initialPayload.expires_in;

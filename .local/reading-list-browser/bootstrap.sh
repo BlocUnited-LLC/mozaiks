@@ -198,4 +198,5 @@ timeout --kill-after=10 150 env -i "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=${PLAY
     AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \
+    "READING_BUTTON_SCREENSHOT=$RUNNER_TEMP/reading-preview-button.png" \
     "$node_bin" .local/reading-list-browser/dashboard-renewal.mjs

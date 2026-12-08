@@ -70,19 +70,46 @@ export async function openReadingDraftPreview(page, artifact, assertPreviewVersi
   return iframe;
 }
 
-export async function reopenReadingWorkbench(page, saved) {
+export async function reopenReadingWorkbench(page, saved, { subject, stage = () => {}, captureControl } = {}) {
   assert.equal(saved.workflow, 'AppGenerator');
   for (const key of ['appId', 'chatId', 'artifactId', 'buildRegistryId']) {
     assert.match(saved[key], /^[A-Za-z0-9_-]+$/);
   }
+  assert(typeof subject === 'string' && subject.length > 0, 'Expected the synthetic login subject');
   const origin = new URL(page.url());
   assert(origin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(origin.hostname),
     'Expected an already signed-in loopback Studio page');
+
+  stage('reading_owner_identity');
+  const deadline = Date.now() + 8000;
+  let ownerReady = false;
+  while (!ownerReady && Date.now() < deadline) {
+    ownerReady = await page.evaluate(async expected => {
+      const user = await window.mozaiksAuth?.getCurrentUser?.();
+      return user?.id === expected;
+    }, subject);
+    if (!ownerReady) await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.equal(ownerReady, true, 'Authenticated Studio subject was not ready');
+
   const metaPath = '/api/chats/meta/' + [saved.appId, saved.workflow, saved.chatId].join('/');
-  const response = page.waitForResponse(r => new URL(r.url()).pathname === metaPath
-    && new URL(r.url()).origin === origin.origin && r.request().method() === 'GET', { timeout: 30000 });
-  const params = new URLSearchParams({app_id: saved.appId, workflow: saved.workflow, chat_id: saved.chatId});
-  await page.goto(new URL('/chat?' + params, origin).href);
+  const matchingRequest = request => {
+    const url = new URL(request.url());
+    return url.pathname === metaPath && url.origin === origin.origin && request.method() === 'GET';
+  };
+  const request = page.waitForRequest(matchingRequest, { timeout: 18000 });
+  const response = page.waitForResponse(r => matchingRequest(r.request()), { timeout: 22000 });
+  // Both observers start before navigation. The earlier stage owns any error.
+  void request.catch(() => {});
+  void response.catch(() => {});
+  const params = new URLSearchParams({mode: 'workflow', app_id: saved.appId,
+    workflow: saved.workflow, chat_id: saved.chatId});
+  stage('reading_chat_navigation');
+  const document = await page.goto(new URL('/chat?' + params, origin).href, {timeout: 12000});
+  assert.equal(document?.status(), 200, 'Studio did not return a chat document');
+  stage('reading_chat_metadata_request');
+  await request;
+  stage('reading_chat_metadata_response');
   const metadata = await response;
   assert.equal(metadata.status(), 200);
   const body = await metadata.json();
@@ -91,10 +118,19 @@ export async function reopenReadingWorkbench(page, saved) {
   assert.equal(body.last_artifact?.tool_name, 'AppWorkbench');
   assert.equal(body.last_artifact?.payload?.artifact_version_id, saved.artifactId);
   assert.equal(body.last_artifact?.payload?.build_registry_id, saved.buildRegistryId);
+  stage('reading_workbench_rendered');
+  await page.getByTestId('app-workbench-panes').waitFor({state: 'visible', timeout: 12000});
   const pages = page.context().pages().length;
-  await page.getByRole('button', {name: 'Start draft preview', exact: true}).click({timeout: 30000});
+  const start = page.getByRole('button', {name: 'Start draft preview', exact: true});
+  stage('reading_preview_control');
+  await start.waitFor({state: 'visible', timeout: 8000});
+  assert.equal(await start.isEnabled(), true, 'Start draft preview is disabled');
+  if (captureControl) await captureControl(start);
+  stage('reading_preview_click');
+  await start.click({timeout: 8000});
+  stage('reading_preview_iframe');
   const preview = page.locator('iframe[title="Draft app preview"]');
-  await preview.waitFor({state: 'visible', timeout: 120000});
+  await preview.waitFor({state: 'visible', timeout: 60000});
   assert.equal(page.context().pages().length, pages);
   return preview;
 }
