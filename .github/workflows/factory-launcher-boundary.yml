@@ -31,11 +31,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 46e764902dfe8fc590e5bc8046993b9e31b5ce40
+          test "$(git rev-parse HEAD^)" = c6495ae94bc0e0e92c59d49e429085e968d2c09a
           test "$(git -C joined-product rev-parse HEAD)" = 21af2b23fbc3e239da80a003a7354ce834ad064c
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/reading-list-browser/bootstrap.sh .local/reading-list-browser/dashboard-renewal.mjs .local/reading-list-mongo/browser-journey.mjs .local/reading-list-mongo/reading-dual-preview.mjs .local/reading-list-mongo/test_reading_list_build_handoff.py .local/transport-check/joined_relay_transport.py .local/transport-check/journey_provider_meter.py .local/transport-check/luna_reservation.py .local/transport-check/reading_list_transcript.py .local/transport-check/relay_qualification.py .local/transport-check/test_joined_relay_studio.py .local/transport-check/trusted_dispatch.py | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/bootstrap.sh" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply --check "$GITHUB_WORKSPACE/$patch"
@@ -47,6 +47,7 @@ jobs:
           cp .local/transport-check/{joined_relay_transport,relay_qualification,trusted_dispatch,reading_list_transcript,luna_reservation,journey_provider_meter,test_joined_relay_studio}.py joined-product/.local/transport-check/
           cp "$m/reading-dual-preview.mjs" "joined-product/$m/"
           bash -n "$b/bootstrap.sh"
+          READING_DUAL_FIXTURE=1 bash "joined-product/$b/bootstrap.sh" --verify-source-only
           node --check "$b/dashboard-renewal.mjs"
           node --check "$m/reading-dual-preview.mjs"
           node --check "$m/browser-journey.mjs"

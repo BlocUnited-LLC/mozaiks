@@ -5,6 +5,20 @@ root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
 mode=managed-private
 case "$mode" in dashboard|managed-preview|managed-private) ;; *) exit 2 ;; esac
+case "${READING_DUAL_FIXTURE:-0}" in
+    0) expected_source=395e72f3b82de3f3f594a13cbcf86359f057f5e3 ;;
+    1) expected_source=21af2b23fbc3e239da80a003a7354ce834ad064c ;;
+    *) printf 'reading_source_pin=invalid_mode\n' >&2; exit 2 ;;
+esac
+if [[ "$mode" != dashboard ]] && [[ "$(git rev-parse HEAD)" != "$expected_source" ]]; then
+    printf 'reading_source_pin=mismatch\n' >&2
+    exit 1
+fi
+if [[ "${1:-}" == --verify-source-only && $# == 1 ]]; then
+    printf 'reading_source_pin=verified\n'
+    exit 0
+fi
+[[ $# == 0 ]] || exit 2
 python_bin=$(command -v python)
 node_bin=$(command -v node)
 command -v docker >/dev/null
@@ -12,7 +26,6 @@ mongo_image=mongo:7
 keycloak_image=quay.io/keycloak/keycloak:26.0
 timeout 10 docker image inspect "$mongo_image" "$keycloak_image" >/dev/null
 if [[ "$mode" != dashboard ]]; then
-    test "$(git rev-parse HEAD)" = 395e72f3b82de3f3f594a13cbcf86359f057f5e3
     [[ ${NATIVE_PREVIEW_IMAGE_ID:-} =~ ^sha256:[0-9a-f]{64}$ ]]
     timeout 10 docker image inspect "$NATIVE_PREVIEW_IMAGE_ID" >/dev/null
 fi
