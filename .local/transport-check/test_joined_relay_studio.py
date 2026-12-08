@@ -410,7 +410,7 @@ async def review_and_submit(draft, store, monkeypatch, inline_manifest, *, nativ
 
 
 @pytest.mark.asyncio
-async def test_joined_relay_studio_fixture_boundary(tmp_path, monkeypatch, persistence, request):
+async def run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, request):
     manifest, journal = tmp_path/"manifest.json", tmp_path/"ledger.jsonl"
     native = None
     handoff = os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF")
@@ -623,7 +623,8 @@ async def test_joined_relay_studio_fixture_boundary(tmp_path, monkeypatch, persi
     assert child.returncode==0, f"Relay child failed ({bool(stderr)})"
     assert receipts, f"No request reached the relay ({type(error).__name__})"
     diagnostic = (repr(receipts[7:]), type(error).__name__, [(Path(frame.filename).name, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-4:]] if error else [])
-    assert error is None, diagnostic
+    if error is not None:
+        raise error.with_traceback(error.__traceback__)
     assert len(review_receipts) == 1
     blockers, status, code, classifier_errors, coding_errors, stage_result, allocation = review_receipts[0]
     assert not blockers and not classifier_errors and not coding_errors
@@ -639,6 +640,57 @@ async def test_joined_relay_studio_fixture_boundary(tmp_path, monkeypatch, persi
     assert attempts[-2]["inline_revision"] == inline_revision
     assert all(row["carried_nusd"] == PRIOR_RESERVATION for row in attempts)
     assert attempts[-1]["held_nusd"] < CAMPAIGN_CEILING - PRIOR_RESERVATION
+
+
+def registration_failure(exc):
+    """Return only a fixed phase, exception category, and fixture line number."""
+    allowed_types = {"AssertionError", "ValueError", "RuntimeError", "TypeError", "AttributeError",
+                     "KeyError", "ModuleNotFoundError", "RelayRefusal", "ValidationError"}
+    category = type(exc).__name__
+    category = category if category in allowed_types else "OtherError"
+    for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+        name = Path(frame.filename).name
+        if name == "test_joined_relay_studio.py":
+            phase = {
+                "review_and_submit": "review_and_child_readback",
+                "observe_execute": "inline_child_save",
+                "register_in_fixture": "parent_registration",
+                "run_joined_relay_studio_fixture": "joined_receipts",
+                "relay_contract": "subscription_save",
+                "design_reply": "design_reply",
+                "joined_reply": "model_fixture",
+            }.get(frame.name, "joined_fixture")
+        elif name == "test_reading_list_build_handoff.py":
+            phase = "native_setup" if frame.name == "prepare_disposable_studio" else "native_artifact_fixture"
+        elif name == "reading_list_runner.py":
+            phase = "parent_preview_registration"
+        elif name == "reading_list_chat.py":
+            phase = "parent_chat_seed"
+        elif name == "reading_list_mongo.py":
+            phase = "private_plan_persistence"
+        else:
+            continue
+        return phase, category, frame.lineno
+    return "unknown", category, 0
+
+
+@pytest.mark.asyncio
+async def test_joined_relay_studio_fixture_boundary(tmp_path, monkeypatch, persistence, request):
+    try:
+        await run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, request)
+    except Exception as exc:
+        if not os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF"):
+            raise
+        phase, category, line = registration_failure(exc)
+        raise RuntimeError(f"reading_registration_failure phase={phase} category={category} site={line}") from None
+
+
+def test_registration_failure_limits_output_to_safe_metadata():
+    try:
+        raise AssertionError("fixture contents must not be included")
+    except AssertionError as exc:
+        phase, category, line = registration_failure(exc)
+    assert (phase, category) == ("joined_fixture", "AssertionError") and line > 0
 
 
 def test_classifier_permit_rejects_foreign_and_replayed_usage():

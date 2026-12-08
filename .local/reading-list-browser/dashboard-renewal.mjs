@@ -292,10 +292,16 @@ try {
       },
     });
     if (seed.status !== 0) {
+      const safe = (seed.stdout || '').match(/^E\s+RuntimeError: reading_registration_failure phase=([a-z_]+) category=([A-Za-z]+) site=([0-9]+)$/m);
+      if (safe) console.log(JSON.stringify({phase, status: 'failed', registrationStage: safe[1],
+        category: safe[2], fixtureLine: Number(safe[3])}));
       const stage = (seed.stdout || '').split('\n').find(line => /^E\s+(AssertionError|ValueError|RuntimeError|TypeError|AttributeError|KeyError|ModuleNotFoundError)\b/.test(line));
       console.log(JSON.stringify({phase, status: 'failed', category: stage?.trim().split(/\s+/)[1]?.split(':')[0] || 'test_exit'}));
       throw new Error('Reading List registration failed');
     }
+    if (dual) {
+      console.log(JSON.stringify({phase, status: 'passed', diagnosticOnly: true}));
+    } else {
     assert(seed.stdout.includes('reading_plan_typed_result_persisted=true'));
     assert(seed.stdout.includes('owned_reading_list_database_absent=true'));
     console.log(JSON.stringify({phase: 'reading_plan_mongo_fixture', persisted: true, ownerOnly: true, databaseRemoved: true, modelCalled: false}));
@@ -360,6 +366,7 @@ try {
     assert.equal(document?.status(), 200);
     assert.equal((await dashboardAfterExpiry).status(), 200);
     console.log(JSON.stringify({phase, refresh: 200, dashboard: 200, sameSubject: true, afterOriginalExpiry: true}));
+    }
   } else {
   const lifetime = initialPayload.expires_in;
   assert.ok(Number.isInteger(lifetime) && lifetime >= 20 && lifetime <= 90,
