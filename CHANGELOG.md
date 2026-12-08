@@ -52,6 +52,18 @@ This project follows a practical pre-1.0 changelog format:
   provider's raw response, which named the provider and its console. Each task
   now stops after its first refused attempt, and the run's failure reason is
   one provider-neutral sentence telling the operator what to restore.
+- The operator now hears about a model provider refusal before their users
+  do. The user's message still names no provider and now says the
+  administrator has been alerted. The server log names the provider, the
+  model, the fix and the provider's console; the admin Overview page shows a
+  red banner that closes once a call to that model succeeds again; and an
+  optional Slack or Discord webhook (`MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL`) is
+  posted at most once an hour. The banner names the provider and links to its
+  billing or key page only when `MOZAIKS_PROVIDER_ALERT_DETAILS=true`, which
+  `.env.example` sets; leave it off where an app's admins are your customers.
+  An admin bound to one app sees only that app's alerts. None of this delays
+  a model call: recording and posting run in the background. See
+  `docs/operations/alerting.md`.
 - An AI workflow that saves its result onto the record that started it now
   gets its own action for that save. In a live maintenance-request build,
   the triage workflow chose `update_maintenance_request`, the name of the

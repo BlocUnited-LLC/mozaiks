@@ -8,6 +8,7 @@ shown to the user.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from typing import Any
 
@@ -38,6 +39,7 @@ from mozaiksai.core.adapters.provider_refusal import (
     refusal_in,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.usage import provider_alerts
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 
 # The body Gemini returned in run 56, byte for byte apart from the trailing link.
@@ -50,6 +52,42 @@ _DEPLETED = {"error": {
     ),
 }}
 _BILLING = ModelProviderRefused("billing", 402).message
+
+
+class _RecordingLedger:
+    """Stands in for the operator alert ledger, so no test writes to MongoDB.
+
+    Every success asks to close; ``hold`` keeps the database from answering.
+    """
+
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+        self.closed: list[dict[str, Any]] = []
+        self.hold: asyncio.Event | None = None
+
+    def note_refusal(self, **kwargs: Any) -> int:
+        return 1
+
+    async def record(self, refusal: ModelProviderRefused, *, now: Any, stamp: int, **kwargs: Any) -> bool:
+        if self.hold is not None:
+            await self.hold.wait()
+        self.records.append({"kind": refusal.kind, "provider": refusal.provider, "model": refusal.model, **kwargs})
+        return False
+
+    def begin_close(self, **scope: Any) -> dict[str, Any]:
+        return scope
+
+    async def close(self, claim: dict[str, Any]) -> None:
+        if self.hold is not None:
+            await self.hold.wait()
+        self.closed.append(claim)
+
+
+@pytest.fixture(autouse=True)
+def alert_ledger(monkeypatch) -> _RecordingLedger:
+    ledger = _RecordingLedger()
+    monkeypatch.setattr(provider_alerts, "_global_ledger", ledger)
+    return ledger
 
 
 def _gemini_error(status: int) -> Exception:
@@ -154,11 +192,13 @@ def test_a_refusal_raised_from_is_found_but_one_merely_in_flight_is_not() -> Non
 
 
 def test_the_refusal_names_neither_the_provider_nor_its_console() -> None:
-    refusal = classify_provider_refusal(_gemini_error(402))
+    refusal = classify_provider_refusal(_gemini_error(402), provider="google", model="gemini-3.8-flash")
 
     assert refusal is not None
+    assert (refusal.provider, refusal.model) == ("google", "gemini-3.8-flash")
     assert str(refusal) == refusal.message == _BILLING
-    for leak in ("AI Studio", "ai.studio", "prepayment", "RESOURCE_EXHAUSTED", "402", "Gemini", "Google"):
+    assert "The administrator has been alerted" in str(refusal)
+    for leak in ("AI Studio", "ai.studio", "prepayment", "RESOURCE_EXHAUSTED", "402", "Gemini", "Google", "gemini"):
         assert leak not in str(refusal)
 
 
@@ -191,8 +231,12 @@ def _gemini_agent(name: str, handler) -> Agent:
         "timeout": 600,
         "http_client": httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     })
+    refusal_middleware = build_provider_refusal_middleware(
+        provider="google", model="gemini-3.8-flash", agent_name=name,
+        workflow_name="AppGenerator", context_variables={"app_id": "app-1"},
+    )
     return Agent(name, prompt="Register the app.", config=model_config,
-                 middleware=[RetryMiddleware(max_retries=2), build_provider_refusal_middleware()])
+                 middleware=[RetryMiddleware(max_retries=2), refusal_middleware])
 
 
 def _spent_credits(calls: list[str]):
@@ -204,7 +248,7 @@ def _spent_credits(calls: list[str]):
 
 
 @pytest.mark.asyncio
-async def test_spent_gemini_credits_reach_the_caller_as_a_refusal_through_the_real_client() -> None:
+async def test_spent_gemini_credits_reach_the_caller_as_a_refusal_through_the_real_client(alert_ledger) -> None:
     calls: list[str] = []
 
     with pytest.raises(ModelProviderRefused) as caught:
@@ -215,6 +259,52 @@ async def test_spent_gemini_credits_reach_the_caller_as_a_refusal_through_the_re
     # AG2-WP-017: AG2's RetryMiddleware retries every exception type, so each
     # task attempt still makes three refused calls; the task makes one attempt.
     assert calls == ["generateContent"] * 3
+    # The operator hears which provider, model, app and agent: once per refused call.
+    await provider_alerts.drain_provider_alerts()
+    assert alert_ledger.records == [{
+        "kind": "billing", "provider": "google", "model": "gemini-3.8-flash", "app_id": "app-1",
+        "agent_name": "AdminRegistryAgent", "workflow_name": "AppGenerator",
+    }] * 3
+    assert alert_ledger.closed == []
+
+
+@pytest.mark.asyncio
+async def test_a_successful_call_closes_the_operator_alert(alert_ledger) -> None:
+    reply = await _gemini_agent("DesignDocsAgent", lambda request: httpx.Response(200, json=_gemini_reply("Done."))).ask("Go.")
+    await provider_alerts.drain_provider_alerts()
+
+    assert reply.body == "Done."
+    assert alert_ledger.records == []
+    assert alert_ledger.closed == [{"app_id": "app-1", "provider": "google", "model": "gemini-3.8-flash"}]
+
+
+@pytest.mark.asyncio
+async def test_an_unanswering_alert_database_delays_neither_a_refusal_nor_a_success(alert_ledger) -> None:
+    alert_ledger.hold = asyncio.Event()
+
+    with pytest.raises(ModelProviderRefused):
+        await asyncio.wait_for(_gemini_agent("AdminRegistryAgent", _spent_credits([])).ask("Register it."), timeout=5)
+    reply = await asyncio.wait_for(
+        _gemini_agent("DesignDocsAgent", lambda request: httpx.Response(200, json=_gemini_reply("Done."))).ask("Go."),
+        timeout=5,
+    )
+
+    assert reply.body == "Done."
+    assert (alert_ledger.records, alert_ledger.closed) == ([], [])
+    alert_ledger.hold.set()
+    await provider_alerts.drain_provider_alerts()
+    assert len(alert_ledger.records) == 3 and len(alert_ledger.closed) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failing_report_never_replaces_the_refusal(monkeypatch) -> None:
+    def broken_report(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the alert path broke")
+
+    monkeypatch.setattr(provider_alerts, "report_provider_refusal", broken_report)
+
+    with pytest.raises(ModelProviderRefused):
+        await _gemini_agent("AdminRegistryAgent", _spent_credits([])).ask("Register it.")
 
 
 @pytest.mark.asyncio
@@ -313,7 +403,13 @@ async def test_every_workflow_agent_reports_a_refusal_from_innermost(monkeypatch
     assert provider.calls == 3
     assert guard.await_count == 3
     # Innermost: nothing between it and the provider client can raise.
-    assert writer.middleware[-1].middleware.cls is ProviderRefusalMiddleware
+    refusal_middleware = writer.middleware[-1].middleware
+    assert refusal_middleware.cls is ProviderRefusalMiddleware
+    # The factory tells it what the operator needs to hear.
+    options = dict(refusal_middleware.options)
+    assert (options["provider"], options["model"], options["agent_name"], options["workflow_name"]) == (
+        "openai", "offline-refusal", "Writer", "RetryFlow",
+    )
 
 
 @pytest.mark.asyncio
