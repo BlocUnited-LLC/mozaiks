@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Record rehearsal start
+        run: echo "READING_REHEARSAL_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -29,11 +31,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = a10de60d356f91414e589ba3ea5aab035c041c9a
+          test "$(git rev-parse HEAD^)" = bf96766b3be48f96fe38338dfb37773efcb8fe3b
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/bootstrap.sh" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
@@ -64,7 +66,8 @@ jobs:
           install_bounded web_shell 40s npm --prefix web_shell ci --no-audit --no-fund
           cd web_shell
           export PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=15000
-          install_bounded chromium 70s npx --no-install playwright install --with-deps chromium
+          install_bounded chromium_apt 115s npx --no-install playwright install-deps chromium
+          install_bounded chromium_download 55s npx --no-install playwright install chromium
       - name: Load disposable images and build pinned preview runtime
         working-directory: joined-product
         run: |
@@ -79,6 +82,12 @@ jobs:
         working-directory: joined-product
         run: |
           set -euo pipefail
+          # Allow five minutes for the browser and two for teardown.
+          elapsed=$(( $(date +%s) - READING_REHEARSAL_STARTED ))
+          if (( elapsed > 465 )); then
+            echo "::error::rehearsal_deadline_insufficient"
+            exit 1
+          fi
           NATIVE_PREVIEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "reading-preview:$GITHUB_RUN_ID")" \
             timeout --kill-after=90s 5m bash .local/reading-list-browser/bootstrap.sh
       - name: Upload the synthetic preview button if reached
