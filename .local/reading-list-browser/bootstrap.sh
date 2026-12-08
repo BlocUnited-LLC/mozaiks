@@ -7,7 +7,7 @@ mode=managed-private
 case "$mode" in dashboard|managed-preview|managed-private) ;; *) exit 2 ;; esac
 case "${READING_DUAL_FIXTURE:-0}" in
     0) expected_source=395e72f3b82de3f3f594a13cbcf86359f057f5e3 ;;
-    1) expected_source=21af2b23fbc3e239da80a003a7354ce834ad064c ;;
+    1) expected_source=cf182011b6aedfec74cefaea5d3523cb2b052ff6 ;;
     *) printf 'reading_source_pin=invalid_mode\n' >&2; exit 2 ;;
 esac
 if [[ "$mode" != dashboard ]] && [[ "$(git rev-parse HEAD)" != "$expected_source" ]]; then
@@ -45,7 +45,12 @@ cleanup() {
     trap - EXIT
     trap '' INT TERM
     local preview_status=0
-    if [[ -f "$scratch/reading-list-workbench.json" ]]; then
+    if [[ -f "$scratch/reading-artifact-pair.json" ]]; then
+        observe_args=()
+        if [[ -f "$scratch/observed-previews.json" ]]; then observe_args+=("$scratch/observed-previews.json"); fi
+        timeout --kill-after=5 35 "${isolated[@]}" "$python_bin" -B .local/reading-pair-portable/cleanup_pair.py \
+            "$scratch/reading-artifact-pair.json" "${observe_args[@]}" || preview_status=1
+    elif [[ -f "$scratch/reading-list-workbench.json" ]]; then
         timeout --kill-after=5 35 "${isolated[@]}" "$python_bin" -B .local/reading-list-browser/cleanup_preview.py "$scratch/reading-list-workbench.json" || preview_status=1
     fi
     for pid in "$web_pid" "$api_pid"; do
@@ -224,7 +229,10 @@ web_pid=$!
 ready "$web/login"
 printf 'native_loopback_services_ready=true\n'
 mkdir -m 700 "$scratch/chrome-home"
-timeout --kill-after=10 150 env -i "PATH=$PATH" "HOME=$scratch/chrome-home" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
+browser_timeout=150
+if [[ "${READING_DUAL_FIXTURE:-0}" == 1 ]]; then browser_timeout=210; fi
+timeout --kill-after=10 "$browser_timeout" env -i "PATH=$PATH" "HOME=$scratch/chrome-home" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
+    "NATIVE_PREVIEW_IMAGE_ID=$NATIVE_PREVIEW_IMAGE_ID" \
     "READING_DUAL_FIXTURE=${READING_DUAL_FIXTURE:-0}" AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \

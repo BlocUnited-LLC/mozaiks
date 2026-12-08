@@ -15,7 +15,6 @@ from luna_chat_capture import CAP, ENDPOINT, assert_envelope
 from mozaiksai.core.artifacts import store as artifact_store, summary_artifacts
 from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
-from mozaiksai.core.session.build_binding import refinement_model_config
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from test_luna_reading_design_save import EVIDENCE, blueprint, get_typed_candidate, persistence
@@ -89,7 +88,7 @@ async def prepare_disposable_studio(monkeypatch, handoff):
     login = json.loads(handoff.read_text())
     assert login["origin"] == "http://127.0.0.1:8187"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == (
-        "21af2b23fbc3e239da80a003a7354ce834ad064c")
+        "cf182011b6aedfec74cefaea5d3523cb2b052ff6")
     mongo_uri = os.environ["MONGO_URI"]
     mongo = urlsplit(mongo_uri)
     assert (mongo.scheme, mongo.hostname, mongo.port, mongo.path) == ("mongodb", "127.0.0.1", 27028, "/mozaiksai")
@@ -156,7 +155,8 @@ async def reply(workflow, agent_name, input_text, data, schema_name=None):
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         })
 
-    settings = {**refinement_model_config("openai"), "api_key": "synthetic-only",
+    settings = {"api_type": "openai", "model": "gpt-6-luna", "use_responses_api": False,
+                "reasoning_effort": "none", "api_key": "synthetic-only",
                 "base_url": ENDPOINT, "max_completion_tokens": CAP, "max_retries": 0, "streaming": False}
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive), trust_env=False) as client:
         config = llm_config_to_ag2_config({"config_list": [settings], "streaming": False}).copy(http_client=client)
@@ -595,12 +595,16 @@ class BooksModule:
                         "subscription_contract", "subscription_contract_artifact_version_id"):
                 intake.set(key, context.get(key))
             intake.set("app_bundle_acceptance_result", {"workflow_integration": integration_check})
+            if handoff:
+                from seed_runner import validate_parent
+
+                await validate_parent(mounted, intake)
             draft = await app_writer._register_app_bundle_artifact_version(
                 app_id=studio.TARGET, user_id=studio.USER, workflow_name="AppGenerator",
                 chat_id=app_chat, bundle_name="ReadingList", zip_path=archive,
                 context_variables=intake, artifact_store=records,
             )
-            assert draft.lifecycle_status == "draft" and draft.validation_status == "pending"
+            assert draft.lifecycle_status == "draft" and draft.validation_status == ("passed" if handoff else "pending")
             assert draft.canonical_inputs_version == {
                 "design_docs": design_record.id, "subscription_contract": subscription_record.id,
                 "theme_capture": theme_record.id, "workflow_bundle": workflow_record.id,
@@ -666,6 +670,11 @@ class BooksModule:
                     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                     with os.fdopen(fd, "w") as stream:
                         json.dump(saved, stream)
+            if handoff:
+                from seed_runner import stage_pair
+
+                await stage_pair(draft, store=real_store, host=studio.HOST, owner=studio.USER, root=run_root)
+                print("reading_portable_pair=registered")
             print("reading_preview_static_admission=passed")
         runtime_root = tmp_path / "reading-runtime"
         for path, content in staged.items():

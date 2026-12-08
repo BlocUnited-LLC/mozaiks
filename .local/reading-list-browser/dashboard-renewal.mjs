@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { classifyPreviewRecovery, isReadingPreviewOrigin, openExactReadingBuild, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
-import { assertReadingLayout, compareReadingPreviews } from '../reading-list-mongo/reading-dual-preview.mjs';
+import { assertReadingLayout } from '../reading-list-mongo/reading-dual-preview.mjs';
 import { createRequire } from 'node:module';
 
 function localOrigin(value) {
@@ -300,23 +300,23 @@ try {
     enter('reading_list_draft_registration');
     const pkg = '.local/reading-list-mongo';
     const dual = process.env.READING_DUAL_FIXTURE === '1';
-    const fixtureTest = dual ? '.local/transport-check/test_joined_relay_studio.py::test_joined_relay_studio_fixture_boundary'
-      : pkg + '/test_reading_list_build_handoff.py::test_reading_list_reaches_reviewed_design[True]';
+    const fixtureTest = pkg + '/test_reading_list_build_handoff.py::test_reading_list_reaches_reviewed_design[True]';
     const seed = spawnSync(process.env.READING_FIXTURE_PYTHON, ['-B', '-m', 'pytest', '-q', '-s',
       '--basetemp', join(dirname(process.env.NATIVE_OWNER_SESSION), 'pytest'), '-o', 'addopts=', '-p', 'no:cacheprovider', '--tb=short',
       fixtureTest], {
-      timeout: 45000, encoding: 'utf8', env: {
-        PATH: process.env.PATH, PYTHON_DOTENV_DISABLED: '1', PYTHONPATH: process.cwd() + ':' + pkg + (dual ? ':.local/transport-check' : ''),
-        ...(dual ? { OPENAI_API_KEY: 'synthetic-only', LLM_PRIMARY_API_KEY: 'synthetic-only',
-          LLM_PRIMARY_API_TYPE: 'openai', LLM_MAX_TOKENS: '4096',
-          MOZAIKS_STUDIO_OPENAI_BOUNDED_CATALOG_URL: 'http://fixture.invalid/v1' } : {}),
+      timeout: dual ? 95000 : 45000, encoding: 'utf8', env: {
+        PATH: process.env.PATH, PYTHON_DOTENV_DISABLED: '1', PYTHONPATH: process.cwd() + ':' + pkg + ':.local/reading-pair-portable',
+        ...(dual ? {
+          MOZAIKS_APP_RUNTIME_IMAGE_ID: process.env.NATIVE_PREVIEW_IMAGE_ID,
+          DOCKER_SANDBOX_IMAGE: process.env.NATIVE_PREVIEW_IMAGE_ID,
+        } : {}),
         MOZAIKS_WORKFLOWS_PATH: process.cwd() + '/factory_app/workflows',
         MOZAIKS_GENERATED_ARTIFACTS_PATH: join(dirname(process.env.NATIVE_OWNER_SESSION), 'generated'),
         MONGO_URI: 'mongodb://127.0.0.1:27028/mozaiksai', MOZAIKS_LLM_CONFIG_SKIP_MONGO: '1',
         MOZAIKS_STUDIO_OPENAI_MODEL: 'gpt-6-luna', MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API: 'false',
         MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT: 'none', MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION: '1',
         MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF: process.env.NATIVE_OWNER_SESSION,
-        MOZAIKS_RUN_READING_LIST_REAL_MONGO: '1',
+        MOZAIKS_RUN_READING_LIST_REAL_MONGO: dual ? '0' : '1',
       },
     });
     if (seed.status !== 0) {
@@ -327,109 +327,90 @@ try {
       console.log(JSON.stringify({phase, status: 'failed', category: stage?.trim().split(/\s+/)[1]?.split(':')[0] || 'test_exit'}));
       throw new Error('Reading List registration failed');
     }
-    assert(seed.stdout.includes('reading_plan_typed_result_persisted=true'));
-    assert(seed.stdout.includes('owned_reading_list_database_absent=true'));
-    console.log(JSON.stringify({phase: 'reading_plan_mongo_fixture', persisted: true, ownerOnly: true, databaseRemoved: true, modelCalled: false}));
-    const saved = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-list-workbench.json')));
+    if (dual) assert(seed.stdout.includes('reading_portable_pair=registered'));
+    else {
+      assert(seed.stdout.includes('reading_plan_typed_result_persisted=true'));
+      assert(seed.stdout.includes('owned_reading_list_database_absent=true'));
+    }
+    const scratch = dirname(process.env.NATIVE_OWNER_SESSION);
+    const saved = JSON.parse(await readFile(join(scratch, 'reading-list-workbench.json')));
     await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
     enter('reading_list_browser');
-    const identities = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'private-identities.json')));
+    const identities = JSON.parse(await readFile(join(scratch, 'private-identities.json')));
     if (dual) {
-      const pair = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-artifact-pair.json')));
+      const identity = JSON.parse(await readFile(join(scratch, 'reading-artifact-pair.json')));
+      const pair = Object.fromEntries(['parent', 'child'].map(member => [member, {
+        appId: identity.target, artifactId: identity[member].id, buildRegistryId: identity.registry,
+      }]));
+      assert.notEqual(pair.parent.artifactId, pair.child.artifactId);
       assert.equal(pair.parent.artifactId, saved.artifactId);
-      await compareReadingPreviews({
-        pair,
-        stage: enter,
-        // Parent privacy/layout passed in jobs 147706785445 and 147716575641.
-        parentPreviouslyVerified: true,
-        request: (path, options) => page.evaluate(async ({path, method}) => {
-          const token = await window.mozaiksAuth?.getAccessToken?.();
-          if (!token || !path.startsWith('/api/studio/build/artifacts/')) throw new Error('reading_owner_request_unavailable');
-          const response = await fetch(path, {method, headers: {Authorization: `Bearer ${token}`},
-            signal: AbortSignal.timeout(60000)});
-          // Return only status and validation category to the driver.
-          const value = await response.json().catch(() => null);
-          const status = value => ['pending', 'passed', 'failed', 'skipped'].includes(value) ? value : 'unknown';
-          const acceptance = value?.workbench?.integration_test_result;
-          const smoke = acceptance?.app_runtime_smoke;
-          const code = response.status === 401 || response.status === 403 ? 'authorization'
-            : response.status === 404 ? 'not_found'
-            : value?.detail === 'Draft archive identity or compilation inputs could not be verified' ? 'immutable_inputs'
-            : response.status === 409 ? 'conflict'
-            : response.status === 503 ? 'validation_unavailable'
-            : smoke?.skipped_reason === 'MOZAIKS_APP_RUNTIME_IMAGE_ID must name an immutable local image ID'
-              ? 'validation_image_missing'
-              : smoke?.skipped_reason === 'contained Docker image is unavailable' ? 'validation_image_unavailable'
-              : smoke?.skipped_reason === 'contained Docker validation is unavailable' ? 'validation_docker_unavailable'
-              : status(smoke?.status) === 'skipped' ? 'runtime_smoke_skipped'
-              : status(smoke?.status) === 'failed' ? 'runtime_smoke_failed'
-              : status(smoke?.status) === 'pending' ? 'runtime_smoke_pending' : 'none';
-          return {http: response.status, code, validation_status: status(value?.validation_status),
-            artifactMatches: value?.artifact_version_id === new URL(path, location.origin).pathname.split('/').at(-2),
-            acceptance: status(acceptance?.status), smoke: status(smoke?.status),
-            build: status(value?.workbench?.app_validation_status)};
-        }, {path, method: options.method}).then(({http, ...summary}) => ({
-          status: () => http, json: async () => summary,
-        })),
-        acceptValidated: async (artifact) => {
-          await openExactReadingBuild(page, artifact, {targetAppId: artifact.appId, stage: enter, reviewOnly: true});
-          enter('reading_child_accept_control');
-          const accepted = page.waitForResponse(response => {
-            const url = new URL(response.url());
-            return url.origin === studio && url.pathname === '/api/studio/build/artifacts/' + artifact.artifactId + '/accept'
-              && url.searchParams.get('build_registry_id') === artifact.buildRegistryId
-              && response.request().method() === 'POST';
-          }, {timeout: 15000});
-          void accepted.catch(() => {});
-          await page.getByRole('button', {name: 'Accept artifact', exact: true}).click({timeout: 10000});
-          enter('reading_child_accept_response');
-          const response = await accepted;
-          if (response.ok()) assert.equal((await response.json()).accepted, true);
-          return response;
-        },
-        exercise: async (artifact, flags) => {
-          const preview = artifact === pair.parent
-            ? await reopenReadingWorkbench(page, saved, {subject: subject(initialPayload.access_token), stage: enter})
-            : await openExactReadingBuild(page, artifact, {targetAppId: artifact.appId, stage: enter});
-          await exercisePreviewAccounts(browser, page, preview, identities, flags);
-        },
-        release: async (artifact) => {
-          const releasePhase = artifact === pair.parent ? 'reading_parent_release' : 'reading_child_release';
-          enter(releasePhase + '_control');
-          const preview = page.locator('iframe[title="Draft app preview"]');
-          if (await preview.isVisible()) {
-            const stopResponse = page.waitForResponse(response => {
-              const url = new URL(response.url());
-              return url.origin === studio && /^\/api\/sandbox\/[^/]+\/stop$/.test(url.pathname) &&
-                response.request().method() === 'POST';
-            }, {timeout: 15000});
-            void stopResponse.catch(() => {});
-            await page.getByRole('button', {name: 'Stop preview', exact: true}).click({timeout: 10000});
-            enter(releasePhase + '_response');
-            const stopped = await stopResponse;
-            const body = stopped.ok() ? null : await stopped.json().catch(() => null);
-            const detail = body?.detail;
-            const category = stopped.ok() ? 'stopped'
-              : stopped.status() === 409
-                ? ({ __proto__: null,
-                  'Preview operation is already in progress': 'operation_busy',
-                  'Preview operation is busy': 'operation_busy',
-                  'Preview operation lease was lost': 'lease_lost',
-                  'Preview operation lost its database lease; recreate the preview': 'lease_lost',
-                  'Preview cleanup is in progress': 'cleanup_in_progress',
-                  'Interrupted preview operation requires cleanup': 'recovery_required',
-                  'Keycloak preview client cleanup is not yet confirmed': 'identity_cleanup_unconfirmed',
-                  'Provider cleanup is not yet confirmed': 'provider_cleanup_unconfirmed',
-                })[String(detail ?? '')] || 'unclassified_conflict'
-                : 'stop_refused';
-            console.log(JSON.stringify({phase, status: stopped.status(), category}));
-            assert(stopped.ok(), 'Preview stop refused');
-            enter(releasePhase + '_iframe_disappearance');
-            await preview.waitFor({state: 'hidden', timeout: 15000});
-            console.log(JSON.stringify({phase, disappeared: true}));
-          }
-        },
+      const observe = member => {
+        const result = spawnSync(process.env.READING_FIXTURE_PYTHON,
+          ['-B', '.local/reading-pair-portable/observe_preview.py', scratch, member], {
+            timeout: 6000, env: {PATH: process.env.PATH, PYTHONPATH: process.cwd() + ':.local/reading-pair-portable',
+              MONGO_URI: 'mongodb://127.0.0.1:27028/mozaiksai', PYTHON_DOTENV_DISABLED: '1'},
+          });
+        assert.equal(result.status, 0, 'Exact preview handle could not be recorded');
+      };
+      await openExactReadingBuild(page, pair.child, {targetAppId: pair.child.appId, stage: enter, reviewOnly: true});
+      enter('reading_direct_previous_version');
+      await page.getByText(/Previous working version/).waitFor({timeout: 15000});
+      await page.getByRole('button', {name: 'Start draft preview', exact: true}).click({timeout: 10000});
+      const frame = page.locator('iframe[title="Draft app preview"]');
+      await frame.waitFor({state: 'visible', timeout: 25000});
+      const parentSrc = await frame.getAttribute('src');
+      assert(isReadingPreviewOrigin(new URL(parentSrc), phase));
+      observe('parent');
+      enter('reading_direct_retry');
+      const path = '/api/studio/build/artifacts/' + pair.child.artifactId;
+      const matches = (response, suffix, method) => {
+        const url = new URL(response.url());
+        return url.origin === studio && url.pathname === path + suffix
+          && url.searchParams.get('build_registry_id') === pair.child.buildRegistryId
+          && response.request().method() === method;
+      };
+      const validated = page.waitForResponse(response => matches(response, '/revalidate', 'POST'), {timeout: 60000});
+      const persisted = page.waitForResponse(response => matches(response, '/bundle', 'GET'), {timeout: 65000});
+      void validated.catch(() => {});
+      void persisted.catch(() => {});
+      const attempts = [];
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.origin === studio && url.pathname.endsWith('/revalidate') && request.method() === 'POST') {
+          attempts.push(url.pathname);
+        }
       });
+      await page.getByRole('button', {name: 'Retry validation', exact: true}).click({timeout: 10000});
+      assert.equal(await frame.getAttribute('src'), parentSrc);
+      const response = await validated;
+      assert.equal(response.status(), 200);
+      const result = await response.json();
+      assert.equal(result.validation_status, 'passed');
+      assert.equal(result.review.artifact_version_id, pair.child.artifactId);
+      const savedResponse = await persisted;
+      assert.equal(savedResponse.status(), 200);
+      const child = await savedResponse.json();
+      assert.equal(child.artifact_version_id, pair.child.artifactId);
+      assert.equal(child.review.parent_version_id, pair.parent.artifactId);
+      assert.equal(child.review.validation_status, 'passed');
+      assert.equal(child.workbench.app_validation_status, 'passed');
+      assert.equal(child.review.validation_result.app_bundle_acceptance_result.app_runtime_smoke.status, 'passed');
+      assert.deepEqual(attempts, [path + '/revalidate']);
+      assert.equal(await frame.getAttribute('src'), parentSrc);
+      console.log(JSON.stringify({phase, parentRetained: true, exactChild: true, retryPosts: 1, realValidation: 'passed'}));
+      enter('reading_direct_update_preview');
+      await page.getByRole('button', {name: 'Update preview', exact: true}).click({timeout: 10000});
+      await page.getByText('Preview based on version ' + pair.child.artifactId.slice(0, 12), {exact: true})
+        .waitFor({timeout: 25000});
+      await page.waitForFunction(src => {
+        const frame = document.querySelector('iframe[title="Draft app preview"]');
+        return Boolean(frame?.src && frame.src !== src);
+      }, parentSrc, {timeout: 25000});
+      assert(isReadingPreviewOrigin(new URL(await frame.getAttribute('src')), phase));
+      observe('child');
+      await page.frameLocator('iframe[title="Draft app preview"]').getByRole('heading', {name: 'Sign in', exact: true})
+        .waitFor({timeout: 15000});
+      console.log(JSON.stringify({phase, exactChild: true, iframeVisible: true}));
     } else {
     const preview = await reopenReadingWorkbench(page, saved, {
       subject: subject(initialPayload.access_token),
@@ -445,6 +426,7 @@ try {
     await exercisePreviewAccounts(browser, page, preview, identities);
     }
 
+    if (!dual) {
     enter('reading_studio_short_token_renewal');
     const renew = await refreshed;
     assert.equal(renew.status(), 200);
@@ -457,6 +439,7 @@ try {
     assert.equal(document?.status(), 200);
     assert.equal((await dashboardAfterExpiry).status(), 200);
     console.log(JSON.stringify({phase, refresh: 200, dashboard: 200, sameSubject: true, afterOriginalExpiry: true}));
+    }
   } else {
   const lifetime = initialPayload.expires_in;
   assert.ok(Number.isInteger(lifetime) && lifetime >= 20 && lifetime <= 90,

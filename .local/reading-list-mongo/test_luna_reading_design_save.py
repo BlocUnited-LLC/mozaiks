@@ -10,7 +10,6 @@ from ag2 import Agent
 
 from luna_chat_capture import CAP, ENDPOINT, assert_envelope
 from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
-from mozaiksai.core.session.build_binding import refinement_model_config
 from mozaiksai.core.workflow.agents.factory import _compose_prompt_sections
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from tests import test_design_access_policy as access
@@ -62,7 +61,8 @@ async def get_typed_candidate(concept, bundle):
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         })
 
-    options = {**refinement_model_config("openai"), "api_key": "synthetic-only",
+    options = {"api_type": "openai", "model": "gpt-6-luna", "use_responses_api": False,
+               "reasoning_effort": "none", "api_key": "synthetic-only",
                "base_url": ENDPOINT, "max_completion_tokens": CAP, "max_retries": 0, "streaming": False}
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive), trust_env=False) as http:
         config = llm_config_to_ag2_config({"config_list": [options], "streaming": False}).copy(http_client=http)

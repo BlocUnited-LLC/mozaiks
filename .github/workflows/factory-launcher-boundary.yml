@@ -25,26 +25,25 @@ jobs:
           fetch-depth: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 21af2b23fbc3e239da80a003a7354ce834ad064c
+          ref: cf182011b6aedfec74cefaea5d3523cb2b052ff6
           path: joined-product
           persist-credentials: false
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = fe11882e9c22838fb34d3c85701bf8d82875414e
-          test "$(git -C joined-product rev-parse HEAD)" = 21af2b23fbc3e239da80a003a7354ce834ad064c
+          test "$(git rev-parse HEAD^)" = d7810ffe38480fa417d7b81fe4769b1a4fa2bd1b
+          test "$(git -C joined-product rev-parse HEAD)" = cf182011b6aedfec74cefaea5d3523cb2b052ff6
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/dashboard-renewal.mjs" "$m/browser-journey.mjs" "$m/reading-dual-preview.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
-          patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
-          printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
-          git -C joined-product apply --check "$GITHUB_WORKSPACE/$patch"
-          git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml \
+            "$b/bootstrap.sh" "$b/dashboard-renewal.mjs" "$m/test_reading_list_build_handoff.py" "$m/test_luna_reading_design_save.py" \
+            .local/reading-pair-portable/{portable_pair,cleanup_pair,observe_preview,seed_runner}.py | LC_ALL=C sort) \
+            <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           mkdir -p "joined-product/$b" "joined-product/$m"
           cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs,validator-only.py} "joined-product/$b/"
           cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_mongo.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
-          mkdir -p joined-product/.local/transport-check
-          cp .local/transport-check/{joined_relay_transport,relay_qualification,trusted_dispatch,reading_list_transcript,luna_reservation,journey_provider_meter,test_joined_relay_studio}.py joined-product/.local/transport-check/
+          mkdir -p joined-product/.local/reading-pair-portable
+          cp .local/reading-pair-portable/{portable_pair,cleanup_pair,observe_preview,seed_runner}.py joined-product/.local/reading-pair-portable/
           mode_patch="$b/runtime-smoke-modes.patch"
           printf '%s  %s\n' 8498417902cae5e4ba2a5e6ee58b3eb0b882f157264f328074bfb8a1948d07d5 "$mode_patch" | sha256sum -c --status
           git -C joined-product apply --check "$GITHUB_WORKSPACE/$mode_patch"
@@ -86,7 +85,7 @@ jobs:
           trap 'rm -rf -- "$context"' EXIT
           git archive HEAD | tar -x -C "$context"
           timeout --kill-after=20s 7m docker build --tag "reading-preview:$GITHUB_RUN_ID" --file "$context/infra/docker/Dockerfile.preview" "$context"
-      - name: Validate and preview the saved child in signed-in Chrome
+      - name: Revalidate the saved child from its direct Studio review
         working-directory: joined-product
         run: |
           set -euo pipefail
