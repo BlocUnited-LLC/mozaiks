@@ -99,6 +99,20 @@ export function readingPreviewFrameClass(value) {
   return 'other';
 }
 
+async function withinReadingDeadline(operation, milliseconds) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Reading List step exceeded its local deadline')), milliseconds);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function reopenReadingWorkbench(page, saved, { subject, stage = () => {}, captureControl, captureFrameFailure } = {}) {
   assert.equal(saved.workflow, 'AppGenerator');
   for (const key of ['appId', 'chatId', 'artifactId', 'buildRegistryId']) {
@@ -188,27 +202,37 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   assert.equal(bundleBody.build_family, 'app_bundle');
   const pages = page.context().pages().length;
   const start = page.getByRole('button', {name: 'Start draft preview', exact: true});
-  stage('reading_preview_control');
-  const retry = page.getByRole('button', {name: 'Retry preview recovery', exact: true});
-  const retryStart = page.getByRole('button', {name: 'Retry draft preview', exact: true});
-  await start.or(retry).or(retryStart).first().waitFor({state: 'visible', timeout: 8000}).catch(() => {});
-  const recoveryResponse = await recovery;
+  stage('reading_preview_recovery_headers');
+  const recoveryResponse = await withinReadingDeadline(() => recovery, 8500);
   const status = recoveryResponse?.status() ?? null;
-  const recoveryBody = await recoveryResponse?.json().catch(() => null);
-  const retryVisible = await retry.isVisible();
-  const startVisible = await start.isVisible();
+  console.log(JSON.stringify({phase: 'reading_preview_recovery_headers', status}));
+  assert(recoveryResponse, 'Preview recovery response was not observed');
+
+  stage('reading_preview_recovery_body');
+  const recoveryBody = await withinReadingDeadline(() => recoveryResponse.json(), 4000);
   console.log(JSON.stringify({
     phase: 'reading_preview_recovery', route: 'build_session_recovery', status,
-    code: classifyPreviewRecovery(status, recoveryBody), retryVisible, startVisible,
-    retryStartVisible: await retryStart.isVisible(),
+    code: classifyPreviewRecovery(status, recoveryBody),
     hasFiles: Object.keys(bundleBody.workbench?.generated_files || {}).length > 0,
   }));
-  if (retryVisible && captureControl) await captureControl(retry).catch(() => {});
+
+  stage('reading_preview_control_visibility');
+  const retry = page.getByRole('button', {name: 'Retry preview recovery', exact: true});
+  const retryStart = page.getByRole('button', {name: 'Retry draft preview', exact: true});
+  await withinReadingDeadline(() => start.or(retry).or(retryStart).first().waitFor({state: 'visible', timeout: 8000}), 8500);
+  const [retryVisible, startVisible, retryStartVisible] = await withinReadingDeadline(
+    () => Promise.all([retry.isVisible(), start.isVisible(), retryStart.isVisible()]), 2500);
+  console.log(JSON.stringify({phase: 'reading_preview_control_visibility', retryVisible, startVisible, retryStartVisible}));
   assert.equal(startVisible, true, 'Preview start unavailable after recovery observation');
-  assert.equal(await start.isEnabled(), true, 'Start draft preview is disabled');
-  if (captureControl) await captureControl(start).catch(() => {
-    console.log(JSON.stringify({phase: 'reading_preview_screenshot', status: 'unavailable'}));
-  });
+
+  stage('reading_preview_control_enabled');
+  assert.equal(await withinReadingDeadline(() => start.isEnabled(), 3500), true, 'Start draft preview is disabled');
+  if (captureControl) {
+    stage('reading_preview_screenshot');
+    await withinReadingDeadline(() => captureControl(start), 3500).catch(() => {
+      console.log(JSON.stringify({phase: 'reading_preview_screenshot', status: 'unavailable'}));
+    });
+  }
   const frameResponses = new Map();
   const consoleCategories = new Set();
   const onFrameResponse = response => {
@@ -232,7 +256,7 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   page.on('response', onFrameResponse);
   page.on('console', onConsole);
   stage('reading_preview_click');
-  await start.click({timeout: 8000});
+  await withinReadingDeadline(() => start.click({timeout: 8000}), 8500);
   stage('reading_preview_iframe');
   const preview = page.locator('iframe[title="Draft app preview"]');
   await preview.waitFor({state: 'visible', timeout: 60000});
@@ -252,7 +276,7 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
     }));
     page.off('response', onFrameResponse);
     page.off('console', onConsole);
-    if (!loginVisible && captureFrameFailure) await captureFrameFailure(preview).catch(() => {});
+    if (!loginVisible && captureFrameFailure) await withinReadingDeadline(() => captureFrameFailure(preview), 3500).catch(() => {});
   }
   return preview;
 }
