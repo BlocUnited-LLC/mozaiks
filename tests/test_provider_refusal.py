@@ -65,10 +65,10 @@ class _RecordingLedger:
         self.closed: list[dict[str, Any]] = []
         self.hold: asyncio.Event | None = None
 
-    def note_refusal(self, **kwargs: Any) -> None:
-        pass
+    def note_refusal(self, **kwargs: Any) -> int:
+        return 1
 
-    async def record(self, refusal: ModelProviderRefused, *, now: Any, **kwargs: Any) -> bool:
+    async def record(self, refusal: ModelProviderRefused, *, now: Any, stamp: int, **kwargs: Any) -> bool:
         if self.hold is not None:
             await self.hold.wait()
         self.records.append({"kind": refusal.kind, "provider": refusal.provider, "model": refusal.model, **kwargs})

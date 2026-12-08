@@ -105,10 +105,11 @@ Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
 database.
 
 Only the log line is written before the refusal is raised. Recording an
-alert, posting the webhook and closing an alert run in the background, with
-total deadlines of 5 seconds for the database and 10 seconds for the
-webhook, so neither a refused nor a successful model call waits on them, and
-a failure in them never replaces the refusal.
+alert, posting the webhook and closing an alert run in the background, so
+neither a refused nor a successful model call waits on them, and a failure in
+them never replaces the refusal. A webhook post is abandoned after 10
+seconds. A database write is left to finish or fail on the database client's
+own timeouts, so the next write for the same alert never overtakes it.
 
 The console links cover Google AI Studio, OpenAI and Anthropic. For any other
 provider the alert names the `api_type` and gives no link.

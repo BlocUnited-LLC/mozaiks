@@ -21,9 +21,12 @@ alert this process cannot close (another process recorded it, or the server
 restarted) stops showing 24 hours after its last refusal.
 
 The log line is written before the refusal is raised. Recording the alert,
-posting the webhook and closing an alert run as background tasks with total
-deadlines, so neither a refused nor a successful model call waits on the
-database or the webhook, and reporting a refusal never replaces the refusal.
+posting the webhook and closing an alert run as background tasks, so neither
+a refused nor a successful model call waits on the database or the webhook,
+and reporting a refusal never replaces the refusal. The webhook has a total
+deadline; database writes are left to finish, or fail, on the database
+client's own timeouts, because abandoning one would let the next write for
+its scope overtake it.
 """
 
 from __future__ import annotations
@@ -32,7 +35,8 @@ import asyncio
 import logging
 import os
 import weakref
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -56,10 +60,10 @@ WEBHOOK_ENV = "MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL"
 
 NOTIFY_INTERVAL = timedelta(hours=1)
 ACTIVE_WINDOW = timedelta(hours=24)
-# Total deadlines, not inactivity timeouts: a slow database or webhook ends
-# its background task, and never reaches a model call.
-LEDGER_DEADLINE_SECONDS = 5.0
+# A total deadline, not an inactivity timeout, for one webhook post.
 WEBHOOK_DEADLINE_SECONDS = 10.0
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND = timedelta(microseconds=1)
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 
@@ -169,18 +173,27 @@ class CloseClaim:
 
     scope: _AlertScope
     at: datetime
+    stamp: int
     generation: int
+
+
+class _ScopeLock:
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
 
 
 class RuntimeProviderAlertLedger:
     """Provider refusal alerts, one document per app, provider, model and kind.
 
     Ordering. A refusal is noted, and a success claims its close, at the moment
-    each happens. Their database writes then run one at a time per scope, in
-    that order. Each write carries its event's time: a close resolves only
-    refusals seen at or before its success, and a refusal older than a close
-    does not reopen it, so a write that reaches the database late, even from
-    another process, never hides a newer refusal or revives an older one.
+    each happens, and each gets a stamp: microseconds since the epoch, kept
+    strictly increasing within the process (BSON dates hold only
+    milliseconds). Their database writes then run one at a time per scope, in
+    that order, each to completion. A close resolves only alerts last refused
+    before its stamp, and a refusal stamped before an alert's close does not
+    reopen it, so a write that reaches the database late, even from another
+    process, never hides a newer refusal or revives an older one.
 
     A closed alert keeps its document (``resolved_at`` set), so the hourly
     notification limit survives a close and reopen.
@@ -196,16 +209,28 @@ class RuntimeProviderAlertLedger:
         self._generation: dict[_AlertScope, int] = {}
         # The generation each queued close was claimed at; one close per generation.
         self._closing: dict[_AlertScope, int] = {}
-        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[_AlertScope, asyncio.Lock]] = (
+        self._last_stamp = 0
+        # Per event loop (an asyncio lock belongs to one), held only while in use.
+        self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[_AlertScope, _ScopeLock]] = (
             weakref.WeakKeyDictionary()
         )
 
-    def _lock(self, scope: _AlertScope) -> asyncio.Lock:
-        # An asyncio lock belongs to one event loop.
+    def _stamp(self, at: datetime) -> int:
+        self._last_stamp = max((at - _EPOCH) // _MICROSECOND, self._last_stamp + 1)
+        return self._last_stamp
+
+    @asynccontextmanager
+    async def _serialized(self, scope: _AlertScope) -> AsyncIterator[None]:
         locks = self._locks.setdefault(asyncio.get_running_loop(), {})
-        if scope not in locks:
-            locks[scope] = asyncio.Lock()
-        return locks[scope]
+        entry = locks.setdefault(scope, _ScopeLock())
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and locks.get(scope) is entry:
+                del locks[scope]
 
     async def _coll(self) -> Any:
         db = self._database if self._database is not None else get_mongo_client()[SYSTEM_DATABASE]
@@ -218,11 +243,14 @@ class RuntimeProviderAlertLedger:
             self._indexes_ready = True
         return coll
 
-    def note_refusal(self, *, app_id: str | None, provider: str | None, model: str | None) -> None:
-        """Mark a refusal as it happens, before its record is written."""
+    def note_refusal(
+        self, *, app_id: str | None, provider: str | None, model: str | None, now: datetime | None = None,
+    ) -> int:
+        """Mark a refusal as it happens, before its record is written; return its stamp."""
         scope = _scope(app_id, provider, model)
         self._open.add(scope)
         self._generation[scope] = self._generation.get(scope, 0) + 1
+        return self._stamp(now or datetime.now(UTC))
 
     async def record(
         self,
@@ -232,6 +260,7 @@ class RuntimeProviderAlertLedger:
         agent_name: str | None = None,
         workflow_name: str | None = None,
         now: datetime | None = None,
+        stamp: int | None = None,
     ) -> bool:
         """Record one refused call at ``now``; return whether the operator is due a notification.
 
@@ -240,6 +269,7 @@ class RuntimeProviderAlertLedger:
         processes, is told it is due.
         """
         now = now or datetime.now(UTC)
+        stamp = self._stamp(now) if stamp is None else stamp
         stale = now - NOTIFY_INTERVAL
         scope = _scope(app_id, refusal.provider, refusal.model)
         alert_id = "|".join((*scope, refusal.kind))
@@ -265,16 +295,20 @@ class RuntimeProviderAlertLedger:
                 "last_seen": {"$cond": [
                     "$_reopen", {"$literal": now}, {"$max": ["$last_seen", {"$literal": now}]},
                 ]},
+                "last_stamp": {"$cond": [
+                    "$_reopen", {"$literal": stamp}, {"$max": ["$last_stamp", {"$literal": stamp}]},
+                ]},
                 "count": {"$cond": ["$_reopen", 1, {"$add": ["$count", 1]}]},
                 "resolved_at": None,
+                "resolved_stamp": None,
                 "notified_at": {"$cond": ["$_notify", {"$literal": now}, "$notified_at"]},
             }},
             {"$unset": ["_reopen", "_notify"]},
         ]
-        # A refusal no later than the alert's close is older news: it matches
+        # A refusal stamped before the alert's close is older news: it matches
         # nothing, and its upsert collides with the existing document.
-        current = {"_id": alert_id, "$or": [{"resolved_at": None}, {"resolved_at": {"$lt": now}}]}
-        async with self._lock(scope):
+        current = {"_id": alert_id, "$or": [{"resolved_at": None}, {"resolved_stamp": {"$lt": stamp}}]}
+        async with self._serialized(scope):
             coll = await self._coll()
             for attempt in range(2):
                 try:
@@ -301,23 +335,25 @@ class RuntimeProviderAlertLedger:
         if self._closing.get(scope) == generation:
             return None  # a close covering every refusal noted so far is already queued
         self._closing[scope] = generation
-        return CloseClaim(scope, now or datetime.now(UTC), generation)
+        at = now or datetime.now(UTC)
+        return CloseClaim(scope, at, self._stamp(at), generation)
 
     async def close(self, claim: CloseClaim) -> None:
-        """Close the alerts a success disproves: those last refused at or before it."""
+        """Close the alerts a success disproves: those last refused before it."""
         scope = claim.scope
         try:
-            async with self._lock(scope):
+            async with self._serialized(scope):
                 coll = await self._coll()
                 await coll.update_many(
                     {
                         "app_id": scope[0], "provider": scope[1], "model": scope[2],
-                        "resolved_at": None, "last_seen": {"$lte": claim.at},
+                        "resolved_at": None, "last_stamp": {"$lt": claim.stamp},
                     },
-                    {"$set": {"resolved_at": claim.at}},
+                    {"$set": {"resolved_at": claim.at, "resolved_stamp": claim.stamp}},
                 )
             if self._generation.get(scope, 0) == claim.generation:
                 self._open.discard(scope)
+                del self._generation[scope]
         finally:
             if self._closing.get(scope) == claim.generation:
                 del self._closing[scope]
@@ -391,11 +427,11 @@ async def _record_and_notify(
     agent_name: str | None,
     workflow_name: str | None,
     now: datetime,
+    stamp: int,
 ) -> None:
     try:
-        due = await asyncio.wait_for(
-            ledger.record(refusal, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now),
-            timeout=LEDGER_DEADLINE_SECONDS,
+        due = await ledger.record(
+            refusal, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now, stamp=stamp,
         )
     except Exception as exc:
         logger.warning("Provider refusal alert not recorded: %s", type(exc).__name__)
@@ -423,15 +459,16 @@ def report_provider_refusal(
     notice = operator_notice(refusal, agent_name=agent_name, workflow_name=workflow_name)
     logger.error("MODEL_PROVIDER_REFUSED %s", notice)
     ledger = ledger or get_runtime_provider_alert_ledger()
-    ledger.note_refusal(app_id=app_id, provider=refusal.provider, model=refusal.model)
+    stamp = ledger.note_refusal(app_id=app_id, provider=refusal.provider, model=refusal.model, now=now)
     return _spawn(_record_and_notify(
-        ledger, refusal, notice, app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now,
+        ledger, refusal, notice,
+        app_id=app_id, agent_name=agent_name, workflow_name=workflow_name, now=now, stamp=stamp,
     ))
 
 
 async def _close(ledger: RuntimeProviderAlertLedger, claim: CloseClaim) -> None:
     try:
-        await asyncio.wait_for(ledger.close(claim), timeout=LEDGER_DEADLINE_SECONDS)
+        await ledger.close(claim)
     except Exception as exc:
         logger.debug("Provider refusal alert not closed: %s", type(exc).__name__)
 

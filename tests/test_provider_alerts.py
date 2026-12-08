@@ -142,9 +142,9 @@ def _at(minutes: float) -> datetime:
 
 async def _refused(ledger: RuntimeProviderAlertLedger, minutes: float, *, app_id: str = "app-1", **refusal: Any) -> bool:
     """A refusal as the middleware reports one: noted as it happens, then recorded."""
-    ledger.note_refusal(app_id=app_id, provider=refusal.get("provider", "google"),
-                        model=refusal.get("model", "gemini-3.8-flash"))
-    return await ledger.record(_refusal(**refusal), app_id=app_id, now=_at(minutes))
+    stamp = ledger.note_refusal(app_id=app_id, provider=refusal.get("provider", "google"),
+                                model=refusal.get("model", "gemini-3.8-flash"), now=_at(minutes))
+    return await ledger.record(_refusal(**refusal), app_id=app_id, now=_at(minutes), stamp=stamp)
 
 
 async def _succeeded(ledger: RuntimeProviderAlertLedger, minutes: float, *, app_id: str = "app-1") -> None:
@@ -262,6 +262,7 @@ class _InsertedFirstElsewhere:
     """Another process inserts the alert between this process's match and its insert."""
 
     def __init__(self, database: Any) -> None:
+        self._database = database
         self._collection = database[alerts.ALERTS_COLLECTION]
         self.collisions = 0
 
@@ -274,20 +275,22 @@ class _InsertedFirstElsewhere:
     async def find_one_and_update(self, *args: Any, **kwargs: Any) -> Any:
         if not self.collisions:
             self.collisions += 1
+            await RuntimeProviderAlertLedger(database=self._database).record(_refusal(), app_id="app-1", now=_at(0))
             raise DuplicateKeyError("E11000 duplicate key error collection: RuntimeProviderAlerts")
         return await self._collection.find_one_and_update(*args, **kwargs)
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_whose_first_insert_collides_with_another_process_is_still_recorded(database: Any) -> None:
+async def test_a_refusal_whose_insert_loses_to_another_process_is_added_to_its_alert(database: Any) -> None:
     collection = _InsertedFirstElsewhere(database)
     ledger = RuntimeProviderAlertLedger(database=collection)
 
     due = await _refused(ledger, 0)
 
-    assert (collection.collisions, due) == (1, True)
+    # The other process inserted first and was told to notify; this one adds its call.
+    assert (collection.collisions, due) == (1, False)
     [alert] = await ledger.active(now=_at(0))
-    assert alert["count"] == 1
+    assert alert["count"] == 2
 
 
 @pytest.mark.asyncio
@@ -344,6 +347,74 @@ async def test_a_refusal_noted_while_a_close_is_queued_keeps_the_scope_closable(
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_in_the_same_millisecond_after_a_success_reopens_the_alert(database: Any) -> None:
+    """BSON dates hold milliseconds; events within one are still ordered."""
+    ledger = RuntimeProviderAlertLedger(database=database)
+    await _refused(ledger, 0)
+    same_millisecond = _at(1) + timedelta(microseconds=100)
+
+    claim = ledger.begin_close(app_id="app-1", **GOOGLE, now=same_millisecond)
+    assert claim is not None
+    await ledger.close(claim)
+    stamp = ledger.note_refusal(app_id="app-1", **GOOGLE, now=same_millisecond + timedelta(microseconds=800))
+    await ledger.record(_refusal(), app_id="app-1", now=same_millisecond + timedelta(microseconds=800), stamp=stamp)
+
+    assert len(await ledger.active(now=_at(2))) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_success_in_the_same_millisecond_after_a_refusal_closes_it(database: Any) -> None:
+    ledger = RuntimeProviderAlertLedger(database=database)
+    same_millisecond = _at(1) + timedelta(microseconds=100)
+    stamp = ledger.note_refusal(app_id="app-1", **GOOGLE, now=same_millisecond)
+    await ledger.record(_refusal(), app_id="app-1", now=same_millisecond, stamp=stamp)
+
+    claim = ledger.begin_close(app_id="app-1", **GOOGLE, now=same_millisecond + timedelta(microseconds=800))
+    assert claim is not None
+    await ledger.close(claim)
+
+    assert await ledger.active(now=_at(2)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_close_spares_a_refusal_from_later_in_its_millisecond(database: Any) -> None:
+    ledger = RuntimeProviderAlertLedger(database=database)
+    await _refused(ledger, 0)
+    success = _at(1) + timedelta(microseconds=100)
+    claim = ledger.begin_close(app_id="app-1", **GOOGLE, now=success)  # a success, closing later;
+    assert claim is not None
+    other = RuntimeProviderAlertLedger(database=database)              # another process refused
+    await other.record(_refusal(), app_id="app-1", now=success + timedelta(microseconds=300))
+    await ledger.close(claim)                                          # before that close landed.
+
+    assert len(await ledger.active(now=_at(2))) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_late_record_of_an_older_refusal_cannot_expose_the_newest_to_an_older_success(database: Any) -> None:
+    closer, newest, late = (RuntimeProviderAlertLedger(database=database) for _ in range(3))
+    await _refused(closer, 2)
+    await _refused(newest, 5)
+    await late.record(_refusal(), app_id="app-1", now=_at(3))  # refused at 3, recorded only now
+
+    await _succeeded(closer, 4)  # a success at 4 says nothing about the refusal at 5
+
+    [alert] = await closer.active(now=_at(5))
+    assert alert["last_seen"].replace(tzinfo=UTC) == _at(5)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_scope_leaves_no_bookkeeping_behind(database: Any) -> None:
+    ledger = RuntimeProviderAlertLedger(database=database)
+    for app in ("app-1", "app-2", "app-3"):
+        await _refused(ledger, 0, app_id=app)
+        await _succeeded(ledger, 1, app_id=app)
+
+    assert (ledger._open, ledger._generation, ledger._closing) == (set(), {}, {})
+    assert ledger._locks.get(asyncio.get_running_loop(), {}) == {}
+
+
+@pytest.mark.asyncio
 async def test_an_alert_nobody_closes_stops_showing_a_day_after_its_last_refusal(database: Any) -> None:
     ledger = RuntimeProviderAlertLedger(database=database)
     await _refused(ledger, 0)
@@ -371,10 +442,11 @@ class _FakeLedger:
         self.records: list[dict[str, Any]] = []
         self.noted: list[dict[str, Any]] = []
 
-    def note_refusal(self, **kwargs):
+    def note_refusal(self, *, now, **kwargs):
         self.noted.append(kwargs)
+        return 1
 
-    async def record(self, refusal, *, now, **kwargs):
+    async def record(self, refusal, *, now, stamp, **kwargs):
         if self.hold is not None:
             await self.hold.wait()
         if self.error:
@@ -472,14 +544,17 @@ async def test_an_unrecorded_refusal_sends_nothing(webhook) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reporting_returns_before_the_database_answers(monkeypatch) -> None:
-    monkeypatch.setattr(alerts, "LEDGER_DEADLINE_SECONDS", 0.05)
-    ledger = _FakeLedger(hold=asyncio.Event())  # never released
+async def test_reporting_returns_before_the_database_answers() -> None:
+    ledger = _FakeLedger(hold=asyncio.Event())
 
     task = report_provider_refusal(_refusal(), ledger=ledger)  # type: ignore[arg-type]
 
     assert not task.done()
     # Noted at once, so a success that follows can close it before the record lands.
     assert ledger.noted == [{"app_id": None, "provider": "google", "model": "gemini-3.8-flash"}]
-    await asyncio.wait_for(task, timeout=2)  # and the background work ends at its deadline
-    assert ledger.records == []
+    await asyncio.sleep(0.2)
+    assert ledger.records == [] and not task.done()  # a slow database is waited for, not abandoned,
+    assert ledger.hold is not None
+    ledger.hold.set()
+    await asyncio.wait_for(task, timeout=2)
+    assert len(ledger.records) == 1                # so its write is never overtaken by the next one.
