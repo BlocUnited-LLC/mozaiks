@@ -94,15 +94,29 @@ class TestExtractClaims:
         result = adapter._extract_claims(_base_claims())
         assert result.provider == "keycloak"
 
-    def test_tenant_id_from_azp(self):
+    def test_app_and_tenant_ids_from_explicit_claims(self):
         adapter = _adapter()
-        result = adapter._extract_claims(_base_claims())
-        assert result.tenant_id == "my-app"
+        result = adapter._extract_claims(_base_claims(app_id="app-1", tenant_id="tenant-1"))
+        assert result.app_id == "app-1"
+        assert result.tenant_id == "tenant-1"
 
-    def test_app_id_from_azp(self):
+    def test_browser_client_is_not_an_app_identity(self):
+        # Live run S1 (2026-12-05): Studio's operator signs in through browser
+        # client mozaiks-studio while Studio serves app mozaiks-factory. Taking
+        # app_id from azp bound the operator to an app named after the client,
+        # so Studio refused them (dashboard 404, module calls 403).
         adapter = _adapter()
-        result = adapter._extract_claims(_base_claims())
-        assert result.app_id == "my-app"
+        result = adapter._extract_claims(_base_claims(azp="mozaiks-studio"))
+        assert result.app_id is None
+        assert result.tenant_id is None
+
+    def test_claim_names_are_configurable(self, monkeypatch):
+        monkeypatch.setenv("KEYCLOAK_APP_ID_CLAIM", "mozaiks_app")
+        monkeypatch.setenv("KEYCLOAK_TENANT_ID_CLAIM", "mozaiks_tenant")
+        adapter = _adapter()
+        result = adapter._extract_claims(_base_claims(mozaiks_app="app-2", mozaiks_tenant="tenant-2", app_id="ignored"))
+        assert result.app_id == "app-2"
+        assert result.tenant_id == "tenant-2"
 
     def test_workspace_id_from_default_claim(self):
         adapter = _adapter()
