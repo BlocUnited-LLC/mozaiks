@@ -399,9 +399,27 @@ const ChatPage = () => {
   const activeRunModel = conversationMode === 'workflow'
     ? boundChatModels.get(currentChatId)
     : null;
-  const activeRunModelLabel = activeRunModel === 'gemini' ? 'Gemini 3.8 Flash'
-    : activeRunModel === 'openai' ? 'GPT-5 Nano' : null;
-  const refinementModelPicker = showRefinementModelPicker && refinementModels?.length > 0 ? (
+  // The host configures each Studio model's label. A model it no longer offers
+  // falls back to the locked workflow model, which names the provider model.
+  const [runModelLabels, setRunModelLabels] = useState(null);
+  const loadingRunModelLabels = Boolean(activeRunModel) && runModelLabels === null;
+  useEffect(() => {
+    if (!loadingRunModelLabels) return undefined;
+    const controller = new AbortController();
+    authFetch('/api/studio/refinement/models', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(policy => {
+        if (controller.signal.aborted) return;
+        const models = Array.isArray(policy?.models) ? policy.models : [];
+        setRunModelLabels(new Map(models.filter(model => model?.id && model?.label).map(model => [model.id, model.label])));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRunModelLabels(new Map());
+      });
+    return () => controller.abort();
+  }, [loadingRunModelLabels]);
+  const activeRunModelLabel = activeRunModel ? runModelLabels?.get(activeRunModel) || null : null;
+  const refinementModelPicker = showRefinementModelPicker && refinementModels?.length > 1 ? (
     <ModelSelect
       value={refinementModel}
       disabled={loading || Boolean(pendingHarnessDecision)}
@@ -417,6 +435,11 @@ const ChatPage = () => {
       No models available.{' '}
       <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
     </span>
+  ) : showRefinementModelPicker && refinementModels?.length === 1 ? (
+    // A single available model is sent with the refinement without offering a choice.
+    null
+  ) : loadingRunModelLabels ? (
+    <span role="status" className="text-xs text-muted-foreground">Loading model…</span>
   ) : activeRunModelLabel ? (
     <span
       className="rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground"
@@ -2267,8 +2290,9 @@ const ChatPage = () => {
       if (!meta) {
         return false;
       }
+      // The server returns only valid Studio model ids.
       const model = meta.refinement_model;
-      const knownModel = model === 'gemini' || model === 'openai' ? model : undefined;
+      const knownModel = typeof model === 'string' && model ? model : undefined;
       setBoundChatModels(previous => {
         if (previous.get(targetChatId) === knownModel) return previous;
         const next = new Map(previous);

@@ -122,8 +122,11 @@ Set the minimum required environment:
     export AUTH_ANON_ROLES="admin,user"
     ```
 
-Builds default to OpenAI with `gpt-5-nano`; set `DEFAULT_LLM_MODEL` to use
-another OpenAI model. For Anthropic or Gemini, install `mozaiks[anthropic]` or
+With only `OPENAI_API_KEY` set, Studio builds use the OpenAI choice, which runs
+`gpt-6-luna`; with a Gemini key they default to the free Gemini 3.8 Flash. Set
+`MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
+behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).
+Other workflows use the runtime's provider settings. For Anthropic or Gemini, install `mozaiks[anthropic]` or
 `mozaiks[gemini]`, set `LLM_PRIMARY_API_TYPE=anthropic` or `google`, and set
 `LLM_PRIMARY_MODEL` with the matching provider credential. The two `AUTH_` settings run
 Studio without sign-in for requests from this machine and give the anonymous
