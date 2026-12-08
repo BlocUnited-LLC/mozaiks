@@ -29,7 +29,7 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = bd3453db95e5b7f4c78f52facf38229dfc6338f6
+          test "$(git rev-parse HEAD^)" = 70922fbc8806b76707a0de1e8e670789e730b27f
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
@@ -41,7 +41,7 @@ jobs:
           cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "joined-product/$b/"
           cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
           bash -n "$b/bootstrap.sh"
-          node --check "$b/dashboard-renewal.mjs"
+          node --check "$m/browser-journey.mjs"
       - name: Install reviewed product and browser dependencies
         working-directory: joined-product
         run: |

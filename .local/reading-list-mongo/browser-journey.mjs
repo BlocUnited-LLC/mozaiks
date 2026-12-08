@@ -70,6 +70,16 @@ export async function openReadingDraftPreview(page, artifact, assertPreviewVersi
   return iframe;
 }
 
+export function classifyPreviewRecovery(status, body) {
+  if (status === null) return 'no_response';
+  if (status === 401 || status === 403) return 'authorization';
+  if (status === 404) return body?.detail === 'Build target not found' ? 'build_target_not_found' : 'not_found';
+  if (status === 503) return 'coordination_unavailable';
+  if (status !== 200) return 'unexpected_status';
+  if (!Array.isArray(body?.sessions)) return 'invalid_response';
+  return body.sessions.length === 0 ? 'empty' : 'sessions_present';
+}
+
 export async function reopenReadingWorkbench(page, saved, { subject, stage = () => {}, captureControl } = {}) {
   assert.equal(saved.workflow, 'AppGenerator');
   for (const key of ['appId', 'chatId', 'artifactId', 'buildRegistryId']) {
@@ -99,6 +109,12 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   };
   const request = page.waitForRequest(matchingRequest, { timeout: 18000 });
   const response = page.waitForResponse(r => matchingRequest(r.request()), { timeout: 22000 });
+  const recovery = page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.origin === origin.origin && url.pathname === '/api/sandbox'
+      && url.searchParams.get('build_registry_id') === saved.buildRegistryId
+      && r.request().method() === 'GET';
+  }, {timeout: 26000}).catch(() => null);
   // Both observers start before navigation. The earlier stage owns any error.
   void request.catch(() => {});
   void response.catch(() => {});
@@ -123,7 +139,22 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   const pages = page.context().pages().length;
   const start = page.getByRole('button', {name: 'Start draft preview', exact: true});
   stage('reading_preview_control');
-  await start.waitFor({state: 'visible', timeout: 8000});
+  const retry = page.getByRole('button', {name: 'Retry preview recovery', exact: true});
+  const retryStart = page.getByRole('button', {name: 'Retry draft preview', exact: true});
+  await start.or(retry).or(retryStart).first().waitFor({state: 'visible', timeout: 8000}).catch(() => {});
+  const recoveryResponse = await recovery;
+  const status = recoveryResponse?.status() ?? null;
+  const recoveryBody = await recoveryResponse?.json().catch(() => null);
+  const retryVisible = await retry.isVisible();
+  const startVisible = await start.isVisible();
+  console.log(JSON.stringify({
+    phase: 'reading_preview_recovery', route: 'build_session_recovery', status,
+    code: classifyPreviewRecovery(status, recoveryBody), retryVisible, startVisible,
+    retryStartVisible: await retryStart.isVisible(),
+    hasFiles: Object.keys(body.last_artifact?.payload?.generated_files || {}).length > 0,
+  }));
+  if (retryVisible && captureControl) await captureControl(retry).catch(() => {});
+  assert.equal(startVisible, true, 'Preview start unavailable after recovery observation');
   assert.equal(await start.isEnabled(), true, 'Start draft preview is disabled');
   if (captureControl) await captureControl(start);
   stage('reading_preview_click');

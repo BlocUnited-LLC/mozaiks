@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
+import { classifyPreviewRecovery, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
 import { createRequire } from 'node:module';
 
 function localOrigin(value) {
@@ -34,6 +34,14 @@ const enter = name => {
   phase = name;
   console.log(JSON.stringify({ phase, status: 'started' }));
 };
+for (const [status, body, code] of [
+  [null, null, 'no_response'], [401, null, 'authorization'],
+  [404, {detail: 'Build target not found'}, 'build_target_not_found'],
+  [404, {detail: 'private text'}, 'not_found'], [503, null, 'coordination_unavailable'],
+  [200, null, 'invalid_response'], [200, {sessions: []}, 'empty'],
+  [200, {sessions: [{}]}, 'sessions_present'],
+]) assert.equal(classifyPreviewRecovery(status, body), code);
+
 let browser;
 try {
   enter('browser_startup');

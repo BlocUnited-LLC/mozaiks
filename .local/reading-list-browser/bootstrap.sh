@@ -184,6 +184,11 @@ if [[ "$mode" != dashboard ]]; then
         "MOZAIKS_PREVIEW_ENV_AUTH_JWKS_URL=http://$peer:8080/realms/native-fixture/protocol/openid-connect/certs"
         "LOGS_BASE_DIR=$scratch/runtime-logs")
 fi
+"${isolated[@]}" "$python_bin" -B -c '
+from mozaiksai.core.sandbox.preview_sessions import resolve_preview_provider
+assert resolve_preview_provider()[0] == "docker"
+print("reading_preview_provider=docker")
+'
 setsid "${isolated[@]}" "$python_bin" -B -m uvicorn mozaiksai.hosts.studio:app --host 127.0.0.1 --port 8187 >"$scratch/api.log" 2>&1 &
 api_pid=$!
 ready "$api/api/shell-config"
