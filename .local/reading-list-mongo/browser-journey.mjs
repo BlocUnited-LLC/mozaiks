@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { captureSurface, observeWorkflowUi, reopenSavedPlan } from './surface-capture.mjs';
+
+export const brief = [
+  'Build Reading List, a signed-in app. Each reader can save books by title and read only their own books and plans.',
+  'Provide one deterministic reading-plan workflow based on the selected owned books and user-supplied estimates.',
+  'Show brief inline status, then save a compact plan artifact the same reader can reopen.',
+  'Synthetic competitive evidence for this rehearsal: fixture A makes lists public and fixture B lacks private planning.',
+  'These are test inputs, not market research. Keep native sign-in and review. No sharing, payments, deletion, external effects, or model in the generated app.',
+].join(' ');
+
+export const revision = 'Change the Add book panel heading to “Save a book” and move it above the list. Preserve owner privacy, save/read behavior, the reading-plan workflow, and all data bindings.';
+
+const pin = '61e335a0f4a57a2b37f0a7a12e77262a20667a6f';
+const approvedReview = new Set(['concept', 'design_docs', 'app_review']);
+
+export function assertFixturePreflight(receipt) {
+  assert.equal(receipt.source, pin, 'Exact reviewed product source required');
+  assert.equal(receipt.providerMode, 'inert', 'No real model forwarding for this rehearsal');
+  for (const flag of ['isolated', 'gatewayOnly', 'previewCredentialFree', 'ownedTeardown']) {
+    assert.equal(receipt[flag], true, 'Missing fixture preflight: ' + flag);
+  }
+  assert.equal(receipt.externalProviderPosts, 0);
+}
+
+export async function startReadingList(page, productRoot, preflight) {
+  assertFixturePreflight(preflight);
+  const module = pathToFileURL(resolve(productRoot, 'web_shell/live-traversal/reply-policy.js'));
+  const { isWorkflowReplyRequested } = await import(module);
+  await page.goto('/create');
+  const start = page.getByRole('button', { name: /start build/i }).first();
+  await start.waitFor({ state: 'visible', timeout: 30000 });
+  const resolved = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/transitions/resolve'
+      && response.request().method() === 'POST'
+      && response.request().postDataJSON()?.transition_id === 'app_type_selector',
+  { timeout: 30000 });
+  await start.click();
+  const transition = await resolved;
+  assert.equal(transition.status(), 200, 'Greenfield transition refused');
+  const body = await transition.json();
+  assert.equal(body.workflow_id, 'ValueEngine');
+  assert.ok(body.chat_id, 'Missing baseline chat provenance');
+  const status = page.getByRole('group', { name: 'Chat status' });
+  await status.getByText('Reply to continue', { exact: true }).waitFor({ timeout: 30000 });
+  assert(await isWorkflowReplyRequested(page));
+  const composer = page.getByPlaceholder(/reply|message|ask|type/i).first();
+  await composer.fill(brief);
+  await composer.press('Enter');
+  return body.chat_id;
+}
+
+export async function approveReviewedCard(page, gate) {
+  assert(approvedReview.has(gate.kind) && gate.reviewed === true && gate.digestVerified === true);
+  assert.match(gate.actionId, /^[a-z][a-z0-9_-]*$/);
+  await page.getByTestId('approval-action-' + gate.actionId).click({ timeout: 30000 });
+}
+
+export async function openReadingDraftPreview(page, artifact, assertPreviewVersion) {
+  assert.equal(artifact.appValidationStatus, 'passed');
+  assert.ok(artifact.artifactId && artifact.appId && artifact.chatId, 'Missing saved build provenance');
+  const pages = page.context().pages().length;
+  await page.getByRole('button', { name: 'Start draft preview', exact: true }).click();
+  const iframe = page.locator('iframe[title="Draft app preview"]');
+  await iframe.waitFor({ state: 'visible', timeout: 120000 });
+  await assertPreviewVersion(page, artifact.artifactId);
+  assert.equal(page.context().pages().length, pages, 'Draft preview must stay in Studio');
+  return iframe;
+}
+
+export async function reopenReadingWorkbench(page, saved) {
+  assert.equal(saved.workflow, 'AppGenerator');
+  for (const key of ['appId', 'chatId', 'artifactId', 'buildRegistryId']) {
+    assert.match(saved[key], /^[A-Za-z0-9_-]+$/);
+  }
+  const origin = new URL(page.url());
+  assert(origin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(origin.hostname),
+    'Expected an already signed-in loopback Studio page');
+  const metaPath = '/api/chats/meta/' + [saved.appId, saved.workflow, saved.chatId].join('/');
+  const response = page.waitForResponse(r => new URL(r.url()).pathname === metaPath
+    && new URL(r.url()).origin === origin.origin && r.request().method() === 'GET', { timeout: 30000 });
+  const params = new URLSearchParams({app_id: saved.appId, workflow: saved.workflow, chat_id: saved.chatId});
+  await page.goto(new URL('/chat?' + params, origin).href);
+  const metadata = await response;
+  assert.equal(metadata.status(), 200);
+  const body = await metadata.json();
+  assert.equal(body.exists, true);
+  assert.equal(body.chat_id, saved.chatId);
+  assert.equal(body.last_artifact?.tool_name, 'AppWorkbench');
+  assert.equal(body.last_artifact?.payload?.artifact_version_id, saved.artifactId);
+  assert.equal(body.last_artifact?.payload?.build_registry_id, saved.buildRegistryId);
+  const pages = page.context().pages().length;
+  await page.getByRole('button', {name: 'Start draft preview', exact: true}).click({timeout: 30000});
+  const preview = page.locator('iframe[title="Draft app preview"]');
+  await preview.waitFor({state: 'visible', timeout: 120000});
+  assert.equal(page.context().pages().length, pages);
+  return preview;
+}
+
+export async function exerciseReadingFixture({ page, fixture, productRoot, output }) {
+  const preflight = await fixture.preflight();
+  assertFixturePreflight(preflight);
+  const release = fixture.release;
+  assert.equal(typeof release, 'function', 'Owned teardown callback required');
+  const studioEvents = observeWorkflowUi(page);
+  try {
+    // This launch callback uses the existing synthetic native Studio login.
+    await fixture.signInStudioOwner(page);
+    const chatId = await startReadingList(page, productRoot, preflight);
+    const baseline = await fixture.finishFactoryBuild(page, {
+      chatId, approve: gate => approveReviewedCard(page, gate), studioEvents,
+    });
+    assert.equal(baseline.chatId, chatId);
+    await openReadingDraftPreview(page, baseline, (studioPage, artifactId) =>
+      fixture.assertPreviewVersion(studioPage, artifactId));
+
+    const checkApp = async (artifact, heading) => {
+      // Bind the saved-private-preview login pattern and exact generated
+      // route/action names here. Never generate selectors or fake persisted IDs.
+      const actors = await fixture.openPreviewActors(page, artifact);
+      assert.deepEqual(actors.map(actor => actor.role), ['owner', 'reader', 'reader']);
+      assert.equal(new Set(actors.map(actor => actor.page.context())).size, 3);
+      for (const actor of actors) await fixture.assertSignedIn(actor, artifact);
+      const books = [];
+      for (const [index, actor] of actors.entries()) {
+        const title = 'Fixture book ' + (index + 1);
+        const id = await fixture.saveBook(actor, { title, heading });
+        assert(typeof id === 'string' && id.length > 0);
+        books.push({ title, id });
+        await actor.page.reload();
+        await fixture.assertOwnBook(actor, { title, id });
+      }
+      for (const [index, actor] of actors.entries()) {
+        for (const [other, book] of books.entries()) {
+          if (other !== index) await fixture.assertBookDenied(actor, book.id);
+        }
+      }
+
+      const reader = actors[1];
+      const secondId = await fixture.saveBook(reader, { title: 'Fixture second selected book', heading });
+      assert(secondId && secondId !== books[1].id);
+      const selected = [books[1].id, secondId];
+      const events = observeWorkflowUi(reader.page);
+      const plan = await fixture.startReadingPlan(reader, { selected, events });
+      assert.deepEqual(plan.selectedBookIds, selected);
+      for (const [kind, surface] of [['inline', plan.inline], ['artifact', plan.artifact]]) {
+        await captureSurface({ ...surface, name: artifact.artifactId + '-' + kind, events, display: kind, output });
+      }
+      assert.ok(plan.id);
+      await reopenSavedPlan(reader.page, () => fixture.openSavedPlan(reader, plan.id),
+        plan.id, () => fixture.visiblePlanId(reader));
+      await fixture.assertPlanDenied(actors[2], plan.id);
+    };
+    await checkApp(baseline, 'Add book');
+
+    const request = page.getByRole('textbox', { name: 'App change request', exact: true });
+    await request.fill(revision);
+    await page.getByRole('button', { name: 'Apply change', exact: true }).click();
+    const draft = await fixture.finishScopedEdit(page, {
+      baseline, approve: gate => approveReviewedCard(page, gate),
+    });
+    assert.equal(draft.appId, baseline.appId);
+    assert.equal(draft.parentArtifactId, baseline.artifactId);
+    assert.equal(draft.appValidationStatus, 'passed');
+    assert.equal(draft.changeClass, 'patch');
+    assert(draft.artifactId && draft.artifactId !== baseline.artifactId);
+    await fixture.assertPreviewVersion(page, baseline.artifactId);
+    await page.getByRole('button', { name: 'Update preview', exact: true }).click();
+    await fixture.assertPreviewVersion(page, draft.artifactId);
+    await checkApp(draft, 'Save a book');
+    return { baseline: baseline.artifactId, revised: draft.artifactId,
+      dataEvidence: 'reseeded-and-reloaded-within-each-preview', paidCalls: 0 };
+  } finally {
+    const receipt = await release();
+    assert.deepEqual(receipt, { ownedResourcesAbsent: true, externalProviderPosts: 0 });
+  }
+}

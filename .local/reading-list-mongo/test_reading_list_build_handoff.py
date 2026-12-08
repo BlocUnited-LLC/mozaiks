@@ -22,6 +22,7 @@ from test_luna_reading_design_save import EVIDENCE, blueprint, get_typed_candida
 from factory_app.workflows.AppGenerator.tools.hydrate_workflow_integration_context import hydrate_app_build_inputs
 from tests import test_agentgenerator_plan_review as plan_review
 from tests import test_factory_workflow_result_generation as result_fixture
+from tests import test_paired_experience_demo_960 as paired
 from tests import test_agentgenerator_generate_and_download_collection as bundles
 from tests.test_runtime_owner_scoping_http import http_runtime  # noqa: F401
 from tests import test_subscription_contract_designer as subscription_tests
@@ -55,6 +56,64 @@ class ArtifactRecords(_MemoryArtifactStore):
 
     async def get_current_build_record_refs(self, **kwargs):
         return {family: records[0].id for (family, _), records in self._versions.items()}
+
+
+class DisposableStudioRecords(ArtifactRecords):
+    """Track fixture assertions while the canonical backend assigns and stores IDs."""
+
+    def __init__(self, backend):
+        super().__init__()
+        self.backend = backend
+
+    async def create_build_record(self, **kwargs):
+        record = await self.backend.create_build_record(**kwargs)
+        self._versions.setdefault((record.build_family, record.build_key), []).insert(0, record)
+        return record
+
+    async def get_build_record(self, *, app_id, build_record_id):
+        return await self.backend.get_build_record(app_id=app_id, build_record_id=build_record_id)
+
+
+async def prepare_disposable_studio(monkeypatch, handoff):
+    import stat
+    import subprocess
+    from urllib.parse import urlsplit
+    from uuid import uuid4
+
+    from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+
+    # The file comes from the established synthetic Studio owner login.
+    root = handoff.parent.resolve(strict=True)
+    assert handoff.name == "owner-session.json" and not handoff.is_symlink()
+    assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
+    login = json.loads(handoff.read_text())
+    assert login["origin"] == "http://127.0.0.1:8187"
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == (
+        "61e335a0f4a57a2b37f0a7a12e77262a20667a6f")
+    mongo_uri = os.environ["MONGO_URI"]
+    mongo = urlsplit(mongo_uri)
+    assert (mongo.scheme, mongo.hostname, mongo.port, mongo.path) == ("mongodb", "127.0.0.1", 27028, "/mozaiksai")
+    assert not mongo.username and not mongo.password and not mongo.query
+    pm = AG2PersistenceManager()
+    coll = await pm._coll()
+    assert (await coll.database.command("ping")).get("ok") == 1
+    owner = login["subject"]
+    identities = root / "private-identities.json"
+    assert not identities.is_symlink() and stat.S_IMODE(identities.stat().st_mode) == 0o600
+    owner_email = json.loads(identities.read_text())[0]["email"]
+    assert isinstance(owner_email, str) and owner_email == owner_email.lower() and "@" in owner_email
+    target = "reading-fixture-" + uuid4().hex[:12]
+    host = "mozaiks-factory"
+    chat_id = str(uuid4())
+    created = await value.AppRegistryService().create_app_record(
+        owner_user_id=owner, name="Reading List fixture", app_id=target, chat_app_id=host,
+        status="draft", active_chat_id=chat_id, active_workflow_id="AppGenerator")
+    binding = {"build_registry_id": created["app"]["build_registry_id"], "target_app_id": target,
+               "build_id": "build_" + uuid4().hex, "phase": "genesis"}
+    for key, val in {"HOST": host, "USER": owner, "TARGET": target}.items():
+        monkeypatch.setattr(studio, key, val)
+    monkeypatch.setattr(importlib.import_module(__name__), "BINDING", binding)
+    return root, pm, mongo_uri, chat_id, owner_email
 
 
 def saved_theme():
@@ -121,7 +180,18 @@ def book_bundle():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_plan", [False, True])
 async def test_reading_list_reaches_reviewed_design(monkeypatch, persistence, tmp_path, with_plan, request):
-    records = ArtifactRecords()
+    handoff = os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF")
+    if handoff:
+        assert with_plan and os.getenv("MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION") == "1"
+        run_root, persistence_manager, owned_mongo, app_chat, owner_email = await prepare_disposable_studio(
+            monkeypatch, Path(handoff))
+        from mozaiksai.core.artifacts import get_artifact_store
+        real_store = get_artifact_store()
+        records = DisposableStudioRecords(real_store)
+    else:
+        app_chat = "reading-app-generator"
+        owner_email = "reading-fixture-owner@example.test"
+        records = ArtifactRecords()
     monkeypatch.setattr(summary_artifacts, "get_artifact_store", lambda: records)
     monkeypatch.setattr(artifact_store, "get_artifact_store", lambda: records)
     monkeypatch.setattr(design.save_design_doc, "persist_summary_artifact", summary_artifacts.persist_summary_artifact)
@@ -415,6 +485,12 @@ class BooksModule:
         manifest["actions"].append({
             "id": "list_books", "description": "Read your own books", "handler_method": "list_books",
             "permissions": ["books.list_books"],
+            "output_schema": {"type": "object", "required": ["items"], "properties": {"items": {
+                "type": "array", "items": {"type": "object", "properties": {
+                    "book_id": {"type": "string"}, "title": {"type": "string"},
+                    "reading_plan": {"type": ["string", "null"]},
+                }},
+            }}},
         })
         for capability in manifest["capabilities"]:
             capability["permissions"] = [permission]
@@ -431,6 +507,143 @@ class BooksModule:
         saved_plan, = [item for item in reactions if item["event_type"] == PLAN_EVENT]
         assert saved_plan["target"]["result_write"] == PLAN_WRITE
         assert result_fixture.validate_workflow_integration_contract(staged, intake)["passed"]
+        if os.getenv("MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION") == "1":
+            from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
+            from mozaiksai.core.runtime.app.loader import AppLoader
+            from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager
+            from mozaiksai.core.validation.generated_app import (
+                GeneratedAppValidationRequest, validate_generated_app_bundle,
+            )
+            from mozaiksai.core.runtime.app.paths import app_bundle_workspace_path
+            page, = summary["experience_spec"]["pages"]
+            route = page["route"]
+            seed = paired._candidate_files("A")
+            manifest = json.loads(seed["app.json"])
+            from factory_app.workflows.AppGenerator.tools.default_runtime_configs import app_admin_bootstrap
+            intake.set("platform_user_email", owner_email)
+            manifest.update(appId=studio.TARGET, appName="Reading List", startup={"landing_spot": route},
+                            admins=app_admin_bootstrap(intake))
+            surface = {"module_id": "books", "action_id": "list_books"}
+            authoring = {
+                "app.json": json.dumps(manifest),
+                "config/shell.json": seed["config/shell.json"],
+                "config/ai.json": seed["config/ai.json"],
+                "ui/route_manifest.json": json.dumps({"pages": []}),
+                "brand/theme_config.json": json.dumps(detach(theme_ctx["captured_theme_config"])),
+                "ui/pages/books.yaml": paired._page("books", route, [
+                    paired._section("books-heading", "PageHeader", {"title": "Reading List"}),
+                    paired._section("books-list", "DataTable", {"data_source": surface, "data_key": "items",
+                        "columns": [{"key": "title", "label": "Book"}, {"key": "reading_plan", "label": "Reading plan"}]}),
+                    paired._section("add-book", "Form", {"fields": [
+                        {"name": "title", "label": "Book title", "type": "text", "required": True},
+                        {"name": "book_id", "label": "Book key", "type": "text", "required": True},
+                    ], "submit_label": "Add book", "submit_action": {
+                        "label": "Add book", "action_type": "submit",
+                        "data_source": {"module_id": "books", "action_id": "create_book"},
+                        "payload": [{"key": key, "value": "{form." + key + "}"} for key in ("title", "book_id")],
+                    }}),
+                ]),
+            }
+            intake.set("design_docs_build_artifact", design_record.model_dump(mode="json", by_alias=True))
+            intake.set("design_docs_artifact_version_id", design_record.id)
+            intake.set("design_surface_map", summary["surface_map"])
+            intake.set("data_contract", approved_data)
+            intake.set("experience_spec", summary["experience_spec"])
+            from mozaiksai.core.workflow.generator_support.page_plan_utils import compile_authored_page_files
+            intake.set("generated_files", app_files)
+            authoring = compile_authored_page_files(authoring, payload={}, context=intake)
+            files = {**app_files, **authoring}
+            full = await result_fixture.assemble_features(
+                studio.TARGET, [{"code_files": [{"filename": path, "content": content}
+                                                for path, content in files.items()]}],
+                context_variables=intake, data_contract=approved_data, design_surface_map=summary["surface_map"])
+            mounted = {file["filename"]: file["content"] for file in full["code_files"]}
+            identity = ArtifactPreviewSessionManager._validate_identity(
+                SimpleNamespace(target_app_id=studio.TARGET), mounted.get("app.json"))
+            assert identity["authRequired"] is True
+            contract = validate_app_auth_contract(design.yaml.safe_load(mounted["config/auth.yaml"]))
+            assert contract.routes.post_login_default == route and contract.routes.callback == "/auth/callback"
+            validation = validate_generated_app_bundle(GeneratedAppValidationRequest(files=mounted))
+            assert validation.passed, "\n".join(d.message for d in validation.diagnostics if d.severity == "error")
+            integration_check = result_fixture.validate_workflow_integration_contract(mounted, intake)
+            assert integration_check["passed"]
+            from factory_app.workflows.AppGenerator.tools import generate_and_download as app_writer
+            from mozaiksai.core.artifacts import content_store
+            from mozaiksai.core.semantics.archive import ArchiveEntry, build_deterministic_archive
+            from mozaiksai.hosts import studio as studio_host
+            archive = tmp_path / "ReadingList.zip"
+            archive.write_bytes(build_deterministic_archive(
+                ArchiveEntry(path=f"ReadingList/{path}", content=content.encode("utf-8"))
+                for path, content in mounted.items()
+            ))
+            monkeypatch.setattr(content_store, "get_artifact_content_store",
+                                lambda: content_store.LocalArtifactContentStore(tmp_path))
+            monkeypatch.setattr(app_writer, "_register_greenfield_app_context_for_bundle", AsyncMock())
+            for key in ("backend_design_document", "experience_spec_document",
+                        "subscription_contract", "subscription_contract_artifact_version_id"):
+                intake.set(key, context.get(key))
+            intake.set("app_bundle_acceptance_result", {"workflow_integration": integration_check})
+            draft = await app_writer._register_app_bundle_artifact_version(
+                app_id=studio.TARGET, user_id=studio.USER, workflow_name="AppGenerator",
+                chat_id=app_chat, bundle_name="ReadingList", zip_path=archive,
+                context_variables=intake, artifact_store=records,
+            )
+            assert draft.lifecycle_status == "draft" and draft.validation_status == "pending"
+            assert draft.canonical_inputs_version == {
+                "design_docs": design_record.id, "subscription_contract": subscription_record.id,
+                "theme_capture": theme_record.id, "workflow_bundle": workflow_record.id,
+            }
+            principal = studio.UserPrincipal(
+                user_id=studio.USER, app_id=studio.HOST, provider="test", roles=[], scopes=["access_as_user"],
+                raw_claims={}, email=None, name="Fixture Owner",
+            )
+            from fastapi import HTTPException
+
+            async def get_fixture_registry(*, build_registry_id, owner_user_id):
+                assert build_registry_id == BINDING["build_registry_id"]
+                if owner_user_id != studio.USER:
+                    return {"app": None}
+                return {"app": {"app_id": studio.TARGET, "chat_app_id": studio.HOST}}
+            monkeypatch.setattr(studio_host, "_get_app_registry_service",
+                                lambda: SimpleNamespace(get_app_record=get_fixture_registry))
+            monkeypatch.setattr(studio_host, "get_artifact_store", lambda: records)
+            app_id, resolved_files = await studio_host._resolve_preview_artifact(
+                principal, draft.id, BINDING["build_registry_id"])
+            other = studio.UserPrincipal(
+                user_id="unrelated-fixture-reader", app_id=studio.HOST, provider="test",
+                roles=[], scopes=["access_as_user"], raw_claims={}, email=None, name="Fixture Reader")
+            with pytest.raises(HTTPException) as denied:
+                await studio_host._resolve_preview_artifact(other, draft.id, BINDING["build_registry_id"])
+            assert denied.value.status_code == 404
+            assert app_id == studio.TARGET
+            assert resolved_files["app.json"] == mounted["app.json"]
+            assert "workflows/ReadingPlan/orchestrator.yaml" in resolved_files
+            print(f"reading_preview_artifact_resolved={draft.id} runtime_validation=pending")
+            full_root = tmp_path / "reading-preview-candidate"
+            workspace = {app_bundle_workspace_path(path): content for path, content in resolved_files.items()}
+            for path, content in workspace.items():
+                target = full_root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+            preview_app = await AppLoader.load(str(full_root / "app"))
+            assert not preview_app.failed_module_names and any(module.name == "books" for module in preview_app.modules)
+            assert (full_root / "workflows/ReadingPlan/orchestrator.yaml").is_file()
+            assert identity["admins"] == [owner_email]
+            from mozaiksai.core.sandbox.preview_runtime import PreviewConfigurationError, preview_environment
+            if not handoff:
+                with pytest.raises(PreviewConfigurationError, match="missing installed web shell dependencies"):
+                    preview_environment(full_root / "app", preview_url="http://127.0.0.1:3000")
+            if handoff:
+                from reading_list_runner import seed_registered_preview
+                saved = await seed_registered_preview(
+                    mongo_uri=owned_mongo, host_app_id=studio.HOST, owner_user_id=studio.USER,
+                    target_app_id=studio.TARGET, build_registry_id=BINDING["build_registry_id"], draft_id=draft.id,
+                    persist=persistence_manager, store=real_store)
+                output = run_root / "reading-list-workbench.json"
+                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w") as stream:
+                    json.dump(saved, stream)
+            print("reading_preview_static_admission=passed")
         runtime_root = tmp_path / "reading-runtime"
         for path, content in staged.items():
             if not path.startswith("modules/books/") and path != "data/contract.json":

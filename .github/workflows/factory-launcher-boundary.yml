@@ -1,9 +1,10 @@
-name: Reading List private plan persistence
+name: Reading List native Studio startup
 on:
   push:
     branches: [test/factory-launcher-boundary]
     paths:
       - '.github/workflows/factory-launcher-boundary.yml'
+      - '.local/reading-list-browser/**'
       - '.local/reading-list-mongo/**'
 permissions:
   contents: read
@@ -11,10 +12,10 @@ concurrency:
   group: factory-launcher-boundary
   cancel-in-progress: false
 jobs:
-  reading-list-mongo:
+  reading-list-browser:
     if: github.repository == 'BlocUnited-LLC/mozaiks' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,15 +26,43 @@ jobs:
           ref: 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           path: joined-product
           persist-credentials: false
-      - name: Verify fixture scope and pinned product
+      - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b76c19c701503fa7a9d063a1279155e772e34707
+          test "$(git rev-parse HEAD^)" = 46d4c862ed737f037de6385abd6bf4b63a09552f
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
-          fixture=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{reading_list_mongo.py,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          b=.local/reading-list-browser
+          m=.local/reading-list-mongo
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "$m"/{browser-journey.mjs,reading_list_chat.py,reading_list_runner.py,surface-capture.mjs,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
-      - name: Run owned MongoDB and verify private result
+          git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
+          mkdir -p "joined-product/$b" "joined-product/$m"
+          cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "joined-product/$b/"
+          cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
+          bash -n "$b/bootstrap.sh"
+          node --check "$b/dashboard-renewal.mjs"
+      - name: Install reviewed product and browser dependencies
         working-directory: joined-product
-        run: bash "$GITHUB_WORKSPACE/.local/reading-list-mongo/run.sh" "$GITHUB_WORKSPACE/.local/reading-list-mongo"
+        run: |
+          python3 -m pip install -e '.[dev]'
+          npm --prefix chat-ui ci
+          npm --prefix web_shell ci
+          cd web_shell
+          npx --no-install playwright install --with-deps chromium
+      - name: Load disposable images and build pinned preview runtime
+        working-directory: joined-product
+        run: |
+          set -euo pipefail
+          bash scripts/ci/mongo_service.sh pull
+          docker pull quay.io/keycloak/keycloak:26.0
+          context="$(mktemp -d "$RUNNER_TEMP/reading-preview.XXXXXXXX")"
+          trap 'rm -rf -- "$context"' EXIT
+          git archive HEAD | tar -x -C "$context"
+          timeout --kill-after=20s 7m docker build --tag "reading-preview:$GITHUB_RUN_ID" --file "$context/infra/docker/Dockerfile.preview" "$context"
+      - name: Start owned native Studio, seed draft, and reopen in Chromium
+        working-directory: joined-product
+        run: |
+          set -euo pipefail
+          NATIVE_PREVIEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "reading-preview:$GITHUB_RUN_ID")" \
+            timeout --kill-after=90s 5m bash .local/reading-list-browser/bootstrap.sh
