@@ -330,11 +330,13 @@ schema. A workflow that saves a computed field uses its reviewed internal
 result action. The public update entry lists only the fields a person can edit.
 Each declared operation therefore has exactly one admissible request
 (`approved_write_request`), and the module loader refuses any other. The
-module contract task's prompt lists these requests for its module, and a
-module contract that declares one of these writes with a different request is
-refused at that task. The refusal lists every mismatched write of the
-collection, each with its exact approved request, because a failed task gets
-a single correction.
+module contract task's prompt lists these requests for its module. Because
+the request is fully determined, the module contract closure writes the
+approved request into any declaration of these writes that differs, keeps the
+worker's handler, permissions, API surface and gate, and logs the difference
+(`CANONICAL_WRITE_REQUEST_NORMALIZED`). A rejected task gets a single
+correction, and runs 36, 56 and 62 of mozaiks#1198 spent it retyping a request
+the refusal had already spelled out.
 When a journey supplies a design ID, SubscriptionContractDesigner resolves that record
 and checks its owner, build, manifest and reviewed fields before offering
 pricing features or saving the contract. Its prompt receives the eligible

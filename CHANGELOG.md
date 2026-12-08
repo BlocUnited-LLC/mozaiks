@@ -37,6 +37,13 @@ This project follows a practical pre-1.0 changelog format:
   with no attempt left, the build failed. Build tasks now ask the agent's
   tool-less twin to correct a reply that fails its schema, at most twice and
   within the task's time limit, as workflow conversation turns already did.
+- A module's create, update and delete requests that the reviewed design
+  already spells out are now written by the builder instead of being sent
+  back to the model to retype. Builds kept failing on this: a live
+  tool-lending build was told the exact request, typed an optional field as
+  nullable again, and ran out of attempts. The module's own decisions (who
+  may call each write and how it is implemented) are kept, and each
+  correction is logged.
 - When the AI model provider refuses the account or the model (no credits
   or quota left, a rejected API key, denied access, or a model the account
   cannot use), the build now says so in plain words and stops asking. A live
