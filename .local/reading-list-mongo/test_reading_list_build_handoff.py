@@ -487,7 +487,6 @@ class BooksModule:
             "type": "object", "required": ["book_id"],
             "properties": {"book_id": {"type": "string"}},
         }
-        from types import SimpleNamespace
         from factory_app.workflows.AppGenerator.tools.app_runtime_smoke import _record_id
         output_schema = manifest["actions"][0]["output_schema"]
         entity = SimpleNamespace(id_field="book_id")
