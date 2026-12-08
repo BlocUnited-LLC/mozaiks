@@ -10,12 +10,16 @@ BuildIdentity = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z
 RefinementModel = Literal["gemini", "openai"]
 
 
-def refinement_model_config(model: RefinementModel) -> dict[str, str]:
-    if model == "gemini":
-        return {"api_type": "google", "model": "gemini-3.8-flash"}
-    if model == "openai":
-        return {"api_type": "openai", "model": "gpt-5-nano"}
-    raise ValueError("Unknown refinement model")
+def refinement_model_config(model: RefinementModel) -> dict[str, Any]:
+    """Provider entry for a Studio model id, as configured when it is called.
+
+    Request options use the keys of stored ``LLMConfig`` provider entries and
+    appear only when the model's defaults or the operator's settings give them.
+    """
+    from mozaiksai.core.session.studio_models import studio_model_spec
+
+    spec = studio_model_spec(model)
+    return {"api_type": spec["api_type"], "model": spec["model"], **spec["options"]}
 
 
 class BuildTargetReference(BaseModel):

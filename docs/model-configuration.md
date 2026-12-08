@@ -69,7 +69,18 @@ structured-output requirements.
 Open **AI model** in the workflow composer to select a model for subsequent
 replies. Reopening the conversation restores the selection. Choose **Workflow
 default** to use the runtime default again. The full chat page, `WorkflowChat`,
-and the inline or floating `MozaiksEmbed` widget use the same control.
+and the inline or floating `MozaiksEmbed` widget use the same control. It
+appears when two or more models are available, when the saved choice is no
+longer available, or when one model is available but it is neither the saved
+choice nor the workflow default. In that last case, select the available model
+before replies use it. When the one available model is already the one in
+effect, the control stays hidden.
+
+The **AI model** options come from the runtime's configured providers. For an
+environment using OpenAI, for example, `LLM_PRIMARY_MODEL=gpt-4o-mini` and
+`LLM_FALLBACK_MODELS=gpt-4.1-mini` make two models available with the configured
+OpenAI credential. The primary model remains the default. A runtime that loads
+its provider list from MongoDB uses those entries instead.
 
 Change models before the workflow starts or when it is waiting for your next
 message. If a tool interaction is open, finish it first. If the host removes a
@@ -78,25 +89,74 @@ your message. If a provider is removed while saved agent work is unfinished, the
 host operator can restore that provider so the turn can finish. Switching models
 preserves the chat history and its artifacts.
 
-A workflow embedded with `WorkflowChat` can opt into `chooseRunModel`. In
-this mode, the composer displays the workspace's allowed and configured Studio
-models before starting the conversation. Gemini is the built-in default when
-available. The authenticated start request carries the chosen model ID, and
-the runtime binds it to the new workflow run before any agents execute.
-Refreshing or reconnecting displays that model in the composer. Starting a
-new conversation allows a new selection. Restore the configured provider if
-it becomes unavailable during an active run.
-
-The options come from the runtime's configured providers. For an environment
-using OpenAI, for example, `LLM_PRIMARY_MODEL=gpt-4o-mini` and
-`LLM_FALLBACK_MODELS=gpt-4.1-mini` make two models available with the configured
-OpenAI credential. The primary model remains the default. A runtime that loads
-its provider list from MongoDB uses those entries instead.
-
 The choice applies to the agents answering in that workflow. Background jobs
 with their own model configuration continue to use it. Factory builds and
 refinements retain the model bound to their run. See the
 [Studio model settings](guides/configs/refinement.md#studio-ai-models).
+
+A workflow embedded with `WorkflowChat` can opt into `chooseRunModel`. In
+this mode, the composer displays the workspace's allowed and configured
+[Studio models](#studio-models) before starting the conversation, not the
+provider list above. With only one such model, the composer shows **Start**
+without a model choice and uses that model. Gemini is the built-in default
+when available. The
+authenticated start request carries the chosen model ID, and the runtime binds
+it to the new workflow run before any agents execute. Refreshing or
+reconnecting displays that model in the composer. Starting a new conversation
+allows a new selection. Restore the configured provider if it becomes
+unavailable during an active run.
+
+## Studio models
+
+Studio offers two model choices for Factory builds, refinements, and
+`chooseRunModel`: `gemini` and `openai`. Builds, chats, and workspace settings
+store only these IDs. Environment variables select the provider model, label,
+and request options behind each ID. When they are unset, Studio uses the
+defaults below. The free `gemini` choice remains the Studio default.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MOZAIKS_STUDIO_GEMINI_MODEL` | `gemini-3.8-flash` | Google model for `gemini` |
+| `MOZAIKS_STUDIO_OPENAI_MODEL` | `gpt-6-luna` | OpenAI model for `openai` |
+| `MOZAIKS_STUDIO_GEMINI_LABEL`, `MOZAIKS_STUDIO_OPENAI_LABEL` | Derived from the model | Name shown in Studio |
+| `MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API` | `true` for `gpt-6-luna`, otherwise unset | `true` selects the OpenAI Responses API |
+| `MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT` | `medium` for `gpt-6-luna`, otherwise unset | `none`, `low`, `medium`, `high`, `xhigh`, or `max` |
+
+GPT-6 Luna is a reasoning model, so the `openai` choice uses the Responses API
+with medium reasoning effort and sends no temperature. Each variable overrides
+only its own default. Request options default only for GPT-6 Luna; another
+model has none unless you set them. For example, to keep GPT-6 Luna with high
+effort, or to return to the earlier GPT-5 Nano configuration:
+
+```dotenv
+MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT=high
+```
+
+```dotenv
+MOZAIKS_STUDIO_OPENAI_MODEL=gpt-5-nano
+```
+
+Without a label variable, Studio shows Gemini 3.8 Flash, GPT-6 Luna, and GPT-5
+Nano for those models and the model ID for any other model. Provider keys
+resolve as before, for example `GEMINI_API_KEY` for `gemini` and
+`OPENAI_API_KEY` for `openai`. The model must support the workflow's tools,
+structured outputs, and the reasoning effort you set. Not every model accepts
+every effort.
+
+`LLM_PRIMARY_MODEL`, `DEFAULT_LLM_MODEL`, `LLM_USE_RESPONSES_API`, and
+`LLM_REASONING_EFFORT` do not apply to these choices. When a refinement uses a
+Studio model, that model's settings replace the refinement profile's
+`llm_config`, including profile settings such as `max_output_tokens`.
+
+A model ID may contain letters, digits, `.`, `_`, `:`, and `-`, up to 128
+characters. If a value is invalid, the runtime does not start and reports the
+variable's name. Studio never replaces a value you set with its default.
+
+Chats and builds store the ID, not the model. A chat or build bound to `openai`
+resumes with the model that `openai` is configured to use when it resumes, so
+changing `MOZAIKS_STUDIO_OPENAI_MODEL` affects unfinished `openai` runs as well
+as new ones. Runs bound to `openai` before GPT-6 Luna became the default also
+resume on GPT-6 Luna unless `MOZAIKS_STUDIO_OPENAI_MODEL=gpt-5-nano` is set.
 
 ## Refinement requests
 

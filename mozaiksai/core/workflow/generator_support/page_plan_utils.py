@@ -15,7 +15,11 @@ from mozaiksai.core.runtime.app.auth_contract import (
     app_auth_route_entries,
     validate_app_auth_contract,
 )
-from mozaiksai.core.runtime.app.page_schema import PageSchemaValidationError, validate_page_schema
+from mozaiksai.core.runtime.app.page_schema import (
+    PageSchemaValidationError,
+    validate_ask_context_references,
+    validate_page_schema,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 
 from .code_files import (
@@ -937,6 +941,78 @@ def validate_planned_page(content: str, planned: dict[str, Any], path: str) -> N
         raise ValueError(f"{path}: {page_schema_error_details(error, expected_name=expected_name)}") from error
     except (ValueError, yaml.YAMLError) as error:
         raise ValueError(f"{path}: {error}") from error
+
+
+_ASK_CONTEXT_REFUSALS = frozenset({"page_schema.invalid_ask_context", "page_schema.ineligible_ask_context"})
+
+
+def _ask_context_declarations(path: str, content: str) -> list[tuple[str, Any]]:
+    if path == "ui/route_manifest.json":
+        try:
+            manifest = json.loads(content)
+        except ValueError:
+            return []  # The route validators own a malformed manifest.
+        routes = manifest.get("pages") if isinstance(manifest, dict) else None
+        return [
+            (f"{path} route {route.get('path')!r}", (route.get("meta") or {}).get("ask_context"))
+            for route in (routes if isinstance(routes, list) else [])
+            if isinstance(route, dict) and isinstance(route.get("meta"), dict)
+        ]
+    if not _page_stem_from_path(path):
+        return []
+    try:
+        document = yaml.safe_load(content)
+    except yaml.YAMLError:
+        return []  # The page schema validators own malformed YAML.
+    meta = document.get("meta") if isinstance(document, dict) else None
+    return [(path, meta.get("ask_context"))] if isinstance(meta, dict) else []
+
+
+def validate_page_ask_context(files: dict[str, str], *, context: Any) -> None:
+    """Each page's meta.ask_context names only actions the ask assistant may read.
+
+    The app loader refuses any other entry, and then the whole app fails to
+    start. Live run 59 (mozaiks#1198): a custom route asked for an action its
+    module marks ask_context_safe: false. The page task was accepted, wiring
+    validation found the entry after assembly, no repair owned it, and the
+    build failed. Checked here, the page task's bounded correction can still
+    replace or drop it. An action this index does not list is left to the
+    existing binding checks.
+    """
+    declared = [
+        (where, declarations)
+        for path, content in sorted(files.items())
+        for where, declarations in _ask_context_declarations(path, content)
+        if declarations is not None
+    ]
+    if not declared:
+        return
+    modules = module_action_index_from_context(context)
+    action_index = {module: frozenset(actions) for module, actions in modules.items()}
+    eligible = {
+        module: frozenset(
+            action_id for action_id, contract in actions.items()
+            if contract.get("ask_context_safe") is True and contract.get("permissions", []) == []
+        )
+        for module, actions in modules.items()
+    }
+    failures = [
+        f"{where}: meta.ask_context{diagnostic.location.removeprefix('$')}: {diagnostic.message}"
+        for where, declarations in declared
+        for diagnostic in validate_ask_context_references(
+            declarations, action_index=action_index, ask_context_index=eligible, location="$",
+        )
+        if diagnostic.code in _ASK_CONTEXT_REFUSALS
+    ]
+    if not failures:
+        return
+    offered = sorted(f"{module}/{action}" for module, actions in eligible.items() for action in actions)
+    failures.append(
+        f"Actions this app marks safe for ask context: {', '.join(offered)}. Name only those, or omit meta.ask_context."
+        if offered else
+        "No action in this app is marked ask_context_safe: true with permissions: [], so omit meta.ask_context."
+    )
+    raise ValueError("\n".join(failures))
 
 
 def validate_planned_custom_routes(

@@ -16,10 +16,10 @@ from ag2.events import ToolCallEvent, ToolErrorEvent
 from ag2.middleware import Middleware
 from pydantic import BaseModel, ConfigDict
 
-from mozaiksai.core.adapters.ag2_network_runner import (
-    CHANNEL_TURN_SCHEMA_CORRECTIONS,
-    _correct_channel_turn_reply,
-    _RefuseToolsDuringCorrection,
+from mozaiksai.core.adapters.structured_reply_correction import (
+    STRUCTURED_REPLY_CORRECTIONS,
+    RefuseToolsDuringCorrection,
+    correct_structured_reply,
 )
 
 
@@ -57,7 +57,7 @@ _VALID = '{"fields": [{"name": "title"}, {"name": "status"}]}'
 
 async def _correct(first: str | None, *later: str | None) -> tuple[Any, _Twin]:
     twin = _Twin(list(later))
-    reply = await _correct_channel_turn_reply(
+    reply = await correct_structured_reply(
         _Reply(first), agent_name="ConfigMiddlewareAgent", structured_model=_Output,
         correction_agent=twin, dependencies={"channel": "dependency"},
     )
@@ -76,15 +76,15 @@ async def test_a_malformed_reply_is_corrected_by_the_twin_with_its_reply_and_err
     assert "complete corrected JSON object only" in call["message"]
     assert call["dependencies"] == {"channel": "dependency"}
     [factory] = call["middleware"]
-    assert isinstance(factory, Middleware) and factory.describe().kind == _RefuseToolsDuringCorrection.__qualname__
+    assert isinstance(factory, Middleware) and factory.describe().kind == RefuseToolsDuringCorrection.__qualname__
 
 
 @pytest.mark.asyncio
 async def test_correction_is_bounded_and_returns_the_last_reply_for_the_packet_check() -> None:
     corrected, twin = await _correct(_MALFORMED, "still not json", "{}", _VALID)
 
-    assert CHANNEL_TURN_SCHEMA_CORRECTIONS == 2
-    assert len(twin.calls) == CHANNEL_TURN_SCHEMA_CORRECTIONS
+    assert STRUCTURED_REPLY_CORRECTIONS == 2
+    assert len(twin.calls) == STRUCTURED_REPLY_CORRECTIONS
     assert corrected.body == "{}"  # never validated here; the packet check fails the run closed
     assert "== Your Response ==\nstill not json" in twin.calls[1]["message"]  # each shows the latest reply
 
@@ -94,7 +94,7 @@ async def test_a_valid_reply_and_a_reply_without_a_body_are_not_re_asked() -> No
     for first in (_VALID, f"```json\n{_VALID}\n```", None):
         reply, twin = _Reply(first), _Twin([_VALID])
 
-        returned = await _correct_channel_turn_reply(
+        returned = await correct_structured_reply(
             reply, agent_name="ConfigMiddlewareAgent", structured_model=_Output, correction_agent=twin,
         )
 
@@ -109,7 +109,7 @@ async def test_no_tool_executes_during_a_correction() -> None:
     async def call_next(event: Any, context: Any) -> Any:
         executed.append(event.name)
 
-    middleware = _RefuseToolsDuringCorrection(ToolCallEvent(name="complete_intake", arguments="{}"), None)
+    middleware = RefuseToolsDuringCorrection(ToolCallEvent(name="complete_intake", arguments="{}"), None)
     result = await middleware.on_tool_execution(
         call_next, ToolCallEvent(name="complete_intake", arguments="{}"), None,
     )
