@@ -196,8 +196,8 @@ class ProviderRefusalMiddleware(BaseMiddleware):
         self, call_next: LLMCall, events: Sequence[BaseEvent], context: Context,
     ) -> ModelResponse:
         from mozaiksai.core.usage.provider_alerts import (
+            close_provider_alerts,
             report_provider_refusal,
-            resolve_provider_alerts,
         )
 
         try:
@@ -208,15 +208,17 @@ class ProviderRefusalMiddleware(BaseMiddleware):
             refusal = classify_provider_refusal(exc, provider=self._provider, model=self._model)
             if refusal is None:
                 raise
+            # Logs now; records and notifies in the background, never delaying the refusal.
             try:
-                await report_provider_refusal(
+                report_provider_refusal(
                     refusal, app_id=self._app_id(),
                     agent_name=self._agent_name, workflow_name=self._workflow_name,
                 )
             except Exception as report_exc:
-                logger.warning("Provider refusal report failed: %s", report_exc)
+                logger.warning("Provider refusal report failed: %s", type(report_exc).__name__)
             raise refusal from exc
-        await resolve_provider_alerts(app_id=self._app_id(), provider=self._provider, model=self._model)
+        # A success closes this model's open alerts in the background, if there are any.
+        close_provider_alerts(app_id=self._app_id(), provider=self._provider, model=self._model)
         return response
 
 

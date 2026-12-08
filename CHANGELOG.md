@@ -61,7 +61,9 @@ This project follows a practical pre-1.0 changelog format:
   posted at most once an hour. The banner names the provider and links to its
   billing or key page only when `MOZAIKS_PROVIDER_ALERT_DETAILS=true`, which
   `.env.example` sets; leave it off where an app's admins are your customers.
-  See `docs/operations/alerting.md`.
+  An admin bound to one app sees only that app's alerts. None of this delays
+  a model call: recording and posting run in the background. See
+  `docs/operations/alerting.md`.
 - An AI workflow that saves its result onto the record that started it now
   gets its own action for that save. In a live maintenance-request build,
   the triage workflow chose `update_maintenance_request`, the name of the

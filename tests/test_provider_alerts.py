@@ -131,6 +131,9 @@ async def database():
         client.close()
 
 
+GOOGLE = {"provider": "google", "model": "gemini-3.8-flash"}
+
+
 @pytest.mark.asyncio
 async def test_repeated_refusals_are_one_alert_that_notifies_at_most_hourly(database: Any) -> None:
     ledger = RuntimeProviderAlertLedger(database=database)
@@ -146,6 +149,25 @@ async def test_repeated_refusals_are_one_alert_that_notifies_at_most_hourly(data
     [alert] = await ledger.active(now=t0 + timedelta(minutes=61))
     assert (alert["count"], alert["app_id"], alert["kind"]) == (3, "app-1", "billing")
     assert alert["first_seen"].replace(tzinfo=UTC) == t0
+
+
+@pytest.mark.asyncio
+async def test_closing_and_reopening_an_alert_keeps_the_hourly_limit(database: Any) -> None:
+    """A deployment that refuses on and off must not notify on every refusal."""
+    ledger = RuntimeProviderAlertLedger(database=database)
+    t0 = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+
+    first = await ledger.record(_refusal(), app_id="app-1", now=t0)
+    await ledger.close(app_id="app-1", **GOOGLE, now=t0 + timedelta(minutes=1))
+    closed = await ledger.active(now=t0 + timedelta(minutes=1))
+    again = await ledger.record(_refusal(), app_id="app-1", now=t0 + timedelta(minutes=2))
+    [reopened] = await ledger.active(now=t0 + timedelta(minutes=2))
+    later = await ledger.record(_refusal(), app_id="app-1", now=t0 + timedelta(minutes=61))
+
+    assert (first, closed, again, later) == (True, [], False, True)
+    # A reopened alert counts from its reopening.
+    assert reopened["count"] == 1
+    assert reopened["first_seen"].replace(tzinfo=UTC) == t0 + timedelta(minutes=2)
 
 
 @pytest.mark.asyncio
@@ -166,22 +188,63 @@ async def test_a_success_closes_only_the_alerts_it_disproves(database: Any) -> N
     await ledger.record(_refusal("model_unavailable", 404, model="gemini-old"), app_id="app-1")
     await ledger.record(_refusal(), app_id="app-2")
 
-    await ledger.resolve(app_id="app-1", provider="google", model="gemini-3.8-flash")
+    assert ledger.begin_close(app_id="app-1", **GOOGLE)
+    await ledger.close(app_id="app-1", **GOOGLE)
 
     remaining = {(a["app_id"], a["model"]) for a in await ledger.active()}
     assert remaining == {("app-1", "gemini-old"), ("app-2", "gemini-3.8-flash")}
     assert [a["app_id"] for a in await ledger.active(app_id="app-2")] == ["app-2"]
+    # Nothing left open for that scope: the next success does not touch the database.
+    assert not ledger.begin_close(app_id="app-1", **GOOGLE)
+
+
+class _GatedCollection:
+    """Applies ``update_many``, then holds its reply until released."""
+
+    def __init__(self, collection: Any) -> None:
+        self._collection = collection
+        self.applied = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._collection, name)
+
+    async def update_many(self, *args: Any, **kwargs: Any) -> Any:
+        result = await self._collection.update_many(*args, **kwargs)
+        self.applied.set()
+        await self.release.wait()
+        return result
+
+
+class _GatedDatabase:
+    def __init__(self, database: Any) -> None:
+        self._database = database
+        self.collection: _GatedCollection | None = None
+
+    def __getitem__(self, name: str) -> _GatedCollection:
+        if self.collection is None:
+            self.collection = _GatedCollection(self._database[name])
+        return self.collection
 
 
 @pytest.mark.asyncio
-async def test_a_success_in_a_process_that_recorded_nothing_touches_no_database() -> None:
-    class _Unreachable:
-        def __getitem__(self, name: str) -> Any:
-            raise AssertionError("a success with no open alert must not reach the database")
+async def test_a_refusal_that_lands_while_a_success_closes_the_alert_stays_closable(database: Any) -> None:
+    gated = _GatedDatabase(database)
+    ledger = RuntimeProviderAlertLedger(database=gated)
+    await ledger.record(_refusal(), app_id="app-1")
 
-    await RuntimeProviderAlertLedger(database=_Unreachable()).resolve(
-        app_id="app-1", provider="google", model="gemini-3.8-flash",
-    )
+    assert ledger.begin_close(app_id="app-1", **GOOGLE)
+    closing = asyncio.create_task(ledger.close(app_id="app-1", **GOOGLE))
+    assert gated.collection is not None
+    await asyncio.wait_for(gated.collection.applied.wait(), timeout=5)  # the close reached the database,
+    await ledger.record(_refusal(), app_id="app-1")  # a refusal reopened the alert,
+    gated.collection.release.set()             # and only then did the close return.
+    await closing
+
+    assert len(await ledger.active()) == 1
+    assert ledger.begin_close(app_id="app-1", **GOOGLE)
+    await ledger.close(app_id="app-1", **GOOGLE)
+    assert await ledger.active() == []
 
 
 @pytest.mark.asyncio
@@ -194,17 +257,27 @@ async def test_an_alert_nobody_closes_stops_showing_a_day_after_its_last_refusal
     assert await ledger.active(now=t0 + timedelta(hours=25)) == []
 
 
+def test_a_success_with_no_open_alert_schedules_nothing() -> None:
+    class _Unreachable:
+        def __getitem__(self, name: str) -> Any:
+            raise AssertionError("a success with no open alert must not reach the database")
+
+    ledger = RuntimeProviderAlertLedger(database=_Unreachable())
+
+    assert alerts.close_provider_alerts(app_id="app-1", **GOOGLE, ledger=ledger) is None
+
+
 # --- reporting -------------------------------------------------------------------
 
 
 class _FakeLedger:
-    def __init__(self, *, due: bool = True, error: Exception | None = None, delay: float = 0) -> None:
-        self.due, self.error, self.delay = due, error, delay
+    def __init__(self, *, due: bool = True, error: Exception | None = None, hold: asyncio.Event | None = None) -> None:
+        self.due, self.error, self.hold = due, error, hold
         self.records: list[dict[str, Any]] = []
 
     async def record(self, refusal, **kwargs):
-        if self.delay:
-            await asyncio.sleep(self.delay)
+        if self.hold is not None:
+            await self.hold.wait()
         if self.error:
             raise self.error
         self.records.append({"kind": refusal.kind, **kwargs})
@@ -214,11 +287,13 @@ class _FakeLedger:
 @pytest.fixture
 def webhook(monkeypatch):
     posts: list[dict[str, Any]] = []
-    status = {"code": 200}
+    behaviour: dict[str, Any] = {"code": 200, "hang": None}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         posts.append({"url": str(request.url), "body": json.loads(request.content)})
-        return httpx.Response(status["code"])
+        if behaviour["hang"] is not None:
+            await behaviour["hang"].wait()
+        return httpx.Response(behaviour["code"])
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -226,7 +301,7 @@ def webhook(monkeypatch):
         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
     )
     monkeypatch.setenv(alerts.WEBHOOK_ENV, _HOOK)
-    return posts, status
+    return posts, behaviour
 
 
 @pytest.mark.asyncio
@@ -235,9 +310,10 @@ async def test_a_due_refusal_is_logged_recorded_and_sent_to_the_webhook(webhook,
     ledger = _FakeLedger(due=True)
 
     with caplog.at_level(logging.ERROR, logger=alerts.logger.name):
-        await report_provider_refusal(
+        task = report_provider_refusal(
             _refusal(), app_id="app-1", agent_name="ModuleAgent", workflow_name="AppGenerator", ledger=ledger,  # type: ignore[arg-type]
         )
+    await task
 
     notice = operator_notice(_refusal(), agent_name="ModuleAgent", workflow_name="AppGenerator")
     assert f"MODEL_PROVIDER_REFUSED {notice}" in caplog.messages
@@ -263,8 +339,8 @@ async def test_a_refusal_already_notified_this_hour_is_not_sent_again(webhook) -
 
 @pytest.mark.asyncio
 async def test_a_failing_webhook_is_logged_without_its_url(webhook, caplog) -> None:
-    posts, status = webhook
-    status["code"] = 500
+    posts, behaviour = webhook
+    behaviour["code"] = 500
 
     with caplog.at_level(logging.WARNING, logger=alerts.logger.name):
         await report_provider_refusal(_refusal(), ledger=_FakeLedger())  # type: ignore[arg-type]
@@ -275,7 +351,20 @@ async def test_a_failing_webhook_is_logged_without_its_url(webhook, caplog) -> N
 
 
 @pytest.mark.asyncio
-async def test_an_unrecorded_refusal_sends_nothing_and_raises_nothing(webhook) -> None:
+async def test_a_webhook_that_never_finishes_is_abandoned_at_its_deadline(webhook, monkeypatch, caplog) -> None:
+    posts, behaviour = webhook
+    behaviour["hang"] = asyncio.Event()  # never set
+    monkeypatch.setattr(alerts, "WEBHOOK_DEADLINE_SECONDS", 0.05)
+
+    with caplog.at_level(logging.WARNING, logger=alerts.logger.name):
+        await asyncio.wait_for(report_provider_refusal(_refusal(), ledger=_FakeLedger()), timeout=2)  # type: ignore[arg-type]
+
+    assert len(posts) == 1
+    assert "Operator alert webhook failed: TimeoutError" in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_an_unrecorded_refusal_sends_nothing(webhook) -> None:
     posts, _ = webhook
 
     await report_provider_refusal(_refusal(), ledger=_FakeLedger(error=RuntimeError("mongo down")))  # type: ignore[arg-type]
@@ -284,10 +373,12 @@ async def test_an_unrecorded_refusal_sends_nothing_and_raises_nothing(webhook) -
 
 
 @pytest.mark.asyncio
-async def test_an_unreachable_ledger_cannot_hold_the_refusal_back(monkeypatch) -> None:
-    monkeypatch.setattr(alerts, "LEDGER_TIMEOUT_SECONDS", 0.05)
+async def test_reporting_returns_before_the_database_answers(monkeypatch) -> None:
+    monkeypatch.setattr(alerts, "LEDGER_DEADLINE_SECONDS", 0.05)
+    ledger = _FakeLedger(hold=asyncio.Event())  # never released
 
-    await asyncio.wait_for(
-        report_provider_refusal(_refusal(), ledger=_FakeLedger(delay=30)),  # type: ignore[arg-type]
-        timeout=2,
-    )
+    task = report_provider_refusal(_refusal(), ledger=ledger)  # type: ignore[arg-type]
+
+    assert not task.done()
+    await asyncio.wait_for(task, timeout=2)  # and the background work ends at its deadline
+    assert ledger.records == []

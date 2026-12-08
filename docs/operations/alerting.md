@@ -84,20 +84,27 @@ operator is told the rest in three places:
   console only when the server sets `MOZAIKS_PROVIDER_ALERT_DETAILS=true`.
   Leave it unset where an app's admins are your customers and should not
   learn which provider the deployment uses; they still see that the provider
-  refused, and the log still has the details.
+  refused, and the log still has the details. An admin whose sign-in is bound
+  to one app sees only that app's alerts.
 - **A webhook**, when `MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL` is set: a JSON
   `POST` with the log line as `text` (Slack) and `content` (Discord), plus
   `event`, `provider`, `model`, `kind` and `status`. It is sent at most once an
-  hour per alert, across every process sharing the database. A failed post is
-  logged without the URL, which is a credential.
+  hour per alert, across every process sharing the database, however often
+  the alert closes and reopens. A failed post is logged without the URL, which
+  is a credential.
 
 An alert closes when a call to the same provider and model succeeds again in
-the process that recorded it. An alert that process cannot close, because
-another process recorded it or the server restarted, stops showing 24 hours
-after its last refusal. Alerts are stored in the `RuntimeProviderAlerts`
-collection of the `mozaiksai` database. Recording one never delays the refusal
-by more than 5 seconds, and a failure to record or send it never replaces the
-refusal.
+the process that recorded it; a refusal after that reopens it with a new
+count. An alert that process cannot close, because another process recorded
+it or the server restarted, stops showing 24 hours after its last refusal.
+Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
+database.
+
+Only the log line is written before the refusal is raised. Recording an
+alert, posting the webhook and closing an alert run in the background, with
+total deadlines of 5 seconds for the database and 10 seconds for the
+webhook, so neither a refused nor a successful model call waits on them, and
+a failure in them never replaces the refusal.
 
 The console links cover Google AI Studio, OpenAI and Anthropic. For any other
 provider the alert names the `api_type` and gives no link.

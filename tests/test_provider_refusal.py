@@ -8,6 +8,7 @@ shown to the user.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from typing import Any
 
@@ -54,18 +55,29 @@ _BILLING = ModelProviderRefused("billing", 402).message
 
 
 class _RecordingLedger:
-    """Stands in for the operator alert ledger, so no test writes to MongoDB."""
+    """Stands in for the operator alert ledger, so no test writes to MongoDB.
+
+    Every success asks to close; ``hold`` keeps the database from answering.
+    """
 
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
-        self.resolved: list[dict[str, Any]] = []
+        self.closed: list[dict[str, Any]] = []
+        self.hold: asyncio.Event | None = None
 
     async def record(self, refusal: ModelProviderRefused, **kwargs: Any) -> bool:
+        if self.hold is not None:
+            await self.hold.wait()
         self.records.append({"kind": refusal.kind, "provider": refusal.provider, "model": refusal.model, **kwargs})
         return False
 
-    async def resolve(self, **kwargs: Any) -> None:
-        self.resolved.append(kwargs)
+    def begin_close(self, **kwargs: Any) -> bool:
+        return True
+
+    async def close(self, **kwargs: Any) -> None:
+        if self.hold is not None:
+            await self.hold.wait()
+        self.closed.append(kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -245,25 +257,45 @@ async def test_spent_gemini_credits_reach_the_caller_as_a_refusal_through_the_re
     # task attempt still makes three refused calls; the task makes one attempt.
     assert calls == ["generateContent"] * 3
     # The operator hears which provider, model, app and agent: once per refused call.
+    await provider_alerts.drain_provider_alerts()
     assert alert_ledger.records == [{
         "kind": "billing", "provider": "google", "model": "gemini-3.8-flash", "app_id": "app-1",
         "agent_name": "AdminRegistryAgent", "workflow_name": "AppGenerator",
     }] * 3
-    assert alert_ledger.resolved == []
+    assert alert_ledger.closed == []
 
 
 @pytest.mark.asyncio
 async def test_a_successful_call_closes_the_operator_alert(alert_ledger) -> None:
     reply = await _gemini_agent("DesignDocsAgent", lambda request: httpx.Response(200, json=_gemini_reply("Done."))).ask("Go.")
+    await provider_alerts.drain_provider_alerts()
 
     assert reply.body == "Done."
     assert alert_ledger.records == []
-    assert alert_ledger.resolved == [{"app_id": "app-1", "provider": "google", "model": "gemini-3.8-flash"}]
+    assert alert_ledger.closed == [{"app_id": "app-1", "provider": "google", "model": "gemini-3.8-flash"}]
+
+
+@pytest.mark.asyncio
+async def test_an_unanswering_alert_database_delays_neither_a_refusal_nor_a_success(alert_ledger) -> None:
+    alert_ledger.hold = asyncio.Event()
+
+    with pytest.raises(ModelProviderRefused):
+        await asyncio.wait_for(_gemini_agent("AdminRegistryAgent", _spent_credits([])).ask("Register it."), timeout=5)
+    reply = await asyncio.wait_for(
+        _gemini_agent("DesignDocsAgent", lambda request: httpx.Response(200, json=_gemini_reply("Done."))).ask("Go."),
+        timeout=5,
+    )
+
+    assert reply.body == "Done."
+    assert (alert_ledger.records, alert_ledger.closed) == ([], [])
+    alert_ledger.hold.set()
+    await provider_alerts.drain_provider_alerts()
+    assert len(alert_ledger.records) == 3 and len(alert_ledger.closed) == 1
 
 
 @pytest.mark.asyncio
 async def test_a_failing_report_never_replaces_the_refusal(monkeypatch) -> None:
-    async def broken_report(*args: Any, **kwargs: Any) -> None:
+    def broken_report(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("the alert path broke")
 
     monkeypatch.setattr(provider_alerts, "report_provider_refusal", broken_report)

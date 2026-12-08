@@ -357,7 +357,7 @@ def _no_provider_alerts(monkeypatch, ledger=None):
     return ledger
 
 
-async def _usage_with_provider_alerts(monkeypatch, ledger):
+async def _usage_with_provider_alerts(monkeypatch, ledger, *, app_id="app-1", user=None):
     class _FakeLedger:
         async def query_usage(self, *, app_id=None, user_id=None, limit=200):
             return {"totals": {}}
@@ -373,7 +373,9 @@ async def _usage_with_provider_alerts(monkeypatch, ledger):
     monkeypatch.setattr("mozaiksai.core.usage.get_runtime_token_budget_alert_ledger", lambda: _FakeAlertLedger())
     monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)
     _no_provider_alerts(monkeypatch, ledger)
-    return await admin_router.get_admin_usage(app_id="app-1", user_id=None, limit=50, user=object())
+    return await admin_router.get_admin_usage(
+        app_id=app_id, user_id=None, limit=50, user=user if user is not None else object(),
+    )
 
 
 _REFUSED = {
@@ -406,6 +408,25 @@ async def test_admin_usage_names_the_provider_and_its_console_when_the_deploymen
     assert (alert["provider_label"], alert["model"], alert["console_url"]) == (
         "Google AI Studio", "gemini-3.8-flash", "https://ai.studio/projects",
     )
+
+
+@pytest.mark.asyncio
+async def test_an_admin_bound_to_one_app_sees_only_that_apps_provider_alerts(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    bound = SimpleNamespace(app_id="app-1")
+
+    other = _FakeProviderAlertLedger([_REFUSED])
+    asked_for_other = await _usage_with_provider_alerts(monkeypatch, other, app_id="app-2", user=bound)
+    every = _FakeProviderAlertLedger([_REFUSED])
+    asked_for_all = await _usage_with_provider_alerts(monkeypatch, every, app_id=None, user=bound)
+    unbound = _FakeProviderAlertLedger([_REFUSED])
+    await _usage_with_provider_alerts(monkeypatch, unbound, app_id=None)
+
+    assert (asked_for_other["provider_alerts"], other.calls) == ([], [])
+    assert every.calls == ["app-1"] and len(asked_for_all["provider_alerts"]) == 1
+    # The deployment's operator, bound to no app, sees every app's alerts.
+    assert unbound.calls == [None]
 
 
 @pytest.mark.asyncio
