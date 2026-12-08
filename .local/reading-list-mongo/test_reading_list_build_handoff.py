@@ -179,7 +179,9 @@ def book_bundle():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_plan", [False, True])
-async def test_reading_list_reaches_reviewed_design(monkeypatch, persistence, tmp_path, with_plan, request):
+async def test_reading_list_reaches_reviewed_design(
+    monkeypatch, persistence, tmp_path, with_plan, request, *, seeded_parent=None,
+):
     handoff = os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF")
     if handoff:
         assert with_plan and os.getenv("MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION") == "1"
@@ -634,15 +636,26 @@ class BooksModule:
                 with pytest.raises(PreviewConfigurationError, match="missing installed web shell dependencies"):
                     preview_environment(full_root / "app", preview_url="http://127.0.0.1:3000")
             if handoff:
-                from reading_list_runner import seed_registered_preview
-                saved = await seed_registered_preview(
-                    mongo_uri=owned_mongo, host_app_id=studio.HOST, owner_user_id=studio.USER,
-                    target_app_id=studio.TARGET, build_registry_id=BINDING["build_registry_id"], draft_id=draft.id,
-                    persist=persistence_manager, store=real_store)
                 output = run_root / "reading-list-workbench.json"
-                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "w") as stream:
-                    json.dump(saved, stream)
+                if seeded_parent is not None:
+                    assert seeded_parent["artifactId"] == draft.id, "parent_handoff_artifact_mismatch"
+                    assert seeded_parent["buildRegistryId"] == BINDING["build_registry_id"], "parent_handoff_registry_mismatch"
+                    assert seeded_parent["chatId"] == draft.source_chat_id, "parent_handoff_chat_mismatch"
+                    assert json.loads(output.read_text()) == seeded_parent, "parent_handoff_receipt_mismatch"
+                    saved = await persistence_manager.fetch_owned_workflow_artifact(
+                        app_id=studio.HOST, user_id=studio.USER, workflow_name="AppGenerator",
+                        chat_id=seeded_parent["chatId"],
+                    )
+                    assert saved and saved["payload"]["artifact_version_id"] == draft.id, "parent_handoff_owned_readback"
+                else:
+                    from reading_list_runner import seed_registered_preview
+                    saved = await seed_registered_preview(
+                        mongo_uri=owned_mongo, host_app_id=studio.HOST, owner_user_id=studio.USER,
+                        target_app_id=studio.TARGET, build_registry_id=BINDING["build_registry_id"], draft_id=draft.id,
+                        persist=persistence_manager, store=real_store)
+                    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, "w") as stream:
+                        json.dump(saved, stream)
             print("reading_preview_static_admission=passed")
         runtime_root = tmp_path / "reading-runtime"
         for path, content in staged.items():

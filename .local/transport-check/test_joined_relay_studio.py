@@ -505,6 +505,7 @@ async def run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, re
     receipts = []
     error = None
     review_receipts = []
+    seeded_parent = {}
     monkeypatch.setenv("MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION", "1")
     app_writer = importlib.import_module("factory_app.workflows.AppGenerator.tools.generate_and_download")
     register = app_writer._register_app_bundle_artifact_version
@@ -524,6 +525,22 @@ async def run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, re
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(saved.read(member))
         draft = await register(**{**kwargs, "app_dir": root / "app"})
+        if native is not None:
+            from reading_list_runner import seed_registered_preview
+
+            run_root, persist, mongo_uri, _, _ = native
+            # Seed the exact parent while it is still a registered draft.
+            # Normal inline revision may mark it stale after saving the child.
+            saved = await seed_registered_preview(
+                mongo_uri=mongo_uri, host_app_id=reading.studio.HOST, owner_user_id=reading.studio.USER,
+                target_app_id=reading.studio.TARGET, build_registry_id=reading.BINDING["build_registry_id"],
+                draft_id=draft.id, persist=persist, store=kwargs["artifact_store"].backend,
+            )
+            seeded_parent.update(saved)
+            handoff_file = run_root / "reading-list-workbench.json"
+            fd = os.open(handoff_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                json.dump(saved, stream)
         review_receipts.append(await review_and_submit(draft, kwargs["artifact_store"], monkeypatch, manifest.with_name("inline-dispatch.json"), native=native))
         return draft
 
@@ -609,7 +626,10 @@ async def run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, re
 
                         monkeypatch.setattr(subscription, "save_subscription_contract", relay_contract)
                         try:
-                            await reading.test_reading_list_reaches_reviewed_design(monkeypatch,persistence,tmp_path,True,request)
+                            await reading.test_reading_list_reaches_reviewed_design(
+                                monkeypatch, persistence, tmp_path, True, request,
+                                seeded_parent=seeded_parent if native is not None else None,
+                            )
                         except Exception as failure:
                             error = failure
     finally:
@@ -682,7 +702,16 @@ async def test_joined_relay_studio_fixture_boundary(tmp_path, monkeypatch, persi
         if not os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF"):
             raise
         phase, category, line = registration_failure(exc)
-        raise RuntimeError(f"reading_registration_failure phase={phase} category={category} site={line}") from None
+        cause = "unspecified"
+        if phase == "parent_chat_seed" and category == "ValueError":
+            candidate = str(exc).removeprefix("reading_parent_seed=")
+            if candidate in {"missing_record", "wrong_owner", "wrong_app", "wrong_artifact_type",
+                             "wrong_registered_status", "wrong_source_workflow", "missing_source_chat",
+                             "stored_record_changed"}:
+                cause = candidate
+        raise RuntimeError(
+            f"reading_registration_failure phase={phase} category={category} site={line} cause={cause}"
+        ) from None
 
 
 def test_registration_failure_limits_output_to_safe_metadata():
@@ -757,3 +786,29 @@ async def test_explicit_and_saved_bounded_selection(monkeypatch):
         with pytest.raises(ValueError):
             await factory.create_agents("ValueEngine", workflow_model=f"openai:{MODEL}")
         assert not captured
+
+
+def test_parent_seed_guard_keeps_ownership_type_and_lifecycle_checks():
+    from reading_list_chat import validate_seed_parent
+
+    binding = SimpleNamespace(target_app_id="fixture-app")
+    values = dict(app_id="fixture-app", build_family="app_bundle", lifecycle_status="draft",
+                  source_workflow="AppGenerator", source_chat_id="fixture-chat",
+                  commit_metadata=SimpleNamespace(author_user_id="fixture-owner"))
+    draft = SimpleNamespace(**values)
+    # Separate objects with the same saved values represent the normal reread.
+    validate_seed_parent(SimpleNamespace(**values), draft, binding, "fixture-owner")
+    for field, value, code in (
+        ("commit_metadata", SimpleNamespace(author_user_id="other"), "wrong_owner"),
+        ("build_family", "workflow_bundle", "wrong_artifact_type"),
+        ("lifecycle_status", "stale", "wrong_registered_status"),
+    ):
+        wrong = SimpleNamespace(**{**values, field: value})
+        with pytest.raises(ValueError, match=f"reading_parent_seed={code}"):
+            validate_seed_parent(wrong, wrong, binding, "fixture-owner")
+    for stored, code in (
+        (None, "missing_record"),
+        (SimpleNamespace(**{**values, "lifecycle_status": "stale"}), "stored_record_changed"),
+    ):
+        with pytest.raises(ValueError, match=f"reading_parent_seed={code}"):
+            validate_seed_parent(stored, draft, binding, "fixture-owner")
