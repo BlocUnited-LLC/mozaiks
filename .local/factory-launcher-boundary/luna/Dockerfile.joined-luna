@@ -1,0 +1,9 @@
+FROM factory-boundary-base:local
+LABEL org.mozaiks.joined-luna-profiles="61e335a0f4a57a2b37f0a7a12e77262a20667a6f"
+COPY joined_startup.py joined_runtime_profiles.py bounded_launcher.py /opt/factory-joined/
+COPY luna_worker_driver.py luna_reservation.py capture_routes.py saved_worker_dispatch.py test_task_correction_meter.py /opt/factory-joined/
+COPY meter/ /opt/factory-joined/meter/
+COPY correction_fixture/ /opt/mozaiks/tests/
+USER root
+RUN PYTHONPATH=/opt/factory-joined python3 -B -c 'import yaml; from pathlib import Path; from joined_runtime_profiles import refinement_overlay; path = Path("/opt/mozaiks/factory_app/app/config/refinement_policy.yaml"); path.write_text(yaml.safe_dump(refinement_overlay(yaml.safe_load(path.read_text()))))'
+USER sandbox

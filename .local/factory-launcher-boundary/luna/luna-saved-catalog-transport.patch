@@ -1,0 +1,103 @@
+--- a/mozaiksai/core/workflow/llm_config.py
++++ b/mozaiksai/core/workflow/llm_config.py
+@@ -118,9 +118,69 @@
+     return default, catalog
+ 
+ 
++class BoundedStudioTransportError(ValueError):
++    """The selected model lacks a compatible bounded operator transport."""
++
++
++def bounded_studio_catalog_url() -> str:
++    return os.getenv("MOZAIKS_STUDIO_OPENAI_BOUNDED_CATALOG_URL", "").strip()
++
++
++async def bind_studio_catalog_transport(config: ProviderConfig) -> ProviderConfig:
++    """Apply an explicitly required host-owned bounded Chat Completions profile."""
++    required_url = bounded_studio_catalog_url()
++    if not required_url:
++        return config
++    if (config["api_type"] != "openai"
++            or config.get("use_responses_api") is not False or config.get("reasoning_effort") != "none"):
++        raise BoundedStudioTransportError("Bounded Studio requires explicit OpenAI Chat Completions with reasoning off")
++
++    from urllib.parse import urlsplit
++
++    matches = [
++        entry for entry in await _load_raw_config_list()
++        if (entry.get("api_type"), entry.get("model")) == ("openai", config["model"])
++    ]
++    if len(matches) != 1:
++        raise BoundedStudioTransportError("Bounded Studio requires exactly one matching operator profile")
++    entry = matches[0]
++    endpoint = entry.get("base_url")
++    try:
++        parsed = urlsplit(endpoint if isinstance(endpoint, str) else "")
++        _ = parsed.port
++    except ValueError:
++        raise BoundedStudioTransportError("Bounded Studio operator profile has an invalid endpoint") from None
++    cap = entry.get("max_completion_tokens")
++    retries = entry.get("max_retries")
++    expected_cap = os.getenv("LLM_MAX_TOKENS", "").strip()
++    if (endpoint != required_url or entry.get("api_key") != config.get("api_key")
++            or entry.get("use_responses_api", False) is not False
++            or entry.get("responses_api", False) is not False
++            or entry.get("reasoning_effort", "none") != "none"
++            or type(cap) is not int or cap <= 0 or str(cap) != expected_cap or type(retries) is not int or retries != 0
++            or {"max_tokens", "max_output_tokens"}.intersection(entry)
++            or parsed.scheme not in {"http", "https"} or not parsed.hostname
++            or parsed.username is not None or parsed.password is not None
++            or parsed.query or parsed.fragment or parsed.path.rstrip("/") != "/v1"):
++        raise BoundedStudioTransportError("Bounded Studio operator profile has incompatible transport settings")
++    return {**config, "base_url": endpoint, "max_completion_tokens": cap, "max_retries": retries}
++
++
+ async def resolve_workflow_model(model: str) -> ProviderConfig | None:
+     """Resolve an immutable run model or an editable chat catalog ID."""
+     from mozaiksai.core.session.build_binding import RefinementModel, refinement_model_config
++
++    if bounded_studio_catalog_url():
++        config = refinement_model_config("openai")
++        if model not in {"openai", f"openai:{config['model']}"}:
++            return None
++        key = resolve_configured_provider_key("openai")
++        if not key:
++            return None
++        try:
++            return await bind_studio_catalog_transport({**config, "api_key": key})
++        except BoundedStudioTransportError:
++            return None
+ 
+     if model in get_args(RefinementModel):
+         config = refinement_model_config(cast(RefinementModel, model))
+--- a/mozaiksai/core/workflow/agents/factory.py
++++ b/mozaiksai/core/workflow/agents/factory.py
+@@ -731,12 +731,15 @@
+         selected = RunBuildBinding.model_validate(raw_binding).refinement_model
+         if selected is not None:
+             from mozaiksai.core.adapters.llm_fallback import resolve_configured_provider_key
++            from ..llm_config import bind_studio_catalog_transport
+ 
+             selected_config = refinement_model_config(selected)
+             key = resolve_configured_provider_key(selected_config["api_type"])
+             if not key:
+                 raise ValueError("The selected refinement provider has no configured API key")
+-            llm_overrides["config_list"] = [{**selected_config, "api_key": key}]
++            llm_overrides["config_list"] = [
++                await bind_studio_catalog_transport({**selected_config, "api_key": key}),
++            ]
+ 
+     if model_agent_names and workflow_model is not None and "config_list" not in llm_overrides:
+         from ..llm_config import resolve_workflow_model
+@@ -745,6 +748,11 @@
+         if provider is None:
+             raise ValueError("The selected workflow model is no longer configured.")
+         llm_overrides["config_list"] = [provider]
++    if model_agent_names and "config_list" not in llm_overrides:
++        from ..llm_config import bounded_studio_catalog_url
++
++        if bounded_studio_catalog_url():
++            raise ValueError("Bounded Studio requires an explicitly selected workflow model")
+ 
+     base_llm_config: dict[str, Any] = {}
+     if model_agent_names:

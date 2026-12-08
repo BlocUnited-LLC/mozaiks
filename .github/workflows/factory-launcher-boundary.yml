@@ -1,10 +1,10 @@
-name: Factory Studio joined inert runtime
+name: Factory Studio joined inert Luna runtime
 on:
   push:
     branches: [test/factory-launcher-boundary]
     paths:
       - '.github/workflows/factory-launcher-boundary.yml'
-      - '.local/factory-launcher-boundary/**'
+      - '.local/factory-launcher-boundary/luna/**'
 permissions:
   contents: read
 concurrency:
@@ -25,26 +25,30 @@ jobs:
           ref: 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           path: joined-product
           persist-credentials: false
-      - name: Verify exact fixture and product paths
+      - name: Verify exact sources and fixture scope
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = af6580f225d22aff54e21d8e08a99c5436e01ded
+          test "$(git rev-parse HEAD^)" = 99d4923e6daddf20a2a86b88f0f33e33494acdce
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
-          fixture=.local/factory-launcher-boundary
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{Dockerfile.joined-profiles,bounded_launcher.py,joined_rehearse.py,joined_runtime_profiles.py,joined_startup.py,joined_worker_driver.py,preview_boundary.py,saved_worker_dispatch.py,stage_joined_correction.py,test_task_correction_meter.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
-      - name: Build pinned fixture images and run joined credentialless rehearsal
+          fixture=.local/factory-launcher-boundary/luna
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{Dockerfile.joined-luna,bounded_launcher.py,capture_routes.py,joined_rehearse.py,joined_runtime_profiles.py,joined_startup.py,luna-saved-catalog-transport.patch,luna_reservation.py,preview_boundary.py,saved_worker_dispatch.py,stage_joined_correction.py,stage_luna_worker.py,test_luna_reservation.py,test_task_correction_meter.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$fixture/luna-saved-catalog-transport.patch" | sha256sum -c --status
+      - name: Build images and exercise the bounded Luna runtime
         run: |
           set -euo pipefail
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "$scratch"' EXIT
-          fixture=.local/factory-launcher-boundary
+          boundary="$PWD/.local/factory-launcher-boundary"
+          fixture="$boundary/luna"
           mkdir -p "$scratch"/{base,gateway/scripts,joined/meter}
           git -C joined-product archive HEAD | tar -x -C "$scratch/base"
-          cp "$fixture"/{gateway.py,nano_reservation.py} "$scratch/gateway/"
-          cp "$fixture/journey_provider_meter.py" "$scratch/gateway/scripts/"
-          cp "$fixture"/{nano_reservation.py,journey_provider_meter.py} "$scratch/joined/meter/"
-          cp "$fixture"/{Dockerfile.joined-profiles,bounded_launcher.py,joined_runtime_profiles.py,joined_startup.py,joined_worker_driver.py,saved_worker_dispatch.py,test_task_correction_meter.py} "$scratch/joined/"
+          (cd "$scratch/base" && git apply --check "$fixture/luna-saved-catalog-transport.patch" && git apply "$fixture/luna-saved-catalog-transport.patch")
+          cp "$boundary"/{gateway.py,nano_reservation.py} "$scratch/gateway/"
+          cp "$boundary/journey_provider_meter.py" "$scratch/gateway/scripts/"
+          cp "$boundary/journey_provider_meter.py" "$scratch/joined/meter/"
+          cp "$fixture"/{Dockerfile.joined-luna,bounded_launcher.py,capture_routes.py,joined_runtime_profiles.py,joined_startup.py,luna_reservation.py,saved_worker_dispatch.py,test_task_correction_meter.py} "$scratch/joined/"
           python3 -B "$fixture/stage_joined_correction.py" "$scratch/base" "$scratch/joined/correction_fixture"
+          python3 -B "$fixture/stage_luna_worker.py" "$fixture/test_luna_reservation.py" "$scratch/joined/luna_worker_driver.py"
           cat > "$scratch/gateway/Dockerfile" <<'DOCKER'
           FROM factory-boundary-base:local
           WORKDIR /opt/factory-inert-gateway
@@ -53,10 +57,10 @@ jobs:
           DOCKER
           timeout --kill-after=15s 10m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
           timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
-          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-joined:local -f "$scratch/joined/Dockerfile.joined-profiles" "$scratch/joined" >/dev/null
+          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-joined:local -f "$scratch/joined/Dockerfile.joined-luna" "$scratch/joined" >/dev/null
           image_id() { docker image inspect --format '{{.Id}}' "$1"; }
           timeout --signal=INT --kill-after=40s 145s python3 -B "$fixture/joined_rehearse.py" \
-            --helpers "$fixture/probe.py" --local-development --joined-profiles --joined-runtime \
+            --helpers "$boundary/probe.py" --local-development --joined-profiles --joined-runtime \
             --image "$(image_id factory-boundary-joined:local)" \
             --gateway-image "$(image_id factory-boundary-gateway:local)" \
             --browser-image "$(image_id factory-boundary-base:local)"
