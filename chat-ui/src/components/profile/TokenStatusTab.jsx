@@ -1,17 +1,5 @@
-/**
- * TokenStatusTab — profile tab showing a user's AI token balance.
- *
- * Rendered on /me when the app declares token_wallets in subscriptions.yaml.
- * Receives { tab, data } props from ProfilePage. The platform pre-hydrates
- * `data` via the billing_portal module's get_token_status action (mozaikspay
- * apps) or from the OSS built-in platform_builtin token tab injection.
- *
- * Data shape (from wallet_summaries_for_config or get_token_status):
- *   { wallets: [{ wallet_id, label, unit, balance, plan_allowances: [{token_amount}] }],
- *     plan_id, source }
- */
-
 import { useState, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { useChatUI } from '../../context/ChatUIContext'
 
 // ---------------------------------------------------------------------------
@@ -35,35 +23,13 @@ function getApiBase(config, api) {
 // Sub-components
 // ---------------------------------------------------------------------------
 
-function UsageBar({ used, allowance, unit }) {
-  if (allowance == null || allowance <= 0) return null
-  const pct = Math.min(100, Math.max(0, (used / allowance) * 100))
-  const isLow = pct >= 80
-  const barClass = isLow ? 'bg-warning' : 'bg-primary'
-
-  return (
-    <div className="mt-2 space-y-1">
-      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-        <div
-          className={`h-full rounded-full transition-all ${barClass}`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {used.toLocaleString()} of {allowance.toLocaleString()} {unit} used this period
-        {isLow && (
-          <span className="ml-2 font-medium text-warning">— running low</span>
-        )}
-      </p>
-    </div>
-  )
-}
-
 function WalletRow({ wallet }) {
-  const balance = wallet.balance ?? 0
-  const allowance = wallet.plan_allowances?.[0]?.token_amount ?? null
-  const used = allowance !== null ? Math.max(0, allowance - balance) : null
+  const balance = wallet.balance?.balance ?? wallet.balance
+  const balanceKnown = Number.isFinite(balance)
   const unit = wallet.unit || 'tokens'
+  const allowances = (wallet.plan_allowances || []).filter(
+    (allowance) => Number.isFinite(allowance.amount ?? allowance.token_amount),
+  )
 
   return (
     <div className="rounded-2xl border border-border bg-card px-5 py-4">
@@ -71,18 +37,19 @@ function WalletRow({ wallet }) {
         <span className="text-sm font-semibold text-foreground">
           {wallet.label || wallet.wallet_id}
         </span>
-        <span className="tabular-nums text-sm font-medium text-foreground">
-          {balance.toLocaleString()}{' '}
-          <span className="font-normal text-muted-foreground">{unit} remaining</span>
+        <span className="tabular-nums text-sm text-foreground">
+          {balanceKnown ? `${balance.toLocaleString()} ${unit} remaining` : 'Balance unavailable'}
         </span>
       </div>
-
-      {used !== null && allowance !== null && (
-        <UsageBar used={used} allowance={allowance} unit={unit} />
-      )}
-
-      {allowance == null && (
-        <p className="mt-1 text-xs text-muted-foreground">No allowance configured for current plan.</p>
+      {!!allowances.length && (
+        <ul className="mt-1 text-xs text-muted-foreground">
+          {allowances.map((allowance, index) => (
+            <li key={index}>
+              {(allowance.amount ?? allowance.token_amount).toLocaleString()} {unit}
+              {' · '}{allowance.label || `${allowance.cadence || 'plan'} allowance`}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )
@@ -142,14 +109,10 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
       return
     }
     // Fall back to fetching /api/me/tokens
-    if (!apiBase) {
-      setWallets([])
-      return
-    }
     setLoading(true)
     setError(null)
     try {
-      const token = await auth?.getToken?.()
+      const token = (await auth?.getAccessToken?.()) ?? (await auth?.getToken?.())
       const headers = {}
       if (token) headers['Authorization'] = `Bearer ${token}`
       const res = await fetch(`${apiBase}/api/me/tokens`, { headers })
@@ -165,15 +128,19 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
 
   useEffect(() => { load() }, [load])
 
-  if (loading) return <Spinner />
-  if (error) return <ErrorBox message={`Could not load token balance: ${error}`} />
-  if (!wallets || wallets.length === 0) return <Empty />
+  let walletContent = <Empty />
+  if (loading) walletContent = <Spinner />
+  else if (error) walletContent = <ErrorBox message={`Could not load token balance: ${error}`} />
+  else if (wallets?.length) walletContent = wallets.map((wallet) => <WalletRow key={wallet.wallet_id} wallet={wallet} />)
 
   return (
     <div className="space-y-3">
-      {wallets.map((wallet) => (
-        <WalletRow key={wallet.wallet_id} wallet={wallet} />
-      ))}
+      {tab?.module_id === 'billing_portal' && tab.visibility === 'owner_only' && (
+        <Link to="/billing" className="inline-flex text-sm font-medium text-primary underline">
+          Manage my plan and payments
+        </Link>
+      )}
+      {walletContent}
     </div>
   )
 }

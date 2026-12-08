@@ -363,13 +363,16 @@ def test_billing_portal_reactions_are_read_only() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_billing_portal_profile_tab_declared_for_token_status() -> None:
+def test_billing_portal_profile_page_is_private() -> None:
     profile = _read_yaml(
         TEMPLATES / "modules" / "billing_portal" / "contracts" / "profile.yaml"
     )
-    assert profile.get("schema_version") == "mozaiks.profile.v1"
-    tab_ids = {tab["id"] for tab in (profile.get("tabs") or [])}
-    assert "tokens" in tab_ids
+    assert profile["schema_version"] == "mozaiks.profile.v2"
+    page, = profile["pages"]
+    assert page["id"] == page["route"] == "tokens"
+    assert page["visibility"] == "owner_only"
+    assert "action" not in page
+    assert page["component"] == "TokenStatusTab"
 
 
 def test_billing_portal_admin_panels_declared_for_usage_page() -> None:

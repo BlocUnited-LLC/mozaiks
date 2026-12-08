@@ -82,7 +82,7 @@ def _tab_to_page(tab: dict[str, Any], module_id: str) -> dict[str, Any]:
         "order": tab.get("order", 100),
         "renderer": "custom_component",
         "component": tab.get("component") or "",
-        "visibility": "public",
+        "visibility": "owner_only" if tab.get("component") == "TokenStatusTab" else "public",
         "action": tab.get("action"),
         "icon": None,
         "description": None,

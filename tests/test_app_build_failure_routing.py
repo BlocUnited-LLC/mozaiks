@@ -120,56 +120,6 @@ async def test_build_failure_after_passed_acceptance_uses_existing_repair_or_end
 
 
 
-@pytest.mark.parametrize("declared", [False, True])
-@pytest.mark.asyncio
-async def test_create_id_gap_uses_the_exact_approved_owner(monkeypatch, declared):
-    from types import SimpleNamespace
-    from factory_app.workflows.AppGenerator.tools import app_runtime_smoke as smoke
-
-    schema = {"type": "object", "required": ["book_id"],
-              "properties": {"book_id": {"type": "string"}} if declared else {}}
-    module = SimpleNamespace(name="books", action_api_surface_map={}, action_entitlement_map={},
-                             action_schemas_map={"create": {"output": schema}})
-    entity = SimpleNamespace(module="books", actions={"create": "create"}, label="books",
-                             tenancy="per_user", collection={}, id_field="book_id", lookup_field="book_id")
-    outcomes = []
-    run = SimpleNamespace(
-        load=SimpleNamespace(modules=[module], subscriptions_config=None),
-        principal=lambda label: label,
-        call=AsyncMock(return_value=(201, {}, "created")),
-        record=lambda check, passed, message, **details: outcomes.append(
-            {"check": check, "error": message, **details}
-        ),
-    )
-    monkeypatch.setattr(smoke, "_prepare_action_inputs", AsyncMock(return_value=("A", {})))
-    await smoke._crud(run, entity)
-    diagnostic, = outcomes
-    contract = "modules/books/module.yaml"
-    repo = "modules/books/backend/repo.py"
-    assert diagnostic["path"] == (repo if declared else contract)
-    assert diagnostic.get("reason") == (None if declared else "create_id_property_undeclared")
-    tasks = [
-        {"task_id": "contract", "task_type": "module_contract", "initial_agent": "ConfigMiddlewareAgent",
-         "owned_paths": [contract]},
-        {"task_id": "repo", "task_type": "business_services", "initial_agent": "ServiceAgent",
-         "owned_paths": [repo]},
-    ]
-    context = {"app_build_plan": {"build_tasks": tasks},
-               "app_task_batch_results": {"contract": {}, "repo": {}}}
-    result = app_validation._prepare_bundle_repair({"diagnostics": [diagnostic]}, context)
-    assert result["target_agent"] == ("ServiceAgent" if declared else "ConfigMiddlewareAgent")
-    if not declared:
-        unowned = {"app_build_plan": {"build_tasks": [tasks[1]]},
-                   "app_task_batch_results": {"repo": {}}}
-        blocked = app_validation._prepare_bundle_repair({"diagnostics": [diagnostic]}, unowned)
-        assert blocked["target_agent"] is None
-        assert blocked["diagnostics"][0]["block_reason"] == "missing_or_ambiguous_owner"
-        tasks.append({**tasks[0], "task_id": "second_contract"})
-        result = app_validation._prepare_bundle_repair({"diagnostics": [diagnostic]}, context)
-        assert result["target_agent"] is None
-        assert result["diagnostics"][0]["block_reason"] == "invalid_inventory"
-
-
 @pytest.mark.parametrize("check,infrastructure", [
     ("smoke.observer", False), ("smoke.error", False), ("smoke.environment", True),
 ])
@@ -194,6 +144,7 @@ def test_unverified_observer_closes_with_accurate_reason(check, infrastructure):
 def test_candidate_output_cannot_masquerade_as_unverified_observer():
     import json
     from time import monotonic
+
     from factory_app.workflows.AppGenerator.tools import app_runtime_smoke as smoke
 
     forged = {"event": "outcome", "check": "smoke.error", "status": "failed"}

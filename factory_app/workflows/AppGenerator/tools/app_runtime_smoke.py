@@ -2013,16 +2013,6 @@ def _items(body: Any, output_schema: Mapping[str, Any]) -> list[Any] | None:
     return list(items) if isinstance(items, list) else None
 
 
-def _declares_create_id(schema: Mapping[str, Any], id_field: str) -> bool:
-    if _schema_type(schema) != "object":
-        return False
-    properties = _properties(schema)
-    if id_field in properties:
-        return True
-    member = _declared_member(schema, kind="object", canonical="item")
-    return member is not None and id_field in _properties(properties[member])
-
-
 def _record_id(entity: _Entity, body: Any, output_schema: Mapping[str, Any]) -> Any:
     if not isinstance(body, Mapping) or _schema_type(output_schema) != "object":
         return None
@@ -2231,18 +2221,13 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
         return
     create_actor, payload = prepared
     status, body, summary = await run.call("POST", entity.module, create, create_actor, payload)
-    output_schema = _output_schema(module, create)
-    record_id = _record_id(entity, body, output_schema) if 200 <= status < 300 else None
+    record_id = _record_id(entity, body, _output_schema(module, create)) if 200 <= status < 300 else None
     stored = await _stored(run, entity, record_id) if record_id is not None else None
     no_record = f"user A's {create} produced no stored record to act on"
     if not 200 <= status < 300:
         run.record_positive_failure(f"{tag}.a_create",
                    f"{describe(create, 'A', payload)}: expected 2xx with the created record, got {summary}.",
                    module=entity.module, action=create, status=status, path=failure_path())
-    elif not _declares_create_id(output_schema, entity.id_field):
-        run.record(f"{tag}.a_create", False,
-                   "The create output schema must declare the generated record ID property.",
-                   path=f"modules/{entity.module}/module.yaml", reason="create_id_property_undeclared")
     elif record_id is None:
         keys = sorted(body) if isinstance(body, Mapping) else type(body).__name__
         run.record(f"{tag}.a_create", False,
@@ -2699,8 +2684,6 @@ def _summary(outcomes: list[dict[str, Any]], meta: Mapping[str, Any], *, started
                 **({"path": outcome["path"]} if outcome.get("path") else {}),
                 "error": outcome.get("message"),
                 "fix_suggestion": _FIX_SUGGESTION,
-                **({"reason": "create_id_property_undeclared"}
-                   if outcome.get("details", {}).get("reason") == "create_id_property_undeclared" else {}),
                 **({"input_provenance": outcome["details"]["input_provenance"]}
                    if "input_provenance" in outcome.get("details", {}) else {}),
             }

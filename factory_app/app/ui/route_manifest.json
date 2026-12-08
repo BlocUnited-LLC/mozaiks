@@ -327,11 +327,11 @@
     {
       "path": "/apps/:appId/billing",
       "component": "AppBillingPage",
-      "label": "Subscription",
+      "label": "Customer plans",
       "order": 28,
       "meta": {
         "surfaces": ["studio"],
-        "title": "Subscription",
+        "title": "Customer plans",
         "requiresAuth": true,
         "appShell": true,
         "navigation": {
