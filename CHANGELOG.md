@@ -58,7 +58,8 @@ This project follows a practical pre-1.0 changelog format:
   model, the fix and the provider's console; the admin Overview page shows a
   red banner that closes once a call to that model succeeds again, in any
   worker or replica and after a restart (a process that did not record the
-  alert looks for it at most once a minute); and an
+  alert looks for it at its first success and then at most once a minute, so
+  while calls keep succeeding it clears within about a minute); and an
   optional Slack or Discord webhook (`MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL`) is
   posted at most once an hour. The banner names the provider and links to its
   billing or key page only when `MOZAIKS_PROVIDER_ALERT_DETAILS=true`, which

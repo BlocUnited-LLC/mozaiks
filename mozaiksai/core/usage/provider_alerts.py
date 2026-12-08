@@ -17,11 +17,12 @@ details to the operator only:
   hour per alert, however often it closes and reopens.
 
 A later successful call to the same provider and model closes the alert, in
-whichever process it runs: a process closes the alerts it recorded at its next
-success, and checks for alerts recorded elsewhere (by another worker or
-replica, or by itself before a restart) at its first success for that app,
-provider and model, then at most once a minute. An alert nobody closes stops
-showing 24 hours after its last refusal.
+whichever process it runs. A process closes the alerts it recorded at its next
+success. It looks for alerts recorded elsewhere (by another worker or replica,
+or by itself before a restart) at its first success for that app, provider and
+model, then at a success at most once a minute; a success in between does not
+look. An alert whose record lands after the last look, with no success after
+it, is not closed, and stops showing 24 hours after its last refusal.
 
 The log line is written before the refusal is raised. Recording the alert,
 posting the webhook and closing an alert run as background tasks, so neither
@@ -65,7 +66,7 @@ NOTIFY_INTERVAL = timedelta(hours=1)
 ACTIVE_WINDOW = timedelta(hours=24)
 # How often a success looks for alerts this process did not record.
 CLOSE_CHECK_INTERVAL = timedelta(minutes=1)
-# Scopes whose last check is remembered; older checks are forgotten past this.
+# How many scopes' last looks one process remembers; the oldest is forgotten first.
 _CHECKED_LIMIT = 4096
 # A total deadline, not an inactivity timeout, for one webhook post.
 WEBHOOK_DEADLINE_SECONDS = 10.0
@@ -359,10 +360,11 @@ class RuntimeProviderAlertLedger:
         return CloseClaim(scope, at, self._stamp(at), generation)
 
     def _note_checked(self, scope: _AlertScope, at: datetime) -> None:
-        if scope not in self._checked and len(self._checked) >= _CHECKED_LIMIT:
-            # Forget checks old enough that they no longer hold a success back.
-            cutoff = at - CLOSE_CHECK_INTERVAL
-            self._checked = {key: when for key, when in self._checked.items() if when > cutoff}
+        # Kept in the order of the looks, so the first entry is the oldest.
+        self._checked.pop(scope, None)
+        while len(self._checked) >= _CHECKED_LIMIT:
+            # At worst, a forgotten scope looks again before its minute is up.
+            del self._checked[next(iter(self._checked))]
         self._checked[scope] = at
 
     async def close(self, claim: CloseClaim) -> None:

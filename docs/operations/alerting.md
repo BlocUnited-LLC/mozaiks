@@ -96,14 +96,19 @@ operator is told the rest in three places:
 An alert closes when a call to the same provider and model succeeds again,
 in whichever worker or replica serves it, including after a restart; a
 refusal after that reopens it with a new count. The process that recorded the
-alert closes it at its next success. Any other process looks for alerts to
-close at its first success for that app, provider and model, then at most once
-a minute, so a closed banner can lag the recovery by up to a minute. Each
-refusal and success is timed when it happens, not when its write reaches the
-database: a success closes only refusals that came before it, and a refusal
-that came before a close does not reopen the alert, even when the writes
-arrive out of order or from another process. An alert nobody closes stops
-showing 24 hours after its last refusal.
+alert closes it at its next success. Every other process looks for alerts to
+close at its first success for that app, provider and model, and then at a
+success at most once a minute; a success in between does not look. While
+calls keep succeeding, the banner therefore clears within about a minute of
+the recovery. An alert whose record lands after a process's last look, with no
+successful call after it, is not closed: it stops showing 24 hours after its
+last refusal.
+
+Each refusal and success is timed when it happens, not when its write reaches
+the database: a success closes only refusals that came before it, and a
+refusal that came before a close does not reopen the alert, even when the
+writes arrive out of order. Between processes, "before" is judged by each
+process's own clock, so it is only as exact as their clocks agree.
 Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
 database.
 

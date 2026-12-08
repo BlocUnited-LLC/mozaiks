@@ -483,16 +483,21 @@ async def test_successes_with_no_alert_here_look_in_the_database_at_most_once_a_
     assert ledger._closing == {}
 
 
-def test_remembered_looks_are_bounded(monkeypatch) -> None:
+def test_remembered_looks_are_bounded_even_in_a_burst_of_scopes(monkeypatch) -> None:
     monkeypatch.setattr(alerts, "_CHECKED_LIMIT", 3)
     ledger = RuntimeProviderAlertLedger(database=_CountingDatabase())
-    for app in ("app-1", "app-2", "app-3"):
-        assert ledger.begin_close(app_id=app, **GOOGLE, now=_at(0)) is not None
+    apps = [f"app-{n}" for n in range(1, 6)]
 
-    assert ledger.begin_close(app_id="app-4", **GOOGLE, now=_at(2)) is not None
+    # Five scopes look within the same second; at most three are remembered,
+    # and the oldest look is the one forgotten.
+    claims = [ledger.begin_close(app_id=app, **GOOGLE, now=_at(n / 60)) for n, app in enumerate(apps)]
 
-    # Looks older than a minute no longer hold a success back, so they are forgotten.
-    assert list(ledger._checked) == [("app-4", "google", "gemini-3.8-flash")]
+    assert all(claim is not None for claim in claims)
+    assert [scope[0] for scope in ledger._checked] == ["app-3", "app-4", "app-5"]
+    ledger._closing.clear()  # as if those looks had finished
+    # A scope looked at again moves to the newest end.
+    assert ledger.begin_close(app_id="app-3", **GOOGLE, now=_at(2)) is not None
+    assert [scope[0] for scope in ledger._checked] == ["app-4", "app-5", "app-3"]
 
 
 # --- reporting -------------------------------------------------------------------
