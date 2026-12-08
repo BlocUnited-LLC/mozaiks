@@ -1816,6 +1816,19 @@ def _gated_action_owner_page(
     return (referencing or authored or [None])[0] or _planned_page_owner_path(module_id, context_variables, template_paths)
 
 
+def _custom_route_page_paths(context_variables: Any) -> dict[str, str]:
+    """Approved custom route paths mapped to the page file a page task owns."""
+    from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+
+    plan = _context_get(context_variables, "app_build_plan")
+    pages = plan.get("pages") if isinstance(plan, dict) else None
+    return {
+        str(page["route"]): planned_page_path(page)
+        for page in (pages if isinstance(pages, list) else [])
+        if isinstance(page, dict) and page.get("ui_surface") == "custom_react_page" and page.get("route")
+    }
+
+
 def _wiring_repair_errors(
     wiring_result: dict[str, Any], generated_files: dict[str, str], context_variables: Any = None,
 ) -> list[str]:
@@ -1875,7 +1888,7 @@ def _wiring_repair_errors(
         kind = failure.get("test")
         if kind not in {
             "wiring_page_output", "wiring_page_workflow", "wiring_unreachable_gated_action",
-            "wiring_unreachable_canonical_write",
+            "wiring_unreachable_canonical_write", "wiring_ask_context",
         }:
             continue
         if kind == "wiring_unreachable_gated_action":
@@ -1892,6 +1905,11 @@ def _wiring_repair_errors(
             path = authored[0] if authored else _gated_action_owner_page(
                 str(failure.get("action") or ""), page_paths, generated_files, template_paths, context_variables,
             )
+        elif kind == "wiring_ask_context" and failure.get("source") == "route":
+            # A route manifest entry is named by its route path, never looked up
+            # among schema-page names: the custom page its plan approves for
+            # that route is the file a page task owns. Without one it stays unowned.
+            path = _custom_route_page_paths(context_variables).get(str(failure.get("page") or ""))
         else:
             path = page_paths.get(str(failure.get("page") or ""))
         # With no authored page to carry it, the diagnostic is still recorded;
