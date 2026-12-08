@@ -205,4 +205,5 @@ timeout --kill-after=10 150 env -i "PATH=$PATH" "READING_RUNNER_CHROME=${READING
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \
     "READING_BUTTON_SCREENSHOT=$RUNNER_TEMP/reading-preview-button.png" \
+    "READING_FRAME_SCREENSHOT=$RUNNER_TEMP/reading-preview-frame-masked.png" \
     "$node_bin" .local/reading-list-browser/dashboard-renewal.mjs

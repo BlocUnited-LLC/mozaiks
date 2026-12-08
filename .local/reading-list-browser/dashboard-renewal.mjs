@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { classifyPreviewRecovery, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
+import { classifyPreviewRecovery, isReadingPreviewOrigin, reopenReadingWorkbench } from '../reading-list-mongo/browser-journey.mjs';
 import { createRequire } from 'node:module';
 
 function localOrigin(value) {
@@ -56,9 +56,7 @@ try {
   });
   await page.route('**/*', route => {
     const origin = new URL(route.request().url()).origin;
-    const url = new URL(origin);
-    const previewLoopback = (phase === 'reading_list_browser' || phase.startsWith('reading_')) && url.protocol === 'http:' &&
-      url.hostname === '127.0.0.1' && Number(url.port) >= 32768;
+    const previewLoopback = isReadingPreviewOrigin(new URL(origin), phase);
     return [studio, keycloak].includes(origin) || previewLoopback ? route.continue() : route.abort();
   });
   const tokenResponse = grant => page.waitForResponse(response => {
@@ -139,6 +137,9 @@ try {
     await reopenReadingWorkbench(page, saved, {
       subject: subject(initialPayload.access_token),
       stage: enter,
+      captureFrameFailure: process.env.READING_FRAME_SCREENSHOT
+        ? frame => frame.screenshot({path: process.env.READING_FRAME_SCREENSHOT, mask: [frame], timeout: 3000})
+        : undefined,
       captureControl: process.env.READING_BUTTON_SCREENSHOT
         ? control => control.screenshot({path: process.env.READING_BUTTON_SCREENSHOT, timeout: 3000, animations: 'disabled'})
         : undefined,

@@ -80,7 +80,26 @@ export function classifyPreviewRecovery(status, body) {
   return body.sessions.length === 0 ? 'empty' : 'sessions_present';
 }
 
-export async function reopenReadingWorkbench(page, saved, { subject, stage = () => {}, captureControl } = {}) {
+export function isReadingPreviewOrigin(url, phase) {
+  return phase.startsWith('reading_') && url.protocol === 'http:' &&
+    ['localhost', '127.0.0.1'].includes(url.hostname) && !url.username && !url.password &&
+    Number(url.port) >= 32768;
+}
+
+export function readingPreviewFrameClass(value) {
+  try {
+    const url = new URL(value);
+    if (isReadingPreviewOrigin(url, 'reading_preview_iframe')) {
+      return url.searchParams.get('inspect') === 'login' ? 'loopback_login_inspect' : 'loopback_app';
+    }
+    if (url.protocol === 'chrome-error:') return 'browser_error';
+    if (value === 'about:blank') return 'blank';
+    if (url.pathname.includes('/protocol/openid-connect/')) return 'oidc';
+  } catch {}
+  return 'other';
+}
+
+export async function reopenReadingWorkbench(page, saved, { subject, stage = () => {}, captureControl, captureFrameFailure } = {}) {
   assert.equal(saved.workflow, 'AppGenerator');
   for (const key of ['appId', 'chatId', 'artifactId', 'buildRegistryId']) {
     assert.match(saved[key], /^[A-Za-z0-9_-]+$/);
@@ -190,6 +209,28 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   if (captureControl) await captureControl(start).catch(() => {
     console.log(JSON.stringify({phase: 'reading_preview_screenshot', status: 'unavailable'}));
   });
+  const frameResponses = new Map();
+  const consoleCategories = new Set();
+  const onFrameResponse = response => {
+    const url = new URL(response.url());
+    if (!isReadingPreviewOrigin(url, 'reading_preview_iframe')) return;
+    const type = response.request().resourceType();
+    const category = url.pathname === '/api/shell-config' ? 'shell_config'
+      : url.pathname === '/login' ? 'login'
+      : type === 'document' ? 'document' : type === 'script' ? 'script' : null;
+    if (category) frameResponses.set(category, response.status());
+  };
+  const onConsole = message => {
+    if (message.type() === 'error' || message.type() === 'warning') {
+      const value = message.text();
+      if (/ERR_BLOCKED|ERR_FAILED|ERR_ABORTED/.test(value)) consoleCategories.add('load_failure');
+      else if (/frame-ancestors|refused to frame|x-frame-options/i.test(value)) consoleCategories.add('frame_policy');
+      else if (/issuer|openid|oidc/i.test(value)) consoleCategories.add('identity');
+      else consoleCategories.add('other');
+    }
+  };
+  page.on('response', onFrameResponse);
+  page.on('console', onConsole);
   stage('reading_preview_click');
   await start.click({timeout: 8000});
   stage('reading_preview_iframe');
@@ -197,8 +238,22 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   await preview.waitFor({state: 'visible', timeout: 60000});
   assert.equal(page.context().pages().length, pages);
   stage('reading_preview_login_screen');
-  await page.frameLocator('iframe[title="Draft app preview"]').getByRole('heading', {name: 'Sign in', exact: true})
-    .waitFor({state: 'visible', timeout: 15000});
+  const login = page.frameLocator('iframe[title="Draft app preview"]').getByRole('heading', {name: 'Sign in', exact: true});
+  const frameSrc = readingPreviewFrameClass(await preview.getAttribute('src'));
+  let loginVisible = false;
+  try {
+    await login.waitFor({state: 'visible', timeout: 15000});
+    loginVisible = true;
+  } finally {
+    const child = page.frames().find(frame => frame.parentFrame() === page.mainFrame());
+    console.log(JSON.stringify({
+      phase: 'reading_preview_frame', frameSrc, frameUrl: readingPreviewFrameClass(child?.url()),
+      loginVisible, statuses: Object.fromEntries(frameResponses), consoleCategories: [...consoleCategories],
+    }));
+    page.off('response', onFrameResponse);
+    page.off('console', onConsole);
+    if (!loginVisible && captureFrameFailure) await captureFrameFailure(preview).catch(() => {});
+  }
   return preview;
 }
 
