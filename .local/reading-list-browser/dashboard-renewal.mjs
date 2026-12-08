@@ -95,17 +95,25 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors, layo
       enter(index === 0 ? 'reading_owner_preview_login' : 'reading_member_preview_login');
       let scope;
       if (index === 0) {
+        enter('reading_owner_popup_open');
         const opened = ownerPage.waitForEvent('popup', {timeout: 12000});
         void opened.catch(() => {});
         await ownerFrame.getByRole('button', {name: /^Sign in(?: or create account)?$/i}).click({timeout: 10000});
         const popup = await opened;
+        enter('reading_owner_popup_form_state');
         const needsForm = await Promise.race([
           popup.locator('#username').waitFor({state: 'visible', timeout: 12000}).then(() => true),
           popup.waitForEvent('close', {timeout: 14000}).then(() => false),
         ]);
         if (needsForm) {
-          assert(identityRoute(new URL(popup.url())), 'Expected disposable popup issuer');
+          enter('reading_owner_popup_issuer_client');
+          const destination = new URL(popup.url());
+          assert(identityRoute(destination), 'Expected disposable popup issuer');
+          console.log(JSON.stringify({phase, issuerRoute: true, clientPresent: destination.searchParams.has('client_id')}));
+          enter('reading_owner_popup_exchange');
           await fillPreviewLogin(popup, actor);
+        } else {
+          console.log(JSON.stringify({phase, credentialForm: false, popupClosed: true}));
         }
         scope = ownerFrame;
       } else {
@@ -122,9 +130,9 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors, layo
         await fillPreviewLogin(memberPage, actor);
         scope = memberPage;
       }
+      enter(index === 0 ? 'reading_owner_preview_callback_identity' : 'reading_member_preview_callback_identity');
       const id = await waitPreviewIdentity(scope, actor);
       assert(!slots.some(slot => slot.id === id), 'Preview identity was shared across accounts');
-      if (layout) await assertReadingLayout(scope, layout);
       enter('reading_private_access_before_create');
       const initial = await readPreviewState(scope);
       console.log(JSON.stringify({phase, owner: index === 0, admin: initial.admin, books: initial.books}));
@@ -183,6 +191,10 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors, layo
       assert.deepEqual(state.items.map(item => item.title), [book]);
       assert.equal(state.items[0].book_id, 'fixture-private-book');
       await scope.getByRole('cell', {name: book, exact: true}).waitFor({timeout: 10000});
+      if (layout) {
+        enter('reading_populated_preview_layout');
+        await assertReadingLayout(scope, layout);
+      }
       const plan = typeof state.items[0].reading_plan === 'string' && state.items[0].reading_plan.trim().length > 0;
       console.log(JSON.stringify({phase, owner: index === 0, reloaded: true, ownOnly: true}));
       console.log(JSON.stringify({phase: 'reading_plan_readback', owner: index === 0, planPresent: plan}));
@@ -233,6 +245,13 @@ try {
       [keycloak, '/realms/native-fixture/.well-known/openid-configuration', 'oidc_discovery'],
       [keycloak, '/realms/native-fixture/protocol/openid-connect/auth', 'oidc_authorization'],
     ];
+    if (phase.startsWith('reading_')) {
+      if (url.origin === keycloak && url.pathname === '/realms/native-fixture/protocol/openid-connect/token') {
+        console.log(JSON.stringify({phase, endpoint: 'preview_oidc_exchange', status: response.status()}));
+      } else if (isReadingPreviewOrigin(url, phase) && url.pathname === '/auth/callback') {
+        console.log(JSON.stringify({phase, endpoint: 'preview_oidc_callback', status: response.status()}));
+      }
+    }
     for (const [origin, pathname, endpoint] of endpoints) {
       if (url.origin === origin && url.pathname === pathname) {
         console.log(JSON.stringify({ phase, endpoint, status: response.status() }));

@@ -211,6 +211,12 @@ export async function openExactReadingBuild(page, saved, {
   assert.equal(bundleBody.artifact_version_id, saved.artifactId);
   assert.equal(bundleBody.app_id, targetAppId);
   assert.equal(bundleBody.build_family, 'app_bundle');
+  const lifecycle = bundleBody.review?.lifecycle_status;
+  const validation = bundleBody.workbench?.app_validation_status;
+  console.log(JSON.stringify({phase: 'reading_selected_preview_state',
+    lifecycle: ['draft', 'current', 'stale', 'archived', 'superseded'].includes(lifecycle) ? lifecycle : 'unknown',
+    validation: ['pending', 'passed', 'failed', 'skipped'].includes(validation) ? validation : 'unknown',
+  }));
   const pages = page.context().pages().length;
   const start = page.getByRole('button', {name: 'Start draft preview', exact: true});
   stage('reading_preview_recovery_headers');
