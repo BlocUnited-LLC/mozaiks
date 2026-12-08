@@ -13,7 +13,7 @@ export const brief = [
 
 export const revision = 'Change the Add book panel heading to “Save a book” and move it above the list. Preserve owner privacy, save/read behavior, the reading-plan workflow, and all data bindings.';
 
-const pin = '61e335a0f4a57a2b37f0a7a12e77262a20667a6f';
+const pin = '395e72f3b82de3f3f594a13cbcf86359f057f5e3';
 const approvedReview = new Set(['concept', 'design_docs', 'app_review']);
 
 export function assertFixturePreflight(receipt) {

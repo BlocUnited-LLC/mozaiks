@@ -139,6 +139,7 @@ async def verify_reading_list_persistence(root, record, data_contract, auth, mon
             denied = await api.post("/api/modules/books/apply_reading_plan_result", headers=other,
                                     json={"reading_plan": "Reject"})
             assert denied.status_code in {403, 404}
+            print('reading_plan_typed_result_persisted=true')
     finally:
         invalidate_workflow_structured_outputs(workflow)
         try:

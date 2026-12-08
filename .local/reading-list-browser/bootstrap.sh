@@ -12,7 +12,7 @@ mongo_image=mongo:7
 keycloak_image=quay.io/keycloak/keycloak:26.0
 timeout 10 docker image inspect "$mongo_image" "$keycloak_image" >/dev/null
 if [[ "$mode" != dashboard ]]; then
-    test "$(git rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
+    test "$(git rev-parse HEAD)" = 395e72f3b82de3f3f594a13cbcf86359f057f5e3
     [[ ${NATIVE_PREVIEW_IMAGE_ID:-} =~ ^sha256:[0-9a-f]{64}$ ]]
     timeout 10 docker image inspect "$NATIVE_PREVIEW_IMAGE_ID" >/dev/null
 fi
@@ -114,7 +114,7 @@ realm = {
                "credentials": [{"type": "password", "value": password, "temporary": False}]}],
 }
 if registrar:
-    realm["accessTokenLifespan"] = 300
+    realm["accessTokenLifespan"] = 75
     realm["clients"].append({"clientId": "fixture-registrar", "protocol": "openid-connect",
                              "enabled": True, "secret": registrar, "serviceAccountsEnabled": True,
                              "publicClient": False, "standardFlowEnabled": False,
@@ -174,7 +174,6 @@ peer=$(timeout 10 docker inspect --format '{{.NetworkSettings.Networks.bridge.IP
 isolated=(env -i "PATH=$PATH" "TMPDIR=/tmp" PYTHON_DOTENV_DISABLED=1 AUTH_ENABLED=true AUTH_PROVIDER=keycloak
     "PLATFORM_PATH=$root/factory_app/app" "PYTHONPATH=$root" "KEYCLOAK_URL=$identity"
     KEYCLOAK_REALM=native-fixture KEYCLOAK_CLIENT_ID=native-studio
-    KEYCLOAK_APP_ID_CLAIM=app_id
     "MOZAIKS_OIDC_AUTHORITY=$issuer" "VITE_OIDC_AUTHORITY=$issuer" VITE_OIDC_CLIENT_ID=native-studio
     "VITE_OIDC_REDIRECT_URI=$web/auth/callback" "FRONTEND_URL=$web" "REACT_DEV_ORIGIN=$web"
     "MOZAIKS_BACKEND_URL=$api" MONGO_URI=mongodb://127.0.0.1:27028/mozaiksai)
@@ -200,7 +199,8 @@ ready "$api/api/shell-config"
 web_pid=$!
 ready "$web/login"
 printf 'native_loopback_services_ready=true\n'
-timeout --kill-after=10 150 env -i "PATH=$PATH" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
+mkdir -m 700 "$scratch/chrome-home"
+timeout --kill-after=10 150 env -i "PATH=$PATH" "HOME=$scratch/chrome-home" "READING_RUNNER_CHROME=${READING_RUNNER_CHROME:-}" \
     AUTH_PROVIDER=keycloak "NATIVE_STUDIO_ORIGIN=$web" "NATIVE_KEYCLOAK_ORIGIN=$identity" \
     "NATIVE_FIXTURE_USERNAME=$username" "NATIVE_FIXTURE_PASSWORD=$password" \
     "NATIVE_OWNER_SESSION=$scratch/owner-session.json" "READING_FIXTURE_PYTHON=$python_bin" \

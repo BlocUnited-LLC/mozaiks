@@ -216,7 +216,8 @@ try {
   const tokenResponse = grant => page.waitForResponse(response => {
     const url = new URL(response.url());
     return url.origin === keycloak && url.pathname.endsWith('/protocol/openid-connect/token') &&
-      new URLSearchParams(response.request().postData() ?? '').get('grant_type') === grant;
+      new URLSearchParams(response.request().postData() ?? '').get('grant_type') === grant &&
+      new URLSearchParams(response.request().postData() ?? '').get('client_id') === 'native-studio';
   }, { timeout: 110000 });
   const dashboard = () => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -257,6 +258,7 @@ try {
   const firstToken = await initial;
   assert.equal(firstToken.status(), 200);
   const initialPayload = await firstToken.json();
+  const originalTokenExpiresAt = Date.now() + initialPayload.expires_in * 1000;
   if (process.env.NATIVE_OWNER_SESSION) {
     assert.ok(Number.isInteger(initialPayload.expires_in) && initialPayload.expires_in <= 300);
     await writeFile(process.env.NATIVE_OWNER_SESSION, JSON.stringify({
@@ -267,7 +269,7 @@ try {
     console.log(JSON.stringify({ phase: 'synthetic_owner_session', status: 200 }));
     enter('reading_list_draft_registration');
     const pkg = '.local/reading-list-mongo';
-    const seed = spawnSync(process.env.READING_FIXTURE_PYTHON, ['-B', '-m', 'pytest', '-q',
+    const seed = spawnSync(process.env.READING_FIXTURE_PYTHON, ['-B', '-m', 'pytest', '-q', '-s',
       '--basetemp', join(dirname(process.env.NATIVE_OWNER_SESSION), 'pytest'), '-o', 'addopts=', '-p', 'no:cacheprovider', '--tb=short',
       pkg + '/test_reading_list_build_handoff.py::test_reading_list_reaches_reviewed_design[True]'], {
       timeout: 45000, encoding: 'utf8', env: {
@@ -278,6 +280,7 @@ try {
         MOZAIKS_STUDIO_OPENAI_MODEL: 'gpt-6-luna', MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API: 'false',
         MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT: 'none', MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION: '1',
         MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF: process.env.NATIVE_OWNER_SESSION,
+        MOZAIKS_RUN_READING_LIST_REAL_MONGO: '1',
       },
     });
     if (seed.status !== 0) {
@@ -285,6 +288,9 @@ try {
       console.log(JSON.stringify({phase, status: 'failed', category: stage?.trim().split(/\s+/)[1]?.split(':')[0] || 'test_exit'}));
       throw new Error('Reading List registration failed');
     }
+    assert(seed.stdout.includes('reading_plan_typed_result_persisted=true'));
+    assert(seed.stdout.includes('owned_reading_list_database_absent=true'));
+    console.log(JSON.stringify({phase: 'reading_plan_mongo_fixture', persisted: true, ownerOnly: true, databaseRemoved: true, modelCalled: false}));
     const saved = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-list-workbench.json')));
     await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
     enter('reading_list_browser');
@@ -301,6 +307,18 @@ try {
     console.log(JSON.stringify({phase, workbenchReopened: true, iframeVisible: true}));
     const identities = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'private-identities.json')));
     await exercisePreviewAccounts(browser, page, preview, identities);
+    enter('reading_studio_short_token_renewal');
+    const renew = await refreshed;
+    assert.equal(renew.status(), 200);
+    assert.equal(subject((await renew.json()).access_token), subject(initialPayload.access_token));
+    const afterExpiry = originalTokenExpiresAt - Date.now() + 1000;
+    if (afterExpiry > 0) await new Promise(resolve => setTimeout(resolve, afterExpiry));
+    const dashboardAfterExpiry = dashboard();
+    void dashboardAfterExpiry.catch(() => {});
+    const document = await page.goto(studio + '/apps', {timeout: 12000});
+    assert.equal(document?.status(), 200);
+    assert.equal((await dashboardAfterExpiry).status(), 200);
+    console.log(JSON.stringify({phase, refresh: 200, dashboard: 200, sameSubject: true, afterOriginalExpiry: true}));
   } else {
   const lifetime = initialPayload.expires_in;
   assert.ok(Number.isInteger(lifetime) && lifetime >= 20 && lifetime <= 90,

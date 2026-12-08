@@ -25,23 +25,20 @@ jobs:
           fetch-depth: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
+          ref: 395e72f3b82de3f3f594a13cbcf86359f057f5e3
           path: joined-product
           persist-credentials: false
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = e32b56da20560f799b58fa194f061df94a3f60b4
-          test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
+          test "$(git rev-parse HEAD^)" = 8e9e7a3f95dcaa46977c45bb1b28ec879dd7d55c
+          test "$(git -C joined-product rev-parse HEAD)" = 395e72f3b82de3f3f594a13cbcf86359f057f5e3
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/dashboard-renewal.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
-          patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
-          printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
-          git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,dashboard-renewal.mjs} "$m"/{browser-journey.mjs,reading_list_mongo.py,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           mkdir -p "joined-product/$b" "joined-product/$m"
           cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "joined-product/$b/"
-          cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
+          cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_mongo.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
           bash -n "$b/bootstrap.sh"
           node --check "$m/browser-journey.mjs"
       - name: Install reviewed product and browser dependencies
@@ -65,6 +62,7 @@ jobs:
           install_bounded chat_ui 35s npm --prefix chat-ui ci --no-audit --no-fund
           install_bounded web_shell 40s npm --prefix web_shell ci --no-audit --no-fund
       - name: Preflight runner Chrome without installation
+        working-directory: joined-product/web_shell
         run: |
           set -euo pipefail
           chrome=/opt/google/chrome/chrome
@@ -75,6 +73,24 @@ jobs:
             exit 1
           fi
           timeout 10s "$chrome" --version
+          home="$(mktemp -d "$RUNNER_TEMP/reading-chrome-home.XXXXXXXX")"
+          trap 'rm -rf -- "$home"' EXIT
+          timeout --kill-after=5s 20s env -i "PATH=$PATH" "HOME=$home" "READING_RUNNER_CHROME=$chrome" node <<'JS'
+          const { chromium } = require('@playwright/test');
+          (async () => {
+            const browser = await chromium.launch({executablePath: process.env.READING_RUNNER_CHROME, timeout: 12000});
+            try {
+              const page = await browser.newPage();
+              await page.goto('about:blank', {timeout: 3000});
+              console.log('isolated_chrome_ready=' + browser.version());
+            } finally {
+              await browser.close();
+            }
+          })().catch(error => {
+            console.error('chrome_readiness=' + (error.name === 'TimeoutError' ? 'timeout' : 'launch_failed'));
+            process.exitCode = 1;
+          });
+          JS
           echo "READING_RUNNER_CHROME=$chrome" >> "$GITHUB_ENV"
       - name: Load disposable images and build pinned preview runtime
         working-directory: joined-product
