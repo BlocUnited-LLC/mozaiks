@@ -31,11 +31,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = a93dd0e30b1233a34dc98e076448836cb8d71ab3
+          test "$(git rev-parse HEAD^)" = e32b56da20560f799b58fa194f061df94a3f60b4
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,dashboard-renewal.mjs} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/dashboard-renewal.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"

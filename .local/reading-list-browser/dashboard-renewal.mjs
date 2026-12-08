@@ -134,19 +134,41 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors) {
 
     for (const [index, slot] of slots.entries()) {
       const {scope, book} = slot;
-      enter('reading_create_book');
-      await scope.getByLabel('Book title', {exact: true}).fill(book, {timeout: 8000});
-      // All readers use the same logical key. Per-user scoping must keep them separate.
-      await scope.getByLabel('Book key', {exact: true}).fill('fixture-private-book', {timeout: 8000});
-      const saved = (index === 0 ? ownerPage : scope).waitForResponse(response =>
-        new URL(response.url()).origin === previewOrigin &&
-        new URL(response.url()).pathname === '/api/modules/books/create_book' &&
-        response.request().method() === 'POST', {timeout: 15000});
-      void saved.catch(() => {});
-      await scope.getByRole('button', {name: 'Add book', exact: true}).click({timeout: 8000});
-      const reply = await saved;
-      console.log(JSON.stringify({phase, owner: index === 0, status: reply.status()}));
+      enter('reading_book_form_found');
+      const title = scope.getByLabel(/^Book title\s*\*$/);
+      const key = scope.getByLabel(/^Book key\s*\*$/);
+      const add = scope.getByRole('button', {name: 'Add book', exact: true});
+      await title.waitFor({state: 'visible', timeout: 8000});
+      await key.waitFor({state: 'visible', timeout: 8000});
+      assert(await title.isEnabled() && await key.isEnabled() && await add.isEnabled());
+
+      enter('reading_book_form_populated');
+      await title.fill(book, {timeout: 8000});
+      // Use the same logical key in each account to exercise per-user scoping.
+      await key.fill('fixture-private-book', {timeout: 8000});
+      assert.equal(await title.inputValue(), book);
+      assert.equal(await key.inputValue(), 'fixture-private-book');
+
+      const observerPage = index === 0 ? ownerPage : scope;
+      const isCreate = request => new URL(request.url()).origin === previewOrigin &&
+        new URL(request.url()).pathname === '/api/modules/books/create_book' && request.method() === 'POST';
+      const request = observerPage.waitForRequest(isCreate, {timeout: 12000});
+      const result = observerPage.waitForResponse(response => isCreate(response.request()), {timeout: 15000});
+      void request.catch(() => {});
+      void result.catch(() => {});
+      enter('reading_book_create_request');
+      await add.click({timeout: 8000});
+      const sent = await request;
+      const body = sent.postDataJSON();
+      assert.equal(body.title, book);
+      assert.equal(body.book_id, 'fixture-private-book');
+
+      enter('reading_book_create_response');
+      const reply = await result;
+      const recordIdMatches = reply.ok() && (await reply.json())?.book_id === 'fixture-private-book';
+      console.log(JSON.stringify({phase, owner: index === 0, status: reply.status(), recordIdMatches}));
       assert.equal(reply.status(), 200);
+      assert.equal(recordIdMatches, true);
     }
 
     for (const [index, {scope, actor, book, id}] of slots.entries()) {
@@ -160,7 +182,8 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors) {
       assert.equal(state.items[0].book_id, 'fixture-private-book');
       await scope.getByRole('cell', {name: book, exact: true}).waitFor({timeout: 10000});
       const plan = typeof state.items[0].reading_plan === 'string' && state.items[0].reading_plan.trim().length > 0;
-      console.log(JSON.stringify({phase, owner: index === 0, reloaded: true, ownOnly: true, planPresent: plan}));
+      console.log(JSON.stringify({phase, owner: index === 0, reloaded: true, ownOnly: true}));
+      console.log(JSON.stringify({phase: 'reading_plan_readback', owner: index === 0, planPresent: plan}));
       if (index === 2 && process.env.READING_BUTTON_SCREENSHOT) {
         await scope.getByRole('table').screenshot({
           path: join(dirname(process.env.READING_BUTTON_SCREENSHOT), 'reading-preview-private-books.png'),
