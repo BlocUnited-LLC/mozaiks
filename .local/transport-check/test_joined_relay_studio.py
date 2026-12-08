@@ -27,6 +27,9 @@ from mozaiksai.core.workflow.agents import factory
 from trusted_dispatch import Worker
 import test_reading_list_build_handoff as reading
 from test_luna_reading_design_save import persistence  # noqa: F401
+# Pytest discovers fixtures on the collected module, not on a helper module
+# whose test function is invoked directly.
+from tests.test_runtime_owner_scoping_http import http_runtime  # noqa: F401
 
 URL = "http://fixture.invalid/v1"
 CAMPAIGN = "reading-list-studio"
@@ -665,7 +668,7 @@ async def run_joined_relay_studio_fixture(tmp_path, monkeypatch, persistence, re
 def registration_failure(exc):
     """Return only a fixed phase, exception category, and fixture line number."""
     allowed_types = {"AssertionError", "ValueError", "RuntimeError", "TypeError", "AttributeError",
-                     "KeyError", "ModuleNotFoundError", "RelayRefusal", "ValidationError"}
+                     "KeyError", "ModuleNotFoundError", "RelayRefusal", "ValidationError", "FixtureLookupError"}
     category = type(exc).__name__
     category = category if category in allowed_types else "OtherError"
     for frame in reversed(traceback.extract_tb(exc.__traceback__)):
