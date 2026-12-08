@@ -338,9 +338,27 @@ try {
             signal: AbortSignal.timeout(60000)});
           // Return only status and validation category to the driver.
           const value = await response.json().catch(() => null);
-          return {status: response.status, validation: value?.validation_status ?? null};
-        }, {path, method: options.method}).then(({status, validation}) => ({
-          status: () => status, json: async () => ({validation_status: validation}),
+          const status = value => ['pending', 'passed', 'failed', 'skipped'].includes(value) ? value : 'unknown';
+          const acceptance = value?.workbench?.integration_test_result;
+          const smoke = acceptance?.app_runtime_smoke;
+          const code = response.status === 401 || response.status === 403 ? 'authorization'
+            : response.status === 404 ? 'not_found'
+            : value?.detail === 'Draft archive identity or compilation inputs could not be verified' ? 'immutable_inputs'
+            : response.status === 409 ? 'conflict'
+            : response.status === 503 ? 'validation_unavailable'
+            : smoke?.skipped_reason === 'MOZAIKS_APP_RUNTIME_IMAGE_ID must name an immutable local image ID'
+              ? 'validation_image_missing'
+              : smoke?.skipped_reason === 'contained Docker image is unavailable' ? 'validation_image_unavailable'
+              : smoke?.skipped_reason === 'contained Docker validation is unavailable' ? 'validation_docker_unavailable'
+              : status(smoke?.status) === 'skipped' ? 'runtime_smoke_skipped'
+              : status(smoke?.status) === 'failed' ? 'runtime_smoke_failed'
+              : status(smoke?.status) === 'pending' ? 'runtime_smoke_pending' : 'none';
+          return {http: response.status, code, validation_status: status(value?.validation_status),
+            artifactMatches: value?.artifact_version_id === new URL(path, location.origin).pathname.split('/').at(-2),
+            acceptance: status(acceptance?.status), smoke: status(smoke?.status),
+            build: status(value?.workbench?.app_validation_status)};
+        }, {path, method: options.method}).then(({http, ...summary}) => ({
+          status: () => http, json: async () => summary,
         })),
         exercise: async (artifact, flags) => {
           const preview = artifact === pair.parent

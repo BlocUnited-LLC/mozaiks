@@ -196,6 +196,9 @@ if [[ "$mode" != dashboard ]]; then
         "MOZAIKS_KEYCLOAK_PREVIEW_REGISTRAR_CLIENT_SECRET=$registrar_secret"
         "MOZAIKS_PREVIEW_ENV_AUTH_JWKS_URL=http://$peer:8080/realms/native-fixture/protocol/openid-connect/certs"
         "LOGS_BASE_DIR=$scratch/runtime-logs")
+    if [[ "${READING_DUAL_FIXTURE:-0}" == 1 ]]; then
+        isolated+=("MOZAIKS_APP_RUNTIME_IMAGE_ID=$NATIVE_PREVIEW_IMAGE_ID")
+    fi
 fi
 "${isolated[@]}" "$python_bin" -B -c '
 from mozaiksai.core.sandbox.preview_sessions import resolve_preview_provider

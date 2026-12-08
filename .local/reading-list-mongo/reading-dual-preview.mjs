@@ -34,8 +34,15 @@ export async function compareReadingPreviews({pair, request, exercise, release, 
   const revalidated = await request(route + '/revalidate' + query, {method: 'POST'});
   stage('reading_child_revalidation_result');
   console.log(JSON.stringify({phase: 'reading_child_revalidation_result', status: revalidated.status()}));
-  assert.equal(revalidated.status(), 200);
   const evidence = await revalidated.json();
+  console.log(JSON.stringify({phase: 'reading_child_revalidation_code', code: evidence.code}));
+  assert.equal(revalidated.status(), 200);
+  stage('reading_child_persisted_validation');
+  const stored = await request(route + '/bundle' + query, {method: 'GET'});
+  const storedEvidence = await stored.json();
+  console.log(JSON.stringify({phase: 'reading_child_persisted_validation', status: stored.status(), ...storedEvidence}));
+  assert.equal(stored.status(), 200);
+  assert.equal(storedEvidence.artifactMatches, true);
   console.log(JSON.stringify({phase: 'reading_child_validation_state',
     validation: ['pending', 'passed', 'failed', 'running'].includes(evidence.validation_status)
       ? evidence.validation_status : 'unknown'}));
@@ -44,6 +51,9 @@ export async function compareReadingPreviews({pair, request, exercise, release, 
     assert.equal((await accept()).status(), 409);
     throw new Error('reading_child_runtime_validation_unpassed');
   }
+  assert.equal(storedEvidence.smoke, 'passed');
+  assert.equal(storedEvidence.acceptance, 'passed');
+  assert.equal(storedEvidence.build, 'passed');
   const accepted = await accept();
   console.log(JSON.stringify({phase: 'reading_child_acceptance', status: accepted.status()}));
   assert.equal(accepted.status(), 200);
