@@ -114,7 +114,7 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
     setLoading(true)
     setError(null)
     try {
-      const token = await auth?.getToken?.()
+      const token = (await auth?.getAccessToken?.()) ?? (await auth?.getToken?.())
       const headers = {}
       if (token) headers['Authorization'] = `Bearer ${token}`
       const res = await fetch(`${apiBase}/api/me/tokens`, { headers })
