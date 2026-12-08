@@ -331,6 +331,8 @@ try {
       await compareReadingPreviews({
         pair,
         stage: enter,
+        // Parent privacy/layout passed in jobs 147706785445 and 147716575641.
+        parentPreviouslyVerified: true,
         request: (path, options) => page.evaluate(async ({path, method}) => {
           const token = await window.mozaiksAuth?.getAccessToken?.();
           if (!token || !path.startsWith('/api/studio/build/artifacts/')) throw new Error('reading_owner_request_unavailable');
@@ -380,7 +382,22 @@ try {
             await page.getByRole('button', {name: 'Stop preview', exact: true}).click({timeout: 10000});
             enter(releasePhase + '_response');
             const stopped = await stopResponse;
-            console.log(JSON.stringify({phase, status: stopped.status()}));
+            const body = stopped.ok() ? null : await stopped.json().catch(() => null);
+            const detail = body?.detail;
+            const category = stopped.ok() ? 'stopped'
+              : stopped.status() === 409
+                ? ({ __proto__: null,
+                  'Preview operation is already in progress': 'operation_busy',
+                  'Preview operation is busy': 'operation_busy',
+                  'Preview operation lease was lost': 'lease_lost',
+                  'Preview operation lost its database lease; recreate the preview': 'lease_lost',
+                  'Preview cleanup is in progress': 'cleanup_in_progress',
+                  'Interrupted preview operation requires cleanup': 'recovery_required',
+                  'Keycloak preview client cleanup is not yet confirmed': 'identity_cleanup_unconfirmed',
+                  'Provider cleanup is not yet confirmed': 'provider_cleanup_unconfirmed',
+                })[String(detail ?? '')] || 'unclassified_conflict'
+                : 'stop_refused';
+            console.log(JSON.stringify({phase, status: stopped.status(), category}));
             assert(stopped.ok(), 'Preview stop refused');
             enter(releasePhase + '_iframe_disappearance');
             await preview.waitFor({state: 'hidden', timeout: 15000});

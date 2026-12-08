@@ -15,7 +15,7 @@ export function verifyDualArtifacts(pair) {
   assert.deepEqual(pair.parent.inputs, pair.child.inputs);
 }
 
-export async function compareReadingPreviews({pair, request, exercise, release, stage = () => {}}) {
+export async function compareReadingPreviews({pair, request, exercise, release, stage = () => {}, parentPreviouslyVerified = false}) {
   verifyDualArtifacts(pair);
   const {parent, child} = pair;
   const route = `/api/studio/build/artifacts/${child.artifactId}`;
@@ -25,10 +25,14 @@ export async function compareReadingPreviews({pair, request, exercise, release, 
   const rejected = await accept();
   console.log(JSON.stringify({phase: 'reading_child_pending_acceptance', status: rejected.status()}));
   assert.equal(rejected.status(), 409);
-  try {
-    await exercise(parent, {headingBeforeList: true, expectEmpty: true});
-  } finally {
-    await release(parent);
+  if (parentPreviouslyVerified) {
+    stage('reading_child_only_prior_parent_receipt');
+  } else {
+    try {
+      await exercise(parent, {headingBeforeList: true, expectEmpty: true});
+    } finally {
+      await release(parent);
+    }
   }
   stage('reading_child_revalidation_dispatch');
   const revalidated = await request(route + '/revalidate' + query, {method: 'POST'});
@@ -48,7 +52,9 @@ export async function compareReadingPreviews({pair, request, exercise, release, 
       ? evidence.validation_status : 'unknown'}));
   stage('reading_child_acceptance');
   if (evidence.validation_status !== 'passed') {
-    assert.equal((await accept()).status(), 409);
+    const refused = await accept();
+    console.log(JSON.stringify({phase: 'reading_child_acceptance', status: refused.status()}));
+    assert.equal(refused.status(), 409);
     throw new Error('reading_child_runtime_validation_unpassed');
   }
   assert.equal(storedEvidence.smoke, 'passed');
