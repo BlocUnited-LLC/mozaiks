@@ -1,20 +1,20 @@
-name: Factory Studio joined inert Luna runtime
+name: Reading List private plan persistence
 on:
   push:
     branches: [test/factory-launcher-boundary]
     paths:
       - '.github/workflows/factory-launcher-boundary.yml'
-      - '.local/factory-launcher-boundary/luna/**'
+      - '.local/reading-list-mongo/**'
 permissions:
   contents: read
 concurrency:
   group: factory-launcher-boundary
   cancel-in-progress: false
 jobs:
-  studio-fixture:
-    if: github.run_attempt == 1 && github.repository == 'BlocUnited-LLC/mozaiks'
+  reading-list-mongo:
+    if: github.repository == 'BlocUnited-LLC/mozaiks' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,42 +25,19 @@ jobs:
           ref: 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           path: joined-product
           persist-credentials: false
-      - name: Verify exact sources and fixture scope
+      - name: Verify fixture scope and pinned product
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 22a1355bac096f036853b0c991b42270d846994b
+          test "$(git rev-parse HEAD^)" = 7bfffa367934d74a82ab834361a93c75e3d1bf19
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
-          fixture=.local/factory-launcher-boundary/luna
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture/joined_startup.py") <(git diff --name-only HEAD^ HEAD)
-          printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$fixture/luna-saved-catalog-transport.patch" | sha256sum -c --status
-      - name: Build images and exercise the bounded Luna runtime
-        run: |
-          set -euo pipefail
-          scratch="$(mktemp -d)"
-          trap 'rm -rf -- "$scratch"' EXIT
-          boundary="$PWD/.local/factory-launcher-boundary"
-          fixture="$boundary/luna"
-          mkdir -p "$scratch"/{base,gateway/scripts,joined/meter}
-          git -C joined-product archive HEAD | tar -x -C "$scratch/base"
-          (cd "$scratch/base" && git apply --check "$fixture/luna-saved-catalog-transport.patch" && git apply "$fixture/luna-saved-catalog-transport.patch")
-          cp "$boundary"/{gateway.py,nano_reservation.py} "$scratch/gateway/"
-          cp "$boundary/journey_provider_meter.py" "$scratch/gateway/scripts/"
-          cp "$boundary/journey_provider_meter.py" "$scratch/joined/meter/"
-          cp "$fixture"/{Dockerfile.joined-luna,bounded_launcher.py,capture_routes.py,joined_runtime_profiles.py,joined_startup.py,luna_reservation.py,saved_worker_dispatch.py,test_task_correction_meter.py} "$scratch/joined/"
-          python3 -B "$fixture/stage_joined_correction.py" "$scratch/base" "$scratch/joined/correction_fixture"
-          python3 -B "$fixture/stage_luna_worker.py" "$fixture/test_luna_reservation.py" "$scratch/joined/luna_worker_driver.py"
-          cat > "$scratch/gateway/Dockerfile" <<'DOCKER'
-          FROM factory-boundary-base:local
-          WORKDIR /opt/factory-inert-gateway
-          COPY gateway.py nano_reservation.py ./
-          COPY scripts/journey_provider_meter.py scripts/
-          DOCKER
-          timeout --kill-after=15s 10m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
-          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
-          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-joined:local -f "$scratch/joined/Dockerfile.joined-luna" "$scratch/joined" >/dev/null
-          image_id() { docker image inspect --format '{{.Id}}' "$1"; }
-          timeout --signal=INT --kill-after=40s 145s python3 -B "$fixture/joined_rehearse.py" \
-            --helpers "$boundary/probe.py" --local-development --joined-profiles --joined-runtime \
-            --image "$(image_id factory-boundary-joined:local)" \
-            --gateway-image "$(image_id factory-boundary-gateway:local)" \
-            --browser-image "$(image_id factory-boundary-base:local)"
+          fixture=.local/reading-list-mongo
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{luna_chat_capture.py,reading_list_mongo.py,run.sh,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
+          printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
+          git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
+      - name: Install pinned product dependencies
+        working-directory: joined-product
+        run: python3 -m pip install -e '.[dev]'
+      - name: Run owned MongoDB and verify private result
+        working-directory: joined-product
+        run: bash "$GITHUB_WORKSPACE/.local/reading-list-mongo/run.sh" "$GITHUB_WORKSPACE/.local/reading-list-mongo"

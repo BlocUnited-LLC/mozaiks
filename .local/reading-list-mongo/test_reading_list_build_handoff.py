@@ -1,0 +1,461 @@
+"""In-process Studio handoff with inert AG2 replies and in-memory persistence."""
+import importlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from ag2 import Agent
+from fastapi import FastAPI
+
+from luna_chat_capture import CAP, ENDPOINT, assert_envelope
+from mozaiksai.core.artifacts import store as artifact_store, summary_artifacts
+from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
+from mozaiksai.core.runtime.app.module_loader import ModuleLoader
+from mozaiksai.core.session.build_binding import refinement_model_config
+from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+from test_luna_reading_design_save import EVIDENCE, blueprint, get_typed_candidate, persistence
+from factory_app.workflows.AppGenerator.tools.hydrate_workflow_integration_context import hydrate_app_build_inputs
+from tests import test_agentgenerator_plan_review as plan_review
+from tests import test_factory_workflow_result_generation as result_fixture
+from tests import test_agentgenerator_generate_and_download_collection as bundles
+from tests.test_runtime_owner_scoping_http import http_runtime  # noqa: F401
+from tests import test_subscription_contract_designer as subscription_tests
+from tests import test_designdocs_monetization_inventory as design
+from tests import test_factory_selector_handoff as studio
+from tests import test_value_engine_concept_review as value
+from tests.test_design_access_policy import _read_bundle
+from tests.test_offline_factory_build_sequence_smoke import _MemoryArtifactStore
+
+THEME = importlib.import_module("factory_app.workflows.ThemeCapture.tools.save_captured_theme")
+PLAN_EVENT = "domain.books.book_created"
+PLAN_WRITE = {"source_action": "create_book", "action": "apply_reading_plan_result",
+              "collection": "books", "record_key": "book_id", "fields": ["reading_plan"]}
+BINDING = {"build_registry_id": "reading-fixture", "target_app_id": studio.TARGET,
+           "build_id": "reading-build", "phase": "genesis"}
+
+
+class ArtifactRecords(_MemoryArtifactStore):
+    async def create_build_record(self, **kwargs):
+        record = await super().create_build_record(**kwargs)
+        versions = self._versions[(record.build_family, record.build_key)]
+        versions[0] = record.model_copy(update={
+            "version_number": len(versions), "source_chat_id": kwargs.get("source_chat_id"),
+            "source_workflow": kwargs.get("source_workflow"),
+        })
+        return versions[0]
+
+    async def get_build_record(self, *, app_id, build_record_id):
+        return next((record for versions in self._versions.values() for record in versions
+                     if record.app_id == app_id and record.id == build_record_id), None)
+
+    async def get_current_build_record_refs(self, **kwargs):
+        return {family: records[0].id for (family, _), records in self._versions.items()}
+
+
+def saved_theme():
+    config = json.loads(Path("factory_app/app/brand/theme_config.json").read_text())
+    config.pop("_comment", None)
+    config["identity"]["app_name"] = "Reading List"
+    # The runtime seed includes local font metadata and a CSS-facing width key.
+    # The assembler's declared response schema uses these narrower fields.
+    heading = config["fonts"]["heading"]
+    for key in ("localFont", "src"):
+        heading.pop(key, None)
+    widths = config["ui"]["page"]["maxWidth"]
+    widths["full_width"] = widths.pop("full-width")
+    return dict(config, agent_message="Synthetic reading theme.")
+
+
+async def reply(workflow, agent_name, input_text, data, schema_name=None):
+    agent_file = Path("factory_app/workflows") / workflow / "agents.yaml"
+    policy = next(item for item in design.yaml.safe_load(agent_file.read_text())["agents"]
+                  if item["name"] == agent_name)
+    guidance = value.factory._compose_prompt_sections(policy.get("prompt_sections") or [])
+    schema = None
+    if schema_name:
+        models, _ = load_workflow_structured_outputs(workflow)
+        schema = models[schema_name]
+        data = schema.model_validate(data).model_dump_json()
+    received = []
+
+    def receive(request):
+        body = assert_envelope(request)
+        assert not body.get("tools")
+        assert bool(body.get("response_format")) == bool(schema)
+        assert input_text in [message.get("content") for message in body["messages"]]
+        received.append(1)
+        return httpx.Response(200, json={
+            "id": f"fixture-{agent_name}", "object": "chat.completion", "created": 1,
+            "model": "gpt-6-luna", "service_tier": "default",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": data}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
+    settings = {**refinement_model_config("openai"), "api_key": "synthetic-only",
+                "base_url": ENDPOINT, "max_completion_tokens": CAP, "max_retries": 0, "streaming": False}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive), trust_env=False) as client:
+        config = llm_config_to_ag2_config({"config_list": [settings], "streaming": False}).copy(http_client=client)
+        options = {"response_schema": schema} if schema else {}
+        response = await Agent(agent_name, guidance or "Fixture contract.", config=config).ask(input_text, **options)
+        result = await response.content(retries=0)
+    assert received == [1]
+    return result.model_dump(mode="json") if schema else result
+
+
+def book_bundle():
+    bundle = _read_bundle(["get_reports", "list_reports"])
+    bundle["surface_map"]["surfaces"][0]["custom_reads"] = []
+    bundle = json.loads(json.dumps(bundle).replace("Reports", "Books").replace("reports", "books")
+                        .replace("Report", "Book").replace("report", "book"))
+    bundle.update(agent_message="Reading List design fixture.", frontend_markdown="# Private books",
+                  backend_markdown="# Owner-scoped books", database_markdown="# Private book records")
+    return bundle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_plan", [False, True])
+async def test_reading_list_reaches_reviewed_design(monkeypatch, persistence, tmp_path, with_plan, request):
+    records = ArtifactRecords()
+    monkeypatch.setattr(summary_artifacts, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(artifact_store, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(design.save_design_doc, "persist_summary_artifact", summary_artifacts.persist_summary_artifact)
+    side_store = SimpleNamespace(save_concept=AsyncMock(), finish_concept_review=AsyncMock(return_value=True),
+                                 save_theme_capture=AsyncMock())
+    monkeypatch.setattr(value.module, "BuilderArtifactStore", lambda: side_store)
+    monkeypatch.setattr(THEME, "BuilderArtifactStore", lambda: side_store)
+    monkeypatch.setattr(THEME, "emit_ui_surface", AsyncMock())
+    monkeypatch.setattr(value.AppRegistryService, "apply_approved_concept_identity",
+                        AsyncMock(return_value={"success": True}), raising=False)
+    approvals = []
+
+    async def approve(tool, payload, **kwargs):
+        approvals.append(tool)
+        assert payload["review_id"]
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr(value.module, "use_ui_tool", approve, raising=False)
+    monkeypatch.setattr(design.save_design_doc, "use_ui_tool", approve)
+    session_db = studio._FakePersistence()
+    router = studio.session_router.SessionRouter(persistence=session_db, store=studio.SessionStateStore(session_db))
+    pack = studio.load_global_pack_graph(workflows_root=Path.cwd() / "factory_app/workflows")
+    for module in (studio.session_router, studio.launcher):
+        monkeypatch.setattr(module, "load_global_pack_graph", lambda: pack)
+    monkeypatch.setattr(studio.session_router, "get_session_router", lambda: router)
+    bound_router = router.for_target(studio.TARGET)
+    collection = await session_db._coll()
+
+    async def complete(workflow, chat_id):
+        await collection.update_one({"_id": chat_id}, {"$set": {
+            "app_id": studio.HOST, "user_id": studio.USER, "workflow_name": workflow,
+            "status": int(studio.WorkflowStatus.COMPLETED), "run_build_binding": BINDING,
+        }}, upsert=True)
+        await bound_router.bind_workflow_session(app_id=studio.HOST, user_id=studio.USER,
+            workflow_id=workflow, chat_id=chat_id, journey_id="build")
+        return await bound_router.advance_journey_after_run_complete(app_id=studio.HOST,
+            user_id=studio.USER, workflow_id=workflow, chat_id=chat_id)
+
+    research = await reply("ValueEngine", "ResearchAgent", "Private Reading List fixture brief.", EVIDENCE)
+    assert research == EVIDENCE
+    concept_candidate = blueprint(True)
+    if with_plan:
+        concept_candidate["agentic_capabilities"] = ["Assemble a reading plan for a private book."]
+    concept = await reply("ValueEngine", "GapAnalysisAgent", research, concept_candidate, "ConceptBlueprint")
+    ctx = value.Context(workflow_name="ValueEngine", structured_output=concept, interview_outcome="ready")
+    ctx.update(app_id=studio.HOST, user_id=studio.USER, chat_id="reading-value", run_build_binding=BINDING)
+    result = await value.module.save_value_manifest(ctx)
+    assert result["outcome"] == "approved", result
+    approved, draft = records._versions[("concept", "concept")]
+    assert (draft.version_number, approved.version_number) == (1, 2)
+    assert approved.parent_build_record_id == draft.id
+    advance = await complete("ValueEngine", "reading-value")
+    assert advance and advance.next_workflows == ["ThemeCapture"]
+
+    theme = await reply("ThemeCapture", "ThemeConfigAssemblerAgent", concept["concept_overview"],
+                        saved_theme(), "CapturedThemeConfig")
+    theme_ctx = {**ctx, "chat_id": studio.SOURCE_CHAT, "workflow_name": "ThemeCapture", "structured_output": theme}
+    assert (await THEME.save_captured_theme(theme_ctx))["success"]
+    THEME.emit_ui_surface.assert_awaited_once()
+    assert THEME.emit_ui_surface.await_args.args[0] == "ThemePreviewCard"
+    advance = await complete("ThemeCapture", studio.SOURCE_CHAT)
+    assert advance and advance.next_transition_id == "coding_journey_selector"
+
+    async def resume(**kwargs):
+        assert (kwargs["app_id"], kwargs["user_id"], kwargs["chat_id"]) == (
+            studio.HOST, studio.USER, studio.SOURCE_CHAT)
+        assert kwargs["session_fields"]["run_build_binding"] == BINDING
+        return kwargs["session_fields"]
+
+    monkeypatch.setattr(studio.platform_hooks, "get_platform_hooks",
+                        lambda: SimpleNamespace(call_chat_session_fields=resume))
+    launch = AsyncMock(return_value=SimpleNamespace(
+        chat_id="reading-design", workflow_id="DesignDocs", requested_workflow_id="DesignDocs",
+        journey_id="build", websocket_url="/unused", routing_explanation="transition",
+        rerouted_by_dependency=False))
+    monkeypatch.setattr(studio.launcher, "launch_routed_workflow", launch)
+    app = FastAPI()
+    app.include_router(studio.transitions.router)
+    app.dependency_overrides[studio.require_user_scope] = lambda: studio.UserPrincipal(
+        user_id=studio.USER, app_id=studio.HOST, provider="test", roles=[], scopes=["access_as_user"],
+        raw_claims={}, email=None, name="Fixture Owner")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.post("/api/transitions/resolve", json={
+            "transition_id": "coding_journey_selector", "source_chat_id": studio.SOURCE_CHAT,
+            "option_id": "guided", "context_variables": {"app_type": "greenfield_app"},
+            "app_id": studio.HOST, "user_id": studio.USER})
+    assert response.status_code == 200, response.text
+    assert response.json()["workflow_id"] == "DesignDocs"
+    launch.assert_awaited_once()
+    assert launch.await_args.kwargs["routing_contribution"].require_exact_route
+    assert launch.await_args.kwargs["session_router"]._target_app_id == studio.TARGET
+
+    context = design._context(monetized=False)
+    for key, val in {"run_build_binding": BINDING, "app_id": studio.HOST, "user_id": studio.USER,
+                     "chat_id": response.json()["chat_id"], "concept_blueprint": ctx["concept_blueprint"]}.items():
+        context.set(key, val)
+    typed = await get_typed_candidate(detach(context.get("concept_blueprint")), book_bundle())
+    tools = design.yaml.safe_load(Path("factory_app/workflows/DesignDocs/tools.yaml").read_text())["tools"]
+    entry = next(tool for tool in tools if tool["function"] == "save_design_docs_bundle")
+    wrapped = design.wrap_tool_outcome(design.save_design_doc.save_design_docs_bundle,
+                                      design.ToolOutcomeSpec.model_validate(entry["outcome"]))
+    result = await wrapped(context_variables=design.StructuredOutputOverlay(context, typed))
+    assert result["outcome"] == "saved", result
+    theme_record, = records._versions[("theme_capture", "theme_capture")]
+    design_record, = records._versions[("design_docs", "design_docs")]
+    assert context.get("design_docs_artifact_version_id") == design_record.id
+    assert theme_record.canonical_inputs_version == design_record.canonical_inputs_version == {"concept": approved.id}
+    assert all(r.app_id == studio.TARGET for r in (approved, draft, theme_record, design_record))
+    assert summary_artifacts.verified_summary_payload(design_record)["access_policy_review"]["status"] == "approved"
+    assert len(approvals) == 2
+    print(f"concept={approved.id}@2 theme={theme_record.id}@1 design={design_record.id}@1")
+
+
+    if with_plan:
+        original = design_record
+        candidate = book_bundle()
+        candidate["backend_markdown"] += "\nA book creation event starts ReadingPlan; the internal receiver stores its result on the same private book."
+        candidate["database_markdown"] += "\nThe plan is stored on the same owner-scoped book."
+        surface = candidate["surface_map"]["surfaces"][0]
+        surface.update(owned_mutations=["create_book"], events_emitted=[PLAN_EVENT])
+        candidate["surface_map"]["surfaces"].append({
+            "surface_id": "reading_plan", "label": "Reading plan", "surface_kind": "workflow", "owner": "app",
+            "primary_entities": [], "owned_pages": [], "workflow_triggers": [PLAN_EVENT],
+        })
+        collection = candidate["data_contract"]["surfaces"][0]["collections"][0]
+        fields = collection["fields"]
+        for field_name in ("book_id", "title", "reading_plan"):
+            if not any(field["name"] == field_name for field in fields):
+                fields.append({"name": field_name, "type": "string", "required": field_name != "reading_plan",
+                               "nullable": field_name == "reading_plan", "default": None, "enum": None})
+        candidate["access_policy"]["roles"][0].update(
+            role_id="reader", label="Reader", description="Signed-in readers managing only their own books.")
+        candidate["access_policy"]["grants"][0].update(
+            role_id="reader")
+        context = design._context(monetized=False)
+        for key, val in {"run_build_binding": BINDING, "app_id": studio.HOST, "user_id": studio.USER,
+                         "chat_id": "reading-design-plan", "concept_blueprint": ctx["concept_blueprint"]}.items():
+            context.set(key, val)
+        typed = await get_typed_candidate(detach(context.get("concept_blueprint")), candidate)
+        saved = await wrapped(context_variables=design.StructuredOutputOverlay(context, typed))
+        assert saved["outcome"] == "saved", saved
+        design_record, baseline = records._versions[("design_docs", "design_docs")]
+        assert baseline == original
+        assert design_record.version_number == 2 and design_record.parent_build_record_id == baseline.id
+        summary = summary_artifacts.verified_summary_payload(design_record)
+        assert summary["access_policy_review"]["status"] == "approved"
+        assert summary["access_policy"]["grants"] == candidate["access_policy"]["grants"]
+        assert summary["data_contract"]["surfaces"][0]["collections"][0]["tenancy"] == "per_user"
+        assert any(PLAN_EVENT in (surface.get("events_emitted") or []) for surface in summary["surface_map"]["surfaces"])
+
+    artifacts = importlib.import_module("mozaiksai.core.artifacts")
+    monkeypatch.setattr(artifacts, "get_artifact_store", lambda: records)
+    subscription_context = importlib.import_module("factory_app.workflows._shared.subscription_contract_context")
+    monkeypatch.setattr(subscription_context, "get_artifact_store", lambda: records)
+    subscription = importlib.import_module(
+        "factory_app.workflows.SubscriptionContractDesigner.tools.save_subscription_contract")
+    context.set("workflow_name", "SubscriptionContractDesigner")
+    context.set("chat_id", "reading-subscription")
+    context.set("structured_output", subscription_tests._no_contract_output())
+    monkeypatch.setattr(subscription, "use_ui_tool", AsyncMock(return_value={"approved": True}))
+    subscription_result = await subscription.save_subscription_contract(context)
+    assert subscription_result["success"], subscription_result
+    subscription_record, = records._versions[("subscription_contract", "subscription_contract")]
+    assert subscription_record.canonical_inputs_version["design_docs"] == design_record.id
+
+    # Use the actual generated-workflow archive pattern from the collection test.
+    # This fixture declares a workflow. Its events and private-plan writes are not executed here.
+    name = "ReadingPlan"
+    files = bundles._minimal_workflow_files(name)
+    if with_plan:
+        template = result_fixture.entry(fields={"reading_plan": {"type": "str"}}, triggers=[PLAN_EVENT])
+        by_path = {file["filename"]: file for file in files}
+        by_path.update({file["filename"]: file for file in template["files"]})
+        for path, file in by_path.items():
+            file["content"] = (file["content"].replace("ReviewWorkflow", name)
+                               .replace("tasks.review", "books.reading_plan"))
+            if path == "orchestrator.yaml":
+                doc = design.yaml.safe_load(file["content"])
+                doc.update(schema_version="mozaiks.orchestrator.v1", max_turns=2, human_in_the_loop=False,
+                           orchestration_pattern="ag2_network", initial_message="Arrange the private book into a short plan.")
+                file["content"] = design.yaml.safe_dump(doc)
+            elif path == "transition_graph.yaml":
+                file["content"] = "transition_rules: [{source_agent: ResultAgent, target_agent: terminate, transition_type: after_turn}]"
+            elif path == "tools.yaml":
+                file["content"] = "tools: []\nlifecycle_tools: []"
+        files = list(by_path.values())
+    entries = bundles._make_bundle_results([{"workflow_name": name, "files": files}])
+    writer = bundles.generate_and_download_module
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    for key in ("record_workflow_export", "record_workflow_artifacts"):
+        monkeypatch.setattr(writer, key, AsyncMock())
+    monkeypatch.setattr(writer, "resolve_agent_api_url", lambda _: "https://fixture.test")
+    monkeypatch.setattr(writer, "resolve_agent_websocket_url", lambda _: "wss://fixture.test")
+    monkeypatch.setattr(writer, "use_ui_tool", AsyncMock(return_value={"status": "completed", "data": {}}))
+    graph_export = importlib.import_module("factory_app.workflows._shared.context_graph.export_context")
+    monkeypatch.setattr(graph_export, "publish_workflow_bundle_context", AsyncMock())
+    generator = bundles._Context({
+        "run_build_binding": BINDING, "app_id": studio.HOST, "chat_id": "reading-workflow",
+        "user_id": studio.USER, "workflow_name": "AgentGenerator", "workflow_sequence": "build",
+        "design_docs_artifact_version_id": design_record.id,
+        "backend_design_document": context.get("backend_design_document"),
+        "experience_spec_document": context.get("experience_spec_document"),
+        "design_surface_map": detach(context.get("design_surface_map")),
+        "subscription_contract_artifact_version_id": subscription_record.id,
+        "subscription_contract": detach(context.get("subscription_contract")),
+        "pack_name": "ReadingList", "workflow_bundle_results": entries,
+        **bundles._registry_context(entries, "ReadingList"),
+    })
+    if with_plan:
+        binding = {"agent": "ResultAgent", "module_id": "books", "event_type": PLAN_EVENT,
+                   "result_write": PLAN_WRITE}
+        item = {**plan_review.workflow(), "name": name, "design_surface_id": "reading_plan",
+                "description": "Arrange one private book into a short plan.", "result_write_plans": [binding]}
+        selection = {**plan_review.selection([item]), "pack_name": "ReadingList"}
+        chosen = plan_review.partition.pattern_selection(PatternSelection=selection, context_variables=generator)
+        assert chosen["outcome"] == "selected", chosen
+        generator.set("structured_output", {"MermaidSequenceDiagram": {
+            "workflow_name": "ReadingList", "diagram": "", "legend": [], "notes": None,
+            "agent_message": "Review the Reading List plan.",
+        }})
+        async def approve_workflow(**kwargs):
+            payload = kwargs["payload"]
+            assert any(PLAN_EVENT in item and PLAN_WRITE["action"] in item for item in payload["checkpoints"])
+            return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+        monkeypatch.setattr(plan_review.review, "use_ui_tool", approve_workflow)
+        reviewed = await plan_review.review.mermaid_sequence_diagram(context_variables=generator)
+        assert reviewed["outcome"] == "approved", reviewed
+    generator.set("design_docs_artifact_version_id", approved.id)
+    with pytest.raises(ValueError, match="pinned design_docs input"):
+        await writer.generate_and_download(
+            DownloadRequest={"confirmation_only": False, "storage_backend": "none"}, context_variables=generator)
+    assert not any(family == "workflow_bundle" for family, _ in records._versions)
+    generator.set("design_docs_artifact_version_id", design_record.id)
+    result = await writer.generate_and_download(
+        DownloadRequest={"confirmation_only": False, "storage_backend": "none"}, context_variables=generator)
+    assert result["status"] == "success", result
+    assert generator.get("workflow_bundle_validation_status") == "passed"
+    workflow_record, = records._versions[("workflow_bundle", "ReadingList")]
+    assert workflow_record.canonical_inputs_version == {
+        "design_docs": design_record.id, "subscription_contract": subscription_record.id,
+    }
+    intake = bundles._Context({"run_build_binding": BINDING, "user_id": studio.USER,
+                               "upstream_workflow_bundle_artifact_version_id": workflow_record.id})
+    receipt = await hydrate_app_build_inputs(intake)
+    assert receipt["source"] == "workflow_bundle_artifact"
+    assert receipt["artifact_version_id"] == workflow_record.id
+    assert intake.get("workflow_registry_source_artifact_version_id") == workflow_record.id
+    if with_plan:
+        app_metadata = intake.get("workflow_integration_metadata")
+        generated, = app_metadata["workflows"]
+        assert app_metadata["source_artifact_version_id"] == workflow_record.id
+        assert PLAN_EVENT in [entry["event_type"] for entry in generated["trigger_events"]]
+
+        # Adapt the canonical module/result scaffold, limited to temporary fixture files.
+        app_files = {}
+        for path, source in result_fixture.app_files(tmp_path / "app-fixture").items():
+            path = path.replace("modules/tasks/", "modules/books/")
+            for old, new in (
+                ("domain.tasks.task_created", PLAN_EVENT), ("tasks.review", "books.reading_plan"),
+                ("ReviewWorkflow", name), ('"save_summary"', '"apply_reading_plan_result"'),
+                ("id: create\n", "id: create_book\n"), ("target: create\n", "target: create_book\n"),
+                ('id: save_summary', 'id: apply_reading_plan_result'),
+                ("task_id", "book_id"), ("summary", "reading_plan"), ("tasks", "books"), ("Task", "Book"),
+            ):
+                source = source.replace(old, new)
+            app_files[path] = source
+        app_files["modules/books/backend/handler.py"] = """
+class BooksModule:
+    async def create_book(self, ctx, *, title, book_id):
+        await ctx.persistence.collection("books", "Book").insert_one({"book_id": book_id, "title": title, "status": "saved"})
+        await ctx.emit("domain.books.book_created", {"book_id": book_id, "title": title})
+        return {"book_id": book_id}
+
+    async def list_books(self, ctx):
+        return {"items": await ctx.persistence.collection("books", "Book").find_many({}, projection={"_id": 0})}
+"""
+        # Derive the source action's grants from the actual reviewed policy.
+        manifest_path = "modules/books/module.yaml"
+        manifest = design.yaml.safe_load(app_files[manifest_path])
+        approved_policy = summary["access_policy"]
+        assert any("create_book" in grant["actions"] and grant["role_id"] == "reader"
+                   for grant in approved_policy["grants"])
+        permission = "books.create_book"
+        manifest["permissions"] = [{"id": permission, "description": "Create your own book"}]
+        manifest["actions"][0]["permissions"] = [permission]
+        manifest["actions"][0]["handler_method"] = "create_book"
+        manifest["actions"][0]["input_schema"] = {"type": "object", "required": ["title", "book_id"]}
+        manifest["permissions"].append({"id": "books.list_books", "description": "Read your own books"})
+        manifest["actions"].append({
+            "id": "list_books", "description": "Read your own books", "handler_method": "list_books",
+            "permissions": ["books.list_books"],
+        })
+        for capability in manifest["capabilities"]:
+            capability["permissions"] = [permission]
+        app_files[manifest_path] = design.yaml.safe_dump(manifest)
+        approved_data = summary["data_contract"]
+        app_files["data/contract.json"] = json.dumps(approved_data)
+        compiled = await result_fixture.assemble_features(
+            studio.TARGET, [{"code_files": [{"filename": path, "content": content}
+                                            for path, content in app_files.items()]}],
+            context_variables=intake, data_contract=approved_data)
+        assert "code_files" in compiled, compiled
+        staged = {file["filename"]: file["content"] for file in compiled["code_files"]}
+        reactions = design.yaml.safe_load(staged["modules/books/contracts/reactions.yaml"])["reactions"]
+        saved_plan, = [item for item in reactions if item["event_type"] == PLAN_EVENT]
+        assert saved_plan["target"]["result_write"] == PLAN_WRITE
+        assert result_fixture.validate_workflow_integration_contract(staged, intake)["passed"]
+        runtime_root = tmp_path / "reading-runtime"
+        for path, content in staged.items():
+            if not path.startswith("modules/books/") and path != "data/contract.json":
+                continue
+            target = runtime_root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        loaded = ModuleLoader(str(runtime_root)).load("books")
+        assert PLAN_EVENT in loaded.manifests.events.event_types
+        receiver = next(action for action in loaded.definition.actions if action.id == PLAN_WRITE["action"])
+        assert receiver.api_surface == "internal"
+        collection = SimpleNamespace(insert_one=AsyncMock())
+        runtime = SimpleNamespace(persistence=SimpleNamespace(collection=lambda *_: collection),
+                                  emit=AsyncMock(), commit_workflow_result=AsyncMock(return_value={"status": "committed"}))
+        await loaded.handler.create_book(runtime, title="Fixture book", book_id="fixture-book")
+        collection.insert_one.assert_awaited_once_with({"book_id": "fixture-book", "title": "Fixture book", "status": "saved"})
+        runtime.emit.assert_awaited_once_with(PLAN_EVENT, {"book_id": "fixture-book", "title": "Fixture book"})
+        await getattr(loaded.handler, loaded.action_method_map[PLAN_WRITE["action"]])(
+            runtime, reading_plan="Read one chapter on Saturday.")
+        runtime.commit_workflow_result.assert_awaited_once_with({"reading_plan": "Read one chapter on Saturday."})
+        if os.getenv("MOZAIKS_RUN_READING_LIST_REAL_MONGO") == "1":
+            from reading_list_mongo import verify_reading_list_persistence
+            await verify_reading_list_persistence(runtime_root, workflow_record, approved_data,
+                                                  request.getfixturevalue("http_runtime"), monkeypatch)
+        print(f"design={design_record.id}@2 event={PLAN_EVENT} receiver={PLAN_WRITE['action']} assembled=true")
+
+    intake.set("upstream_workflow_bundle_artifact_version_id", design_record.id)
+    with pytest.raises(ValueError, match="no integration metadata"):
+        await hydrate_app_build_inputs(intake)
+    print(f"subscription={subscription_record.id} workflow_bundle={workflow_record.id} intake={receipt['status']}")
