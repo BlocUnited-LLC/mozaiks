@@ -70,8 +70,11 @@ Open **AI model** in the workflow composer to select a model for subsequent
 replies. Reopening the conversation restores the selection. Choose **Workflow
 default** to use the runtime default again. The full chat page, `WorkflowChat`,
 and the inline or floating `MozaiksEmbed` widget use the same control. It
-appears when two or more models are available, or when the saved choice is no
-longer available. With one model, replies use that model.
+appears when two or more models are available, when the saved choice is no
+longer available, or when one model is available but it is neither the saved
+choice nor the workflow default. In that last case, select the available model
+before replies use it. When the one available model is already the one in
+effect, the control stays hidden.
 
 The **AI model** options come from the runtime's configured providers. For an
 environment using OpenAI, for example, `LLM_PRIMARY_MODEL=gpt-4o-mini` and
