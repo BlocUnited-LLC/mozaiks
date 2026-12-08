@@ -31,13 +31,13 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = d7810ffe38480fa417d7b81fe4769b1a4fa2bd1b
+          test "$(git rev-parse HEAD^)" = de2cc9167b3d65bb675d97b72081c710d1112dd9
           test "$(git -C joined-product rev-parse HEAD)" = cf182011b6aedfec74cefaea5d3523cb2b052ff6
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
           diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml \
-            "$b/bootstrap.sh" "$b/dashboard-renewal.mjs" "$m/test_reading_list_build_handoff.py" "$m/test_luna_reading_design_save.py" \
-            .local/reading-pair-portable/{portable_pair,cleanup_pair,observe_preview,seed_runner}.py | LC_ALL=C sort) \
+            "$b/dashboard-renewal.mjs" "$m/test_reading_list_build_handoff.py" \
+            .local/reading-pair-portable/seed_runner.py | LC_ALL=C sort) \
             <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           mkdir -p "joined-product/$b" "joined-product/$m"
           cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs,validator-only.py} "joined-product/$b/"

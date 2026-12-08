@@ -185,8 +185,11 @@ async def test_reading_list_reaches_reviewed_design(
     handoff = os.getenv("MOZAIKS_READING_LIST_DISPOSABLE_OWNER_HANDOFF")
     if handoff:
         assert with_plan and os.getenv("MOZAIKS_CHECK_READING_LIST_PREVIEW_ADMISSION") == "1"
-        run_root, persistence_manager, owned_mongo, app_chat, owner_email = await prepare_disposable_studio(
-            monkeypatch, Path(handoff))
+        from seed_runner import registration_phase
+
+        with registration_phase("fixture_prepare"):
+            run_root, persistence_manager, owned_mongo, app_chat, owner_email = await prepare_disposable_studio(
+                monkeypatch, Path(handoff))
         from mozaiksai.core.artifacts import get_artifact_store
         real_store = get_artifact_store()
         records = DisposableStudioRecords(real_store)
@@ -599,16 +602,19 @@ class BooksModule:
                 from seed_runner import validate_parent
 
                 await validate_parent(mounted, intake)
-            draft = await app_writer._register_app_bundle_artifact_version(
-                app_id=studio.TARGET, user_id=studio.USER, workflow_name="AppGenerator",
-                chat_id=app_chat, bundle_name="ReadingList", zip_path=archive,
-                context_variables=intake, artifact_store=records,
-            )
-            assert draft.lifecycle_status == "draft" and draft.validation_status == ("passed" if handoff else "pending")
-            assert draft.canonical_inputs_version == {
-                "design_docs": design_record.id, "subscription_contract": subscription_record.id,
-                "theme_capture": theme_record.id, "workflow_bundle": workflow_record.id,
-            }
+            from seed_runner import registration_phase
+
+            with registration_phase("parent_save"):
+                draft = await app_writer._register_app_bundle_artifact_version(
+                    app_id=studio.TARGET, user_id=studio.USER, workflow_name="AppGenerator",
+                    chat_id=app_chat, bundle_name="ReadingList", zip_path=archive,
+                    context_variables=intake, artifact_store=records,
+                )
+                assert draft.lifecycle_status == "draft" and draft.validation_status == ("passed" if handoff else "pending")
+                assert draft.canonical_inputs_version == {
+                    "design_docs": design_record.id, "subscription_contract": subscription_record.id,
+                    "theme_capture": theme_record.id, "workflow_bundle": workflow_record.id,
+                }
             principal = studio.UserPrincipal(
                 user_id=studio.USER, app_id=studio.HOST, provider="test", roles=[], scopes=["access_as_user"],
                 raw_claims={}, email=None, name="Fixture Owner",
@@ -623,8 +629,11 @@ class BooksModule:
             monkeypatch.setattr(studio_host, "_get_app_registry_service",
                                 lambda: SimpleNamespace(get_app_record=get_fixture_registry))
             monkeypatch.setattr(studio_host, "get_artifact_store", lambda: records)
-            app_id, resolved_files = await studio_host._resolve_preview_artifact(
-                principal, draft.id, BINDING["build_registry_id"])
+            from seed_runner import registration_phase
+
+            with registration_phase("parent_preview_admission"):
+                app_id, resolved_files = await studio_host._resolve_preview_artifact(
+                    principal, draft.id, BINDING["build_registry_id"])
             other = studio.UserPrincipal(
                 user_id="unrelated-fixture-reader", app_id=studio.HOST, provider="test",
                 roles=[], scopes=["access_as_user"], raw_claims={}, email=None, name="Fixture Reader")
@@ -663,13 +672,16 @@ class BooksModule:
                     assert saved and saved["payload"]["artifact_version_id"] == draft.id, "parent_handoff_owned_readback"
                 else:
                     from reading_list_runner import seed_registered_preview
-                    saved = await seed_registered_preview(
-                        mongo_uri=owned_mongo, host_app_id=studio.HOST, owner_user_id=studio.USER,
-                        target_app_id=studio.TARGET, build_registry_id=BINDING["build_registry_id"], draft_id=draft.id,
-                        persist=persistence_manager, store=real_store)
-                    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    with os.fdopen(fd, "w") as stream:
-                        json.dump(saved, stream)
+                    from seed_runner import registration_phase
+
+                    with registration_phase("parent_chat_seed"):
+                        saved = await seed_registered_preview(
+                            mongo_uri=owned_mongo, host_app_id=studio.HOST, owner_user_id=studio.USER,
+                            target_app_id=studio.TARGET, build_registry_id=BINDING["build_registry_id"], draft_id=draft.id,
+                            persist=persistence_manager, store=real_store)
+                        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                        with os.fdopen(fd, "w") as stream:
+                            json.dump(saved, stream)
             if handoff:
                 from seed_runner import stage_pair
 

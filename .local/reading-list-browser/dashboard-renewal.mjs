@@ -320,6 +320,13 @@ try {
       },
     });
     if (seed.status !== 0) {
+      const receipts = (seed.stdout || '').split('\n');
+      for (const entry of receipts) {
+        const substage = /^reading_registration_failed=(fixture_prepare|parent_image|parent_acceptance|parent_build|parent_save|parent_preview_admission|parent_chat_seed|pair_parent_registry|pair_binding|pair_save|pair_child_registry|pair_handoff)$/.exec(entry);
+        const gate = /^reading_parent_gate=(failed|skipped):(agent_backend|app_runtime_load_worker|app_runtime_smoke|bundle_scan|functional_completeness|module_implementation|module_runtime_quality|module_wiring|planned_completeness|schema_quality|workflow_integration)$/.exec(entry);
+        if (substage) console.log(JSON.stringify({phase, substage: substage[1]}));
+        if (gate) console.log(JSON.stringify({phase, parentResult: gate[1], gate: gate[2]}));
+      }
       const safe = (seed.stdout || '').match(/^E\s+RuntimeError: reading_registration_failure phase=([a-z_]+) category=([A-Za-z]+) site=([0-9]+) cause=([a-z_]+)$/m);
       if (safe) console.log(JSON.stringify({phase, status: 'failed', registrationStage: safe[1],
         category: safe[2], fixtureLine: Number(safe[3]), cause: safe[4]}));
