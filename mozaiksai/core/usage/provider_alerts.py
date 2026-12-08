@@ -21,7 +21,8 @@ whichever process it runs. A process closes the alerts it recorded at its next
 success. It looks for alerts recorded elsewhere (by another worker or replica,
 or by itself before a restart) at its first success for that app, provider and
 model, then at a success at most once a minute; a success in between does not
-look. An alert whose record lands after the last look, with no success after
+look (it remembers that for up to 4,096 scopes, forgetting the oldest first).
+An alert whose record lands after the last look, with no success after
 it, is not closed, and stops showing 24 hours after its last refusal.
 
 The log line is written before the refusal is raised. Recording the alert,

@@ -98,7 +98,10 @@ in whichever worker or replica serves it, including after a restart; a
 refusal after that reopens it with a new count. The process that recorded the
 alert closes it at its next success. Every other process looks for alerts to
 close at its first success for that app, provider and model, and then at a
-success at most once a minute; a success in between does not look. While
+success at most once a minute; a success in between does not look. A process
+remembers its last look for up to 4,096 such scopes and forgets the oldest
+beyond that, so a workload cycling through more scopes than that can look on
+every success. While
 calls keep succeeding, the banner therefore clears within about a minute of
 the recovery. An alert whose record lands after a process's last look, with no
 successful call after it, is not closed: it stops showing 24 hours after its
