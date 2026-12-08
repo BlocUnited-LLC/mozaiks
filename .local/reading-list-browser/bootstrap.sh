@@ -174,6 +174,7 @@ peer=$(timeout 10 docker inspect --format '{{.NetworkSettings.Networks.bridge.IP
 isolated=(env -i "PATH=$PATH" "TMPDIR=/tmp" PYTHON_DOTENV_DISABLED=1 AUTH_ENABLED=true AUTH_PROVIDER=keycloak
     "PLATFORM_PATH=$root/factory_app/app" "PYTHONPATH=$root" "KEYCLOAK_URL=$identity"
     KEYCLOAK_REALM=native-fixture KEYCLOAK_CLIENT_ID=native-studio
+    KEYCLOAK_APP_ID_CLAIM=app_id
     "MOZAIKS_OIDC_AUTHORITY=$issuer" "VITE_OIDC_AUTHORITY=$issuer" VITE_OIDC_CLIENT_ID=native-studio
     "VITE_OIDC_REDIRECT_URI=$web/auth/callback" "FRONTEND_URL=$web" "REACT_DEV_ORIGIN=$web"
     "MOZAIKS_BACKEND_URL=$api" MONGO_URI=mongodb://127.0.0.1:27028/mozaiksai)
