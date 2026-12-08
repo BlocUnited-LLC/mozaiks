@@ -34,3 +34,23 @@ export function useSavedArtifactBundle(targetAppId, buildRegistryId, artifactVer
   }, [targetAppId, buildRegistryId, artifactVersionId, requestKey]);
   return loaded?.requestKey === requestKey ? loaded : { body: null, error: null };
 }
+
+export function verifiedBundle(body) {
+  const evidence = body?.review?.validation_result;
+  const acceptance = evidence?.app_bundle_acceptance_result || body?.workbench?.integration_test_result;
+  const buildStatus = body?.workbench?.app_validation_status;
+  return body?.review?.validation_status === 'passed' && buildStatus === 'passed' && acceptance?.passed === true;
+}
+
+export function canRetrySavedValidation(review) {
+  const evidence = review?.validation_result;
+  const acceptance = evidence?.app_bundle_acceptance_result;
+  return review?.can_revalidate === true && (
+    ['pending', 'skipped'].includes(review.validation_status)
+    || evidence?.app_validation_result?.infrastructure_failure === true
+    || acceptance?.infrastructure_failure === true
+    || acceptance?.status === 'pending'
+    || acceptance?.app_runtime_smoke?.failed_tests?.some(({check}) =>
+      ['smoke.observer', 'smoke.error', 'smoke.environment', 'smoke.container', 'smoke.cleanup'].includes(check))
+  );
+}

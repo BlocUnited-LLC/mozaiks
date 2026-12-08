@@ -5,16 +5,9 @@ import { studioFetch } from '../../../../app/admin/pages/studioApi.js';
 import PreviewPane from '../../../_shared/ui/app_preview/PreviewPane.js';
 import OwnerAccessCard from '../../../_shared/ui/app_preview/OwnerAccessCard.jsx';
 import { useSandbox } from '../../../_shared/ui/app_preview/useSandbox.js';
-import { useSavedArtifactBundle } from '../../../_shared/ui/app_preview/useSavedArtifactBundle.js';
+import { canRetrySavedValidation, useSavedArtifactBundle, verifiedBundle } from '../../../_shared/ui/app_preview/useSavedArtifactBundle.js';
 import { refinementOutput } from '../../../_shared/ui/app_preview/refinementOutput.js';
 import AppReviewSummary from './AppReviewSummary.jsx';
-
-function verifiedBundle(body) {
-  const acceptance = body?.review?.validation_result?.app_bundle_acceptance_result
-    || body?.workbench?.integration_test_result;
-  return body?.review?.validation_status === 'passed'
-    && body?.workbench?.app_validation_status === 'passed' && acceptance?.passed === true;
-}
 
 export default function AppReviewWorkspace({ payload = {} }) {
   const targetAppId = payload.target_app_id;
@@ -51,14 +44,7 @@ export default function AppReviewWorkspace({ payload = {} }) {
   const previewUrl = knownRunning ? preview.livePreviewUrl : null;
   const previousWorking = Boolean(selectedPreview && (!validationPassed || needsRevision || editError
     || (knownRunning && knownRunning.artifact_version_id !== reviewedId)));
-  const canRetry = !pending && body?.review?.can_revalidate === true && !validationPassed && (
-    ['pending', 'skipped'].includes(body.review.validation_status)
-    || evidence.app_validation_result?.infrastructure_failure === true
-    || acceptance?.infrastructure_failure === true
-    || acceptance?.status === 'pending'
-    || acceptance?.app_runtime_smoke?.failed_tests?.some(({check}) =>
-      ['smoke.observer', 'smoke.error', 'smoke.environment', 'smoke.container', 'smoke.cleanup'].includes(check))
-  );
+  const canRetry = !pending && !validationPassed && canRetrySavedValidation(body?.review);
 
   useEffect(() => {
     if (validationPassed && (!preview.previewArtifactId || preview.previewArtifactId === reviewedId || !remembered)) {
