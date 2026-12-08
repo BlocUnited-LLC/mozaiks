@@ -194,6 +194,15 @@ async function exercisePreviewAccounts(browser, ownerPage, preview, actors, layo
       if (layout) {
         enter('reading_populated_preview_layout');
         await assertReadingLayout(scope, layout);
+        console.log(JSON.stringify({phase, owner: index === 0, headingBeforeList: layout.headingBeforeList}));
+        if (index === 0 && !layout.headingBeforeList && process.env.READING_BUTTON_SCREENSHOT) {
+          const file = join(dirname(process.env.READING_BUTTON_SCREENSHOT), 'reading-preview-revised-layout.png');
+          const frame = ownerPage.locator('iframe[title="Draft app preview"]');
+          const captured = await frame.screenshot({
+            path: file, timeout: 3000, animations: 'disabled', mask: [scope.locator('input')],
+          }).then(() => true, () => false);
+          console.log(JSON.stringify({phase: 'reading_revised_layout_screenshot', captured}));
+        }
       }
       const plan = typeof state.items[0].reading_plan === 'string' && state.items[0].reading_plan.trim().length > 0;
       console.log(JSON.stringify({phase, owner: index === 0, reloaded: true, ownOnly: true}));
@@ -362,6 +371,22 @@ try {
         }, {path, method: options.method}).then(({http, ...summary}) => ({
           status: () => http, json: async () => summary,
         })),
+        acceptValidated: async (artifact) => {
+          await openExactReadingBuild(page, artifact, {targetAppId: artifact.appId, stage: enter, reviewOnly: true});
+          enter('reading_child_accept_control');
+          const accepted = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === studio && url.pathname === '/api/studio/build/artifacts/' + artifact.artifactId + '/accept'
+              && url.searchParams.get('build_registry_id') === artifact.buildRegistryId
+              && response.request().method() === 'POST';
+          }, {timeout: 15000});
+          void accepted.catch(() => {});
+          await page.getByRole('button', {name: 'Accept artifact', exact: true}).click({timeout: 10000});
+          enter('reading_child_accept_response');
+          const response = await accepted;
+          if (response.ok()) assert.equal((await response.json()).accepted, true);
+          return response;
+        },
         exercise: async (artifact, flags) => {
           const preview = artifact === pair.parent
             ? await reopenReadingWorkbench(page, saved, {subject: subject(initialPayload.access_token), stage: enter})

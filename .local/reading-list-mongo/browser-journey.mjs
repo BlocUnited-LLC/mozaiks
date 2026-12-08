@@ -174,7 +174,7 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
 }
 
 export async function openExactReadingBuild(page, saved, {
-  targetAppId, stage = () => {}, captureControl, captureFrameFailure,
+  targetAppId, stage = () => {}, captureControl, captureFrameFailure, reviewOnly = false,
 } = {}) {
   assert.match(targetAppId, /^[A-Za-z0-9_-]+$/);
   assert.match(saved.artifactId, /^[A-Za-z0-9_-]+$/);
@@ -188,7 +188,7 @@ export async function openExactReadingBuild(page, saved, {
       && url.searchParams.get('build_registry_id') === saved.buildRegistryId;
   }, {timeout: 22000});
   void bundle.catch(() => {});
-  const recovery = page.waitForResponse(r => {
+  const recovery = reviewOnly ? null : page.waitForResponse(r => {
     const url = new URL(r.url());
     return url.origin === origin.origin && url.pathname === '/api/sandbox'
       && url.searchParams.get('build_registry_id') === saved.buildRegistryId
@@ -211,6 +211,7 @@ export async function openExactReadingBuild(page, saved, {
   assert.equal(bundleBody.artifact_version_id, saved.artifactId);
   assert.equal(bundleBody.app_id, targetAppId);
   assert.equal(bundleBody.build_family, 'app_bundle');
+  if (reviewOnly) return bundleBody;
   const lifecycle = bundleBody.review?.lifecycle_status;
   const validation = bundleBody.workbench?.app_validation_status;
   console.log(JSON.stringify({phase: 'reading_selected_preview_state',

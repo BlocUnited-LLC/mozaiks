@@ -15,7 +15,7 @@ export function verifyDualArtifacts(pair) {
   assert.deepEqual(pair.parent.inputs, pair.child.inputs);
 }
 
-export async function compareReadingPreviews({pair, request, exercise, release, stage = () => {}, parentPreviouslyVerified = false}) {
+export async function compareReadingPreviews({pair, request, exercise, release, stage = () => {}, parentPreviouslyVerified = false, acceptValidated}) {
   verifyDualArtifacts(pair);
   const {parent, child} = pair;
   const route = `/api/studio/build/artifacts/${child.artifactId}`;
@@ -60,7 +60,7 @@ export async function compareReadingPreviews({pair, request, exercise, release, 
   assert.equal(storedEvidence.smoke, 'passed');
   assert.equal(storedEvidence.acceptance, 'passed');
   assert.equal(storedEvidence.build, 'passed');
-  const accepted = await accept();
+  const accepted = acceptValidated ? await acceptValidated(child) : await accept();
   console.log(JSON.stringify({phase: 'reading_child_acceptance', status: accepted.status()}));
   assert.equal(accepted.status(), 200);
   try {
