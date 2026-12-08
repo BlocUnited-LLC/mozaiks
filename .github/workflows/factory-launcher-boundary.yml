@@ -31,7 +31,7 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 2ee2b1a003d5f9de064c8d31e2ca97bb827fe8eb
+          test "$(git rev-parse HEAD^)" = f5281fb471f35fe70055da38015adc6630412750
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo

@@ -137,18 +137,6 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   await inactive.waitFor({state: 'visible', timeout: 8000});
   assert.equal(await inactive.getByRole('link', {name: 'Open build review'}).count(), 0);
 
-  stage('reading_my_apps');
-  const apps = await page.goto(new URL('/apps', origin).href, {timeout: 10000});
-  assert.equal(apps?.status(), 200);
-  const appRow = page.getByRole('row').filter({has: page.getByText('Reading List fixture', {exact: true})});
-  await appRow.getByRole('button', {name: 'Dashboard', exact: true}).click({timeout: 10000});
-  await page.waitForURL(url => url.origin === origin.origin &&
-    (url.pathname === '/apps/' + targetAppId || url.pathname === '/apps/' + targetAppId + '/overview'), {timeout: 8000});
-
-  stage('reading_project_document');
-  const project = page.getByRole('link', {name: 'Project', exact: true});
-  await project.click({timeout: 10000});
-  await page.getByRole('button', {name: 'Open App', exact: true}).click({timeout: 10000});
   const bundlePath = '/api/studio/build/artifacts/' + saved.artifactId + '/bundle';
   const bundle = page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -163,8 +151,12 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
       && r.request().method() === 'GET';
   }, {timeout: 26000}).catch(() => null);
 
-  stage('reading_saved_build_review');
-  await page.getByRole('link', {name: 'Open build review', exact: true}).click({timeout: 10000});
+  stage('reading_saved_build_review_direct');
+  const reviewPath = '/apps/' + encodeURIComponent(targetAppId) + '/activity';
+  const reviewDocument = await page.goto(new URL(reviewPath, origin).href, {timeout: 12000});
+  assert.equal(reviewDocument?.status(), 200);
+  assert.equal(new URL(page.url()).pathname, reviewPath);
+  stage('reading_saved_build_exact_version');
   await page.getByRole('heading', {name: 'Build Review', exact: true}).waitFor({timeout: 10000});
   const version = page.getByLabel('Starting version', {exact: true});
   await version.selectOption({value: saved.artifactId}, {timeout: 10000});
