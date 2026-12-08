@@ -210,7 +210,10 @@ function WorkflowConversation({
 
   const workflowModel = useWorkflowModelPicker({ api: workflowApi, appId: resolvedAppId, userId, chatId, workflow, disabled: ended });
   const choosingRunModel = chooseRunModel && !chatId;
-  const prestartPicker = runModels?.length ? (
+  // A single available model starts the run without offering a choice.
+  const prestartPicker = runModels?.length === 1 ? (
+    runModelError ? <span role="alert" className="text-xs text-destructive">{runModelError}</span> : null
+  ) : runModels?.length ? (
     <div className="flex items-center gap-2">
       {runModelError && <span role="alert" className="text-xs text-destructive">{runModelError}</span>}
       <ModelSelect value={runModel} onChange={setRunModel} disabled={Boolean(requestedRunModel)}>

@@ -631,7 +631,7 @@ def test_control_plane_routes_reject_duplicated_impact_fields(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("override", "api_type", "model"),
     [(None, "google", "gemini-3.8-flash"), ("gemini", "google", "gemini-3.8-flash"),
-     ("openai", "openai", "gpt-5-nano")],
+     ("openai", "openai", "gpt-6-luna")],
 )
 def test_workspace_model_override_applies_to_refinement_profiles(override, api_type, model):
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml

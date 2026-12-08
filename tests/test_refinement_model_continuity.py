@@ -81,8 +81,10 @@ async def test_factory_agents_use_persisted_binding_model_for_all_phases(monkeyp
     }, workflow_model="unlisted:must-not-override-frozen-build")
     assert len(_FakeAgent.created) == 1
     assert len(calls) == 2
+    # The openai choice defaults to GPT-6 Luna on the Responses API with medium effort.
     assert all(call["config_list"] == [{
-        "api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key",
+        "api_type": "openai", "model": "gpt-6-luna", "use_responses_api": True,
+        "reasoning": {"effort": "medium"}, "api_key": "test-key",
     }] for call in calls)
 
 

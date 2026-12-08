@@ -52,6 +52,14 @@ This project follows a practical pre-1.0 changelog format:
   and the triage result, so the module was refused on every attempt and the
   build failed. Workflow planning now rejects that choice and asks for a new
   name such as `apply_triage_result`.
+- A page that offers the in-app assistant data from an action the module
+  keeps out of assistant context is now corrected while its page is being
+  built. In a live tool-lending build, a page named a module read that was
+  not marked safe for the assistant. Nothing stopped it until the finished
+  app refused to load, and no repair step owned the error, so the build
+  failed. The page task is now told which actions are safe (usually none,
+  so it leaves the entry out), and the same failure found at validation
+  goes to the page's repair.
 - When an agent's output does not fit any of the shapes a field accepts, it
   is now told what is wrong with the closest shape instead of with every
   shape. In a live volunteer-shift build, a page agent added one unknown field

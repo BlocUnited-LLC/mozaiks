@@ -33,6 +33,7 @@ _DEFAULT_PRICES: dict[str, tuple[float, float]] = {
     "O1": (0.015, 0.06),
     "O1_MINI": (0.003, 0.012),
     "O3_MINI": (0.0011, 0.0044),
+    "GPT_6_LUNA": (0.0001, 0.0005),  # Studio's default OpenAI model; published rate, December 2026
     # Anthropic
     "CLAUDE_3_5_SONNET_20241022": (0.003, 0.015),
     "CLAUDE_3_5_SONNET_20240620": (0.003, 0.015),
@@ -48,6 +49,7 @@ _DEFAULT_PRICES: dict[str, tuple[float, float]] = {
 
 # Prefix aliases: match any model whose normalized key starts with one of these.
 _DEFAULT_PRICE_PREFIXES: list[tuple[str, tuple[float, float]]] = [
+    ("GPT_6_LUNA_", (0.0001, 0.0005)),
     ("GPT_4O_MINI", (0.00015, 0.0006)),
     ("GPT_4O", (0.0025, 0.01)),
     ("O1_MINI", (0.003, 0.012)),
@@ -62,6 +64,10 @@ _DEFAULT_PRICE_PREFIXES: list[tuple[str, tuple[float, float]]] = [
     ("CLAUDE_SONNET", (0.003, 0.015)),
     ("CLAUDE_OPUS", (0.015, 0.075)),
 ]
+
+# Cached input rates (USD per 1K tokens) for default-table models that publish
+# one. The prefix form covers dated snapshots that a provider reports.
+_DEFAULT_CACHED_INPUT_PRICES: dict[str, float] = {"GPT_6_LUNA": 0.00001}
 
 
 def _env_float(name: str) -> float | None:
@@ -80,6 +86,13 @@ def _first_float(*names: str) -> float | None:
         value = _env_float(name)
         if value is not None:
             return value
+    return None
+
+
+def _default_cached_input_rate(model_key: str) -> float | None:
+    for base, rate in _DEFAULT_CACHED_INPUT_PRICES.items():
+        if model_key == base or model_key.startswith(f"{base}_"):
+            return rate
     return None
 
 
@@ -467,6 +480,7 @@ def estimate_token_cost(
             input_per_1k=default_input,
             output_per_1k=default_output,
             cached_prompt_tokens=cached_prompt_tokens,
+            cached_input_per_1k=_default_cached_input_rate(model_key),
         )
         return UsageCostEstimate(estimated_cost_usd=cost, cost_source="default_table")
 

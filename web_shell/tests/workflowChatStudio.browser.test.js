@@ -289,6 +289,23 @@ test('an empty model catalog cannot start a run', async t => {
   assert.equal(await page.evaluate(() => window.starts.length), 0);
 });
 
+test('a single available run model starts the run without a picker', async t => {
+  const {page,errors} = await startWorkflowFixture(t, {
+    localCanvas:true, chooseRunModel:true, modelCatalog:{default:'gemini', models:[{id:'gemini',label:'Gemini'}]},
+  });
+  const start = page.getByRole('button', {name:'Start', exact:true});
+  // Start is enabled only after the catalog has loaded and selected its one model.
+  await expect(start).toBeEnabled();
+  await expect(page.getByRole('combobox', {name:'AI model'})).toHaveCount(0);
+  await expect(page.getByText('Loading models…')).toHaveCount(0);
+  await expect(page.getByPlaceholder('Start the workflow')).toBeVisible();
+  await start.click();
+  await page.waitForFunction(() => window.starts.length === 1);
+  assert.equal((await page.evaluate(() => window.starts[0].options)).runModel, 'gemini');
+  await expect(page.getByLabel('Run model: Gemini')).toBeVisible();
+  assert.deepEqual(errors, []);
+});
+
 test('Studio presentation uses the same prestart composer without affecting ordinary auto-start', async t => {
   const {page} = await startWorkflowFixture(t, {chooseRunModel:true, viewport:{width:390,height:844}});
   const picker = page.getByRole('combobox', {name:'AI model'});

@@ -156,7 +156,8 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
         </button>
       </div>
       </div>
-      {models.length > 0 && (
+      {/* A single available model is sent without offering a choice. */}
+      {models.length > 1 && (
         <label className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 text-sm text-foreground">
           <span>AI model</span>
           <select
