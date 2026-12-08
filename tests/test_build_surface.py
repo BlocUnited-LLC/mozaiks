@@ -275,7 +275,7 @@ def test_workspace_layout_links_studio_and_hosting_sections() -> None:
     subscription = next(
         page for page in json.loads(manifest_source)["pages"] if page["path"] == "/apps/:appId/billing"
     )
-    assert subscription["label"] == "Subscription"
+    assert subscription["label"] == "Customer plans"
     assert subscription["component"] == "AppBillingPage"
     assert '"label": "Launch"' in manifest_source
     assert '"label": "Health"' in manifest_source
