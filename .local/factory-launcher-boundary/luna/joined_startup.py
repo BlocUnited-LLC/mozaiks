@@ -30,13 +30,11 @@ def startup_command(command):
 def verify_container_profile(config, command):
     if config.get("Entrypoint") != ["timeout"] or config.get("Cmd") != command:
         raise ValueError("joined_profile_command")
-    from mozaiksai.core.adapters.llm_fallback import MODEL_API_KEY_ENV_NAMES
-
-    provider_keys = {name for names in MODEL_API_KEY_ENV_NAMES.values() for name in names}
-    forbidden = (provider_keys - {"LLM_PRIMARY_API_KEY"}) | {
-        "OPENAI_ADMIN_KEY", "OPENAI_WORKLOAD_IDENTITY", "JOURNEY_UPSTREAM_OPENAI_API_KEY",
-    }
-    if any(variable.partition("=")[0] in forbidden for variable in config.get("Env", ())):
+    # This runs on the supervisor host, before the product image starts.
+    keys = {setting.partition("=")[0] for setting in config.get("Env", ())}
+    if any(name.endswith("_API_KEY") and name != "LLM_PRIMARY_API_KEY" for name in keys) or keys & {
+        "OPENAI_ADMIN_KEY", "OPENAI_WORKLOAD_IDENTITY",
+    }:
         raise ValueError("joined_profile_extra_provider_credential")
     for key, value in PROFILE_ENV.items():
         actual = [entry for entry in config.get("Env", ()) if entry.startswith(key + "=")]

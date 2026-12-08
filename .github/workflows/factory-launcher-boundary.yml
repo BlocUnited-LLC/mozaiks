@@ -28,10 +28,10 @@ jobs:
       - name: Verify exact sources and fixture scope
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 99d4923e6daddf20a2a86b88f0f33e33494acdce
+          test "$(git rev-parse HEAD^)" = 22a1355bac096f036853b0c991b42270d846994b
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           fixture=.local/factory-launcher-boundary/luna
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{Dockerfile.joined-luna,bounded_launcher.py,capture_routes.py,joined_rehearse.py,joined_runtime_profiles.py,joined_startup.py,luna-saved-catalog-transport.patch,luna_reservation.py,preview_boundary.py,saved_worker_dispatch.py,stage_joined_correction.py,stage_luna_worker.py,test_luna_reservation.py,test_task_correction_meter.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture/joined_startup.py") <(git diff --name-only HEAD^ HEAD)
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$fixture/luna-saved-catalog-transport.patch" | sha256sum -c --status
       - name: Build images and exercise the bounded Luna runtime
         run: |
