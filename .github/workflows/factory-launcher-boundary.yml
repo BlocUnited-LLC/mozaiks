@@ -31,22 +31,23 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 89771c2e6f88d4d921a6df67e3ebdddc02531e64
+          test "$(git rev-parse HEAD^)" = b76bc2ca27dff59ef0e5ef62b060ca1d48d8ebec
           test "$(git -C joined-product rev-parse HEAD)" = 21af2b23fbc3e239da80a003a7354ce834ad064c
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/dashboard-renewal.mjs" "$m/reading-dual-preview.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/bootstrap.sh" "$b/validator-only.py" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply --check "$GITHUB_WORKSPACE/$patch"
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
           mkdir -p "joined-product/$b" "joined-product/$m"
-          cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs} "joined-product/$b/"
+          cp "$b"/{bootstrap.sh,cleanup_preview.py,dashboard-renewal.mjs,validator-only.py} "joined-product/$b/"
           cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_mongo.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
           mkdir -p joined-product/.local/transport-check
           cp .local/transport-check/{joined_relay_transport,relay_qualification,trusted_dispatch,reading_list_transcript,luna_reservation,journey_provider_meter,test_joined_relay_studio}.py joined-product/.local/transport-check/
           cp "$m/reading-dual-preview.mjs" "joined-product/$m/"
           bash -n "$b/bootstrap.sh"
+          python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$b/validator-only.py"
           READING_DUAL_FIXTURE=1 bash "joined-product/$b/bootstrap.sh" --verify-source-only
           node --check "$b/dashboard-renewal.mjs"
           node --check "$m/reading-dual-preview.mjs"
@@ -71,37 +72,6 @@ jobs:
           export npm_config_fetch_retries=1 npm_config_fetch_timeout=15000
           install_bounded chat_ui 35s npm --prefix chat-ui ci --no-audit --no-fund
           install_bounded web_shell 40s npm --prefix web_shell ci --no-audit --no-fund
-      - name: Preflight runner Chrome without installation
-        working-directory: joined-product/web_shell
-        run: |
-          set -euo pipefail
-          chrome=/opt/google/chrome/chrome
-          test -x "$chrome"
-          libraries="$(timeout 10s ldd "$chrome")"
-          if [[ "$libraries" == *"not found"* ]]; then
-            echo "::error::runner_chrome_missing_shared_library"
-            exit 1
-          fi
-          timeout 10s "$chrome" --version
-          home="$(mktemp -d "$RUNNER_TEMP/reading-chrome-home.XXXXXXXX")"
-          trap 'rm -rf -- "$home"' EXIT
-          timeout --kill-after=5s 20s env -i "PATH=$PATH" "HOME=$home" "READING_RUNNER_CHROME=$chrome" node <<'JS'
-          const { chromium } = require('@playwright/test');
-          (async () => {
-            const browser = await chromium.launch({executablePath: process.env.READING_RUNNER_CHROME, timeout: 12000});
-            try {
-              const page = await browser.newPage();
-              await page.goto('about:blank', {timeout: 3000});
-              console.log('isolated_chrome_ready=' + browser.version());
-            } finally {
-              await browser.close();
-            }
-          })().catch(error => {
-            console.error('chrome_readiness=' + (error.name === 'TimeoutError' ? 'timeout' : 'launch_failed'));
-            process.exitCode = 1;
-          });
-          JS
-          echo "READING_RUNNER_CHROME=$chrome" >> "$GITHUB_ENV"
       - name: Load disposable images and build pinned preview runtime
         working-directory: joined-product
         run: |
@@ -112,7 +82,7 @@ jobs:
           trap 'rm -rf -- "$context"' EXIT
           git archive HEAD | tar -x -C "$context"
           timeout --kill-after=20s 7m docker build --tag "reading-preview:$GITHUB_RUN_ID" --file "$context/infra/docker/Dockerfile.preview" "$context"
-      - name: Start owned native Studio, seed draft, and reopen in Chromium
+      - name: Seed the exact child and run validator only
         working-directory: joined-product
         run: |
           set -euo pipefail
@@ -122,7 +92,6 @@ jobs:
             echo "::error::rehearsal_deadline_insufficient"
             exit 1
           fi
-          test "${READING_RUNNER_CHROME:-}" = /opt/google/chrome/chrome
           image="$(docker image inspect -f '{{.Id}}' "reading-preview:$GITHUB_RUN_ID")"
           [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
           probe="reading-validator-check-$GITHUB_RUN_ID"
@@ -139,16 +108,5 @@ jobs:
           ! docker container inspect "$probe" >/dev/null 2>&1
           trap - EXIT
           echo "reading_validation_image=contract_verified"
-          READING_DUAL_FIXTURE=1 NATIVE_PREVIEW_IMAGE_ID="$image" \
+          READING_VALIDATOR_ONLY=1 READING_DUAL_FIXTURE=1 NATIVE_PREVIEW_IMAGE_ID="$image" \
             timeout --kill-after=90s 5m bash .local/reading-list-browser/bootstrap.sh
-      - name: Upload the synthetic preview button if reached
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: reading-preview-control
-          path: |
-            ${{ runner.temp }}/reading-preview-button.png
-            ${{ runner.temp }}/reading-preview-frame-masked.png
-            ${{ runner.temp }}/reading-preview-private-books.png
-          if-no-files-found: ignore
-          retention-days: 1

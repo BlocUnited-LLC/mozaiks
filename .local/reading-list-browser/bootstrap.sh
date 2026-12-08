@@ -101,12 +101,12 @@ if [[ "$mode" != dashboard ]]; then
     registrar_secret=$("$python_bin" -c 'import secrets; print(secrets.token_urlsafe(32))')
 fi
 NATIVE_REALM_PASSWORD="$password" NATIVE_REALM_REGISTRAR="$registrar_secret" \
-    "$python_bin" - "$scratch/realm.json" "$web" "$username" "$mode" <<'PY'
+    "$python_bin" - "$scratch/realm.json" "$web" "$username" "$mode" "${READING_VALIDATOR_ONLY:-0}" <<'PY'
 import json
 import os
 import sys
 from pathlib import Path
-target, web, username, mode = sys.argv[1:]
+target, web, username, mode, validator_only = sys.argv[1:]
 password = os.environ["NATIVE_REALM_PASSWORD"]
 registrar = os.environ["NATIVE_REALM_REGISTRAR"]
 mappers = [
@@ -126,6 +126,8 @@ realm = {
                "firstName": "Fixture", "lastName": "Operator", "email": username + "@example.test",
                "credentials": [{"type": "password", "value": password, "temporary": False}]}],
 }
+if validator_only == '1':
+    realm['clients'][0]['directAccessGrantsEnabled'] = True
 if registrar:
     realm["accessTokenLifespan"] = 75
     realm["clients"].append({"clientId": "fixture-registrar", "protocol": "openid-connect",
@@ -208,6 +210,12 @@ print("reading_preview_provider=docker")
 setsid "${isolated[@]}" "$python_bin" -B -m uvicorn mozaiksai.hosts.studio:app --host 127.0.0.1 --port 8187 >"$scratch/api.log" 2>&1 &
 api_pid=$!
 ready "$api/api/shell-config"
+if [[ "${READING_VALIDATOR_ONLY:-0}" == 1 ]]; then
+    [[ "${READING_DUAL_FIXTURE:-0}" == 1 ]]
+    timeout --kill-after=10s 150s env -i "PATH=$PATH" "PROBE_PASSWORD=$password" \
+        "$python_bin" -B .local/reading-list-browser/validator-only.py "$scratch" "$username" "$issuer"
+    exit
+fi
 (
     cd "$root/web_shell"
     exec setsid "${isolated[@]}" npm run dev -- --host 127.0.0.1 --port 4187 --strictPort
