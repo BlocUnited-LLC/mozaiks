@@ -1,5 +1,3 @@
-// The profile uses the current user's ledger endpoint. Legacy callers may
-// still pass the same wallet summary as preloaded data.
 import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { useChatUI } from '../../context/ChatUIContext'
