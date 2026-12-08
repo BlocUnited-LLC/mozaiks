@@ -330,14 +330,15 @@ try {
       assert.equal(pair.parent.artifactId, saved.artifactId);
       await compareReadingPreviews({
         pair,
+        stage: enter,
         request: (path, options) => page.evaluate(async ({path, method}) => {
           const token = await window.mozaiksAuth?.getAccessToken?.();
           if (!token || !path.startsWith('/api/studio/build/artifacts/')) throw new Error('reading_owner_request_unavailable');
           const response = await fetch(path, {method, headers: {Authorization: `Bearer ${token}`},
             signal: AbortSignal.timeout(60000)});
           // Return only status and validation category to the driver.
-          const value = await response.json();
-          return {status: response.status, validation: value.validation_status ?? null};
+          const value = await response.json().catch(() => null);
+          return {status: response.status, validation: value?.validation_status ?? null};
         }, {path, method: options.method}).then(({status, validation}) => ({
           status: () => status, json: async () => ({validation_status: validation}),
         })),
@@ -347,11 +348,25 @@ try {
             : await openExactReadingBuild(page, artifact, {targetAppId: artifact.appId, stage: enter});
           await exercisePreviewAccounts(browser, page, preview, identities, flags);
         },
-        release: async () => {
+        release: async (artifact) => {
+          const releasePhase = artifact === pair.parent ? 'reading_parent_release' : 'reading_child_release';
+          enter(releasePhase + '_control');
           const preview = page.locator('iframe[title="Draft app preview"]');
           if (await preview.isVisible()) {
+            const stopResponse = page.waitForResponse(response => {
+              const url = new URL(response.url());
+              return url.origin === studio && /^\/api\/sandbox\/[^/]+\/stop$/.test(url.pathname) &&
+                response.request().method() === 'POST';
+            }, {timeout: 15000});
+            void stopResponse.catch(() => {});
             await page.getByRole('button', {name: 'Stop preview', exact: true}).click({timeout: 10000});
+            enter(releasePhase + '_response');
+            const stopped = await stopResponse;
+            console.log(JSON.stringify({phase, status: stopped.status()}));
+            assert(stopped.ok(), 'Preview stop refused');
+            enter(releasePhase + '_iframe_disappearance');
             await preview.waitFor({state: 'hidden', timeout: 15000});
+            console.log(JSON.stringify({phase, disappeared: true}));
           }
         },
       });

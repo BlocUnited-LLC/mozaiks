@@ -15,27 +15,38 @@ export function verifyDualArtifacts(pair) {
   assert.deepEqual(pair.parent.inputs, pair.child.inputs);
 }
 
-export async function compareReadingPreviews({pair, request, exercise, release}) {
+export async function compareReadingPreviews({pair, request, exercise, release, stage = () => {}}) {
   verifyDualArtifacts(pair);
   const {parent, child} = pair;
   const route = `/api/studio/build/artifacts/${child.artifactId}`;
   const query = '?build_registry_id=' + encodeURIComponent(child.buildRegistryId);
   const accept = () => request(route + '/accept' + query, {method: 'POST'});
+  stage('reading_child_pending_acceptance');
   const rejected = await accept();
+  console.log(JSON.stringify({phase: 'reading_child_pending_acceptance', status: rejected.status()}));
   assert.equal(rejected.status(), 409);
   try {
     await exercise(parent, {headingBeforeList: true, expectEmpty: true});
   } finally {
     await release(parent);
   }
+  stage('reading_child_revalidation_dispatch');
   const revalidated = await request(route + '/revalidate' + query, {method: 'POST'});
+  stage('reading_child_revalidation_result');
+  console.log(JSON.stringify({phase: 'reading_child_revalidation_result', status: revalidated.status()}));
   assert.equal(revalidated.status(), 200);
   const evidence = await revalidated.json();
+  console.log(JSON.stringify({phase: 'reading_child_validation_state',
+    validation: ['pending', 'passed', 'failed', 'running'].includes(evidence.validation_status)
+      ? evidence.validation_status : 'unknown'}));
+  stage('reading_child_acceptance');
   if (evidence.validation_status !== 'passed') {
     assert.equal((await accept()).status(), 409);
     throw new Error('reading_child_runtime_validation_unpassed');
   }
-  assert.equal((await accept()).status(), 200);
+  const accepted = await accept();
+  console.log(JSON.stringify({phase: 'reading_child_acceptance', status: accepted.status()}));
+  assert.equal(accepted.status(), 200);
   try {
     await exercise(child, {headingBeforeList: false, expectEmpty: true});
   } finally {
