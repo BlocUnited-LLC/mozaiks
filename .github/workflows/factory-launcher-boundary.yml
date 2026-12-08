@@ -1,4 +1,4 @@
-name: Factory Studio inert ValueEngine
+name: Factory Studio joined inert runtime
 on:
   push:
     branches: [test/factory-launcher-boundary]
@@ -7,65 +7,56 @@ on:
       - '.local/factory-launcher-boundary/**'
 permissions:
   contents: read
+concurrency:
+  group: factory-launcher-boundary
+  cancel-in-progress: false
 jobs:
   studio-fixture:
-    if: github.run_attempt == 1
+    if: github.run_attempt == 1 && github.repository == 'BlocUnited-LLC/mozaiks'
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 17
-      - name: Verify pinned OSS source and exact fixture paths
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
+          path: joined-product
+          persist-credentials: false
+      - name: Verify exact fixture and product paths
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor 1fc0d710bf774b9890b387aa12063bef3e0d9046 HEAD
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml .local/factory-launcher-boundary/Dockerfile.browser .local/factory-launcher-boundary/gateway.py .local/factory-launcher-boundary/journey_provider_meter.py .local/factory-launcher-boundary/nano_reservation.py .local/factory-launcher-boundary/probe.py .local/factory-launcher-boundary/rehearse.py .local/factory-launcher-boundary/render-native-realm.py .local/factory-launcher-boundary/stage-native-identity.py .local/factory-launcher-boundary/studio-value-interview.mjs .local/factory-launcher-boundary/value-interview-api.py) <(git diff --name-only 1fc0d710bf774b9890b387aa12063bef3e0d9046 HEAD)
-      - name: Build fixture images before network isolation
+          test "$(git rev-parse HEAD^)" = af6580f225d22aff54e21d8e08a99c5436e01ded
+          test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
+          fixture=.local/factory-launcher-boundary
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$fixture"/{Dockerfile.joined-profiles,bounded_launcher.py,joined_rehearse.py,joined_runtime_profiles.py,joined_startup.py,joined_worker_driver.py,preview_boundary.py,saved_worker_dispatch.py,stage_joined_correction.py,test_task_correction_meter.py} | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+      - name: Build pinned fixture images and run joined credentialless rehearsal
         run: |
           set -euo pipefail
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "$scratch"' EXIT
           fixture=.local/factory-launcher-boundary
-          mkdir "$scratch/base" "$scratch/gateway" "$scratch/browser" "$scratch/gateway/scripts"
-          git archive 1fc0d710bf774b9890b387aa12063bef3e0d9046 | tar -x -C "$scratch/base"
-          python3 -B - "$scratch/base/mozaiksai/core/workflow/llm_config.py" <<'PYTHON'
-          import hashlib
-          from pathlib import Path
-          import sys
-          
-          path = Path(sys.argv[1])
-          original = path.read_bytes()
-          if hashlib.sha256(original).hexdigest() != "148bb41811dccaf9aa3fb4515ff917a1aae0efa0b63caae9e0b81a66cd08243d":
-              raise SystemExit("output-bound candidate base mismatch")
-          old = "            limit_name = \"max_output_tokens\" if api_type == \"google\" or (api_type == \"openai\" and responses) else \"max_tokens\"\n"
-          new = "            if api_type == \"google\" or (api_type == \"openai\" and responses):\n                limit_name = \"max_output_tokens\"\n            elif api_type == \"openai\" and selected.get(\"model\") == \"gpt-5-nano\":\n                limit_name = \"max_completion_tokens\"\n            else:\n                limit_name = \"max_tokens\"\n"
-          candidate = original.decode().replace(old, new, 1).encode()
-          if hashlib.sha256(candidate).hexdigest() != "b1f99ae1dcbe24e39973d668fd238112a02a221d093796880dff5ab74ea550e7":
-              raise SystemExit("output-bound candidate result mismatch")
-          path.write_bytes(candidate)
-          print("Verified output-bound source overlay")
-          PYTHON
-          cp "$fixture/gateway.py" "$fixture/nano_reservation.py" "$scratch/gateway/"
+          mkdir -p "$scratch"/{base,gateway/scripts,joined/meter}
+          git -C joined-product archive HEAD | tar -x -C "$scratch/base"
+          cp "$fixture"/{gateway.py,nano_reservation.py} "$scratch/gateway/"
           cp "$fixture/journey_provider_meter.py" "$scratch/gateway/scripts/"
+          cp "$fixture"/{nano_reservation.py,journey_provider_meter.py} "$scratch/joined/meter/"
+          cp "$fixture"/{Dockerfile.joined-profiles,bounded_launcher.py,joined_runtime_profiles.py,joined_startup.py,joined_worker_driver.py,saved_worker_dispatch.py,test_task_correction_meter.py} "$scratch/joined/"
+          python3 -B "$fixture/stage_joined_correction.py" "$scratch/base" "$scratch/joined/correction_fixture"
           cat > "$scratch/gateway/Dockerfile" <<'DOCKER'
           FROM factory-boundary-base:local
           WORKDIR /opt/factory-inert-gateway
           COPY gateway.py nano_reservation.py ./
           COPY scripts/journey_provider_meter.py scripts/
           DOCKER
-          timeout --kill-after=15s 11m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
-          timeout --kill-after=10s 2m docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
-      - name: Run one credentialless Studio turn and exact teardown
-        run: |
-          set -euo pipefail
-          scratch="$(mktemp -d)"
-          trap 'rm -rf -- "$scratch"' EXIT
-          fixture=.local/factory-launcher-boundary
+          timeout --kill-after=15s 10m docker build -q -t factory-boundary-base:local -f "$scratch/base/infra/docker/Dockerfile.preview" "$scratch/base" >/dev/null
+          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-gateway:local "$scratch/gateway" >/dev/null
+          timeout --kill-after=10s 60s docker build -q --network none -t factory-boundary-joined:local -f "$scratch/joined/Dockerfile.joined-profiles" "$scratch/joined" >/dev/null
           image_id() { docker image inspect --format '{{.Id}}' "$1"; }
-          timeout --signal=INT --kill-after=40s 150s python3 -B "$fixture/rehearse.py" \
-            --helpers "$fixture/probe.py" --local-development --api-driver "$fixture/value-interview-api.py" \
-            --image "$(image_id factory-boundary-base:local)" \
+          timeout --signal=INT --kill-after=40s 145s python3 -B "$fixture/joined_rehearse.py" \
+            --helpers "$fixture/probe.py" --local-development --joined-profiles --joined-runtime \
+            --image "$(image_id factory-boundary-joined:local)" \
             --gateway-image "$(image_id factory-boundary-gateway:local)" \
             --browser-image "$(image_id factory-boundary-base:local)"
