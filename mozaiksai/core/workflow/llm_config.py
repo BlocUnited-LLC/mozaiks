@@ -341,7 +341,12 @@ async def get_llm_config(
             "use_responses_api", extra_config.get("responses_api", selected.get("use_responses_api", selected.get("responses_api", False))),
         )
         if not {"max_tokens", "max_output_tokens", "max_completion_tokens"}.intersection(selected):
-            limit_name = "max_output_tokens" if api_type == "google" or (api_type == "openai" and responses) else "max_tokens"
+            if api_type == "google" or (api_type == "openai" and responses):
+                limit_name = "max_output_tokens"
+            elif api_type == "openai" and selected.get("model") == "gpt-5-nano":
+                limit_name = "max_completion_tokens"
+            else:
+                limit_name = "max_tokens"
             extra_config[limit_name] = limit
     cache_key = _build_llm_cache_key(
         response_format=response_format, extra_config=extra_config

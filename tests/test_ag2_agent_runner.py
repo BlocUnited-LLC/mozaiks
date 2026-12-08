@@ -593,3 +593,45 @@ async def test_invalid_dict_result_raises_pydantic_validation_error() -> None:
             response_schema=_RunnerResponse,
             usage_context=_USAGE_CONTEXT,
         )
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [None, "provider", "model"])
+@pytest.mark.parametrize("capability", ["scope", "coding"])
+async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capability):
+    from pathlib import Path
+
+    from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
+
+    app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
+    raw = load_control_plane_config_yaml(app_root)
+    profile = raw["llm_profiles"][raw[capability]["llm_profile"]]
+    profile["llm_config"] = {
+        "api_type": "google" if mismatch == "provider" else "openai",
+        "model": "gpt-4.1-nano" if mismatch == "model" else "gpt-5-nano",
+        "base_url": "https://provider.invalid/v1",
+        "max_completion_tokens": 128,
+        "max_retries": 0,
+        "retry_count": 0,
+        "schema_validation_retries": 0,
+    }
+    options = ControlPlaneConfig.model_validate(raw).for_refinement_model("openai").resolve_capability_llm_config(capability)
+    if mismatch is None:
+        assert options == profile["llm_config"]
+    else:
+        assert options == {"api_type": "openai", "model": "gpt-5-nano"}
+
+    reply = _FakeReply(_RunnerResponse(status="ok"))
+    runner, created = _make_runner(reply)
+    await runner.run(
+        agent_name="Agent",
+        system_prompt="System",
+        user_prompt="Request",
+        llm_config=options,
+        response_schema=_RunnerResponse,
+        usage_context=_USAGE_CONTEXT,
+    )
+    expected_retries = 0 if mismatch is None else 2
+    assert created[0].middleware[0]._max_retries == expected_retries  # noqa: SLF001
+    assert reply.retries_received == expected_retries

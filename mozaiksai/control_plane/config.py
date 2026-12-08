@@ -160,7 +160,19 @@ class ControlPlaneConfig(BaseModel):
         if not isinstance(model, str) or not model.strip():
             raise ValueError(f"{owner} LLM profile '{profile_id}' requires a non-empty model")
         if self.model_override is not None:
-            return refinement_model_config(self.model_override)
+            selected = refinement_model_config(self.model_override)
+            if (llm_config.get("api_type"), model) == (selected["api_type"], selected["model"]):
+                # Transport and attempt limits belong to the operator's matching
+                # profile, not to the saved model selector.
+                selected.update({
+                    key: llm_config[key]
+                    for key in (
+                        "base_url", "max_completion_tokens", "max_retries",
+                        "retry_count", "schema_validation_retries",
+                    )
+                    if key in llm_config
+                })
+            return selected
         return dict(llm_config)
 
     def resolve_capability_llm_config(self, capability: str) -> dict[str, Any]:
