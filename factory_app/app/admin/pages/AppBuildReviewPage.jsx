@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { UIToolRenderer } from '@mozaiks/chat-ui'
 import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
 import { WorkspaceLayout } from '@mozaiks/chat-ui/workspace'
@@ -15,6 +15,7 @@ import CarryForwardReportSummary from './CarryForwardReportSummary.jsx'
 import GenesisImportReview from './GenesisImportReview.jsx'
 import AppStudioHero, { formatDateTimeLabel } from './AppStudioChrome.jsx'
 import { getAppStudioSnapshot } from './appStudioDataHelpers.js'
+import { projectDocumentPath } from './projectRoomModel.js'
 import { studioFetch } from './studioApi.js'
 import { useAppStudioData } from './useAppStudioData.js'
 
@@ -110,6 +111,12 @@ export default function AppBuildReviewPage() {
   const latestArtifact = buildHistory[0] || null
   const selectedArtifact = buildHistory.find(artifact => artifactId(artifact) === selectedArtifactId) || latestArtifact
   const activeArtifactId = artifactId(selectedArtifact)
+  const designVersion = selectedArtifact?.canonical_inputs_version?.design_docs
+  const showDesignPreview = dataMode === 'live' && selectedArtifact?.app_id === appId
+    && selectedArtifact?.build_family === 'app_bundle' && selectedArtifact.lifecycle_status === 'draft'
+    && !selectedArtifact.parent_build_record_id
+    && (selectedArtifact.validation_status !== 'passed' || selectedArtifact.app_validation_status !== 'passed')
+    && typeof designVersion === 'string' && /^[A-Za-z0-9_-]+$/.test(designVersion)
   const currentBuild = snapshot.app?.current_build_run
   const currentArtifactId = currentBuild?.artifact_version_id
   // This only offers a request; the server verifies interrupted-review lineage,
@@ -172,6 +179,14 @@ export default function AppBuildReviewPage() {
               <p className="text-sm text-muted-foreground">Select the current build to continue in chat.</p>
             )}
             {chatError && <StudioErrorState title="Review chat unavailable" message={chatError} />}
+            {showDesignPreview && (
+              <div className="text-sm text-muted-foreground">
+                <Link to={projectDocumentPath(appId, designVersion)} className="font-medium text-foreground underline underline-offset-4">
+                  View saved design
+                </Link>
+                <p className="mt-1">The app is not running yet.</p>
+              </div>
+            )}
 
             {selectedArtifact?.commit_metadata?.metadata?.bundle_mode === 'brownfield_genesis_import' ? (
               <GenesisImportReview
