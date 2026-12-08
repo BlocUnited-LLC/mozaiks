@@ -31,6 +31,35 @@ def check_id(value):
     return "other_check"
 
 
+# Exact classes only. Never forward the exception detail or a captured class
+# outside this list, even when it resembles an ordinary Python class name.
+OBSERVER_ERROR_CLASSES = frozenset({
+    "AssertionError", "AttributeError", "ConfigurationError", "ConnectionError",
+    "ConnectionFailure", "ConnectError", "ConnectTimeout", "DatabaseError",
+    "FileNotFoundError", "HTTPStatusError", "ImportError", "InvalidOperation",
+    "JSONDecodeError", "KeyError", "ModuleNotFoundError", "NotImplementedError",
+    "OSError", "OperationFailure", "PermissionError", "ReadError", "ReadTimeout",
+    "RemoteProtocolError", "RuntimeError", "ServerSelectionTimeoutError",
+    "TimeoutError", "TypeError", "ValidationError", "ValueError",
+})
+
+
+def observer_category(row):
+    if row.get("check") != "smoke.error" or row.get("status") != "failed":
+        return None
+    message = row.get("message")
+    if not isinstance(message, str):
+        return ("unclassified", "unknown")
+    for prefix, phase in (
+        ("The external observer could not complete: ", "external_observer"),
+        ("The runtime smoke could not complete: ", "runtime_smoke"),
+    ):
+        if message.startswith(prefix):
+            name, separator, _ = message[len(prefix):].partition(":")
+            return (phase, name if separator and name in OBSERVER_ERROR_CLASSES else "unknown")
+    return ("unclassified", "unknown")
+
+
 def main():
     scratch, username, issuer = sys.argv[1:]
     scratch = Path(scratch)
@@ -104,11 +133,14 @@ def main():
         def state(value):
             return value if isinstance(value, str) and value in states else "unknown"
         rows = smoke.get("results") or []
+        categories = sorted({category for row in rows if (category := observer_category(row)) is not None})
         failures = sorted({check_id(row.get("check")) for row in rows if row.get("status") == "failed"})
         not_run = sorted({check_id(row.get("check")) for row in rows if row.get("status") == "not_run"})
         emit("validator_persisted_child_evidence", smoke=state(smoke.get("status")),
              bundle=state(acceptance.get("status")), build=state(workbench.get("app_validation_status")),
              failed_checks=failures[:25], not_run_checks=not_run[:25],
+             observer_errors=[{"phase": phase, "class": name} for phase, name in categories],
+             cleanup_failure_check=any(row.get("check") == "smoke.cleanup" and row.get("status") == "failed" for row in rows),
              smoke_image_bound=bool(smoke.get("validator_image_id")),
              source_bound=bool(smoke.get("source_content_sha256")),
              observer_completed=smoke.get("observer_completion_verified") is True,
