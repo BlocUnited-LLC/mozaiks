@@ -29,11 +29,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 70922fbc8806b76707a0de1e8e670789e730b27f
+          test "$(git rev-parse HEAD^)" = 6fa16aa85dbcb7bbb4a69c47d716dbf4571fb49b
           test "$(git -C joined-product rev-parse HEAD)" = 61e335a0f4a57a2b37f0a7a12e77262a20667a6f
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b"/{bootstrap.sh,dashboard-renewal.mjs} "$m/browser-journey.mjs" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply "$GITHUB_WORKSPACE/$patch"
@@ -45,11 +45,26 @@ jobs:
       - name: Install reviewed product and browser dependencies
         working-directory: joined-product
         run: |
-          python3 -m pip install -e '.[dev]'
-          npm --prefix chat-ui ci
-          npm --prefix web_shell ci
+          set -euo pipefail
+          install_bounded() {
+            local phase="$1" limit="$2" status
+            shift 2
+            echo "dependency_phase=$phase status=started"
+            if timeout --kill-after=5s "$limit" "$@"; then
+              echo "dependency_phase=$phase status=passed"
+            else
+              status=$?
+              echo "::error::dependency_phase=$phase exit=$status"
+              return "$status"
+            fi
+          }
+          install_bounded python 120s python3 -m pip install --timeout 12 --retries 1 -e '.[dev]'
+          export npm_config_fetch_retries=1 npm_config_fetch_timeout=15000
+          install_bounded chat_ui 35s npm --prefix chat-ui ci --no-audit --no-fund
+          install_bounded web_shell 40s npm --prefix web_shell ci --no-audit --no-fund
           cd web_shell
-          npx --no-install playwright install --with-deps chromium
+          export PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=15000
+          install_bounded chromium 70s npx --no-install playwright install --with-deps chromium
       - name: Load disposable images and build pinned preview runtime
         working-directory: joined-product
         run: |
