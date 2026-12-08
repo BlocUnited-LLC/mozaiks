@@ -109,12 +109,6 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   };
   const request = page.waitForRequest(matchingRequest, { timeout: 18000 });
   const response = page.waitForResponse(r => matchingRequest(r.request()), { timeout: 22000 });
-  const recovery = page.waitForResponse(r => {
-    const url = new URL(r.url());
-    return url.origin === origin.origin && url.pathname === '/api/sandbox'
-      && url.searchParams.get('build_registry_id') === saved.buildRegistryId
-      && r.request().method() === 'GET';
-  }, {timeout: 26000}).catch(() => null);
   // Both observers start before navigation. The earlier stage owns any error.
   void request.catch(() => {});
   void response.catch(() => {});
@@ -136,6 +130,51 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
   assert.equal(body.last_artifact?.payload?.build_registry_id, saved.buildRegistryId);
   stage('reading_workbench_rendered');
   await page.getByTestId('app-workbench-panes').waitFor({state: 'visible', timeout: 12000});
+  const targetAppId = body.last_artifact?.payload?.target_app_id;
+  assert.match(targetAppId, /^[A-Za-z0-9_-]+$/);
+  stage('reading_completed_review');
+  const inactive = page.getByRole('region', {name: 'Inactive saved review'});
+  await inactive.waitFor({state: 'visible', timeout: 8000});
+  assert.equal(await inactive.getByRole('link', {name: 'Open build review'}).count(), 0);
+
+  stage('reading_my_apps');
+  const apps = await page.goto(new URL('/apps', origin).href, {timeout: 10000});
+  assert.equal(apps?.status(), 200);
+  const appRow = page.getByRole('row').filter({has: page.getByText('Reading List fixture', {exact: true})});
+  await appRow.getByRole('button', {name: 'Dashboard', exact: true}).click({timeout: 10000});
+  await page.waitForURL(url => url.origin === origin.origin &&
+    (url.pathname === '/apps/' + targetAppId || url.pathname === '/apps/' + targetAppId + '/overview'), {timeout: 8000});
+
+  stage('reading_project_document');
+  const project = page.getByRole('link', {name: 'Project', exact: true});
+  await project.click({timeout: 10000});
+  await page.getByRole('button', {name: 'Open App', exact: true}).click({timeout: 10000});
+  const bundlePath = '/api/studio/build/artifacts/' + saved.artifactId + '/bundle';
+  const bundle = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin.origin && url.pathname === bundlePath
+      && url.searchParams.get('build_registry_id') === saved.buildRegistryId;
+  }, {timeout: 22000});
+  void bundle.catch(() => {});
+  const recovery = page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.origin === origin.origin && url.pathname === '/api/sandbox'
+      && url.searchParams.get('build_registry_id') === saved.buildRegistryId
+      && r.request().method() === 'GET';
+  }, {timeout: 26000}).catch(() => null);
+
+  stage('reading_saved_build_review');
+  await page.getByRole('link', {name: 'Open build review', exact: true}).click({timeout: 10000});
+  await page.getByRole('heading', {name: 'Build Review', exact: true}).waitFor({timeout: 10000});
+  const version = page.getByLabel('Starting version', {exact: true});
+  await version.selectOption({value: saved.artifactId}, {timeout: 10000});
+  assert.equal(await version.inputValue(), saved.artifactId);
+  const bundleResponse = await bundle;
+  assert.equal(bundleResponse.status(), 200);
+  const bundleBody = await bundleResponse.json();
+  assert.equal(bundleBody.artifact_version_id, saved.artifactId);
+  assert.equal(bundleBody.app_id, targetAppId);
+  assert.equal(bundleBody.build_family, 'app_bundle');
   const pages = page.context().pages().length;
   const start = page.getByRole('button', {name: 'Start draft preview', exact: true});
   stage('reading_preview_control');
@@ -151,18 +190,23 @@ export async function reopenReadingWorkbench(page, saved, { subject, stage = () 
     phase: 'reading_preview_recovery', route: 'build_session_recovery', status,
     code: classifyPreviewRecovery(status, recoveryBody), retryVisible, startVisible,
     retryStartVisible: await retryStart.isVisible(),
-    hasFiles: Object.keys(body.last_artifact?.payload?.generated_files || {}).length > 0,
+    hasFiles: Object.keys(bundleBody.workbench?.generated_files || {}).length > 0,
   }));
   if (retryVisible && captureControl) await captureControl(retry).catch(() => {});
   assert.equal(startVisible, true, 'Preview start unavailable after recovery observation');
   assert.equal(await start.isEnabled(), true, 'Start draft preview is disabled');
-  if (captureControl) await captureControl(start);
+  if (captureControl) await captureControl(start).catch(() => {
+    console.log(JSON.stringify({phase: 'reading_preview_screenshot', status: 'unavailable'}));
+  });
   stage('reading_preview_click');
   await start.click({timeout: 8000});
   stage('reading_preview_iframe');
   const preview = page.locator('iframe[title="Draft app preview"]');
   await preview.waitFor({state: 'visible', timeout: 60000});
   assert.equal(page.context().pages().length, pages);
+  stage('reading_preview_login_screen');
+  await page.frameLocator('iframe[title="Draft app preview"]').getByRole('heading', {name: 'Sign in', exact: true})
+    .waitFor({state: 'visible', timeout: 15000});
   return preview;
 }
 
