@@ -141,6 +141,7 @@ def main():
              failed_checks=failures[:25], not_run_checks=not_run[:25],
              observer_errors=[{"phase": phase, "class": name} for phase, name in categories],
              cleanup_failure_check=any(row.get("check") == "smoke.cleanup" and row.get("status") == "failed" for row in rows),
+             boot_http_ready=any(row.get("check") == "boot.http_ready" and row.get("status") == "passed" for row in rows),
              smoke_image_bound=bool(smoke.get("validator_image_id")),
              source_bound=bool(smoke.get("source_content_sha256")),
              observer_completed=smoke.get("observer_completion_verified") is True,

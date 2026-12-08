@@ -1,0 +1,52 @@
+diff --git a/factory_app/workflows/AppGenerator/tools/app_runtime_smoke.py b/factory_app/workflows/AppGenerator/tools/app_runtime_smoke.py
+index b26aba8a..56644fa4 100644
+--- a/factory_app/workflows/AppGenerator/tools/app_runtime_smoke.py
++++ b/factory_app/workflows/AppGenerator/tools/app_runtime_smoke.py
+@@ -225,7 +225,9 @@ def _copy_imported_app(
+     root_stat = app_root.lstat()
+     if _is_link_or_reparse(root_stat) or not stat.S_ISDIR(root_stat.st_mode):
+         raise ValueError("imported app root must be a directory, not a symlink")
++    # Only this inner tree is mounted, under a fixed non-host UID.
+     destination.mkdir()
++    destination.chmod(0o755)
+     total_bytes = 0
+     file_count = 0
+     copied_paths: set[str] = set()
+@@ -240,7 +242,9 @@ def _copy_imported_app(
+             source_stat = source.lstat()
+             if _is_link_or_reparse(source_stat) or not stat.S_ISDIR(source_stat.st_mode):
+                 raise ValueError("imported app contains a directory link")
+-            (destination / relative_dir / name).mkdir()
++            target_directory = destination / relative_dir / name
++            target_directory.mkdir()
++            target_directory.chmod(0o755)
+         for name in files:
+             source = source_dir / name
+             relative_path = (relative_dir / name).as_posix()
+@@ -268,6 +272,7 @@ def _copy_imported_app(
+                     raise ValueError("imported app changed while staging")
+             if expected_sha256 is not None and digest.hexdigest() != expected_sha256[relative_path]:
+                 raise ValueError("imported app bytes differ from the verified source")
++            target.chmod(0o644)
+             copied_paths.add(relative_path)
+     if expected_sha256 is not None and copied_paths != set(expected_sha256):
+         raise ValueError("imported app is missing a verified source file")
+@@ -290,12 +295,18 @@ def _probe_plan_paths(staged_root: Path) -> list[Path]:
+ def _copy_probe_plan(staged_root: Path, plan_root: Path) -> None:
+     """Give the observer declarative contracts only; app Python stays in the other container."""
+     plan_root.mkdir()
++    plan_root.chmod(0o755)
+     for relative in _probe_plan_paths(staged_root):
+         source = staged_root / relative
+         if source.is_file():
+             target = plan_root / relative
+             target.parent.mkdir(parents=True, exist_ok=True)
+             shutil.copyfile(source, target)
++            target.chmod(0o644)
++            for directory in target.parents:
++                if directory == plan_root:
++                    break
++                directory.chmod(0o755)
+ 
+ 
+ def _container_removed(name: str, *, config_dir: str) -> bool:

@@ -31,11 +31,11 @@ jobs:
       - name: Verify exact source and test-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 04f91993b6810fd983928c514d15538d70c1e44a
+          test "$(git rev-parse HEAD^)" = 35c6da699a389d7dc4153b0b384ca0fd49a5161f
           test "$(git -C joined-product rev-parse HEAD)" = 21af2b23fbc3e239da80a003a7354ce834ad064c
           b=.local/reading-list-browser
           m=.local/reading-list-mongo
-          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/validator-only.py" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
+          diff -u <(printf '%s\n' .github/workflows/factory-launcher-boundary.yml "$b/validator-only.py" "$b/runtime-smoke-modes.patch" | LC_ALL=C sort) <(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)
           patch=.local/factory-launcher-boundary/luna/luna-saved-catalog-transport.patch
           printf '%s  %s\n' 1986d6b5b069424466dce6cee2bacc7b0553c1ab4d94824c927c753a7badb519 "$patch" | sha256sum -c --status
           git -C joined-product apply --check "$GITHUB_WORKSPACE/$patch"
@@ -45,6 +45,10 @@ jobs:
           cp "$m"/{browser-journey.mjs,luna_chat_capture.py,reading_list_chat.py,reading_list_mongo.py,reading_list_runner.py,surface-capture.mjs,test_luna_reading_design_save.py,test_reading_list_build_handoff.py} "joined-product/$m/"
           mkdir -p joined-product/.local/transport-check
           cp .local/transport-check/{joined_relay_transport,relay_qualification,trusted_dispatch,reading_list_transcript,luna_reservation,journey_provider_meter,test_joined_relay_studio}.py joined-product/.local/transport-check/
+          mode_patch="$b/runtime-smoke-modes.patch"
+          printf '%s  %s\n' 8498417902cae5e4ba2a5e6ee58b3eb0b882f157264f328074bfb8a1948d07d5 "$mode_patch" | sha256sum -c --status
+          git -C joined-product apply --check "$GITHUB_WORKSPACE/$mode_patch"
+          git -C joined-product apply "$GITHUB_WORKSPACE/$mode_patch"
           cp "$m/reading-dual-preview.mjs" "joined-product/$m/"
           bash -n "$b/bootstrap.sh"
           python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$b/validator-only.py"
