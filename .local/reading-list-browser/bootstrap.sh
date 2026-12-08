@@ -135,16 +135,16 @@ if mode == "managed-private":
         realm["users"].append(member)
         identities.append({"username": member["username"], "email": member["email"],
                            "password": member["credentials"][0]["value"]})
-    # The admitted paired fixture grants Messaging only to role user.
-    # This disposable realm emits that baseline role and never emits admin.
+    # The Reading List DesignDocs grants private book actions to role reader.
+    # The fixture emits that role and never emits admin.
     baseline = json.loads(Path("examples/canonical-apps/community/tests/identity-realm.json").read_text())
     realm["clientScopes"] = [scope for scope in baseline["clientScopes"]
                              if scope["name"] in {"basic", "profile", "email"}]
     assert {scope["name"] for scope in realm["clientScopes"]} == {"basic", "profile", "email"}
     profile = next(scope for scope in realm["clientScopes"] if scope["name"] == "profile")
-    profile["protocolMappers"].append({"name": "paired fixture user", "protocol": "openid-connect",
+    profile["protocolMappers"].append({"name": "reading list fixture reader", "protocol": "openid-connect",
         "protocolMapper": "oidc-hardcoded-claim-mapper",
-        "config": {"claim.name": "roles", "claim.value": "user",
+        "config": {"claim.name": "roles", "claim.value": "reader",
                    "jsonType.label": "String", "access.token.claim": "true"}})
     realm["defaultDefaultClientScopes"] = ["basic", "profile", "email"]
     fd = os.open(Path(target).with_name("private-identities.json"),

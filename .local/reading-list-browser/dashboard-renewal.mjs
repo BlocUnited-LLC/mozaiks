@@ -42,6 +42,137 @@ for (const [status, body, code] of [
   [200, {sessions: [{}]}, 'sessions_present'],
 ]) assert.equal(classifyPreviewRecovery(status, body), code);
 
+
+async function fillPreviewLogin(page, actor) {
+  await page.locator('#username').fill(actor.username, {timeout: 10000});
+  await page.locator('#password').fill(actor.password, {timeout: 10000});
+  await page.locator('#kc-login').click({timeout: 10000});
+}
+
+async function waitPreviewIdentity(scope, actor) {
+  const deadline = Date.now() + 12000;
+  do {
+    const identity = await scope.evaluate(async expected => {
+      const user = await window.mozaiksAuth?.getCurrentUser?.();
+      return user?.email === expected && typeof user.id === 'string' ? user.id : null;
+    }, actor.email).catch(() => null);
+    if (identity) return identity;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  } while (Date.now() < deadline);
+  throw new Error('Expected authenticated preview identity');
+}
+
+async function readPreviewState(scope) {
+  return scope.evaluate(async () => {
+    const token = await window.mozaiksAuth.getAccessToken();
+    if (!token) throw new Error('Preview access token unavailable');
+    const options = {headers: {Authorization: 'Bearer ' + token}, redirect: 'error'};
+    const [admin, books] = await Promise.all([
+      fetch('/api/admin/config', options), fetch('/api/modules/books/list_books', options),
+    ]);
+    const result = books.ok ? await books.json() : null;
+    return {admin: admin.status, books: books.status, items: result?.items};
+  });
+}
+
+async function exercisePreviewAccounts(browser, ownerPage, preview, actors) {
+  const source = new URL(await preview.getAttribute('src'));
+  assert(isReadingPreviewOrigin(source, 'reading_preview_iframe'));
+  const previewOrigin = source.origin;
+  const ownerFrame = await (await preview.elementHandle())?.contentFrame();
+  assert(ownerFrame, 'Expected existing preview iframe');
+  assert.equal(actors.length, 3);
+  assert.equal(new Set(actors.map(actor => actor.email)).size, 3);
+  assert.equal(actors[0].username, username);
+  assert(actors.every(actor => actor.username.startsWith('fixture-') && actor.email.endsWith('@example.test')));
+  const ownedContexts = [];
+  const slots = [];
+  const identityRoute = url => url.origin === keycloak &&
+    url.pathname === '/realms/native-fixture/protocol/openid-connect/auth';
+  try {
+    for (const [index, actor] of actors.entries()) {
+      enter(index === 0 ? 'reading_owner_preview_login' : 'reading_member_preview_login');
+      let scope;
+      if (index === 0) {
+        const opened = ownerPage.waitForEvent('popup', {timeout: 12000});
+        void opened.catch(() => {});
+        await ownerFrame.getByRole('button', {name: /^Sign in(?: or create account)?$/i}).click({timeout: 10000});
+        const popup = await opened;
+        const needsForm = await Promise.race([
+          popup.locator('#username').waitFor({state: 'visible', timeout: 12000}).then(() => true),
+          popup.waitForEvent('close', {timeout: 14000}).then(() => false),
+        ]);
+        if (needsForm) {
+          assert(identityRoute(new URL(popup.url())), 'Expected disposable popup issuer');
+          await fillPreviewLogin(popup, actor);
+        }
+        scope = ownerFrame;
+      } else {
+        const context = await browser.newContext({serviceWorkers: 'block'});
+        ownedContexts.push(context);
+        await context.route('**/*', route => {
+          const origin = new URL(route.request().url()).origin;
+          return origin === previewOrigin || origin === keycloak ? route.continue() : route.abort();
+        });
+        const memberPage = await context.newPage();
+        await memberPage.goto(previewOrigin + '/login', {timeout: 10000});
+        await memberPage.getByRole('button', {name: /^Sign in(?: or create account)?$/i}).click({timeout: 10000});
+        await memberPage.waitForURL(identityRoute, {timeout: 12000});
+        await fillPreviewLogin(memberPage, actor);
+        scope = memberPage;
+      }
+      const id = await waitPreviewIdentity(scope, actor);
+      assert(!slots.some(slot => slot.id === id), 'Preview identity was shared across accounts');
+      enter('reading_private_access_before_create');
+      const initial = await readPreviewState(scope);
+      console.log(JSON.stringify({phase, owner: index === 0, admin: initial.admin, books: initial.books}));
+      assert.equal(initial.admin, index === 0 ? 200 : 403);
+      assert.equal(initial.books, 200);
+      assert.deepEqual(initial.items, []);
+      slots.push({scope, actor, id, book: 'Fixture reading book ' + index});
+    }
+
+    for (const [index, slot] of slots.entries()) {
+      const {scope, book} = slot;
+      enter('reading_create_book');
+      await scope.getByLabel('Book title', {exact: true}).fill(book, {timeout: 8000});
+      // All readers use the same logical key. Per-user scoping must keep them separate.
+      await scope.getByLabel('Book key', {exact: true}).fill('fixture-private-book', {timeout: 8000});
+      const saved = (index === 0 ? ownerPage : scope).waitForResponse(response =>
+        new URL(response.url()).origin === previewOrigin &&
+        new URL(response.url()).pathname === '/api/modules/books/create_book' &&
+        response.request().method() === 'POST', {timeout: 15000});
+      void saved.catch(() => {});
+      await scope.getByRole('button', {name: 'Add book', exact: true}).click({timeout: 8000});
+      const reply = await saved;
+      console.log(JSON.stringify({phase, owner: index === 0, status: reply.status()}));
+      assert.equal(reply.status(), 200);
+    }
+
+    for (const [index, {scope, actor, book, id}] of slots.entries()) {
+      enter('reading_private_reload');
+      if (index === 0) await scope.goto(scope.url(), {timeout: 10000});
+      else await scope.reload({timeout: 10000});
+      assert.equal(await waitPreviewIdentity(scope, actor), id);
+      const state = await readPreviewState(scope);
+      assert.equal(state.books, 200);
+      assert.deepEqual(state.items.map(item => item.title), [book]);
+      assert.equal(state.items[0].book_id, 'fixture-private-book');
+      await scope.getByRole('cell', {name: book, exact: true}).waitFor({timeout: 10000});
+      const plan = typeof state.items[0].reading_plan === 'string' && state.items[0].reading_plan.trim().length > 0;
+      console.log(JSON.stringify({phase, owner: index === 0, reloaded: true, ownOnly: true, planPresent: plan}));
+      if (index === 2 && process.env.READING_BUTTON_SCREENSHOT) {
+        await scope.getByRole('table').screenshot({
+          path: join(dirname(process.env.READING_BUTTON_SCREENSHOT), 'reading-preview-private-books.png'),
+          timeout: 3000, animations: 'disabled',
+        }).catch(() => {});
+      }
+    }
+  } finally {
+    for (const context of ownedContexts.reverse()) await context.close();
+  }
+}
+
 let browser;
 try {
   enter('browser_startup');
@@ -54,7 +185,7 @@ try {
     if (new URL(socket.url()).origin === studio.replace(/^http/, "ws")) socket.connectToServer();
     else socket.close();
   });
-  await page.route('**/*', route => {
+  await page.context().route('**/*', route => {
     const origin = new URL(route.request().url()).origin;
     const previewLoopback = isReadingPreviewOrigin(new URL(origin), phase);
     return [studio, keycloak].includes(origin) || previewLoopback ? route.continue() : route.abort();
@@ -134,7 +265,7 @@ try {
     const saved = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'reading-list-workbench.json')));
     await page.waitForURL(url => url.origin === studio && !url.pathname.startsWith('/auth/'));
     enter('reading_list_browser');
-    await reopenReadingWorkbench(page, saved, {
+    const preview = await reopenReadingWorkbench(page, saved, {
       subject: subject(initialPayload.access_token),
       stage: enter,
       captureFrameFailure: process.env.READING_FRAME_SCREENSHOT
@@ -145,6 +276,8 @@ try {
         : undefined,
     });
     console.log(JSON.stringify({phase, workbenchReopened: true, iframeVisible: true}));
+    const identities = JSON.parse(await readFile(join(dirname(process.env.NATIVE_OWNER_SESSION), 'private-identities.json')));
+    await exercisePreviewAccounts(browser, page, preview, identities);
   } else {
   const lifetime = initialPayload.expires_in;
   assert.ok(Number.isInteger(lifetime) && lifetime >= 20 && lifetime <= 90,
