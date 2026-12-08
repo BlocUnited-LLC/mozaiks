@@ -34,6 +34,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
 from factory_app.workflows.AppGenerator.tools.deployment_contract import (
     PRODUCTION_DEPLOYMENT_PROFILES,
     generate_deployment_artifacts,
+    merge_dockerignore,
 )
 from factory_app.workflows.AppGenerator.tools.export_app_code import (
     export_app_code_to_github,
@@ -69,6 +70,19 @@ except Exception:  # pragma: no cover
 
 BuilderArtifactStore = None
 
+
+
+def add_deployment_files(files_map: dict[str, str], deployment_files: dict[str, Any]) -> None:
+    """Add the rendered deployment files, keeping an app's own .dockerignore rules.
+
+    An existing .dockerignore is merged rather than replaced: the app's exclusions
+    stay, and the required .env rules end the file so they still win.
+    """
+    rendered = {key: str(value) for key, value in deployment_files.items()}
+    existing_ignore = files_map.get(".dockerignore")
+    if ".dockerignore" in rendered and isinstance(existing_ignore, str) and existing_ignore.strip():
+        rendered[".dockerignore"] = merge_dockerignore(existing_ignore)
+    files_map.update(rendered)
 
 async def _check_workbench_selection(
     context_variables: Any, *, app_id: str, user_id: str | None,
@@ -916,7 +930,7 @@ async def generate_and_download(
         )
         deployment_files = deployment_contract.get("artifacts") if isinstance(deployment_contract, dict) else {}
         if isinstance(deployment_files, dict):
-            files_map.update({k: str(v) for k, v in deployment_files.items()})
+            add_deployment_files(files_map, deployment_files)
         if context_variables is not None and hasattr(context_variables, "set"):
             try:
                 context_variables.set("deploy_target_spec", deployment_contract.get("deploy_target_spec"))

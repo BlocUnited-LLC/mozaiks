@@ -16,9 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, cast
 
-from ag2.events import ToolErrorEvent
 from ag2.knowledge import KnowledgeStore, MemoryKnowledgeStore
-from ag2.middleware import BaseMiddleware, Middleware
 from ag2.network import (
     EV_CHANNEL_CLOSED,
     EV_CONTEXT_SET,
@@ -45,6 +43,8 @@ from mozaiksai.core.adapters.ag2_transition_conditions import (
     BootstrapInitialDispatch,
 )
 from mozaiksai.core.adapters.ag2_workflow_view import WorkflowHistoryAdapter
+from mozaiksai.core.adapters.provider_refusal import refusal_in
+from mozaiksai.core.adapters.structured_reply_correction import correct_structured_reply
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow.context.authority import (
     AGENT_TEXT_WRITER,
@@ -868,7 +868,7 @@ class AG2NetworkRunner:
                         context_variables=_json_safe_dict(getattr(state, "context_vars", {}) or {}),
                         agent_name_by_id=agent_name_by_id,
                         wal=[_envelope_to_dict(envelope) for envelope in wal],
-                        error=f"AG2 turn failed for {failed_agent}: {failure['error']}",
+                        error=_turn_failure_error(failure, failed_agent),
                     )
 
                 if failure_task in pending:
@@ -1342,7 +1342,7 @@ class _AG2LiveWorkflowRun:
                     failure = failure_task.result()
                     result = await self._snapshot_result(
                         status=RunStatus.FAILED,
-                        error=f"AG2 turn failed for {failure['agent_id']}: {failure['error']}",
+                        error=_turn_failure_error(failure, failure["agent_id"]),
                     )
                     return result
 
@@ -1432,74 +1432,10 @@ def _packet_body_text(event_data: Mapping[str, Any]) -> str:
     return str(body or "")
 
 
-# AG2-WP-007: AG2 packs a channel turn's raw ``reply.body``. ``AgentReply.content``
-# never runs there, and an agent whose provider takes its schema in the prompt has
-# no AG2 ``response_schema`` to correct against. One malformed key then ended a
-# whole build (runs 30 and 37 of mozaiks#1198). The factory gives every agent a
-# tool-less twin (``_mozaiks_correction_agent``); a reply that fails the agent's
-# structured output is corrected by that twin, a bounded number of times, before
-# AG2 packs it.
-CHANNEL_TURN_SCHEMA_CORRECTIONS = 2
+# AG2-WP-007: AG2 packs a channel turn's raw ``reply.body``, so a reply that fails
+# the agent's structured output is corrected by the factory's tool-less twin before
+# AG2 packs it (see mozaiksai.core.adapters.structured_reply_correction).
 _NO_INSTANCE_ASK = object()
-_CORRECTION_TOOL_REFUSAL = (
-    "Tools are unavailable while correcting a structured reply. Reply with the corrected JSON object only."
-)
-
-
-class _RefuseToolsDuringCorrection(BaseMiddleware):
-    """Defense in depth: the twin has no tools, and none may run during a correction."""
-
-    async def on_tool_execution(self, call_next: Any, event: Any, context: Any) -> Any:
-        return ToolErrorEvent.from_call(event, error=RuntimeError(_CORRECTION_TOOL_REFUSAL))
-
-
-def _correction_request(model_name: str, body: str, error: str | None) -> str:
-    return (
-        f"Your response below could not be validated as {model_name}.\n\n"
-        f"== Your Response ==\n{body}\n\n"
-        f"== Validation Error ==\n{error}\n\n"
-        "Reply with the complete corrected JSON object only. Keep every value that was valid "
-        "and change only what the error names."
-    )
-
-
-async def _correct_channel_turn_reply(
-    reply: Any,
-    *,
-    agent_name: str,
-    structured_model: Any,
-    correction_agent: Any,
-    dependencies: Any = None,
-    corrections: int = CHANNEL_TURN_SCHEMA_CORRECTIONS,
-) -> Any:
-    """Return the turn's reply once it satisfies the agent's structured output, or after the last correction.
-
-    ``correction_agent`` is the agent's tool-less twin, built from the same prompt,
-    model config, response schema, middleware and observers. It is offered no tool,
-    so a correction cannot repeat a write, run a provider-hosted tool or route the
-    turn. Each correction is a fresh twin conversation carrying the rejected reply
-    and its validation error; the turn's own stream, from which AG2 routes the round
-    envelope, never sees it. The packet check validates the returned reply again and
-    fails the run closed when it is still invalid.
-    """
-    registry = {agent_name: structured_model}
-    for correction in range(1, corrections + 1):
-        body = getattr(reply, "body", None)
-        if body is None:
-            return reply  # No body to correct; AG2's own content() returns None here too.
-        validation = validate_agent_structured_output(agent_name=agent_name, reply=reply, structured_registry=registry)
-        if validation is None or validation.validation_passed:
-            return reply
-        logger.warning(
-            "AG2_CHANNEL_TURN_SCHEMA_CORRECTION agent=%s correction=%d/%d model=%s: %s",
-            agent_name, correction, corrections, validation.model_name, validation.error,
-        )
-        reply = await correction_agent.ask(
-            _correction_request(validation.model_name, str(body), validation.error),
-            dependencies=dependencies,
-            middleware=[Middleware(_RefuseToolsDuringCorrection)],
-        )
-    return reply
 
 
 def _correct_this_turns_ask(
@@ -1516,7 +1452,7 @@ def _correct_this_turns_ask(
 
     async def _ask_with_schema_correction(*msg: Any, **kwargs: Any) -> Any:
         reply = await original_ask(*msg, **kwargs)
-        return await _correct_channel_turn_reply(
+        return await correct_structured_reply(
             reply, agent_name=agent_name, structured_model=structured_model,
             correction_agent=correction_agent, dependencies=kwargs.get("dependencies"),
         )
@@ -1727,6 +1663,11 @@ def _install_context_update_handler(
     client.on_envelope(_handler)
 
 
+def _turn_failure_error(failure: Mapping[str, str], agent: str) -> str:
+    """A provider refusal is reported in its own words; any other failure names its agent."""
+    return failure.get("refusal") or f"AG2 turn failed for {agent}: {failure['error']}"
+
+
 class _TurnFailureListener:
     """Capture AG2 turn failures so the Mozaiks runner can fail promptly."""
 
@@ -1741,12 +1682,14 @@ class _TurnFailureListener:
         envelope_id: str,
         exc: BaseException,
     ) -> None:
+        refusal = refusal_in(exc)
         self._failures.append(
             {
                 "channel_id": str(channel_id or ""),
                 "agent_id": str(agent_id or ""),
                 "envelope_id": str(envelope_id or ""),
                 "error": str(exc),
+                "refusal": refusal.message if refusal else "",
             }
         )
         self._event.set()

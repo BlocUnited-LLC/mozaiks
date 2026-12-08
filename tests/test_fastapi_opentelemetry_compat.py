@@ -1,10 +1,10 @@
 """A FastAPI app must serve a request with the OpenTelemetry the runtime installs.
 
 OpenTelemetry 1.46.0 made ``get_logger``'s ``version`` and ``logger_provider``
-arguments keyword-only, and FastAPI 0.165.1's built-in telemetry passes them
-positionally, so every request raised a TypeError. pyproject.toml and
-requirements.txt cap OpenTelemetry below 1.46 until FastAPI is compatible; this
-test fails if a resolved pair breaks request handling again.
+arguments keyword-only, and FastAPI 0.165.0 and 0.165.1 pass them positionally,
+so every request raised a TypeError. FastAPI 0.165.2 passes keywords, so
+pyproject.toml and requirements.txt require it and no longer cap OpenTelemetry;
+this test fails if a resolved pair breaks request handling again.
 """
 
 from __future__ import annotations

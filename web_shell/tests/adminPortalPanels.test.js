@@ -218,6 +218,97 @@ test("overview reports an endpoint failure instead of zeros", () => {
   assert.equal(stat(html, "Tokens used").value, "1,234");
 });
 
+// A model provider refusing the deployment's account, as /api/admin/usage
+// reports it with and without MOZAIKS_PROVIDER_ALERT_DETAILS.
+const REFUSAL = {
+  kind: "billing",
+  count: 3,
+  first_seen: "2026-12-07T12:00:00+00:00",
+  last_seen: "2026-12-07T12:05:00+00:00",
+  app_id: "app-1",
+  workflow_name: "AppGenerator",
+  agent_name: "ModuleAgent",
+};
+const REFUSAL_DETAILS = {
+  provider: "google",
+  provider_label: "Google AI Studio",
+  model: "gemini-3.8-flash",
+  status: 402,
+  action: "Add credits or restore billing on the Google AI Studio account.",
+  console_url: "https://ai.studio/projects",
+};
+const alertBanners = (html) => [...html.matchAll(/<div role="alert"[^>]*>(.*?)<\/div>/g)].map((m) => m[1]);
+const text = (html) => html.replace(/<[^>]+>/g, "");
+
+test("overview tells the admin which provider refused and links to its billing page", () => {
+  const html = withFixtures(
+    { "/api/admin/stats": STATS, [USAGE_ENDPOINT]: usage({ provider_alerts: [{ ...REFUSAL, ...REFUSAL_DETAILS }] }) },
+    null,
+    () => render("OverviewSection"),
+  );
+
+  const [banner] = alertBanners(html);
+  assert.ok(banner, `no provider alert in ${html}`);
+  const words = text(banner);
+  assert.match(words, /^Google AI Studio refused gemini-3\.8-flash \(HTTP 402\)\./);
+  assert.match(words, /Add credits or restore billing on the Google AI Studio account\. Open Google AI Studio/);
+  assert.match(words, /3 refused calls, last .+ in AppGenerator · ModuleAgent\./);
+  assert.match(banner, /<a href="https:\/\/ai\.studio\/projects" target="_blank" rel="noopener noreferrer"/);
+  // The banner sits above the numbers, which still render.
+  assert.ok(html.indexOf('role="alert"') < html.indexOf('data-stat="Running now"'));
+  assert.equal(stat(html, "Tokens used").value, "1,234");
+});
+
+test("without provider details the overview says what happened but names no provider", () => {
+  const html = withFixtures(
+    { "/api/admin/stats": STATS, [USAGE_ENDPOINT]: usage({ provider_alerts: [{ ...REFUSAL, count: 1 }] }) },
+    null,
+    () => render("OverviewSection"),
+  );
+
+  const words = text(alertBanners(html).join(" "));
+  assert.match(words, /^The AI model provider account has no remaining credits or quota\./);
+  assert.match(words, /Set MOZAIKS_PROVIDER_ALERT_DETAILS=true on the server/);
+  assert.match(words, /1 refused call, last /);
+  for (const leak of ["Google", "gemini", "ai.studio", "402", "<a "]) {
+    assert.ok(!html.includes(leak), `${leak} must not appear without provider details`);
+  }
+});
+
+test("a provider with no known console gets its fix but no link", () => {
+  const local = {
+    ...REFUSAL,
+    kind: "credentials",
+    provider: "ollama",
+    provider_label: "ollama",
+    model: "llama3.2",
+    status: 401,
+    action: "Replace the ollama API key this deployment uses.",
+    console_url: null,
+  };
+  const html = withFixtures(
+    { "/api/admin/stats": STATS, [USAGE_ENDPOINT]: usage({ provider_alerts: [local] }) },
+    null,
+    () => render("OverviewSection"),
+  );
+
+  const [banner] = alertBanners(html);
+  assert.match(text(banner), /^ollama refused llama3\.2 \(HTTP 401\)\.Replace the ollama API key this deployment uses\./);
+  assert.ok(!banner.includes("<a "), "no link without a console URL");
+});
+
+test("overview shows no provider alert when there is none", () => {
+  for (const alerts of [[], undefined]) {
+    const html = withFixtures(
+      { "/api/admin/stats": STATS, [USAGE_ENDPOINT]: usage({ provider_alerts: alerts }) },
+      null,
+      () => render("OverviewSection"),
+    );
+    assert.equal(alertBanners(html).length, 0);
+    assert.ok(!html.includes("data-provider-alerts"));
+  }
+});
+
 test("usage page joins each run to its ledger row and marks failed runs failed", () => {
   const runs = {
     runs: [

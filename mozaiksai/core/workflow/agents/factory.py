@@ -1096,16 +1096,18 @@ async def create_agents(
         except Exception as telemetry_err:
             logger.debug("[AGENTS] AG2 telemetry middleware skipped for '%s': %s", agent_name, telemetry_err)
 
+        # Placed inside RetryMiddleware below, so every AG2 attempt, a retry
+        # included, passes the wallet preflight first. An SDK's own retries
+        # (max_retries) run inside one checked attempt.
+        usage_middleware = None
         try:
             from mozaiksai.core.observability import build_ag2_usage_middleware
 
-            middleware.append(
-                build_ag2_usage_middleware(
-                    agent_name=agent_name,
-                    workflow_name=workflow_name,
-                    context_variables=context_bridge,
-                    model_name=str(_cfg_entry.get("model") or "").strip() or None,
-                )
+            usage_middleware = build_ag2_usage_middleware(
+                agent_name=agent_name,
+                workflow_name=workflow_name,
+                context_variables=context_bridge,
+                model_name=str(_cfg_entry.get("model") or "").strip() or None,
             )
         except Exception as usage_err:
             logger.debug("[AGENTS] AG2 usage middleware skipped for '%s': %s", agent_name, usage_err)
@@ -1169,6 +1171,8 @@ async def create_agents(
         # AG2 LLM call of every agent, with or without a response_schema.
         # Schema correction is owned by AG2 AgentReply.content().
         middleware.append(RetryMiddleware(max_retries=2))
+        if usage_middleware is not None:
+            middleware.append(usage_middleware)
 
         if statusbar_variables:
             from ..execution.middleware import build_statusbar_middleware
@@ -1178,11 +1182,25 @@ async def create_agents(
                 context_bridge=context_bridge, variables=statusbar_variables,
             ))
 
-        # Innermost: preflight and prompt projection run before UI activity,
-        # and every actual model call (including a retry) gets a fresh signal.
+        # Preflight and prompt projection run before UI activity, and every
+        # actual model call (including a retry) gets a fresh signal.
         from ..execution.middleware import build_activity_middleware
 
         middleware.append(build_activity_middleware(context_bridge=context_bridge))
+
+        # Innermost, next to the provider client, so every exception it sees is
+        # the provider's own: a refusal of the account or model becomes
+        # ModelProviderRefused, which task batches do not retry, and the
+        # operator is told which provider and model refused.
+        from mozaiksai.core.adapters.provider_refusal import build_provider_refusal_middleware
+
+        middleware.append(build_provider_refusal_middleware(
+            provider=_api_type,
+            model=str(_cfg_entry.get("model") or "").strip() or None,
+            agent_name=agent_name,
+            workflow_name=workflow_name,
+            context_variables=context_bridge,
+        ))
 
         # Create beta Agent
         agent = Agent(

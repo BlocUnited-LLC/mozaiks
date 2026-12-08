@@ -88,10 +88,12 @@ The live coding-worker smoke requires an explicit operator `--user-id`
 for auxiliary calls. It does not synthesize an owner from the app or build ID.
 
 Usage and retry middleware are registered on the AG2 agent so native
-`AgentReply.content(retries=...)` correction turns retain both. Usage remains
-outside RetryMiddleware, with admission checked once per logical LLM call;
-SDK and provider retry controls are preserved through the existing config
-adapter. No global retry defaults or workflow middleware ordering change.
+`AgentReply.content(retries=...)` correction turns retain both. Usage sits
+inside RetryMiddleware, so admission is checked before every AG2 attempt,
+a retry included. An SDK's own retries (OpenAI and Anthropic `max_retries`)
+happen inside one checked attempt and are not checked again; set
+`max_retries: 0` to have AG2 retry, and check, every provider request. SDK and
+provider retry controls are preserved through the existing config adapter.
 
 Limits: only returned responses with nonzero measured token usage emit deltas.
 Invalid-schema responses with usage are recorded even when validation later

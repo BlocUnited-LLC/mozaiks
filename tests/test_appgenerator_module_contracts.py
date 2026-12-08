@@ -89,6 +89,10 @@ def test_service_guidance_keeps_optional_events_and_expected_errors_explicit() -
     service = next(agent for agent in agents if agent["name"] == "ServiceAgent")
     guidance = "\n".join(section["content"] for section in service["prompt_sections"])
     assert "ModuleInputValidationError" in guidance
+    # The message is what the app's user reads, so the guidance says who it is for.
+    assert "with the error's message as the reason the caller reads" in guidance
+    assert "never put another record's data" in guidance
+    assert "without exposing exception details" not in guidance
     assert "Optional is not nullable" in guidance
     assert "required-only" in guidance
     assert "context.events.publish" not in guidance

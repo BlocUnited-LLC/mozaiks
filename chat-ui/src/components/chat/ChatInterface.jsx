@@ -360,7 +360,8 @@ const ModernChatInterface = ({
        pendingComposerInputToolCall.tool_name !== 'UserInputRequest')
     )
   );
-  const composerPlaceholder = onStartWorkflow ? 'Choose a model and start the workflow' : hasPendingHarnessDecision
+  const composerPlaceholder = onStartWorkflow
+    ? (modelPicker ? 'Choose a model and start the workflow' : 'Start the workflow') : hasPendingHarnessDecision
     ? 'Choose an action to continue...'
     : (pendingComposerInputToolCall || pendingComposerReply)
       ? 'Reply to continue the workflow...'

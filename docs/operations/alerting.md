@@ -58,12 +58,72 @@ Each instance reports only its own process.
 | `CIRCUIT_OPEN name=app_backend` | WARNING | The circuit breaker around the external app backend client opened after repeated failures. This is the only circuit breaker; LLM calls have none. |
 | `BACKEND_CIRCUIT_OPEN` | WARNING | An app backend request was refused while that circuit was open. The caller receives `backend_circuit_open`. |
 | `data_migrations_NOT_APPLIED` | WARNING | App data migrations failed during platform startup. With `MOZAIKS_DATABASE_STARTUP_POLICY=required` the host then refuses to start. |
+| `MODEL_PROVIDER_REFUSED` | ERROR | The AI model provider refused the deployment's account or model: no credits or quota left, a rejected API key, denied access, or a model the account cannot use. The message names the provider, the model, the workflow and agent, the fix and the provider's console. See [Model Provider Refusals](#model-provider-refusals). |
 
 The app backend circuit opens after `CIRCUIT_BREAKER_FAILURE_THRESHOLD`
 consecutive failures (default 5). It probes again after
 `CIRCUIT_BREAKER_RECOVERY_TIMEOUT` seconds (default 30) and closes after
 `CIRCUIT_BREAKER_SUCCESS_THRESHOLD` successful probes (default 2). Circuit
 state is per process.
+
+## Model Provider Refusals
+
+When the AI model provider refuses the account or the model, retrying cannot
+help: someone has to add credits, replace a key, grant access or choose another
+model. The person whose run failed sees one sentence that names neither the
+provider nor its console and says the administrator has been alerted. The
+operator is told the rest in three places:
+
+- **The server log**, always: one `MODEL_PROVIDER_REFUSED` line per refused
+  call, for example
+  `Google AI Studio refused gemini-3.8-flash (HTTP 402, billing) for AppGenerator/ModuleAgent. Add credits or restore billing on the Google AI Studio account. https://ai.studio/projects`.
+- **The admin Overview page**, as a red banner, from `provider_alerts` in
+  `GET /api/admin/usage`. There is one alert per app, provider, model and kind
+  of refusal, with how many calls were refused and when the last one was.
+  The banner names the provider and model and links to the provider's
+  console only when the server sets `MOZAIKS_PROVIDER_ALERT_DETAILS=true`.
+  Leave it unset where an app's admins are your customers and should not
+  learn which provider the deployment uses; they still see that the provider
+  refused, and the log still has the details. An admin whose sign-in is bound
+  to one app sees only that app's alerts.
+- **A webhook**, when `MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL` is set: a JSON
+  `POST` with the log line as `text` (Slack) and `content` (Discord), plus
+  `event`, `provider`, `model`, `kind` and `status`. It is sent at most once an
+  hour per alert, across every process sharing the database, however often
+  the alert closes and reopens. A failed post is logged without the URL, which
+  is a credential.
+
+An alert closes when a call to the same provider and model succeeds again,
+in whichever worker or replica serves it, including after a restart; a
+refusal after that reopens it with a new count. The process that recorded the
+alert closes it at its next success. Every other process looks for alerts to
+close at its first success for that app, provider and model, and then at a
+success at most once a minute; a success in between does not look. A process
+remembers its last look for up to 4,096 such scopes and forgets the oldest
+beyond that, so a workload cycling through more scopes than that can look on
+every success. While
+calls keep succeeding, the banner therefore clears within about a minute of
+the recovery. An alert whose record lands after a process's last look, with no
+successful call after it, is not closed: it stops showing 24 hours after its
+last refusal.
+
+Each refusal and success is timed when it happens, not when its write reaches
+the database: a success closes only refusals that came before it, and a
+refusal that came before a close does not reopen the alert, even when the
+writes arrive out of order. Between processes, "before" is judged by each
+process's own clock, so it is only as exact as their clocks agree.
+Alerts are stored in the `RuntimeProviderAlerts` collection of the `mozaiksai`
+database.
+
+Only the log line is written before the refusal is raised. Recording an
+alert, posting the webhook and closing an alert run in the background, so
+neither a refused nor a successful model call waits on them, and a failure in
+them never replaces the refusal. A webhook post is abandoned after 10
+seconds. A database write is left to finish or fail on the database client's
+own timeouts, so the next write for the same alert never overtakes it.
+
+The console links cover Google AI Studio, OpenAI and Anthropic. For any other
+provider the alert names the `api_type` and gives no link.
 
 ## Traces (Optional)
 

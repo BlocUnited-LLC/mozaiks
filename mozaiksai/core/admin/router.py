@@ -428,6 +428,25 @@ async def get_admin_usage(
         except Exception as wallet_exc:
             logger.debug("[admin] wallet totals unavailable: %s", wallet_exc)
 
+        # The deployment's model provider refusing its account: shown to admins
+        # so they hear of it before their users do. Provider details only when
+        # MOZAIKS_PROVIDER_ALERT_DETAILS is on. A principal bound to one app
+        # sees that app's alerts only, whatever app_id it asks for.
+        provider_alerts: list[dict[str, Any]] = []
+        bound_app_id = getattr(user, "app_id", None)
+        if not (bound_app_id and app_id and app_id != bound_app_id):
+            try:
+                from mozaiksai.core.usage.provider_alerts import (
+                    admin_provider_alerts,
+                    get_runtime_provider_alert_ledger,
+                )
+
+                provider_alerts = admin_provider_alerts(
+                    await get_runtime_provider_alert_ledger().active(app_id=bound_app_id or app_id),
+                )
+            except Exception as provider_alert_exc:
+                logger.debug("[admin] provider alerts unavailable: %s", provider_alert_exc)
+
         return {
             **usage,
             "token_budget_alerts": await alert_ledger.query_alerts(
@@ -435,6 +454,7 @@ async def get_admin_usage(
                 user_id=user_id,
                 limit=min(limit, 100),
             ),
+            "provider_alerts": provider_alerts,
             "wallet_totals": wallet_totals,
         }
     except Exception as e:

@@ -157,16 +157,28 @@ async def test_correction_turn_retains_provider_retry_middleware(monkeypatch, ac
     )
     assert result.status == "ok"
     assert len(requests) == 3
-    assert len(accounting.receipts) == accounting.guard.await_count == 2
+    assert len(accounting.receipts) == 2
+    # Every provider request, the retried one included, follows a wallet check.
+    assert accounting.guard.await_count == len(requests)
 
 
 @pytest.mark.asyncio
-async def test_correction_guard_denial_does_not_retry_or_call_provider(monkeypatch, accounting):
+async def test_correction_guard_denial_never_calls_provider(monkeypatch, accounting):
     denial = TokenUsageDenied(TokenUsageDecision(allowed=False, reason="test"))
-    accounting.guard.side_effect = [None, denial]
+    checks = []
+
+    async def guard(**_kwargs):
+        checks.append(1)
+        if len(checks) > 1:
+            raise denial
+
+    accounting.guard.side_effect = guard
+    # One reply only: a second provider request would fail differently.
     with pytest.raises(TokenUsageDenied):
         await _run_http(monkeypatch, [('{}', _USAGE)], retry_count=2)
-    assert accounting.guard.await_count == 2
+    # The correction turn's attempts are each refused before the provider:
+    # the first turn's check, then three refused attempts (two retries).
+    assert accounting.guard.await_count == 4
     assert len(accounting.receipts) == 1
 
 

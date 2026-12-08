@@ -752,7 +752,7 @@ def build_deploy_target_spec(
 
     outputs = [*_ENV_EXAMPLE_PATHS, "deployment.manifest.json"]
     if dockerfiles:
-        outputs.append("Dockerfile")
+        outputs.extend(["Dockerfile", ".dockerignore"])
     if _bool(include_compose, False):
         outputs.append("docker-compose.yml")
     if readiness_workflow:
@@ -1235,6 +1235,49 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
             "",
         ]
     )
+
+
+# The Dockerfile copies the whole bundle (COPY . .). A developer's real .env must
+# never reach the image. The .env*.example placeholders stay: the host creates .env
+# from .env.example when it is missing. In a .dockerignore the last matching rule
+# wins, so the required block always ends the file.
+DOCKERIGNORE_REQUIRED_MARKER = "# Added by Mozaiks: keep local .env files out of the image. Keep these lines last."
+# Only the placeholders this renderer writes are re-included, so an app that
+# excludes another .env.*.example file keeps it out.
+DOCKERIGNORE_REQUIRED_RULES = (
+    ".env", ".env.*", "**/.env", "**/.env.*",  # at the root and in any folder
+    *(f"!{path}" for path in _ENV_EXAMPLE_PATHS),
+)
+_DOCKERIGNORE_DEFAULT_RULES = (".git", ".venv", "**/__pycache__", "**/*.pyc", "logs/")
+
+
+def _dockerignore_required_block() -> list[str]:
+    return [DOCKERIGNORE_REQUIRED_MARKER, *DOCKERIGNORE_REQUIRED_RULES]
+
+
+def _render_dockerignore() -> str:
+    return "\n".join([*_DOCKERIGNORE_DEFAULT_RULES, "", *_dockerignore_required_block(), ""])
+
+
+def merge_dockerignore(existing: str) -> str:
+    """Keep an app's own .dockerignore rules and end the file with the required block.
+
+    Earlier copies of the block are removed, so a repeated export does not grow the
+    file, and the block's rules win over any earlier rule that re-includes .env.
+    """
+    block = _dockerignore_required_block()
+    lines = str(existing or "").splitlines()
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        if lines[index:index + len(block)] == block:
+            index += len(block)
+            continue
+        kept.append(lines[index])
+        index += 1
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join([*kept, "", *block, ""]) if kept else "\n".join([*block, ""])
 
 
 def _render_compose(spec: dict[str, Any]) -> str:
@@ -1749,6 +1792,7 @@ def generate_deployment_artifacts(
     files: dict[str, str] = _render_env_examples(spec)
     if dockerfiles:
         files["Dockerfile"] = _render_dockerfile(spec)
+        files[".dockerignore"] = _render_dockerignore()
     if _bool(include_compose, False):
         files["docker-compose.yml"] = _render_compose(spec)
     if readiness_workflow:

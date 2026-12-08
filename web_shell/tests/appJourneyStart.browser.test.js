@@ -83,6 +83,10 @@ async function fixture(t) {
     createFailure = false, resolveFailure = false, holdCreate = false, holdResolve = false,
     entryTransition = null, navigation = null, isAuthenticated = true, startPath = '/create',
     githubOauth = false, githubOauthFailure = null,
+    modelCatalog = {
+      default: 'model-default',
+      models: [{ id: 'model-default', label: 'Default model' }, { id: 'model-choice', label: 'Chosen model' }],
+    },
   } = {}) => {
     const page = await browser.newPage({ reducedMotion: 'reduce' });
     subtest.after(() => page.close());
@@ -109,10 +113,7 @@ async function fixture(t) {
       if (url.origin !== baseUrl) { calls.unexpected.push(request.url()); return route.abort(); }
       if (url.pathname === '/api/studio/refinement/models' && request.method() === 'GET') {
         calls.models.push({ headers: request.headers() });
-        return json({
-          default: 'model-default',
-          models: [{ id: 'model-default', label: 'Default model' }, { id: 'model-choice', label: 'Chosen model' }],
-        });
+        return json(modelCatalog);
       }
       if (url.pathname === '/api/studio/apps' && request.method() === 'POST') {
         calls.creates.push({ body: request.postDataJSON(), headers: request.headers() });
@@ -270,6 +271,19 @@ test('registered app journeys use the normal factory selectors and shell transit
     await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
     assert.equal(calls.models[0].headers.authorization, 'Bearer fixture-token');
     assert.equal(calls.resolves[0].body.refinement_model, 'model-choice');
+  });
+
+  await t.test('a single available model reaches the build without a picker', async subtest => {
+    const { page, calls } = await open(subtest, {
+      modelCatalog: { default: 'model-only', models: [{ id: 'model-only', label: 'Only model' }] },
+    });
+    await expect.poll(() => calls.models.length).toBe(1);
+    // The page shows no sign of the loaded catalog, so let its response settle first.
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByRole('combobox', { name: 'AI model' })).toHaveCount(0);
+    await greenfield(page).click();
+    await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
+    assert.equal(calls.resolves[0].body.refinement_model, 'model-only');
   });
 
   await t.test('model selection survives brownfield intermediate transitions', async subtest => {

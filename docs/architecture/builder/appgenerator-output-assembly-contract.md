@@ -363,6 +363,12 @@ ERROR with the task, chat and traceback (`TASK_OUTPUT_PROCESSING_FAILED` while
 processing an output, `TASK_EXECUTION_FAILED` otherwise). It is not reclassified
 as a repairable output error.
 
+For Python content, JSON escapes real source newlines once. A literal \n at a
+statement boundary in the decoded source is rejected with a path, line, and
+encoding hint. The bounded task recovery returns the correction to the
+original file-owning worker. Source content is never globally unescaped, so
+valid escapes inside Python strings stay intact.
+
 When revising an existing custom action, the module-contract worker receives
 its accepted action declaration from the verified source bundle. The prompt
 names required nullable response members and gives their typed property flags.
@@ -1714,7 +1720,14 @@ after other tasks have spent the shared two-proposal budget. The budget bounds
 repeat proposals for tasks already tried, so the total stays bounded by the
 approved task inventory. Live run 39 (mozaiks#1198) spent both proposals on
 its page and contract tasks, and its service task's one-line defect ended the
-build unrepaired. A diagnostic must name an exact owned path to be repaired. A
+build unrepaired. A rejected proposal saves nothing, so its one retry, which
+names the rejection, is the same repair rather than another, and it also runs
+after the budget is spent. Choosing the retry spends it (`retried_task_ids`
+survives the calls that drop the active proposal), so the task returns to the
+budget afterwards, and a second rejection blocks the task. Live run 53
+spent its last proposal on a contract task whose fixture was rejected for its
+record binding, and the retry naming that rule never ran. A diagnostic must
+name an exact owned path to be repaired. A
 missing workflow-trigger reaction names `contracts/reactions.yaml` beside the
 module that declares the workflow capability, the module assigned the binding.
 One rule (`workflow_binding_module`) assigns a workflow binding to a module.
@@ -1957,7 +1970,13 @@ gate rejects access to that nonexistent event bus. Input constraints belong in
 the closed action request contract where supported. Additional business checks
 such as nonblank names run in service code before mutations and raise
 `mozaiksai.core.runtime.ModuleInputValidationError` for `INVALID_PARAMS`/HTTP 400.
-The executor does not expose the exception message or classify arbitrary
+Raised with one plain string, that string is the reason the caller of the
+module's HTTP route receives as `detail.error` (`ModuleResult.caller_reason`),
+with control characters removed and the length bounded to 300 characters, so
+it is written for the person who sent the input and never carries another
+record's data. Any other exception shape gives the caller only the generic
+message. `ModuleResult.error`, the server log and the dispatch audit keep the
+generic `INVALID_PARAMS` text. The executor does not classify arbitrary
 `ValueError` bugs as client mistakes. Expected ownership denials use `PermissionError` so
 the module API returns a permission response instead of an internal error.
 

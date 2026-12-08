@@ -13,6 +13,21 @@ This project follows a practical pre-1.0 changelog format:
 ## Unreleased
 
 
+### Changed
+
+- When an app's module refuses a request because the input breaks one of its
+  rules, the person now sees the module's own reason, such as "Tool is not
+  available for the requested date range", instead of "Invalid parameters for
+  action 'create_reservation'". The reason is the plain-string message of the
+  `ModuleInputValidationError` the module raised, returned by the module's
+  HTTP route; control characters are removed and it is capped at 300
+  characters. It stays out of the server log and the audit, and these
+  refusals are now recorded in the dispatch audit like every other failed
+  action. App generation's guidance says the message is
+  written for the person who sent the input and never carries another
+  record's data. A live tool-lending build's repair step had to guess a
+  booking conflict from the code, because it too saw only the generic text.
+
 ### Fixed
 
 - Sign-in through Keycloak no longer ends after five minutes. Studio and
@@ -26,6 +41,79 @@ This project follows a practical pre-1.0 changelog format:
   calls 403). App and tenant ids now come from `app_id` and `tenant_id` claims,
   as preview clients already carry; `KEYCLOAK_APP_ID_CLAIM` and
   `KEYCLOAK_TENANT_ID_CLAIM` rename them.
+- A build step whose structured reply is malformed now gets that reply
+  corrected on the spot instead of losing the whole attempt. In a live
+  maintenance-request build, a module contract's one allowed correction
+  fixed its real error and then wrapped one list entry under its own name;
+  with no attempt left, the build failed. Build tasks now ask the agent's
+  tool-less twin to correct a reply that fails its schema, at most twice and
+  within the task's time limit, as workflow conversation turns already did.
+- A module's create, update and delete requests that the reviewed design
+  already spells out are now written by the builder instead of being sent
+  back to the model to retype. Builds kept failing on this: a live
+  tool-lending build was told the exact request, typed an optional field as
+  nullable again, and ran out of attempts. The module's own decisions (who
+  may call each write and how it is implemented) are kept, and each
+  correction is logged.
+- When the AI model provider refuses the account or the model (no credits
+  or quota left, a rejected API key, denied access, or a model the account
+  cannot use), the build now says so in plain words and stops asking. A live
+  build that ran out of model credits attempted every task four times, three
+  provider calls each, recorded only `internal_error`, and then showed the
+  provider's raw response, which named the provider and its console. Each task
+  now stops after its first refused attempt, and the run's failure reason is
+  one provider-neutral sentence telling the operator what to restore.
+- The operator now hears about a model provider refusal before their users
+  do. The user's message still names no provider and now says the
+  administrator has been alerted. The server log names the provider, the
+  model, the fix and the provider's console; the admin Overview page shows a
+  red banner that closes once a call to that model succeeds again, in any
+  worker or replica and after a restart (a process that did not record the
+  alert looks for it at its first success and then at most once a minute,
+  remembered for up to 4,096 app, provider and model combinations, so while
+  calls keep succeeding it clears within about a minute); and an
+  optional Slack or Discord webhook (`MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL`) is
+  posted at most once an hour. The banner names the provider and links to its
+  billing or key page only when `MOZAIKS_PROVIDER_ALERT_DETAILS=true`, which
+  `.env.example` sets; leave it off where an app's admins are your customers.
+  An admin bound to one app sees only that app's alerts. None of this delays
+  a model call: recording and posting run in the background. See
+  `docs/operations/alerting.md`.
+- An AI workflow that saves its result onto the record that started it now
+  gets its own action for that save. In a live maintenance-request build,
+  the triage workflow chose `update_maintenance_request`, the name of the
+  manager's edit action. One action cannot accept both the manager's edit
+  and the triage result, so the module was refused on every attempt and the
+  build failed. Workflow planning now rejects that choice and asks for a new
+  name such as `apply_triage_result`.
+- A page that offers the in-app assistant data from an action the module
+  keeps out of assistant context is now corrected while its page is being
+  built. In a live tool-lending build, a page named a module read that was
+  not marked safe for the assistant. Nothing stopped it until the finished
+  app refused to load, and no repair step owned the error, so the build
+  failed. The page task is now told which actions are safe (usually none,
+  so it leaves the entry out), and the same failure found at validation
+  goes to the page's repair.
+- When an agent's output does not fit any of the shapes a field accepts, it
+  is now told what is wrong with the closest shape instead of with every
+  shape. In a live volunteer-shift build, a page agent added one unknown field
+  to a table, and the error came back as 428 errors, one for each mismatched
+  field of every page component type. Three attempts repeated the field, and
+  the build ended. The same mistake is now reported as one error that names
+  the table type, and the number of errors left out is stated.
+- A rejected repair now gets its one retry even when the repair budget is
+  spent. In a live maintenance-request build, the last repair attempt went to
+  the module's test data, which was rejected for how it named the record to
+  read. Nothing was saved, and the retry that would have named that rule never
+  ran, so the build ended. A second rejection still stops the task.
+- A page repair no longer fails because of a form on another page. App
+  generation adds Create and Edit forms to pages and writes their submitted
+  values as key/value entries, which the app runtime accepts. A repair re-checks
+  every page with a stricter rule that accepted only an object, so in a live
+  maintenance-request build it refused a form on a page the repair was not
+  allowed to change, and the build ended. Every validated build checked had
+  such forms on two or three pages. The repair check now accepts what the
+  runtime accepts.
 - A generated workflow's event trigger is now wired by the module that produces
   the event, and a missing trigger can be repaired. Every module contract was
   told only to declare the workflow "in the module assigned the binding". In a
