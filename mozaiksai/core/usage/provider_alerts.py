@@ -16,9 +16,14 @@ details to the operator only:
   Discord incoming webhook, or any endpoint accepting JSON), at most once an
   hour per alert, however often it closes and reopens.
 
-A later successful call to the same provider and model closes the alert. An
-alert this process cannot close (another process recorded it, or the server
-restarted) stops showing 24 hours after its last refusal.
+A later successful call to the same provider and model closes the alert, in
+whichever process it runs. A process closes the alerts it recorded at its next
+success. It looks for alerts recorded elsewhere (by another worker or replica,
+or by itself before a restart) at its first success for that app, provider and
+model, then at a success at most once a minute; a success in between does not
+look (it remembers that for up to 4,096 scopes, forgetting the oldest first).
+An alert whose record lands after the last look, with no success after
+it, is not closed, and stops showing 24 hours after its last refusal.
 
 The log line is written before the refusal is raised. Recording the alert,
 posting the webhook and closing an alert run as background tasks, so neither
@@ -60,6 +65,10 @@ WEBHOOK_ENV = "MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL"
 
 NOTIFY_INTERVAL = timedelta(hours=1)
 ACTIVE_WINDOW = timedelta(hours=24)
+# How often a success looks for alerts this process did not record.
+CLOSE_CHECK_INTERVAL = timedelta(minutes=1)
+# How many scopes' last looks one process remembers; the oldest is forgotten first.
+_CHECKED_LIMIT = 4096
 # A total deadline, not an inactivity timeout, for one webhook post.
 WEBHOOK_DEADLINE_SECONDS = 10.0
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -202,9 +211,13 @@ class RuntimeProviderAlertLedger:
     def __init__(self, *, database: Any | None = None) -> None:
         self._database = database
         self._indexes_ready = False
-        # Scopes with a refusal this process noted and has not closed, so a
-        # success touches the database only when there is something to close.
+        # Scopes with a refusal this process noted and has not closed: a success
+        # closes these at once.
         self._open: set[_AlertScope] = set()
+        # When this process last claimed a close per scope. A success for any
+        # other scope touches the database at most once per CLOSE_CHECK_INTERVAL,
+        # to close alerts recorded by another process or before a restart.
+        self._checked: dict[_AlertScope, datetime] = {}
         # Bumped by every noted refusal: a close claimed before one keeps its scope open.
         self._generation: dict[_AlertScope, int] = {}
         # The generation each queued close was claimed at; one close per generation.
@@ -327,16 +340,33 @@ class RuntimeProviderAlertLedger:
     def begin_close(
         self, *, app_id: str | None, provider: str | None, model: str | None, now: datetime | None = None,
     ) -> CloseClaim | None:
-        """A success's claim to close its scope's alerts, or ``None`` when there is nothing to close."""
+        """A success's claim to close its scope's alerts, or ``None`` when there is no close to run.
+
+        A scope this process noted a refusal for is always closed. Any other
+        scope is checked at its first success here, then at most once per
+        ``CLOSE_CHECK_INTERVAL``, since another process, or this one before a
+        restart, may have recorded an alert this process cannot see.
+        """
         scope = _scope(app_id, provider, model)
+        at = now or datetime.now(UTC)
         if scope not in self._open:
-            return None
+            checked = self._checked.get(scope)
+            if checked is not None and at - checked < CLOSE_CHECK_INTERVAL:
+                return None
         generation = self._generation.get(scope, 0)
         if self._closing.get(scope) == generation:
             return None  # a close covering every refusal noted so far is already queued
         self._closing[scope] = generation
-        at = now or datetime.now(UTC)
+        self._note_checked(scope, at)
         return CloseClaim(scope, at, self._stamp(at), generation)
+
+    def _note_checked(self, scope: _AlertScope, at: datetime) -> None:
+        # Kept in the order of the looks, so the first entry is the oldest.
+        self._checked.pop(scope, None)
+        while len(self._checked) >= _CHECKED_LIMIT:
+            # At worst, a forgotten scope looks again before its minute is up.
+            del self._checked[next(iter(self._checked))]
+        self._checked[scope] = at
 
     async def close(self, claim: CloseClaim) -> None:
         """Close the alerts a success disproves: those last refused before it."""
@@ -353,7 +383,7 @@ class RuntimeProviderAlertLedger:
                 )
             if self._generation.get(scope, 0) == claim.generation:
                 self._open.discard(scope)
-                del self._generation[scope]
+                self._generation.pop(scope, None)
         finally:
             if self._closing.get(scope) == claim.generation:
                 del self._closing[scope]
