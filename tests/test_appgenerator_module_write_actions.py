@@ -1522,3 +1522,49 @@ async def test_create_hook_returning_a_foreign_owner_is_rejected_by_the_runtime(
     with pytest.raises(PersistenceScopeError, match="cannot override ownership field 'user_id'"):
         await handler_module.TaskManagementHandler().create_task(_context(raw, "a"), title="One")
     assert raw.rows == []
+
+
+def test_a_restricted_app_wide_write_takes_its_reviewed_request_from_code(caplog):
+    """Run 62 (2026-12-07): a gated create_tool typed an optional image_url as nullable,
+    was told the exact reviewed request, and typed it again with no attempt left. The
+    request a reviewed lifecycle.module_writes fixes is now written by code, keeping
+    the worker's authored access."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    contract = _contract("app_wide")
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+        {"operation": "update", "fields": ["title", "description"]},
+        {"operation": "delete", "fields": []},
+    ]
+    declared = []
+    for name, operation in zip(WRITES, ("create", "update", "delete"), strict=True):
+        request = deepcopy(approved_write_request(collection, operation))
+        typed = {"type": "object", "description": None, "items_type": None, "properties": [
+            {"name": field, "type": spec["type"], "required": field in request.get("required", []),
+             "description": None, "enum_values": spec.get("enum") or [], "items_type": None,
+             # Like run 62's image_url: the optional field typed as nullable.
+             **({"nullable": True} if field == "description" else {})}
+            for field, spec in request["properties"].items()
+        ]}
+        declared.append({
+            "id": name, "description": name, "handler_method": name, "ask_context_safe": False, "emits": [],
+            "api_surface": None, "permissions": [], "input_schema": typed,
+            "output_schema": {"type": "object", "properties": [], "description": None, "items_type": None},
+        })
+    output = _output([{"id": "archive_task", "handler_method": "archive_task", "api_surface": "admin_internal"}, *declared])
+    output["module_contract"]["module_yaml"]["actions"].extend(
+        action for action in _actions(_closed()).values() if action["id"] in {"get_tasks", "list_tasks"}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        closed = _closed(output, contract, subscription_contract=subscription_contract(MODULE, *WRITES))
+
+    actions = _actions(closed)
+    for name, operation in zip(WRITES[:2], ("create", "update"), strict=True):
+        assert actions[name]["input_schema"] == approved_write_request(collection, operation)
+        assert (actions[name]["handler_method"], actions[name]["api_surface"]) == (name, None)  # authored access kept
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == list(WRITES[:2])
+    assert all("cannot be nullable" in line for line in logged)

@@ -247,24 +247,31 @@ def _approved_requests(candidate, collection):
     return candidate
 
 
-def test_reviewed_module_writes_fix_an_authored_request_at_the_contract_task():
+def test_reviewed_module_writes_fix_an_authored_request_at_the_contract_task(caplog):
     # Run 31 (2026-12-05) authored create_tool_loan without two fields its reviewed
-    # module_writes listed. The module loader refused it at assembly, after every task,
-    # where no repair reaches; the contract task now refuses it while it can be retried.
+    # module_writes listed; the module loader refused it at assembly, where no repair
+    # reaches. The reviewed request is exact, so the contract closure writes it and
+    # keeps the worker's access decisions.
     args, collection = _with_module_writes(_arguments())
     candidate = _approved_requests(_candidate(), collection)
-    create = _actions(candidate)[WRITES[0]]["input_schema"]
+    action = _actions(candidate)[WRITES[0]]
+    create = action["input_schema"]
     # The worker treated the requester as server-supplied and left it out.
     create["properties"].pop("requester_user_id")
     create["required"] = [name for name in create.get("required", []) if name != "requester_user_id"]
+    access = {key: deepcopy(action.get(key)) for key in ("handler_method", "api_surface")}
 
-    with pytest.raises(ValueError) as refused:
-        close_module_actions(candidate, **args)
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
 
-    message = str(refused.value)
-    assert f"{MODULE}/{WRITES[0]}: the reviewed lifecycle.module_writes for collection 'borrow_requests'" in message
-    assert "fixes this request exactly" in message
-    assert "'requester_user_id'" in message  # the exact approved request is named
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    written = _actions(closed)[WRITES[0]]
+    assert written["input_schema"] == approved_write_request(collection, "create")
+    assert {key: written.get(key) for key in access} == access
+    [record] = [r for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert f"module={MODULE} action={WRITES[0]}" in record.getMessage()
+    assert "'requester_user_id'" in record.getMessage()
 
 
 def test_role_writes_declaring_the_reviewed_requests_close_and_load():
@@ -318,11 +325,11 @@ def _rename_request_field(schema, old, new):
     schema["required"] = [new if name == old else name for name in schema.get("required", [])]
 
 
-def test_reviewed_write_refusal_names_every_request_problem_at_once():
-    # Run 36 (2026-12-05): the contract task declared a nullable create field and
-    # addressed update/delete by `id`, not the record id. The refusal named only the
-    # nullable field; a failed task gets one correction, which fixed that and was then
-    # refused for `id` with no attempt left. Every problem is now named together.
+def test_every_differing_reviewed_request_is_written_by_code(caplog):
+    # Run 36 (2026-12-05) declared a nullable create field and addressed update/delete
+    # by `id`, not the record id; run 62 (2026-12-07) repeated a nullable image_url
+    # after being told the exact request. Each reviewed request is now written by code
+    # and its difference logged, instead of spending the task's one correction.
     from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
 
     args, collection = _with_module_writes(_arguments())
@@ -337,16 +344,16 @@ def test_reviewed_write_refusal_names_every_request_problem_at_once():
         actions[name]["input_schema"] = typed
     _rename_request_field(actions[WRITES[2]]["input_schema"], "borrow_request_id", "id")
 
-    with pytest.raises(ValueError) as refused:
-        close_module_actions(candidate, **args)
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
 
-    lines = str(refused.value).splitlines()
-    assert [line.split(":", 1)[0] for line in lines] == [f"{MODULE}/{name}" for name in WRITES]
-    assert all("fixes this request exactly" in line and "Declare input_schema as {" in line for line in lines)
-    assert "cannot be nullable" in lines[0] and "remove" not in lines[0]
-    # The nullable field no longer hides update's other differences until a later retry.
-    assert "cannot be nullable" in lines[1] and "make ['reason'] optional" in lines[1]
-    for line in lines[1:]:
+    written = _actions(closed)
+    for operation, name in zip(("create", "update", "delete"), WRITES, strict=True):
+        assert written[name]["input_schema"] == approved_write_request(collection, operation)
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == list(WRITES)
+    assert "cannot be nullable" in logged[0] and "cannot be nullable" in logged[1]
+    for line in logged[1:]:
         assert "remove ['id']" in line
         assert "address the record by the required 'borrow_request_id'" in line
 

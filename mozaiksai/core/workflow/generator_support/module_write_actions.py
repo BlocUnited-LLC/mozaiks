@@ -11,6 +11,7 @@ optional module-level hooks the rendered service calls.
 from __future__ import annotations
 
 import ast
+import copy
 import logging
 import re
 from collections.abc import Mapping
@@ -425,21 +426,47 @@ def _difference_notes(
 
 
 def _request_refusal(
-    module_id: str, action_id: str, collection: Mapping[str, Any], accepted: Mapping[str, Any], *,
-    exact: bool, detail: str,
+    module_id: str, action_id: str, collection: Mapping[str, Any], accepted: Mapping[str, Any], *, detail: str,
 ) -> str:
-    if exact:
-        return (
-            f"{module_id}/{action_id}: the reviewed lifecycle.module_writes for collection {collection['name']!r} "
-            f"fixes this request exactly ({detail}). Declare input_schema as {dict(accepted)}: the same field "
-            "names, types and required list. Keep this action's handler_method, permissions and api_surface; "
-            "the service may still set any field the request leaves out."
-        )
     return (
         f"{module_id}/{action_id}: {detail}. An authored role write uses a closed subset of its canonical request "
         f"{dict(accepted)}, retaining their types, enums and requiredness and the required record id for "
         "update/delete. Omit server-supplied fields entirely; do not widen the request contract."
     )
+
+
+def _adopt_reviewed_request(
+    module_id: str, action_id: str, collection: Mapping[str, Any], action: dict[str, Any],
+    approved: dict[str, Any], record_id: str | None,
+) -> dict[str, Any]:
+    """Write the request a reviewed ``lifecycle.module_writes`` fixes exactly, and return it.
+
+    The module loader admits a canonical write only with this request, so it is
+    not the worker's to author: its decisions are the handler, permissions,
+    api_surface and gate, which are kept. Run 31 (2026-12-05) kept a request
+    missing two fields; runs 36, 56 and 62 spent their one correction, run 62
+    its last attempt, retyping a request the refusal had already spelled out
+    (run 62's nullable image_url). A difference is logged, never raised.
+    """
+    authored = action.get("input_schema") or {}
+    where = f"{module_id}/{action_id}.input_schema"
+    try:
+        request = _materialize_schema_contract(authored, closed_request=True, where=where)
+    except ValueError as exc:
+        difference = _unreadable_request_detail(
+            exc, authored, approved, exact=True, record_id=record_id, where=where,
+        )
+    else:
+        if import_closed_contract_schema(request) == import_closed_contract_schema(approved):
+            return request
+        difference = _request_differences(request, approved, exact=True, record_id=record_id)
+    action["input_schema"] = copy.deepcopy(approved)
+    logger.warning(
+        "CANONICAL_WRITE_REQUEST_NORMALIZED: module=%s action=%s took the reviewed "
+        "lifecycle.module_writes request for collection %r (%s)",
+        module_id, action_id, collection["name"], difference,
+    )
+    return copy.deepcopy(approved)
 
 
 def _authored_role_write_contracts(
@@ -472,8 +499,15 @@ def _authored_role_write_contracts(
         if prior is None or "input_schema" not in prior:
             continue
         canonical = expected["input_schema"]
+        record_id = shape["id_field"] if operation != "create" else None
         approved = approved_write_request(collection, operation)
-        accepted = approved or canonical
+        if approved is not None:
+            # A reviewed request is exact, so code writes it (see _adopt_reviewed_request).
+            schema = _adopt_reviewed_request(module_id, action_id, collection, prior, approved, record_id)
+            narrowed |= set(schema.get("properties", {})) != set(canonical["properties"]) or set(
+                schema.get("required", []),
+            ) != set(canonical.get("required", []))
+            continue
         try:
             schema = _materialize_schema_contract(
                 prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}.input_schema",
@@ -481,33 +515,26 @@ def _authored_role_write_contracts(
             import_closed_contract_schema(schema)
         except ValueError as exc:
             problems.append(_request_refusal(
-                module_id, action_id, collection, accepted, exact=approved is not None,
+                module_id, action_id, collection, canonical,
                 detail=_unreadable_request_detail(
-                    exc, prior["input_schema"], accepted, exact=approved is not None,
-                    record_id=shape["id_field"] if operation != "create" else None,
+                    exc, prior["input_schema"], canonical, exact=False, record_id=record_id,
                     where=f"{module_id}/{action_id}.input_schema",
                 ),
             ))
             continue
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
-        if approved is not None:
-            invalid = import_closed_contract_schema(schema) != import_closed_contract_schema(approved)
-        else:
-            invalid = (
-                schema.get("type") != "object"
-                or not set(properties) <= set(canonical["properties"])
-                or any(value != canonical["properties"].get(name) for name, value in properties.items())
-                or not (set(canonical.get("required", [])) & set(properties)) <= required
-                or (operation != "create" and shape["id_field"] not in required)
-            )
+        invalid = (
+            schema.get("type") != "object"
+            or not set(properties) <= set(canonical["properties"])
+            or any(value != canonical["properties"].get(name) for name, value in properties.items())
+            or not (set(canonical.get("required", [])) & set(properties)) <= required
+            or (operation != "create" and shape["id_field"] not in required)
+        )
         if invalid:
             problems.append(_request_refusal(
-                module_id, action_id, collection, accepted, exact=approved is not None,
-                detail=_request_differences(
-                    schema, accepted, exact=approved is not None,
-                    record_id=shape["id_field"] if operation != "create" else None,
-                ),
+                module_id, action_id, collection, canonical,
+                detail=_request_differences(schema, canonical, exact=False, record_id=record_id),
             ))
             continue
         narrowed |= set(properties) != set(canonical["properties"]) or required != set(canonical.get("required", []))
@@ -683,43 +710,15 @@ def _close_manifest_writes(
                     f"(declared grants={sorted(granted)!r}); ServiceAgent implements them. Otherwise declare "
                     "per_user or per_workspace tenancy so code constructs owner-scoped writes."
                 )
-            # A reviewed lifecycle.module_writes fixes each request exactly, and the module
-            # loader refuses anything else. Run 31 (2026-12-05) kept an authored
-            # create_tool_loan that left out two listed fields; assembly refused it after
-            # every task had run, where no repair could reach it. Refuse it here instead,
-            # while the module contract task can still be retried with this message.
-            # Every mismatch is named at once: the task gets one correction (run 36).
-            mismatches = []
+            # A reviewed lifecycle.module_writes fixes each request exactly; code writes it.
             for operation, action_id in zip(operations, write_ids, strict=True):
                 approved = approved_write_request(collection, operation)
-                if approved is None:
-                    continue
-                try:
-                    request = _materialize_schema_contract(
-                        existing[action_id].get("input_schema") or {}, closed_request=True,
-                        where=f"{module_id}/{action_id}.input_schema",
+                if approved is not None:
+                    _adopt_reviewed_request(
+                        module_id, action_id, collection, existing[action_id], approved,
+                        shape["id_field"] if operation != "create" else None,
                     )
-                except ValueError as exc:
-                    mismatches.append(_request_refusal(
-                        module_id, action_id, collection, approved, exact=True,
-                        detail=_unreadable_request_detail(
-                            exc, existing[action_id].get("input_schema") or {}, approved, exact=True,
-                            record_id=shape["id_field"] if operation != "create" else None,
-                            where=f"{module_id}/{action_id}.input_schema",
-                        ),
-                    ))
-                    continue
-                if import_closed_contract_schema(request) != import_closed_contract_schema(approved):
-                    mismatches.append(_request_refusal(
-                        module_id, action_id, collection, approved, exact=True,
-                        detail=_request_differences(
-                            request, approved, exact=True,
-                            record_id=shape["id_field"] if operation != "create" else None,
-                        ),
-                    ))
-            if mismatches:
-                raise ValueError("\n".join(mismatches))
-            continue  # Authored restricted app-wide writes are preserved as declared.
+            continue  # Authored restricted app-wide writes keep their declared access.
         for operation, action_id in zip(operations, write_ids, strict=True):
             action = _write_action(shape, operation)
             prior = existing.get(action_id)
