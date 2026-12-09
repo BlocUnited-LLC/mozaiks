@@ -114,10 +114,10 @@ For another MongoDB server, replace the local URI with its connection string.
 If you need to start a local database, follow
 [Getting Started](https://docs.mozaiks.ai/getting-started/#2-start-mongodb).
 
-### 3. Set an OpenAI key
+### 3. Set a provider key
 
-Builds call OpenAI today: the runtime builds OpenAI clients only, so set
-`OPENAI_API_KEY`:
+Studio defaults to Gemini when available. Set `GEMINI_API_KEY` for Gemini.
+To use Studio’s OpenAI choice, set `OPENAI_API_KEY`:
 
 **Windows (PowerShell)**
 
@@ -135,9 +135,9 @@ Replace `sk-...` with your own key and keep the quotes. In PowerShell, an
 unquoted key is treated as a command and produces "not recognized". Keep the
 key private when sharing terminal output.
 
-The default model is `gpt-5-nano`; set `DEFAULT_LLM_MODEL` to use another
-OpenAI model. Gemini and Anthropic keys are not used for builds yet, and the
-provider you pick in Studio or with `--provider` is recorded for display only.
+When you select OpenAI in Studio, it defaults to GPT-6 Luna with the
+Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
+for overrides and how they affect unfinished builds.
 
 Variables set this way last only for the current terminal session. Run
 step 4 in the same terminal, or set them again in a new one.
@@ -185,8 +185,8 @@ for examples ranging from a typo fix to a major product rethink.
 
 If setup fails, check three things first: use `python -m mozaiks` if the
 `mozaiks` command is unavailable, make sure `MONGO_URI` points to a reachable
-MongoDB instance, and set an LLM API key before running builds. Builds use
-`OPENAI_API_KEY` only today.
+MongoDB instance, and set the API key for your selected Studio model before
+running builds.
 
 For `[WinError 5] Access is denied`, return to your user folder as shown in
 step 4. Administrator access is not needed. If you see `Setup complete` followed

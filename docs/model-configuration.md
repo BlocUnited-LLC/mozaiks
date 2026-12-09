@@ -125,15 +125,10 @@ defaults below. The free `gemini` choice remains the Studio default.
 GPT-6 Luna is a reasoning model, so the `openai` choice uses the Responses API
 with medium reasoning effort and sends no temperature. Each variable overrides
 only its own default. Request options default only for GPT-6 Luna; another
-model has none unless you set them. For example, to keep GPT-6 Luna with high
-effort, or to return to the earlier GPT-5 Nano configuration:
+model has none unless you set them. To use GPT-6 Luna with high effort:
 
 ```dotenv
 MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT=high
-```
-
-```dotenv
-MOZAIKS_STUDIO_OPENAI_MODEL=gpt-5-nano
 ```
 
 Without a label variable, Studio shows Gemini 3.8 Flash, GPT-6 Luna, and GPT-5
