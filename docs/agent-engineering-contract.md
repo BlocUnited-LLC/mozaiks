@@ -89,6 +89,40 @@ ready, and every push re-runs CI. Keep the list short and every entry live.
   reviewed head SHA and let the maintainer merge it. Pull requests from other
   authors, such as Dependabot, follow the fast path in
   `.claude/rules/pr-merge-policy.md`.
+- **Match review depth to risk.** A change to money movement, sign-in or
+  authorization, separation between apps, tenants or users, persistence
+  formats or migrations, or release and supply chain is reviewed until the
+  reviewer clears the exact head, however many rounds that takes. Any other
+  change gets one review round, and the review request states the bar: which
+  findings block (normally P1 and P2) and which edge cases the change
+  deliberately accepts. A blocking finding is fixed and the fix re-confirmed.
+  Findings below the bar are recorded on the pull request and do not start
+  another round.
+
+## Current Priority: Reliable App Generation
+
+Set by the maintainer on 2026-12-09 for `mozaiks` and `mozaiks-app`, until it
+lifts.
+
+Turning an idea into a working app is the product. Live builds are measured on
+[issue #1198](https://github.com/BlocUnited-LLC/mozaiks/issues/1198) with three
+reference ideas: a tool-lending library, a volunteer shift board and a
+maintenance request tracker. Until those builds succeed reliably, agent work
+must do one of these:
+
+- raise the build success rate: fix a defect a live build surfaced, or add
+  what a build needs to succeed;
+- measure it: run live builds and record the results on #1198;
+- fix a security defect or a broken required check on `main`;
+- do something the maintainer asked for by name.
+
+Other new product surface waits. Do not start it and do not open a pull
+request for it; describe it on an issue instead. An open pull request for such
+work is not updated or merged until this lifts. If it will wait long, close it
+with a comment saying to reopen it after this priority lifts.
+
+This lifts when 9 of the last 10 live builds of the reference ideas from
+`main` recorded on #1198 are validated, or when the maintainer lifts it.
 
 ## Host and Interface Boundaries
 
