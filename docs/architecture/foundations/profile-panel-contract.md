@@ -11,8 +11,9 @@ App and workspace administration belongs in Studio or Admin Portal. A signed-in
 customer can reach their own plan, payments, and usage through a private profile
 entry when the app offers billing. The billing module owns those actions and
 scopes them to the signed-in customer. The Factory's MozaiksPay pack contributes
-an owner-only **Billing & usage** page at `/me?tab=tokens` that links to the generated
-app's existing `/billing` page. Apps without the pack do not get this link.
+an owner-only **Billing & usage** page at `/me?tab=tokens` with an authenticated payment portal action and a link
+to the generated app's plan details at `/billing`. Apps without the pack do not
+show these controls.
 Public profiles cannot hydrate owner-only pages.
 
 The shared profile UI renders the host's authenticated profile and declared
