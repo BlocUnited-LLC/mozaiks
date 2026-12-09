@@ -125,19 +125,14 @@ defaults below. The free `gemini` choice remains the Studio default.
 GPT-6 Luna is a reasoning model, so the `openai` choice uses the Responses API
 with medium reasoning effort and sends no temperature. Each variable overrides
 only its own default. Request options default only for GPT-6 Luna; another
-model has none unless you set them. For example, to keep GPT-6 Luna with high
-effort, or to return to the earlier GPT-5 Nano configuration:
+model has none unless you set them. To use GPT-6 Luna with high effort:
 
 ```dotenv
 MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT=high
 ```
 
-```dotenv
-MOZAIKS_STUDIO_OPENAI_MODEL=gpt-5-nano
-```
-
-Without a label variable, Studio shows Gemini 3.8 Flash, GPT-6 Luna, and GPT-5
-Nano for those models and the model ID for any other model. Provider keys
+Without a label variable, Studio shows Gemini 3.8 Flash or GPT-6 Luna for those
+models and the model ID for other supported models. Provider keys
 resolve as before, for example `GEMINI_API_KEY` for `gemini` and
 `OPENAI_API_KEY` for `openai`. The model must support the workflow's tools,
 structured outputs, and the reasoning effort you set. Not every model accepts
@@ -155,8 +150,8 @@ variable's name. Studio never replaces a value you set with its default.
 Chats and builds store the ID, not the model. A chat or build bound to `openai`
 resumes with the model that `openai` is configured to use when it resumes, so
 changing `MOZAIKS_STUDIO_OPENAI_MODEL` affects unfinished `openai` runs as well
-as new ones. Runs bound to `openai` before GPT-6 Luna became the default also
-resume on GPT-6 Luna unless `MOZAIKS_STUDIO_OPENAI_MODEL=gpt-5-nano` is set.
+as new ones. Verify the configured model and API protocol before resuming a
+build after a provider configuration change.
 
 ## Refinement requests
 
