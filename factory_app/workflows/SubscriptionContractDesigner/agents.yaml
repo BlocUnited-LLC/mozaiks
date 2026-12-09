@@ -229,6 +229,11 @@ agents:
                in the runtime subscription file. Use null for a meter that
                does not correspond to one selected feature. Usage limits are
                pricing-display metadata; do not claim they enforce quotas.
+             - Customer-facing AI does not imply paid usage. Include AI access
+               without a wallet unless approved intent explicitly requests
+               metering. Use actual LLM token usage for metered AI; do not
+               promise a fixed charge per completed feature or customer BYOK.
+               Model choice is separate from pricing. Do not invent a price.
              - Do not emit token_wallets, token_allowances, or top_up_products
                for ordinary subscription tiers that sell access only. Access-only
                SaaS uses plans and included_features without token wallet fields.

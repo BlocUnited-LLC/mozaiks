@@ -191,10 +191,12 @@ test('subscription review keeps a no-billing decision compact and preserves paid
       import { createRoot } from 'react-dom/client';
       import SubscriptionContractReview from ${JSON.stringify(review)};
       window.submissions = [];
-      const paid = new URLSearchParams(location.search).has('paid');
+      const query = new URLSearchParams(location.search);
+      const paid = query.has('paid') || query.has('metered');
+      const customerAiUsage = query.has('metered') ? {wallet_label: 'Quiet Focus credits'} : undefined;
       createRoot(document.getElementById('root')).render(
         <main style={{maxWidth: 640, margin: '0 auto', padding: 12}}>
-          <SubscriptionContractReview payload={{app_name: 'Quiet Focus', contract_required: paid,
+          <SubscriptionContractReview payload={{app_name: 'Quiet Focus', contract_required: paid, customer_ai_usage: customerAiUsage,
             rationale: 'The approved app scope has no billing or paid feature requirements.',
             plans: paid ? [{plan_id: 'pro', label: 'Pro', description: 'Paid access',
               price: {amount_cents: 1800, currency: 'usd', interval: 'month', display: 'Member rate'}}] : [],
@@ -272,6 +274,7 @@ test('subscription review keeps a no-billing decision compact and preserves paid
     ]);
 
     await page.goto(`${url}?paid`);
+    await expect(page.getByRole('heading', {name: 'Customer AI usage', exact: true})).toHaveCount(0);
     await expect(page.getByRole('heading', {name: 'Pro', exact: true})).toBeVisible();
     await expect(page.getByText('Recurring price: USD 18.00 / month', {exact: true})).toBeVisible();
     await expect(page.getByText('Customer-facing label: Member rate', {exact: true})).toBeVisible();
@@ -283,6 +286,21 @@ test('subscription review keeps a no-billing decision compact and preserves paid
     assert.deepEqual(await page.evaluate(() => window.submissions), [
       {action: 'confirm', approved: true, status: 'approved'},
     ]);
+    await page.goto(`${url}?metered`);
+    await expect(page.getByRole('heading', {name: 'Customer AI usage', exact: true})).toBeVisible();
+    await page.getByTestId('confirm-subscription-contract-checkbox').check();
+    await expect(confirm).toBeDisabled();
+    await page.getByRole('checkbox', {name: 'Use Quiet Focus credits for metered AI usage'}).check();
+    await confirm.click();
+    assert.deepEqual(await page.evaluate(() => window.submissions), [
+      {action: 'confirm', approved: true, status: 'approved', customer_ai_usage_choice: 'metered'},
+    ]);
+    await page.reload();
+    await page.getByRole('button', {name: 'Request included AI usage'}).click();
+    const [included] = await page.evaluate(() => window.submissions);
+    assert.equal(included.customer_ai_usage_choice, 'included');
+    assert.equal(included.approved, false);
+    await expect(confirm).toBeDisabled();
     assert.deepEqual(errors, []);
     await page.close();
   }

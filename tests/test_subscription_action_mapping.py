@@ -440,3 +440,45 @@ def test_designer_declares_inventory_hook_and_no_model_authored_gates() -> None:
     assert "module_contract_updates" not in output_fields
     assert "workflow_contract_updates" not in output_fields
     assert "code_files" not in output_fields
+
+
+@pytest.mark.parametrize("choice", [None, "included", "metered", "byok"])
+async def test_customer_ai_workflow_wallet_requires_explicit_review(side_effects, choice):
+    review, persist = side_effects
+    output = _design()
+    output["subscription_config_file"]["token_wallets"] = [{
+        "wallet_id": "ai_tokens", "label": "Task Tracker credits", "unit": "tokens",
+        "usage_meter_id": "ai_tokens", "scope": "user", "auto_debit_usage": True,
+        "allow_negative_balance": False,
+    }]
+    output["metering_declarations"] = [{
+        **_metering_declaration(), "surface_type": "workflow", "surface_id": "TaskAnalysis",
+        "action_id": None,
+    }]
+    review.return_value = {"action": "confirm", "approved": True, "customer_ai_usage_choice": choice}
+    context = _context(output, agentic=True)
+    result = await module.save_subscription_contract(context)
+    payload = review.await_args.args[1]
+    assert payload["customer_ai_usage"] == {"wallet_label": "Task Tracker credits"}
+    if choice != "metered":
+        persist.assert_not_awaited()
+        assert result["review_status"] == "changes_requested"
+        assert not context.get("subscription_contract_files")
+        if choice == "included":
+            assert result["requested_changes"].startswith("Include customer AI usage")
+        return
+    assert result["success"] is True
+    accepted = persist.await_args.kwargs["summary_payload"]
+    assert accepted["review_response"]["customer_ai_usage_choice"] == "metered"
+    assert yaml.safe_load(payload["yaml_preview"]) == accepted["subscription_config_file"]
+    assert accepted["subscription_config_file"]["token_wallets"] == output["subscription_config_file"]["token_wallets"]
+
+
+async def test_access_only_catalog_does_not_offer_customer_ai_usage(side_effects):
+    review, persist = side_effects
+    result = await module.save_subscription_contract(_context(_design()))
+    assert result["success"] is True
+    payload = review.await_args.args[1]
+    assert "customer_ai_usage" not in payload
+    assert "token_wallets" not in yaml.safe_load(payload["yaml_preview"])
+    assert not persist.await_args.kwargs["summary_payload"]["metering_declarations"]

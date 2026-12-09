@@ -486,6 +486,26 @@ def _yaml_file_content(config: dict[str, Any]) -> str:
     ))
 
 
+def _customer_ai_usage_wallet(output: dict[str, Any]) -> dict[str, Any] | None:
+    """Use the runtime's token wallet selection for an approved workflow proposal."""
+    config = output.get("subscription_config_file")
+    if not isinstance(config, dict):
+        return None
+    wallets = SubscriptionsConfig.model_validate(config).llm_usage_wallets
+    if len(wallets) != 1:
+        return None
+    wallet = wallets[0]
+    if wallet.usage_meter_id != "ai_tokens" or wallet.scope != "user" or wallet.allow_negative_balance:
+        return None
+    if not any(
+        entry.get("surface_type") == "workflow" and entry.get("wallet_id") == wallet.wallet_id
+        and entry.get("scope") == "user" and entry.get("enforcement") == "commit_actual"
+        for entry in output.get("metering_declarations") or []
+    ):
+        return None
+    return {"wallet_label": wallet.label or wallet.wallet_id}
+
+
 def _build_review_payload(
     output: dict[str, Any],
     *,
@@ -701,15 +721,19 @@ async def save_subscription_contract(
                 context_variables, required_by_concept, source="concept_monetization_intent",
             )
 
+    customer_ai_usage = _customer_ai_usage_wallet(normalized) if binding.phase == "genesis" else None
     plans = (normalized.get("subscription_config_file") or {}).get("plans", [])
-    if not chat_id and any(plan.get("price") is not None for plan in plans):
+    if not chat_id and (customer_ai_usage or any(plan.get("price") is not None for plan in plans)):
         _cv_set(context_variables, "subscription_contract", None)
         _cv_set(context_variables, "subscription_contract_files", [])
         _cv_set(context_variables, "subscription_contract_review_status", "blocked")
         return {
             "success": False,
             "review_status": "blocked",
-            "error": "A recurring plan price requires an owner review session.",
+            "error": (
+                "Metered customer AI usage requires an owner review session." if customer_ai_usage
+                else "A recurring plan price requires an owner review session."
+            ),
         }
 
     autonomous_no_contract = (
@@ -728,6 +752,8 @@ async def save_subscription_contract(
             app_id=str(app_id),
             workflow_name=str(workflow_name or "SubscriptionContractDesigner"),
         )
+        if customer_ai_usage:
+            payload["customer_ai_usage"] = customer_ai_usage
         try:
             response = await use_ui_tool(
                 "save_subscription_contract",
@@ -741,6 +767,13 @@ async def save_subscription_contract(
             raise
         else:
             review_response = dict(response) if isinstance(response, dict) else {"response": response}
+            if customer_ai_usage and review_response.get("customer_ai_usage_choice") == "included":
+                return _request_changes(
+                    context_variables,
+                    "Include customer AI usage in the plan without a metered AI wallet. "
+                    "Keep unrelated pricing and entitlements unchanged.",
+                    source="review_ui",
+                )
             if not _approved_review_response(response):
                 result = _request_changes(
                     context_variables, _review_change_request(response), source="review_ui",
@@ -748,6 +781,11 @@ async def save_subscription_contract(
                 # Keep the user's full response, not only the extracted request.
                 _cv_set(context_variables, "subscription_contract_review_response", review_response)
                 return result
+            if customer_ai_usage and response.get("customer_ai_usage_choice") != "metered":
+                return _request_changes(
+                    context_variables, "Confirm metered AI usage explicitly, or revise the plan to include usage.",
+                    source="review_ui",
+                )
             review_status = "confirmed"
 
     normalized["review_status"] = review_status
