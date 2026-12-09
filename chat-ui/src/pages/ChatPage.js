@@ -89,6 +89,7 @@ import {
   buildComposerArtifactContext,
   patchToolCallMessage,
   projectSavedArtifact,
+  refreshOpenPermissionsBreakdown,
   upsertInlineToolCallMessage,
 } from '../components/chat/inlineSurfaces';
 import { isArtifactViewDisplay, isCanvasDisplay } from '../state/uiSurfaceReducer';
@@ -5291,6 +5292,13 @@ const ChatPage = () => {
             chatId: currentChatId,
             workflowName: resolvedWorkflowNameForMessage,
           });
+          if (!update.replay && inlineMessage.metadata.awaiting_response) {
+            setCurrentArtifactMessages(previous => {
+              const current = previous[0];
+              const next = refreshOpenPermissionsBreakdown(current, inlineMessage.toolCall, true);
+              return next === current ? previous : [next];
+            });
+          }
           setMessagesWithLogging((prev) => upsertInlineToolCallMessage(
             prev.filter(m => !m.isThinking),
             inlineMessage,

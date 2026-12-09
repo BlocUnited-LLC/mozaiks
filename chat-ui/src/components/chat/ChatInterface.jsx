@@ -542,10 +542,14 @@ const ModernChatInterface = ({
   const renderedMessages = (() => {
     // Determine the last chat index with a primary content message
     let lastContentIndex = -1;
+    let latestPermissionsReviewIndex = -1;
     if (Array.isArray(messages)) {
       messages.forEach((m, i) => {
         if (m && m.content && !m.isTokenMessage && !m.isWarningMessage) {
           lastContentIndex = i;
+        }
+        if (!m?.metadata?.hideInTranscript && designPermissionsBreakdownMessage(m?.toolCall)) {
+          latestPermissionsReviewIndex = i;
         }
       });
     }
@@ -558,6 +562,8 @@ const ModernChatInterface = ({
       const isEmptyContent = !(chat.content && String(chat.content).trim().length);
       const hasStructured = !!(chat.structuredOutput && typeof chat.structuredOutput === 'object');
       const hasToolCall = !!chat.toolCall;
+      const supersededPermissionsReview = index < latestPermissionsReviewIndex
+        && Boolean(designPermissionsBreakdownMessage(chat.toolCall));
       const hasAttachment = !!chat.attachment;
       const hasTrace = Array.isArray(chat.trace) && chat.trace.length > 0;
       const isSystem = chat.isTokenMessage || chat.isWarningMessage;
@@ -592,7 +598,10 @@ const ModernChatInterface = ({
             metadata={chat.metadata}
           />
 
-          {chat.toolCall && (
+          {supersededPermissionsReview && (
+            <p>Superseded by a newer permissions review.</p>
+          )}
+          {chat.toolCall && !supersededPermissionsReview && (
             <ToolCallRenderer
               ToolRenderer={ToolRenderer}
               toolCall={chat.toolCall}

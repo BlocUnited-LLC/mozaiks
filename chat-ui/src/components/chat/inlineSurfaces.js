@@ -265,3 +265,9 @@ export function designPermissionsBreakdownMessage(toolCall) {
     },
   };
 }
+
+export function refreshOpenPermissionsBreakdown(current, review, awaitingResponse) {
+  if (current?.toolCall?.payload?.permissions_breakdown_only !== true
+    || awaitingResponse !== true || review?.response_available === false) return current;
+  return designPermissionsBreakdownMessage(review) ?? current;
+}

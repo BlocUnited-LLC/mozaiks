@@ -18,7 +18,7 @@ import { ModelSelect, useWorkflowModelPicker } from './WorkflowModelPicker';
 import FluidChatLayout from './FluidChatLayout';
 import {
   buildComposerArtifactContext, buildInlineToolCallMessageFromEvent, buildToolCallMessageFromEvent,
-  patchToolCallMessage, projectSavedArtifact, savedResponseAvailability, upsertInlineToolCallMessage,
+  patchToolCallMessage, projectSavedArtifact, refreshOpenPermissionsBreakdown, savedResponseAvailability, upsertInlineToolCallMessage,
 } from './inlineSurfaces';
 
 function renderStandaloneTool(event, onResponse, actions) {
@@ -360,6 +360,11 @@ function WorkflowConversation({
             timestamp: new Date().toISOString(),
           });
         });
+        if (!event.replay) {
+          setArtifactMessage(current => refreshOpenPermissionsBreakdown(
+            current, inlineEntry.toolCall, inlineEntry.metadata.awaiting_response,
+          ));
+        }
         callbacksForSession.onMessage?.(inlineEntry);
         return;
       }
