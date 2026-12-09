@@ -106,7 +106,7 @@ async def test_generate_json_completion_keeps_chat_completions_for_non_codex_mod
     response = await service.generate_json_completion(
         system_prompt="system prompt",
         user_prompt="user prompt",
-        llm_config={"model": "gpt-5-nano", "temperature": 0.0},
+        llm_config={"model": "gpt-5-mini", "temperature": 0.0},
         app_id="factory_app",
         user_id="user_1",
     )
@@ -114,7 +114,7 @@ async def test_generate_json_completion_keeps_chat_completions_for_non_codex_mod
     assert response["parsed"]["summary"] == "Classify request."
     assert service._client.calls[0]["url"].endswith("/chat/completions")
     payload = service._client.calls[0]["json"]
-    assert payload["model"] == "gpt-5-nano"
+    assert payload["model"] == "gpt-5-mini"
     assert payload["temperature"] == 0.0
     assert payload["messages"][0]["role"] == "system"
     assert payload["messages"][1]["role"] == "user"
@@ -165,7 +165,7 @@ async def test_generate_chat_completion_checks_token_balance_before_http_call() 
     with pytest.raises(TokenUsageDenied):
         await service.generate_chat_completion(
             messages=[{"role": "user", "content": "spend tokens"}],
-            llm_config={"model": "gpt-5-nano"},
+            llm_config={"model": "gpt-5-mini"},
             app_id="app_1",
             user_id="user_1",
         )
@@ -176,7 +176,7 @@ async def test_generate_chat_completion_checks_token_balance_before_http_call() 
 async def _fake_select_provider(llm_config=None):
     return {
         **(llm_config or {}),
-        "model": (llm_config or {}).get("model") or "gpt-5-nano",
+        "model": (llm_config or {}).get("model") or "gpt-5-mini",
         "api_key": "test-key",
         "api_base": "https://api.openai.com/v1",
     }
@@ -653,7 +653,7 @@ async def test_explicit_provider_cannot_use_another_providers_primary_key(monkey
 async def test_partial_same_provider_override_inherits_default_model(monkeypatch) -> None:
     async def fake_config(**kwargs):
         return None, {"config_list": [{
-            "api_type": "openai", "model": "gpt-5-nano", "api_key": "default-test-key",
+            "api_type": "openai", "model": "gpt-5-mini", "api_key": "default-test-key",
         }]}
 
     monkeypatch.setattr(simple_llm, "get_llm_config", fake_config)
@@ -662,7 +662,7 @@ async def test_partial_same_provider_override_inherits_default_model(monkeypatch
     await service.aclose()
 
     assert provider == {
-        "api_type": "openai", "model": "gpt-5-nano", "api_key": "default-test-key",
+        "api_type": "openai", "model": "gpt-5-mini", "api_key": "default-test-key",
         "max_completion_tokens": 256,
     }
 
@@ -673,11 +673,11 @@ async def test_partial_same_provider_override_inherits_default_model(monkeypatch
     [
         (
             {"api_type": "google", "model": "gemini-3.8-flash", "max_output_tokens": 8192},
-            {"api_type": "openai", "model": "gpt-5-nano", "max_completion_tokens": 256, "reasoning_effort": "low"},
+            {"api_type": "openai", "model": "gpt-5-mini", "max_completion_tokens": 256, "reasoning_effort": "low"},
             "max_completion_tokens",
         ),
         (
-            {"api_type": "openai", "model": "gpt-5-nano", "max_tokens": 8192, "reasoning_effort": "high"},
+            {"api_type": "openai", "model": "gpt-5-mini", "max_tokens": 8192, "reasoning_effort": "high"},
             {"api_type": "google", "model": "gemini-3.8-flash", "max_output_tokens": 256},
             "max_output_tokens",
         ),
@@ -861,3 +861,45 @@ async def test_generate_response_renders_workspace_context_lines(monkeypatch) ->
     assert "Workspace apps: 8 total — 8 draft" in system_content
     assert "Active workflows: ValueEngine" in system_content
     assert "Empty:" not in system_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-5-nano", "gpt-5-nano-2025-08-07"])
+@pytest.mark.parametrize("responses", [False, True], ids=["chat-completions", "responses"])
+@pytest.mark.parametrize("override", ["explicit", "model-only", "payload"])
+async def test_capability_retired_model_cannot_be_submitted(model, responses, override, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    default = {"api_type": "openai", "model": "gpt-5-mini", "api_key": "synthetic-key"}
+    monkeypatch.setattr(simple_llm, "get_llm_config", AsyncMock(return_value=(None, {"config_list": [default]})))
+    wallet = AsyncMock()
+    client = _FakeClient({
+        "choices": [{"message": {"content": "inert reply"}}],
+        "output_text": "inert reply",
+        "usage": {"total_tokens": 3},
+    })
+    monkeypatch.setattr(simple_llm, "create_gemini_http_client", lambda _: client)
+    service = SimpleLLMCapabilityService(token_usage_guard=wallet)
+    config = {"use_responses_api": responses}
+    extra_payload = None
+    if override == "explicit":
+        config.update(default, model=model)
+    elif override == "model-only":
+        config["model"] = model
+    else:
+        config.update(default)
+        extra_payload = {"model": model}
+
+    try:
+        with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+            await service.generate_chat_completion(
+                messages=[{"role": "user", "content": "fixture prompt"}],
+                llm_config=config,
+                extra_payload=extra_payload,
+                app_id="fixture-app",
+                user_id="fixture-user",
+            )
+        assert client.calls == []
+        wallet.check_or_raise.assert_not_awaited()
+    finally:
+        await service.aclose()

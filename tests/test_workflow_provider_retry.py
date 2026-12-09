@@ -27,7 +27,7 @@ from mozaiksai.core.workflow.agents import factory
 
 
 def _openai_llm_config(**extra):
-    return {"config_list": [{"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"}], **extra}
+    return {"config_list": [{"api_type": "openai", "model": "gpt-5-mini", "api_key": "test-key"}], **extra}
 
 
 def test_provider_streaming_follows_the_ag2_default_unless_configured() -> None:
@@ -158,7 +158,7 @@ def _completion_json(text: str) -> dict:
         "id": "chatcmpl-retry",
         "object": "chat.completion",
         "created": 0,
-        "model": "gpt-5-nano",
+        "model": "gpt-5-mini",
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
         "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
     }
@@ -266,7 +266,7 @@ def _checkpoint_agent(profile: dict) -> Agent:
 def test_a_call_that_does_not_stream_is_always_bounded(with_client) -> None:
     # A checkpoint profile names no timeout; the workflow config path passes 600.
     # Only Gemini uses a supplied http_client, so it cannot excuse another provider.
-    profile = {"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"}
+    profile = {"api_type": "openai", "model": "gpt-5-mini", "api_key": "test-key"}
     if with_client:
         profile["http_client"] = httpx.AsyncClient(timeout=47)
     agent = _checkpoint_agent(profile)
