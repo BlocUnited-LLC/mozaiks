@@ -7,10 +7,13 @@ inventory, safe personal summaries, and social sections such as friends, posts,
 activity, and messages. It is not an app/workspace management surface and it is
 not the org/workspace home.
 
-Billing, subscriptions, entitlements, app access, collaborators, deployments,
-governance, build runs, and revenue participation belong in Admin Portal or
-Studio / Workspace Shell. Do not use profile panels or tabs to continue app
-builds or manage app/workspace operations.
+App and workspace administration belongs in Studio or Admin Portal. A signed-in
+customer can reach their own plan, payments, and usage through a private profile
+entry when the app offers billing. The billing module owns those actions and
+scopes them to the signed-in customer. The Factory's MozaiksPay pack contributes
+an owner-only **Billing & usage** page at `/me?tab=tokens` that links to the generated
+app's existing `/billing` page. Apps without the pack do not get this link.
+Public profiles cannot hydrate owner-only pages.
 
 The shared profile UI renders the host's authenticated profile and declared
 sections. A failed profile or section request displays a retryable error; it

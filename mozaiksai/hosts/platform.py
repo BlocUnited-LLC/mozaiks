@@ -1231,6 +1231,8 @@ async def get_profile_tabs(
     )
 
     for tab in raw_tabs:
+        if tab.get("component") == "TokenStatusTab" and subject_user_id != viewer_user_id:
+            continue
         action = tab.get("action")
         tab_out: dict[str, Any] = {**tab, "data": None, "error": None}
 
@@ -1301,13 +1303,13 @@ async def get_profile_tabs(
     # Inject a built-in Tokens tab when the app declares token_wallets in
     # subscriptions.yaml. This is provider-neutral — no MozaiksPay dependency.
     subscriptions = getattr(app.state, "subscriptions_config", None)
-    if subscriptions is not None and getattr(subscriptions, "token_wallets", None):
+    if subject_user_id == viewer_user_id and getattr(subscriptions, "token_wallets", None):
         # Only inject when no module-declared tab already claims the id "tokens".
         if not any(t.get("id") == "tokens" for t in hydrated):
             tokens_data = await _current_user_token_wallet_summary(
                 subscriptions,
                 app_id=resolved_app_id,
-                user_id=subject_user_id or viewer_user_id,
+                user_id=viewer_user_id,
                 tenant_id=str(principal.tenant_id) if principal.tenant_id else None,
                 workspace_id=str(principal.workspace_id) if principal.workspace_id else None,
                 ensure_allowances=False,
@@ -1381,6 +1383,8 @@ async def get_profile_pages(
 
     hydrated: list[dict[str, Any]] = []
     for page in raw_pages:
+        if page.get("visibility") == "owner_only" and subject_user_id != viewer_user_id:
+            continue
         action = page.get("action")
         page_out: dict[str, Any] = {**page, "data": None, "error": None}
 
