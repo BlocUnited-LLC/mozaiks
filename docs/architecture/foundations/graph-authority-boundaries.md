@@ -183,9 +183,10 @@ evidence still matches.
 The refinement harness loads the selected build and uses its source corpus and
 graph to rank candidates. The existing
 [DependencyGraphAgent](../../../mozaiksai/control_plane/implementations/dependency_graph_agent.py)
-assesses that evidence at the graph checkpoint. Its model input is bounded to
-24 files, 40 edges, and 16 KiB. Its assessment can advise scope and flag
-incomplete coverage. The scope decision and worker enforce authorized paths
+assesses that evidence at the graph checkpoint. The serialized request and
+graph evidence fit within 16 KiB and include up to 24 files and 40 edges. The
+evidence builder flags incomplete coverage. The model recommends candidate
+files and tests. The scope decision and worker enforce authorized paths
 against the verified build. Factory task owners receive their declared inputs
 and write paths, and deterministic validation checks their outputs before
 promotion. Prefer extending an existing build-context asset or approved task
