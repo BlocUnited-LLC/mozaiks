@@ -50,17 +50,17 @@ selects the database; it does not start one.
 
     ```powershell
     $env:MONGO_URI="mongodb://localhost:27017/mozaiks"
-    $env:OPENAI_API_KEY="sk-..."
+    $env:GEMINI_API_KEY="your-gemini-api-key"
     ```
 
 === "macOS / Linux"
 
     ```bash
     export MONGO_URI="mongodb://localhost:27017/mozaiks"
-    export OPENAI_API_KEY="sk-..."
+    export GEMINI_API_KEY="your-gemini-api-key"
     ```
 
-Replace `sk-...` with your own key and keep the quotes. PowerShell tries to run
+Replace `your-gemini-api-key` with your own key and keep the quotes. PowerShell tries to run
 an unquoted key as a command, producing "not recognized". Do not share your key
 in terminal transcripts or screenshots.
 
@@ -69,9 +69,11 @@ only for the current session. In a new terminal, set them again or configure the
 workspace's `.env` privately.
 
 !!! note "LLM provider"
-    Studio builds use the model chosen in Studio: the free **Gemini 3.8 Flash**
-    when a Gemini key is set, otherwise the OpenAI choice, which runs
-    `gpt-6-luna`. Change the model behind each choice with
+    Studio defaults to **Gemini 3.8 Flash** when Gemini is available. Use a key
+    from a project shown as **Free Tier** in [Google AI Studio](https://aistudio.google.com/projects)
+    for free quota. The same model can incur charges on a paid project. If only
+    OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`.
+    Change the model behind each choice with
     `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see
     [Studio models](model-configuration.md#studio-models). Other workflows use
     the runtime's provider settings. To choose another provider, install its
@@ -194,8 +196,8 @@ not replace them.
     scripts directory to be on PATH, which some systems don't configure automatically.
 
 ??? "Builds fail or hang"
-    Make sure `OPENAI_API_KEY` is set in the current shell session; builds call
-    OpenAI only. You can open Studio without a key but builds will not run.
+    Make sure the selected model’s provider key is set in the current shell
+    session. You can open Studio without a key, but builds require one.
 
 ---
 

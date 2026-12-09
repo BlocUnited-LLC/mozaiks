@@ -112,7 +112,7 @@ Studio offers two model choices for Factory builds, refinements, and
 `chooseRunModel`: `gemini` and `openai`. Builds, chats, and workspace settings
 store only these IDs. Environment variables select the provider model, label,
 and request options behind each ID. When they are unset, Studio uses the
-defaults below. The free `gemini` choice remains the Studio default.
+defaults below. The `gemini` choice remains the Studio default when available. Google applies the billing tier of the project that owns the key.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
