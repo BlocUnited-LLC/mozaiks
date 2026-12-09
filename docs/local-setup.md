@@ -107,7 +107,7 @@ Set the minimum required environment:
 === "Windows"
 
     ```powershell
-    $env:OPENAI_API_KEY="sk-..."
+    $env:GEMINI_API_KEY="your-gemini-api-key"
     $env:MONGO_URI="mongodb://localhost:27017/mozaiks"
     $env:AUTH_ENABLED="false"
     $env:AUTH_ANON_ROLES="admin,user"
@@ -116,14 +116,17 @@ Set the minimum required environment:
 === "macOS / Linux"
 
     ```bash
-    export OPENAI_API_KEY="sk-..."
+    export GEMINI_API_KEY="your-gemini-api-key"
     export MONGO_URI="mongodb://localhost:27017/mozaiks"
     export AUTH_ENABLED="false"
     export AUTH_ANON_ROLES="admin,user"
     ```
 
-With only `OPENAI_API_KEY` set, Studio builds use the OpenAI choice, which runs
-`gpt-6-luna`; with a Gemini key they default to the free Gemini 3.8 Flash. Set
+Studio defaults to Gemini 3.8 Flash when Gemini is available.
+For no-cost testing, use a key from a project shown as **Free Tier** in
+[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
+Google applies the project’s billing tier. The same model can incur charges on a paid project.
+If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
 `MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
 behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).
 Other workflows use the runtime's provider settings. For Anthropic or Gemini, install `mozaiks[anthropic]` or
@@ -335,7 +338,7 @@ Administrator access is not needed. Keep workspaces in a writable folder outside
 Keep the quotes around the value when setting an environment variable:
 
 ```powershell
-$env:OPENAI_API_KEY="replace-with-your-openai-api-key"
+$env:GEMINI_API_KEY="replace-with-your-gemini-api-key"
 ```
 
 Replace only the placeholder text. An unquoted value can produce
@@ -379,7 +382,7 @@ contains an editable install.
     ./.venv-pypi/bin/python -m mozaiks studio --dir . --open
     ```
 
-Use your existing workspace's path and set `MONGO_URI` and `OPENAI_API_KEY` in
+Use your existing workspace's path and set `MONGO_URI` and your selected provider key in
 this terminal, or in the workspace's `.env`, before launching. If the workspace
 has not been scaffolded yet, use `quickstart --dir .` instead of
 `studio --dir . --open`. Calling the environment's Python directly avoids needing

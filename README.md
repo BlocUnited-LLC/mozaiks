@@ -117,26 +117,29 @@ If you need to start a local database, follow
 ### 3. Set a provider key
 
 You can open Studio without a key, but set an LLM API key before running builds.
-Studio defaults to Gemini when available. Set `GEMINI_API_KEY` for Gemini.
-To use Studio’s OpenAI choice, set `OPENAI_API_KEY`:
+Studio defaults to Gemini 3.8 Flash when Gemini is available.
+For no-cost testing, use a key from a project shown as **Free Tier** in
+[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
+Google applies the project’s billing tier. The same model can incur charges on a paid project.
 
 **Windows (PowerShell)**
 
 ```powershell
-$env:OPENAI_API_KEY="sk-..."
+$env:GEMINI_API_KEY="your-gemini-api-key"
 ```
 
 **macOS / Linux (bash or zsh)**
 
 ```bash
-export OPENAI_API_KEY="sk-..."
+export GEMINI_API_KEY="your-gemini-api-key"
 ```
 
-Replace `sk-...` with your own key and keep the quotes. In PowerShell, an
+Replace `your-gemini-api-key` with your own key and keep the quotes. In PowerShell, an
 unquoted key is treated as a command and produces "not recognized". Keep the
 key private when sharing terminal output.
 
-When you select OpenAI in Studio, it defaults to GPT-6 Luna with the
+To use OpenAI in Studio, configure `OPENAI_API_KEY`. That choice defaults to
+GPT-6 Luna with the
 Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
 for overrides and how they affect unfinished builds.
 
