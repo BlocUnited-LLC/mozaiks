@@ -86,6 +86,8 @@ def test_page_only_restriction_is_visible_and_owner_reviewed_before_save(monkeyp
         persistence[2].assert_not_awaited()
         assert "Page /reports: requires a verified role of Member (member)." in payload["checkpoints"]
         assert "Login does not assign roles" in payload["summary"]
+        assert "Login does not assign roles." in payload["permissions_breakdown"]["access"]
+        assert "Member can open reports." in payload["permissions_breakdown"]["access"]
         return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
     ui = AsyncMock(side_effect=approve)
     monkeypatch.setattr(save_design_doc, "use_ui_tool", ui)

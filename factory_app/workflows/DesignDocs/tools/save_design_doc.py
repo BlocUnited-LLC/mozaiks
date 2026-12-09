@@ -188,12 +188,13 @@ async def _review_access_policy(
     def readable(name: str) -> str:
         return name.replace("_", " ").replace("-", " ")
 
+    role_note = "Login does not assign roles." if policy["roles"] else ""
     permissions_breakdown = {
         "features": [
             str(surface.get("label") or readable(surface["surface_id"]))
             for surface in surface_map["surfaces"] if surface["surface_kind"] in {"module", "workflow"}
         ],
-        "access": [
+        "access": ([role_note] if role_note else []) + [
             f"{labels[grant['role_id']]} can {', '.join(map(readable, grant['actions']))} in {readable(grant['collection'])}."
             for grant in policy["grants"]
         ] + [
@@ -218,7 +219,10 @@ async def _review_access_policy(
         "save_design_docs_bundle",
         {
             "title": "Review app permissions",
-            "summary": "Review the listed read and write actions, who can use app features, and any selected packs.",
+            "summary": (
+                "Review the listed read and write actions, who can use app features, and any selected packs."
+                + (f" {role_note}" if role_note else "")
+            ),
             "review_id": review_id, "checkpoints": checkpoints,
             "permissions_breakdown": permissions_breakdown,
             "actions": [

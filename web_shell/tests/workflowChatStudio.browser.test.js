@@ -527,7 +527,7 @@ test('DesignDocs mobile breakdown returns focus to the same review and cannot su
     type:'chat.tool_call', tool_call_id:id, tool_name:'save_design_docs_bundle', component_type:'ApprovalCard',
     display:'inline', workflow_name:'DesignDocs', awaiting_response:true,
     payload:{review_id:id,title:'Review permissions '+id,checkpoints:['Internal role id'],
-      permissions_breakdown:{features:['Reports'],access:['Reader can read reports.']},
+      permissions_breakdown:{features:['Reports'],access:['Login does not assign roles.','Reader can read reports.']},
       actions:[
         {id:'approve',label:'Approve permissions',approved:true,payload:{review_id:id}},
         {id:'request_changes',label:'Request changes',approved:false,payload:{review_id:id}},
@@ -541,6 +541,7 @@ test('DesignDocs mobile breakdown returns focus to the same review and cannot su
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading',{name:'Permissions breakdown'})).toBeVisible();
   await expect(page.getByText('Reader can read reports.')).toBeVisible();
+  await expect(page.getByText('Login does not assign roles.', {exact:true})).toBeVisible();
   const collapse = page.getByRole('button',{name:'Collapse artifact workspace'});
   await expect(collapse).toBeFocused();
   await show('revised');
