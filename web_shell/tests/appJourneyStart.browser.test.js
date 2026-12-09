@@ -82,7 +82,7 @@ async function fixture(t) {
   return async (subtest, {
     createFailure = false, resolveFailure = false, holdCreate = false, holdResolve = false,
     entryTransition = null, navigation = null, isAuthenticated = true, startPath = '/create',
-    githubOauth = false, githubOauthFailure = null,
+    githubOauth = false, githubOauthFailure = null, holdModels = false, modelFailure = false,
     modelCatalog = {
       default: 'model-default',
       models: [{ id: 'model-default', label: 'Default model' }, { id: 'model-choice', label: 'Chosen model' }],
@@ -91,6 +91,8 @@ async function fixture(t) {
     const page = await browser.newPage({ reducedMotion: 'reduce' });
     subtest.after(() => page.close());
     const calls = { creates: [], resolves: [], models: [], errors: [], unexpected: [], github: [], githubPages: [] };
+    let releaseModels;
+    const modelGate = holdModels ? new Promise(resolve => { releaseModels = resolve; }) : Promise.resolve();
     let releaseCreate;
     let releaseResolve;
     const creationGate = holdCreate ? new Promise(resolve => { releaseCreate = resolve; }) : Promise.resolve();
@@ -113,6 +115,8 @@ async function fixture(t) {
       if (url.origin !== baseUrl) { calls.unexpected.push(request.url()); return route.abort(); }
       if (url.pathname === '/api/studio/refinement/models' && request.method() === 'GET') {
         calls.models.push({ headers: request.headers() });
+        await modelGate;
+        if (modelFailure && calls.models.length === 1) return json({}, 503);
         return json(modelCatalog);
       }
       if (url.pathname === '/api/studio/apps' && request.method() === 'POST') {
@@ -169,7 +173,7 @@ async function fixture(t) {
     });
     await page.goto(`${baseUrl}${startPath}`);
     if (!entryTransition && !navigation) await expect(page.getByRole('heading', { name: 'Choose Your App Journey' })).toBeVisible();
-    return { page, calls, releaseCreate, releaseResolve };
+    return { page, calls, releaseCreate, releaseResolve, releaseModels };
   };
 }
 
@@ -239,6 +243,7 @@ test('registered app journeys use the normal factory selectors and shell transit
   await t.test('fresh greenfield registers once before resolving and forwards scoped identity with auth', async subtest => {
     const { page, calls, releaseCreate } = await open(subtest, { holdCreate: true });
     await page.getByRole('switch', { name: 'Build with monetization' }).click();
+    await expect(greenfield(page)).toBeEnabled();
     await greenfield(page).evaluate(button => { button.click(); button.click(); });
     await expect(page.getByRole('status')).toHaveText('Opening your app workspace…');
     await expect(greenfield(page)).toBeDisabled();
@@ -275,15 +280,56 @@ test('registered app journeys use the normal factory selectors and shell transit
 
   await t.test('a single available model reaches the build without a picker', async subtest => {
     const { page, calls } = await open(subtest, {
-      modelCatalog: { default: 'model-only', models: [{ id: 'model-only', label: 'Only model' }] },
+      modelCatalog: { default: 'gemini', models: [{ id: 'gemini', label: 'Gemini 3.8 Flash' }] },
     });
-    await expect.poll(() => calls.models.length).toBe(1);
-    // The page shows no sign of the loaded catalog, so let its response settle first.
-    await page.waitForLoadState('networkidle');
+    await expect(page.getByText('AI model: Gemini 3.8 Flash')).toBeVisible();
+    await expect(page.getByText(/free quota depends on its Google AI Studio project/)).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'AI model' })).toHaveCount(0);
     await greenfield(page).click();
     await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
-    assert.equal(calls.resolves[0].body.refinement_model, 'model-only');
+    assert.equal(calls.resolves[0].body.refinement_model, 'gemini');
+  });
+
+  await t.test('loading blocks early clicks before workspace creation or resolution', async subtest => {
+    const { page, calls, releaseModels } = await open(subtest, { holdModels: true });
+    await expect(page.getByRole('status')).toHaveText('Loading AI models…');
+    await expect(greenfield(page)).toBeDisabled();
+    await expect(brownfield(page)).toBeDisabled();
+    await greenfield(page).evaluate(button => button.click());
+    releaseModels();
+    await expect(greenfield(page)).toBeEnabled();
+    assert.equal(calls.creates.length, 0);
+    assert.equal(calls.resolves.length, 0);
+  });
+
+  await t.test('an empty catalog shows local setup and keeps both journeys disabled', async subtest => {
+    const { page, calls } = await open(subtest, { modelCatalog: { default: null, models: [] } });
+    await expect(page.getByRole('status')).toContainText('No AI models are available');
+    await expect(page.getByRole('link', { name: /Free Tier project/ }))
+      .toHaveAttribute('href', 'https://aistudio.google.com/projects');
+    await expect(greenfield(page)).toBeDisabled();
+    await expect(brownfield(page)).toBeDisabled();
+    assert.equal(calls.creates.length, 0);
+    assert.equal(calls.resolves.length, 0);
+  });
+
+  await t.test('a catalog failure offers Retry and an explicit OpenAI model can start', async subtest => {
+    const { page, calls } = await open(subtest, {
+      modelFailure: true,
+      modelCatalog: { default: 'openai', models: [{ id: 'openai', label: 'Configured OpenAI model' }] },
+    });
+    await expect(page.getByRole('alert')).toHaveText('Could not load AI models.');
+    await expect(greenfield(page)).toBeDisabled();
+    await expect(page.getByRole('link', { name: /Free Tier project/ })).toHaveCount(0);
+    assert.equal(calls.creates.length, 0);
+    assert.equal(calls.resolves.length, 0);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByText('AI model: Configured OpenAI model')).toBeVisible();
+    await expect(page.getByText(/free quota depends/)).toHaveCount(0);
+    await greenfield(page).click();
+    await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
+    assert.equal(calls.models.length, 2);
+    assert.equal(calls.resolves[0].body.refinement_model, 'openai');
   });
 
   await t.test('model selection survives brownfield intermediate transitions', async subtest => {
