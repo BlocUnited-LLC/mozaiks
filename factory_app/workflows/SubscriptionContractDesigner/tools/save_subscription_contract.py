@@ -33,6 +33,8 @@ from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
 
 logger = logging.getLogger(__name__)
 
+_INCLUDED_USAGE_BASELINE = "subscription_contract_included_usage_baseline"
+
 _PROPRIETARY_TERMS = (
     "".join(("mozaiks", "pay")),
     "_".join(("hosted", "billing")),
@@ -506,6 +508,38 @@ def _customer_ai_usage_wallet(output: dict[str, Any]) -> dict[str, Any] | None:
     return {"wallet_label": wallet.label or wallet.wallet_id}
 
 
+def _included_usage_terms(output: dict[str, Any], *, remove_wallet: bool = False) -> dict[str, Any]:
+    """Pin the reviewed terms, removing only the selected AI wallet and its dependencies."""
+    config = detach(output["subscription_config_file"])
+    metering = output.get("metering_declarations") or []
+    if remove_wallet:
+        wallet = SubscriptionsConfig.model_validate(config).llm_usage_wallets[0]
+        for scope in (config, *config.get("products", [])):
+            owns_wallet = any(
+                entry["wallet_id"] == wallet.wallet_id for entry in scope.get("token_wallets", [])
+            )
+            for key in ("token_wallets", "top_up_products"):
+                if key in scope:
+                    scope[key] = [entry for entry in scope[key] if entry["wallet_id"] != wallet.wallet_id]
+            if owns_wallet and "usage_charge_policies" in scope:
+                scope["usage_charge_policies"] = [
+                    entry for entry in scope["usage_charge_policies"]
+                    if entry["meter_id"] != wallet.usage_meter_id
+                ]
+            for plan in scope.get("plans", []):
+                if "token_allowances" in plan:
+                    plan["token_allowances"] = [
+                        entry for entry in plan["token_allowances"] if entry["wallet_id"] != wallet.wallet_id
+                    ]
+        metering = [entry for entry in metering if entry.get("wallet_id") != wallet.wallet_id]
+        config = _normalize_subscription_config(config)
+    return {
+        "config": config,
+        "metering": metering,
+        "pages": output.get("page_surface_requirements") or [],
+    }
+
+
 def _build_review_payload(
     output: dict[str, Any],
     *,
@@ -721,9 +755,26 @@ async def save_subscription_contract(
                 context_variables, required_by_concept, source="concept_monetization_intent",
             )
 
+    included_usage_baseline = _cv_get(context_variables, _INCLUDED_USAGE_BASELINE)
+    if included_usage_baseline is not None and (
+        not normalized["contract_required"]
+        or _included_usage_terms(normalized) != included_usage_baseline
+    ):
+        return _request_changes(
+            context_variables,
+            "Remove only the proposed AI wallet and its dependent charges and allowances. "
+            "Keep the reviewed plans, prices, gates and quotas. To revise those terms, use "
+            "Request Changes on the subscription review.",
+            source="included_usage_preservation",
+        )
+
     customer_ai_usage = _customer_ai_usage_wallet(normalized) if binding.phase == "genesis" else None
     plans = (normalized.get("subscription_config_file") or {}).get("plans", [])
-    if not chat_id and (customer_ai_usage or any(plan.get("price") is not None for plan in plans)):
+    if not chat_id and (
+        included_usage_baseline is not None
+        or customer_ai_usage
+        or any(plan.get("price") is not None for plan in plans)
+    ):
         _cv_set(context_variables, "subscription_contract", None)
         _cv_set(context_variables, "subscription_contract_files", [])
         _cv_set(context_variables, "subscription_contract_review_status", "blocked")
@@ -731,7 +782,8 @@ async def save_subscription_contract(
             "success": False,
             "review_status": "blocked",
             "error": (
-                "Metered customer AI usage requires an owner review session." if customer_ai_usage
+                "The customer AI usage choice requires an owner review session."
+                if customer_ai_usage or included_usage_baseline is not None
                 else "A recurring plan price requires an owner review session."
             ),
         }
@@ -768,6 +820,10 @@ async def save_subscription_contract(
         else:
             review_response = dict(response) if isinstance(response, dict) else {"response": response}
             if customer_ai_usage and review_response.get("customer_ai_usage_choice") == "included":
+                _cv_set(
+                    context_variables, _INCLUDED_USAGE_BASELINE,
+                    _included_usage_terms(normalized, remove_wallet=True),
+                )
                 return _request_changes(
                     context_variables,
                     "Include customer AI usage in the plan without a metered AI wallet. "
@@ -775,6 +831,13 @@ async def save_subscription_contract(
                     source="review_ui",
                 )
             if not _approved_review_response(response):
+                if (
+                    included_usage_baseline is not None
+                    and review_response.get("action") == "request_changes"
+                    and isinstance(review_response.get("requested_changes"), str)
+                    and review_response["requested_changes"].strip()
+                ):
+                    _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
                 result = _request_changes(
                     context_variables, _review_change_request(response), source="review_ui",
                 )
@@ -849,6 +912,8 @@ async def save_subscription_contract(
         logger.warning("[SubscriptionContractDesigner] Artifact persistence failed: %s", exc)
         raise
 
+    if included_usage_baseline is not None:
+        _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
     _cv_set(context_variables, "subscription_contract", normalized)
     _cv_set(context_variables, "subscription_contract_files", normalized.get("code_files") or [])
     _cv_set(context_variables, "subscription_contract_review_status", review_status)

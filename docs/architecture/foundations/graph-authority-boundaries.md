@@ -35,7 +35,9 @@ snapshot.
 | Graph | Source of truth | Runtime critical? | FalkorDB role |
 | --- | --- | --- | --- |
 | `artifact_dependency_graph` | `factory_app/workflows/extended_orchestration/extension_registry.json` | Yes, for artifact invalidation and refinement impact | Optional backend mirror |
-| `workflow_sequence` / handoffs | Workflow pack config, `workflow_sequences[]`, workflow `transition_graph.yaml`, and loaded AG2 handoff objects | Yes, for workflow sequence routing and agent transitions | Optional backend mirror |
+| `workflow_sequence` / handoffs | Registry `workflow_sequences[]` and `transitions[]` | Yes, for phase routing and context handoff | Optional backend mirror |
+| Workflow-local agent transitions | Workflow `transition_graph.yaml` and loaded AG2 handoffs | Yes, for agent transitions within a workflow | Optional backend mirror |
+| Task-batch execution DAG | Workflow `extended_orchestration/task_batches.yaml`, approved task inputs and dependencies, and durable task checkpoints | Yes, for task readiness, execution, and recovery | Inspection only |
 | Refinement Engine refinement impact graph | `factory_app/refinement_harness/config/harness.yaml`, artifact metadata, app context policy, and artifact dependency config | Yes, for refinement routing and stale artifact decisions | Optional backend mirror |
 | `AppContextGraph` / App Intelligence relationship layer | Source refs, accepted or staged `ArtifactVersion` records, discovery snapshots, generated bundle files, ownership boundaries, validation evidence, and Refinement Engine app context records | No for runtime execution; yes for LLM context quality, scope selection, impact explanation, and Studio inspection | Preferred optional backend mirror |
 | Module event/reaction/notification graph | Module contracts plus the runtime module event dispatcher | Yes, for module action side effects, event reactions, and notification dispatch | Optional backend mirror |
@@ -115,7 +117,7 @@ This graph is the relationship layer for:
 
 ## App Intelligence Pipeline
 
-The app-aware coding system is built in four layers:
+The app-aware coding system is built in five layers:
 
 1. Shared AppContext indexing:
    - `mozaiksai.core.app_context.indexer` selects the canonical source scan or
@@ -163,6 +165,52 @@ It is not the authority for:
 - artifact current/draft/promotion state
 
 Those decisions continue to read canonical contracts and stores directly.
+
+## Factory and Refinement Inputs
+
+The [deterministic engineering context ADR](../../adr/0008-deterministic-engineering-context.md)
+describes the separation between indexed evidence and model judgment.
+Factory starts with pinned upstream artifacts and declared build-context assets.
+The approved AppBuildPlan describes the intended outputs, file ownership, and
+task prerequisites. The [task-batch runner](../../../mozaiksai/core/workflow/task_batches.py)
+uses those prerequisites to admit tasks and to verify accepted outputs before
+recovery. A stale artifact is a lineage or input problem handled by the
+refinement policy and artifact-family graph. Recovering a task in the same
+batch instead verifies the approved inputs and accepted prerequisite output
+digests. A failed task can be retried while retaining accepted outputs whose
+evidence still matches.
+
+The refinement harness loads the selected build and uses its source corpus and
+graph to rank candidates. The existing
+[DependencyGraphAgent](../../../mozaiksai/control_plane/implementations/dependency_graph_agent.py)
+assesses that evidence at the graph checkpoint. The serialized request and
+graph evidence fit within 16 KiB and include up to 24 files and 40 edges. The
+evidence builder flags incomplete coverage. The model recommends candidate
+files and tests. The scope decision and worker enforce authorized paths
+against the verified build. Factory task owners receive their declared inputs
+and write paths, and deterministic validation checks their outputs before
+promotion. Prefer extending an existing build-context asset or approved task
+when customizing Factory. Project only evidence needed by the receiving
+checkpoint or task.
+
+For example, renaming a metric backed by an existing action can be a scoped
+page patch. Changing who can read the records changes the app contract and
+requires design review. Verify that the patch changes only its approved page
+and renders the existing metric in preview. For the contract change, verify
+the declaration, owning task, and allowed and denied behavior with distinct
+signed-in users.
+
+For prompt bloat, capture actual provider input usage by agent, attempt, and
+phase, including scope confirmation and retries. Compare the same request and
+pinned build before and after changing a projection. Inspect repeated source
+excerpts, routing state, catalogs, and prior turns in the actual request.
+For a failed build, record the first blocking validator, owning task, and
+output path before examining downstream errors. Keep the build ID, archive
+digest, selected paths, graph coverage, and accepted-output evidence with the
+receipt so results can be reproduced. The
+[AppGenerator context-debt audit](../workflows/appgenerator-context-debt.md)
+is historical. Reconfirm its findings against current source and a measured
+run before treating them as current costs.
 
 ## Backend Rules
 

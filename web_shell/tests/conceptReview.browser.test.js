@@ -194,17 +194,22 @@ test('subscription review keeps a no-billing decision compact and preserves paid
       const query = new URLSearchParams(location.search);
       const paid = query.has('paid') || query.has('metered');
       const customerAiUsage = query.has('metered') ? {wallet_label: 'Quiet Focus credits'} : undefined;
-      createRoot(document.getElementById('root')).render(
+      const root = createRoot(document.getElementById('root'));
+      const render = (usage, revision = 0) => root.render(
         <main style={{maxWidth: 640, margin: '0 auto', padding: 12}}>
-          <SubscriptionContractReview payload={{app_name: 'Quiet Focus', contract_required: paid, customer_ai_usage: customerAiUsage,
+          <SubscriptionContractReview key={revision} payload={{app_name: 'Quiet Focus', contract_required: paid, customer_ai_usage: usage,
             rationale: 'The approved app scope has no billing or paid feature requirements.',
             plans: paid ? [{plan_id: 'pro', label: 'Pro', description: 'Paid access',
               price: {amount_cents: 1800, currency: 'usd', interval: 'month', display: 'Member rate'}}] : [],
             validation_notes: ['No config/subscriptions.yaml will be generated.'],
             forbidden_outputs: ['Do not add billing facades or token wallets.']}}
-            onResponse={value => window.submissions.push(value)} />
+            onResponse={value => {
+              window.submissions.push(value);
+              if (value.customer_ai_usage_choice === 'included') render(undefined, 1);
+            }} />
         </main>
       );
+      render(customerAiUsage);
     `},
     bundle: true, write: false, jsx: 'automatic', loader: {'.js': 'jsx', '.png': 'dataurl'},
     nodePaths: [path.join(shell, 'node_modules')],
@@ -300,7 +305,14 @@ test('subscription review keeps a no-billing decision compact and preserves paid
     const [included] = await page.evaluate(() => window.submissions);
     assert.equal(included.customer_ai_usage_choice, 'included');
     assert.equal(included.approved, false);
+    await expect(page.getByRole('heading', {name: 'Customer AI usage', exact: true})).toHaveCount(0);
+    await expect(page.getByText('Recurring price: USD 18.00 / month', {exact: true})).toBeVisible();
     await expect(confirm).toBeDisabled();
+    await page.getByTestId('confirm-subscription-contract-checkbox').check();
+    await confirm.click();
+    assert.deepEqual(await page.evaluate(() => window.submissions[1]), {
+      action: 'confirm', approved: true, status: 'approved',
+    });
     assert.deepEqual(errors, []);
     await page.close();
   }
