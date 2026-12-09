@@ -406,6 +406,10 @@ class UIToolsMixin:
         buffered_response = instance._buffered_tool_call_responses.pop(key, None)
         if buffered_response is not None and not fut.done():
             instance._complete_tool_call_future(fut, buffered_response)
+        if not fut.done():
+            # A run waiting for a person gives up its parallel-workflow slot,
+            # as one waiting for a chat reply does when its run returns.
+            instance.release_spawn_permit(chat_id)
         try:
             response_data = await asyncio.wait_for(fut, timeout=timeout) if timeout else await fut
             return response_data

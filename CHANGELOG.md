@@ -30,6 +30,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A build left open on its last screen no longer stops later builds from
+  starting. Each build step holds one of `MOZAIKS_MAX_PARALLEL_WORKFLOWS`
+  slots (4 by default), and a step waiting for a person's on-screen choice,
+  such as AppGenerator's app workbench, kept its slot until the server
+  restarted. After four finished builds, every new build stopped at its
+  second step with no error. A step now gives up its slot when it waits for
+  an on-screen choice, as it already did when waiting for a chat reply.
+
 - Sign-in through Keycloak no longer ends after five minutes. Studio and
   generated apps now renew the session with the provider's refresh token
   shortly before the access token expires, so a long build or task keeps going
