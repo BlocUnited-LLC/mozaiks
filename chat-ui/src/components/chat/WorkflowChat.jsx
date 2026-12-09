@@ -634,6 +634,11 @@ function WorkflowConversation({
     loading={activity === 'answering'}
     onAgentAction={action => submitResponse(action.tool_call_id, action.response)}
     onArtifactAction={sendArtifactAction}
+    onViewPermissionsBreakdown={ownsCanvas ? (message) => {
+      setArtifactMessage(message);
+      if (isMobile) setMobileDrawerState('expanded');
+      else setLayoutMode('split');
+    } : undefined}
     actionStatusMap={actionStatuses}
     onArtifactToggle={ownsCanvas ? toggleCanvas : undefined}
     ToolRenderer={ToolRenderer}

@@ -10,10 +10,17 @@ const fallbackActions = [
 export default function ApprovalCard({ payload = {}, onResponse, onCancel, workflowName }) {
   const [rationale, setRationale] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
+  const [requestingChanges, setRequestingChanges] = useState(false);
   const actions = normalizePrimitiveActions(payload, fallbackActions);
   const checkpoints = Array.isArray(payload.checkpoints) ? payload.checkpoints : payload.items || [];
 
+  const breakdown = payload.permissions_breakdown;
+  const canOpenBreakdown = breakdown && typeof payload.openPermissionsBreakdown === 'function';
   const submit = async (action) => {
+    if (canOpenBreakdown && action.id === 'request_changes' && !requestingChanges) {
+      setRequestingChanges(true);
+      return;
+    }
     setSubmittingAction(action.id);
     try {
       await sendPrimitiveResponse(onResponse, action, {
@@ -25,11 +32,35 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
     }
   };
 
+  if (breakdown && payload.permissions_breakdown_only === true) {
+    return (
+      <SurfaceCard title="Permissions breakdown">
+        <div className="space-y-4 break-words">
+          <div>
+            <h3 className="font-semibold">Features</h3>
+            <ul>{breakdown.features.map((feature, index) => <li key={index}>{feature}</li>)}</ul>
+          </div>
+          <div>
+            <h3 className="font-semibold">Who can do what</h3>
+            {breakdown.access.length ? (
+              <ul>{breakdown.access.map((entry, index) => <li key={index}>{entry}</li>)}</ul>
+            ) : <p>No role grants, sharing rules, restricted pages, or packs are listed.</p>}
+            <p>Signing in does not assign a role. Record ownership still applies.</p>
+          </div>
+          <details>
+            <summary>Technical details</summary>
+            <ul>{checkpoints.map((checkpoint, index) => <li key={index}>{checkpoint}</li>)}</ul>
+          </details>
+        </div>
+      </SurfaceCard>
+    );
+  }
+
   return (
     <SurfaceCard
       title={payload.title || 'Approval required'}
       subtitle={payload.summary || 'Review the details below and choose how the workflow should proceed.'}
-      headerAction={(
+      headerAction={canOpenBreakdown ? null : (
         <div className="flex flex-wrap items-center justify-end gap-2">
           <StatusPill label={payload.status || 'ready'} tone="default" />
         </div>
@@ -38,7 +69,7 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
       <div className="space-y-4">
         {payload.error ? <Alert message={payload.error} variant="warning" /> : null}
 
-        {checkpoints.length > 0 ? (
+        {!canOpenBreakdown && checkpoints.length > 0 ? (
           <ul className="space-y-2">
             {checkpoints.map((checkpoint, index) => (
               <li key={`${index}-${String(checkpoint)}`} className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-sm text-foreground">
@@ -50,13 +81,15 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
           </ul>
         ) : null}
 
-        {payload.capture_rationale !== false ? (
+        {payload.capture_rationale !== false && (!canOpenBreakdown || requestingChanges) ? (
           <label className="block space-y-2">
-            <span className="text-sm font-medium text-foreground">Optional rationale</span>
+            <span className="text-sm font-medium text-foreground">{canOpenBreakdown ? 'Requested changes' : 'Optional rationale'}</span>
             <textarea
               value={rationale}
               onChange={(event) => setRationale(event.target.value)}
               rows={3}
+              maxLength={canOpenBreakdown ? 4000 : undefined}
+              autoFocus={Boolean(canOpenBreakdown && requestingChanges)}
               className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground shadow-sm outline-none focus:border-primary"
               placeholder={payload.rationale_placeholder || 'Add context for your decision.'}
             />
@@ -64,17 +97,20 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
         ) : null}
 
         <div className="flex flex-wrap gap-3">
+          {canOpenBreakdown && (
+            <Button label="View breakdown" variant="secondary" onClick={payload.openPermissionsBreakdown} />
+          )}
           {actions.map((action) => (
             <Button
               key={action.id}
-              label={submittingAction === action.id ? 'Submitting…' : action.label}
+              label={submittingAction === action.id ? 'Submitting…' : (canOpenBreakdown && requestingChanges && action.id === 'request_changes' ? 'Send requested changes' : action.label)}
               variant={action.variant}
-              disabled={Boolean(submittingAction)}
+              disabled={Boolean(submittingAction) || Boolean(canOpenBreakdown && requestingChanges && action.id === 'request_changes' && !rationale.trim())}
               onClick={() => submit(action)}
               data-testid={`approval-action-${action.id}`}
             />
           ))}
-          {onCancel ? (
+          {onCancel && !canOpenBreakdown ? (
             <Button
               label="Cancel"
               variant="ghost"

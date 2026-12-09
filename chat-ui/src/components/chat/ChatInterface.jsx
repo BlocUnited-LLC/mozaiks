@@ -1,3 +1,4 @@
+import { designPermissionsBreakdownMessage } from './inlineSurfaces';
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import ChatMessage from "./ChatMessage";
 import ChatStatusBar from "./ChatStatusBar";
@@ -20,7 +21,7 @@ const PENDING_HARNESS_DECISION_TITLES = {
 
 // Tool-call renderer for workflow-agnostic UI surfaces
 // NOTE: Hooks must run unconditionally; define state first, then early-return.
-const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, actionStatusMap, ToolRenderer }) => {
+const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, onViewPermissionsBreakdown, actionStatusMap, ToolRenderer }) => {
   const [completed, setCompleted] = React.useState(isCompleted || false);
   const [hasInteracted, setHasInteracted] = React.useState(false);
   const rootRef = React.useRef(null);
@@ -94,6 +95,12 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
     return null;
   }
 
+  const breakdownMessage = onViewPermissionsBreakdown && designPermissionsBreakdownMessage(toolCall);
+  const renderEvent = breakdownMessage ? {
+    ...toolCall,
+    payload: {...toolCall.payload, openPermissionsBreakdown: () => onViewPermissionsBreakdown(breakdownMessage)},
+  } : toolCall;
+
   const handleResponse = async (resp) => {
     if (!onResponse) throw new Error('This review cannot receive a decision.');
     if (await onResponse(resp) === false) {
@@ -132,7 +139,7 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
               onKeyDown={handleUserInteraction}
             >
               <ToolRenderer
-                event={toolCall}
+                event={renderEvent}
                 onResponse={handleResponse}
                 onArtifactAction={onArtifactAction}
                 actionStatusMap={actionStatusMap}
@@ -192,6 +199,7 @@ const ModernChatInterface = ({
   overlayMode = false,
   onOverlayClose = null,
   onArtifactAction = null,
+  onViewPermissionsBreakdown = null,
   actionStatusMap = null,
   pendingComposerInputToolCall = null,
   pendingComposerReply = null,
@@ -590,6 +598,7 @@ const ModernChatInterface = ({
               toolCall={chat.toolCall}
               isCompleted={chat.tool_call_completed || false}
               onArtifactAction={onArtifactAction}
+              onViewPermissionsBreakdown={onViewPermissionsBreakdown}
               actionStatusMap={actionStatusMap}
               onResponse={(response) => {
                 return handleAgentAction({

@@ -6219,6 +6219,13 @@ const ChatPage = () => {
     setWidgetOverlayOpen(false);
   }, [setWidgetOverlayOpen]);
 
+  const viewPermissionsBreakdown = (message) => {
+    setCurrentArtifactMessages([message]);
+    setIsSidePanelOpen(true);
+    if (isMobileView) setMobileDrawerState('expanded');
+    else setLayoutMode('split');
+  };
+
   const viewWidgetChatContent = (
     <ChatInterface
       messages={messages}
@@ -6254,6 +6261,7 @@ const ChatPage = () => {
       appDisplayName={resolvedAppDisplayName}
       artifactContext={currentArtifactContext}
       onArtifactAction={sendArtifactAction}
+      onViewPermissionsBreakdown={viewPermissionsBreakdown}
       actionStatusMap={actionStatusMap}
       pendingComposerInputToolCall={pendingComposerInputToolCall}
       pendingComposerReply={pendingWorkflowReply}
@@ -6497,6 +6505,7 @@ const ChatPage = () => {
               appDisplayName={resolvedAppDisplayName}
               artifactContext={currentArtifactContext}
               onArtifactAction={sendArtifactAction}
+              onViewPermissionsBreakdown={viewPermissionsBreakdown}
         actionStatusMap={actionStatusMap}
         pendingComposerInputToolCall={pendingComposerInputToolCall}
         pendingComposerReply={pendingWorkflowReply}
