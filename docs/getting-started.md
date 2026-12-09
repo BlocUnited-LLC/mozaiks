@@ -20,12 +20,13 @@ cd mozaiks
 ```
 
 Follow [Local Setup’s editable install steps](local-setup.md#manual-editable-setup)
-to create and activate a virtual environment and install the checkout. Then return
-here to continue.
+to create and activate a virtual environment and install the checkout. Keep that
+environment active for the remaining commands.
 
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
-0.2.0 release from October 2026. `python -m pip install mozaiks` installs that release,
-which predates the Gemini setup below.
+0.2.0 release from October 2026 and predates the Gemini setup below. Use
+`python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you
+need that release.
 
 ## 2. Start MongoDB
 

@@ -27,7 +27,10 @@ def test_getting_started_explains_how_to_start_again() -> None:
     doc = _read("docs/getting-started.md")
     normalized = " ".join(doc.split())
 
-    assert "python -m pip install mozaiks" in doc
+    old_install = "python -m pip install 'mozaiks==0.2.0'"
+    assert doc.index("git clone https://github.com/BlocUnited-LLC/mozaiks.git") < doc.index(old_install)
+    assert "in a separate environment only if you" in doc
+    assert "python -m pip install mozaiks" not in doc
     assert "python -m mozaiks quickstart --dir .\\my-workspace" in doc
     assert "python -m mozaiks studio --dir .\\my-workspace --open" in doc
     assert "You can open Studio without a key but builds will not run." in doc

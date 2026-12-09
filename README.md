@@ -83,8 +83,7 @@ to create and activate a virtual environment and install the checkout.
 
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
 0.2.0 release from October 2026 and predates the Gemini setup below.
-If you specifically need that older release, use the separate package setup.
-Install the public package from PyPI: `python -m pip install mozaiks`.
+Use `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you need that release.
 Framework contributors can install development
 dependencies with `python -m pip install -e ".[dev]"`.
 

@@ -12,7 +12,7 @@ Use one setup path at a time:
 
 | Path | Use When | Environment |
 | --- | --- | --- |
-| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install mozaiks`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
+| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install 'mozaiks==0.2.0'`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
 | Repo contributor setup (source checkout) | You want current Studio and Factory with Gemini, or are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
 | Standalone workspace setup | A generated app workspace is being developed as its own repo | `.venv` lives inside that app workspace; run that workspace's `scripts/run-studio` |
 
@@ -369,7 +369,7 @@ contains an editable install.
     ```powershell
     Set-Location "$env:USERPROFILE\mozaiks-workspace"
     python -m venv .venv-pypi
-    .\.venv-pypi\Scripts\python.exe -m pip install mozaiks
+    .\.venv-pypi\Scripts\python.exe -m pip install 'mozaiks==0.2.0'
     .\.venv-pypi\Scripts\python.exe -m mozaiks studio --dir . --open
     ```
 
@@ -378,7 +378,7 @@ contains an editable install.
     ```bash
     cd "$HOME/mozaiks-workspace"
     python -m venv .venv-pypi
-    ./.venv-pypi/bin/python -m pip install mozaiks
+    ./.venv-pypi/bin/python -m pip install 'mozaiks==0.2.0'
     ./.venv-pypi/bin/python -m mozaiks studio --dir . --open
     ```
 
