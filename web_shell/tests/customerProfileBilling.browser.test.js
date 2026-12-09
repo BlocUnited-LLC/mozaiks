@@ -20,7 +20,9 @@ test('customer profile opens its authenticated payment portal and rejects unavai
         import { createRoot } from 'react-dom/client';
         import { MemoryRouter } from 'react-router-dom';
         import TokenStatusTab from ${JSON.stringify(component)};
-        createRoot(document.getElementById('root')).render(
+        const root = createRoot(document.getElementById('root'));
+        window.leaveProfile = () => root.unmount();
+        root.render(
           <MemoryRouter>
             <TokenStatusTab tab={{ module_id: 'billing_portal', visibility: 'owner_only' }} />
           </MemoryRouter>
@@ -52,6 +54,8 @@ test('customer profile opens its authenticated payment portal and rejects unavai
   const page = await browser.newPage();
   const requests = [];
   let portalEnabled = false;
+  let pendingPortal;
+  let requestArrived;
 
   await page.route('https://customer.example.test/**', async (route) => {
     const request = route.request();
@@ -66,6 +70,10 @@ test('customer profile opens its authenticated payment portal and rejects unavai
         authorization: request.headers().authorization,
         body: request.postDataJSON(),
       });
+      if (pendingPortal) {
+        requestArrived();
+        await pendingPortal;
+      }
       await route.fulfill({ json: { success: portalEnabled, portal_url: portalEnabled ? portalUrl : null } });
       return;
     }
@@ -90,4 +98,17 @@ test('customer profile opens its authenticated payment portal and rejects unavai
     authorization: 'Bearer customer-token',
     body: { return_url: profileUrl },
   })));
+
+  await page.goto(profileUrl);
+  await page.addScriptTag({ type: 'module', content: bundle.outputFiles[0].text });
+  let releasePortal;
+  pendingPortal = new Promise((resolve) => { releasePortal = resolve; });
+  const started = new Promise((resolve) => { requestArrived = resolve; });
+  const cancelled = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/open_billing_portal'));
+  await manage.click();
+  await started;
+  await page.evaluate(() => window.leaveProfile());
+  await cancelled;
+  releasePortal();
+  assert.equal(page.url(), profileUrl);
 });
