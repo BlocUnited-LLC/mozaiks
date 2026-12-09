@@ -60,8 +60,8 @@ async def test_clean_environment_selects_gemini_and_openai_requires_explicit_sel
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
-async def test_non_openai_requires_explicit_model(provider, monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "ollama"])
+async def test_provider_without_a_default_requires_explicit_model(provider, monkeypatch):
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", provider)
     with pytest.raises(ValueError, match="LLM_PRIMARY_MODEL"):
         await llm_config.get_llm_config()
@@ -491,6 +491,7 @@ async def test_stored_responses_settings_remain_authoritative_and_refresh(monkey
 @pytest.mark.asyncio
 async def test_invalid_responses_environment_fails_closed(monkeypatch):
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-6-luna")
     monkeypatch.setenv("LLM_USE_RESPONSES_API", "automatic")
     with pytest.raises(ValueError, match="LLM_USE_RESPONSES_API"):
         await llm_config.get_llm_config()
@@ -506,3 +507,18 @@ async def test_stored_native_limit_overrides_environment_without_conflict(monkey
     actual = llm_fallback.llm_config_to_ag2_config(config)
     assert actual.max_completion_tokens == 256
     assert "max_tokens" not in config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["environment", "stored", "fallback"])
+async def test_retired_nano_selection_cannot_reach_the_ag2_client(source, monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    if source == "stored":
+        stored_config(monkeypatch, [{"api_type": "openai", "model": "gpt-5-nano"}])
+    elif source == "fallback":
+        monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-5-mini")
+        monkeypatch.setenv("LLM_FALLBACK_MODELS", "gpt-5-nano")
+    else:
+        monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-5-nano")
+    with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+        await llm_config.get_llm_config()

@@ -31,6 +31,7 @@ import os
 import re
 from typing import Any, TypedDict, get_args
 
+from mozaiksai.core.adapters.llm_fallback import require_active_model
 from mozaiksai.core.session.build_binding import RefinementModel
 
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -42,7 +43,6 @@ _DEFAULTS: dict[str, tuple[str, str]] = {
 # Label and default request settings, written as their variables' values.
 _KNOWN_MODELS: dict[str, tuple[str, dict[str, str]]] = {
     "gemini-3.8-flash": ("Gemini 3.8 Flash", {}),
-    "gpt-5-nano": ("GPT-5 Nano", {}),
     "gpt-6-luna": ("GPT-6 Luna", {"USE_RESPONSES_API": "true", "REASONING_EFFORT": "medium"}),
 }
 
@@ -103,6 +103,10 @@ def studio_model_spec(model_id: RefinementModel) -> StudioModelSpec:
             f"{prefix}_MODEL must be a model id of at most 128 letters, digits, '.', '_', ':' or '-', "
             "starting with a letter or digit."
         )
+    try:
+        require_active_model(model)
+    except ValueError as exc:
+        raise StudioModelConfigError(f"{prefix}_MODEL: {exc}") from exc
     label, defaults = _KNOWN_MODELS.get(model, (model, {}))
     return {
         "api_type": api_type,

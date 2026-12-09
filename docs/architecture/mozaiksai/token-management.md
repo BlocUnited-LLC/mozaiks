@@ -364,10 +364,6 @@ Example:
 ```yaml
 schema_version: mozaiks.usage_pricing.v1
 models:
-  gpt-5-nano:
-    input_per_1m_usd: 0.05
-    cached_input_per_1m_usd: 0.005
-    output_per_1m_usd: 0.40
   claude-sonnet-4.6:
     input_per_1k_usd: 0.003
     cached_input_per_1k_usd: 0.0003

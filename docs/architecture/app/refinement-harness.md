@@ -98,7 +98,8 @@ llm_profiles:
     purpose: Classify refinement requests into the stable change classes.
     expected_behavior: deterministic structured classification
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
       temperature: 0.0
 
   codegen:
@@ -130,7 +131,8 @@ llm_profiles:
     purpose: Select affected contract surfaces.
     expected_behavior: deterministic structured planning
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
 
 contract_surface:
   enabled: true

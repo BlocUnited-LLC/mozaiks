@@ -28,8 +28,8 @@ llm_profiles:
     purpose: Classify refinement requests into stable change classes.
     expected_behavior: deterministic structured classification
     llm_config:
-      api_type: openai
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
   codegen:
     purpose: Generate scoped code or artifact patches.
     expected_behavior: deterministic code and artifact generation

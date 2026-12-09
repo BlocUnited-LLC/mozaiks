@@ -605,13 +605,13 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
 
     app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
-    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-nano")
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-mini")
     monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API", "false")
     raw = load_control_plane_config_yaml(app_root)
     profile = raw["llm_profiles"][raw[capability]["llm_profile"]]
     profile["llm_config"] = {
         "api_type": "google" if mismatch == "provider" else "openai",
-        "model": "gpt-4.1-nano" if mismatch == "model" else "gpt-5-nano",
+        "model": "gpt-4.1-nano" if mismatch == "model" else "gpt-5-mini",
         "base_url": "https://provider.invalid/v1",
         "max_completion_tokens": 128,
         "max_retries": 0,
@@ -623,7 +623,7 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     if mismatch is None:
         assert options == profile["llm_config"]
     else:
-        assert options == {"api_type": "openai", "model": "gpt-5-nano"}
+        assert options == {"api_type": "openai", "model": "gpt-5-mini"}
 
     reply = _FakeReply(_RunnerResponse(status="ok"))
     runner, created = _make_runner(reply)

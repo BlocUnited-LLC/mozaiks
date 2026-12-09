@@ -175,7 +175,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                     raise ValueError("Stored LLM provider must be an object")
                 api_type = str(provider.get("api_type") or "openai").strip().lower()
                 model = provider.get("model") or provider.get("Model") or provider.get("name")
-                model = model or os.getenv("DEFAULT_LLM_MODEL") or ("gpt-5-nano" if api_type == "openai" else None)
+                model = model or os.getenv("DEFAULT_LLM_MODEL")
                 if not model:
                     raise ValueError("Stored LLM provider requires an explicit model")
                 key = provider.get("api_key") or provider.get("ApiKey")
@@ -344,8 +344,6 @@ async def get_llm_config(
         if not {"max_tokens", "max_output_tokens", "max_completion_tokens"}.intersection(selected):
             if api_type == "google" or (api_type == "openai" and responses):
                 limit_name = "max_output_tokens"
-            elif api_type == "openai" and selected.get("model") == "gpt-5-nano":
-                limit_name = "max_completion_tokens"
             else:
                 limit_name = "max_tokens"
             extra_config[limit_name] = limit
