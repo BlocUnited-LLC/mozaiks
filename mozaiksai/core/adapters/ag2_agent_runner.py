@@ -74,8 +74,8 @@ class AG2StructuredAgentRunner:
         llm_config: dict[str, Any] | None,
         response_schema: type[ResponseModelT],
         usage_context: AuxiliaryUsageContext,
-        retry_count: int = 2,
-        schema_validation_retries: int = 2,
+        retry_count: int | None = None,
+        schema_validation_retries: int | None = None,
     ) -> ResponseModelT:
         """Execute one structured-output agent turn and return a validated model.
 
@@ -93,11 +93,11 @@ class AG2StructuredAgentRunner:
         """
         retry_count = _validate_retry_limit(
             name="retry_count",
-            value=retry_count,
+            value=(llm_config or {}).get("retry_count", 2) if retry_count is None else retry_count,
         )
         schema_validation_retries = _validate_retry_limit(
             name="schema_validation_retries",
-            value=schema_validation_retries,
+            value=(llm_config or {}).get("schema_validation_retries", 2) if schema_validation_retries is None else schema_validation_retries,
         )
         if not isinstance(usage_context, AuxiliaryUsageContext):
             raise TypeError("Structured agent calls require a server-owned AuxiliaryUsageContext")
