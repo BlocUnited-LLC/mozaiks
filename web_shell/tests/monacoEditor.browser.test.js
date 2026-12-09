@@ -46,6 +46,7 @@ test('AppWorkbench Code and Split use local Monaco with the locked sanitizer in 
     window.chatHookCalls = 0;
     DOMPurify.addHook('afterSanitizeAttributes', () => window.chatHookCalls++);
     function Fixture() {
+      // Ordinary AppGenerator output has no saved-review identity.
       return <AppWorkbench payload={{generated_files: {'example.js': 'const answer = 42;'}}}
         showExportActions={false} />;
     }
@@ -169,11 +170,12 @@ test('AppWorkbench Code and Split use local Monaco with the locked sanitizer in 
       });
       await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 60_000 });
       try {
-        await expect(page.getByRole('button', { name: 'Code' })).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByText('App Workbench', { exact: true })).toBeVisible({ timeout: 30_000 });
       } catch (error) {
         assert.deepEqual(errors, [], 'AppWorkbench failed to mount without a browser error');
         throw error;
       }
+      await expect(page.getByRole('button', { name: 'Code' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Split' })).toBeVisible();
       assert.equal(await page.evaluate(() => Boolean(window.monacoPurifier)), false, 'editor remains lazy before code is opened');
       assert.equal(requests.some((url) => url.includes('/monaco-editor/')), false);
@@ -181,6 +183,7 @@ test('AppWorkbench Code and Split use local Monaco with the locked sanitizer in 
       const secondView = mode === 'dev' ? 'Split' : 'Code';
       await page.getByRole('button', { name: firstView }).click();
       await expect(page.locator('.monaco-editor').first()).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => page.evaluate(async () => (await window.getEditor()).editor?.getValue())).toBe('const answer = 42;');
       await page.getByRole('button', { name: secondView }).click();
       await expect(page.locator('.monaco-editor').first()).toBeVisible();
       assert.equal(await page.evaluate(() => window.monacoPurifier.version), lockedVersion);

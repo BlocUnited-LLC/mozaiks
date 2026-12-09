@@ -152,8 +152,10 @@ const AppWorkbench = ({
   const selectedBundle = verifiedSelected ? { artifact_version_id: reviewArtifactVersionId, generated_files: payload.generated_files }
     : verifiedBundle(reviewedBundle) ? reviewedBundle.workbench : null;
   const previousBundle = verifiedBundle(parentBundle) ? parentBundle.workbench : null;
-  const rememberedBundle = lastVerifiedBundle?.targetAppId === targetAppId
-    && lastVerifiedBundle?.registryId === buildRegistryId ? lastVerifiedBundle.bundle : null;
+  const rememberedBundle = directReview && targetAppId && buildRegistryId
+    && lastVerifiedBundle?.bundle?.artifact_version_id
+    && lastVerifiedBundle.targetAppId === targetAppId
+    && lastVerifiedBundle.registryId === buildRegistryId ? lastVerifiedBundle.bundle : null;
   const previewBundle = selectedBundle || previousBundle;
   const previewTarget = directReview ? previewBundle?.artifact_version_id : artifactVersionId;
   const retrySavedDraft = directReview && !selectedBundle && canRetrySavedValidation(currentReview);
@@ -177,12 +179,13 @@ const AppWorkbench = ({
   const runningBundle = [selectedBundle, previousBundle, rememberedBundle]
     .find(bundle => bundle && bundle.artifact_version_id === previewArtifactId);
   useEffect(() => {
-    if (!previewBundle || (previewArtifactId && !runningBundle)) return;
+    if (!directReview || !targetAppId || !buildRegistryId
+      || !previewBundle?.artifact_version_id || (previewArtifactId && !runningBundle)) return;
     const bundle = runningBundle || previewBundle;
     if (bundle.artifact_version_id !== rememberedBundle?.artifact_version_id) {
       setLastVerifiedBundle({ targetAppId, registryId: buildRegistryId, bundle });
     }
-  }, [previewBundle, previewArtifactId, runningBundle, rememberedBundle, targetAppId, buildRegistryId]);
+  }, [directReview, previewBundle, previewArtifactId, runningBundle, rememberedBundle, targetAppId, buildRegistryId]);
   const previewUrl = !directReview || runningBundle ? livePreviewUrl : null;
   const previousWorking = directReview && (previewBundle || runningBundle)
     && (!selectedBundle || (runningBundle && runningBundle.artifact_version_id !== reviewArtifactVersionId));
