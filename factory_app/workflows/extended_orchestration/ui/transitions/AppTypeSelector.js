@@ -65,27 +65,41 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(null);
   const [models, setModels] = useState([]);
+  const [catalogStatus, setCatalogStatus] = useState('loading');
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [refinementModel, setRefinementModel] = useState('');
   const openingRef = useRef(false);
   const registryRef = useRef(transition?.context?.build_registry_id || null);
   const motion = useTransitionMotion();
   const resolveContext = buildResolveContext(monetizationSelected);
+  const selectedModel = catalogStatus === 'ready'
+    ? models.find(model => model.id === refinementModel)
+    : null;
   useEffect(() => {
     const controller = new AbortController();
     studioFetch('/api/studio/refinement/models', { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
+      .then(response => {
+        if (!response.ok) throw new Error('Model catalog unavailable');
+        return response.json();
+      })
       .then(policy => {
-        if (!policy || controller.signal.aborted) return;
-        const available = Array.isArray(policy.models) ? policy.models : [];
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(policy?.models) || policy.models.some(model =>
+          typeof model?.id !== 'string' || !model.id || typeof model.label !== 'string' || !model.label
+        )) throw new Error('Invalid model catalog');
+        const available = policy.models;
         setModels(available);
         setRefinementModel(available.some(model => model.id === policy.default)
           ? policy.default : available[0]?.id || '');
+        setCatalogStatus('ready');
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalogStatus('error');
+      });
     return () => controller.abort();
-  }, []);
+  }, [catalogAttempt]);
   const startJourney = async (optionId) => {
-    if (openingRef.current) return;
+    if (openingRef.current || !selectedModel) return;
     openingRef.current = true;
     setOpening(true);
     setError(null);
@@ -102,7 +116,7 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
       }
       await onResolve(optionId, resolveContext, {
         build_registry_id: registryRef.current,
-        ...(refinementModel ? { refinement_model: refinementModel } : {}),
+        refinement_model: selectedModel.id,
       });
     } catch (err) {
       setError(err.message || 'Your app could not be opened. Please try again.');
@@ -156,8 +170,37 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
         </button>
       </div>
       </div>
-      {/* A single available model is sent without offering a choice. */}
-      {models.length > 1 && (
+      {catalogStatus === 'loading' && (
+        <p role="status" className="w-full text-sm text-muted-foreground">Loading AI models…</p>
+      )}
+      {catalogStatus === 'error' && (
+        <div className="w-full text-sm">
+          <p role="alert">Could not load AI models.</p>
+          <button
+            type="button"
+            className="mt-2 rounded-md border border-border px-3 py-2"
+            onClick={() => {
+              setCatalogStatus('loading');
+              setCatalogAttempt(attempt => attempt + 1);
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {catalogStatus === 'ready' && models.length === 0 && (
+        <p role="status" className="w-full text-sm text-muted-foreground">
+          No AI models are available. Configure an allowed provider to continue.
+          {' '}For local Gemini setup,{' '}
+          <a className="underline" href="https://aistudio.google.com/projects" target="_blank" rel="noreferrer">
+            check your Free Tier project in Google AI Studio
+          </a>.
+        </p>
+      )}
+      {selectedModel && models.length === 1 && (
+        <p className="w-full text-sm text-foreground">AI model: {selectedModel.label}</p>
+      )}
+      {catalogStatus === 'ready' && models.length > 1 && (
         <label className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 text-sm text-foreground">
           <span>AI model</span>
           <select
@@ -170,6 +213,11 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
             {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
           </select>
         </label>
+      )}
+      {selectedModel?.id === 'gemini' && (
+        <p className="w-full text-xs text-muted-foreground">
+          If you use your own Gemini API key, free quota depends on its Google AI Studio project.
+        </p>
       )}
       {error && <p role="alert" className="w-full text-sm text-destructive">{error}</p>}
       {opening && <p role="status" className="w-full text-sm text-muted-foreground">Opening your app workspace…</p>}
@@ -190,7 +238,7 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
                 cta={meta.cta || 'Continue'}
                 badge={meta.badge || ''}
                 helperText={meta.helperText || ''}
-                disabled={opening || meta.disabled === true}
+                disabled={opening || !selectedModel || meta.disabled === true}
                 onResolve={startJourney}
                 entered={motion.entered}
                 prefersReducedMotion={motion.prefersReducedMotion}
