@@ -167,6 +167,12 @@ The framework panels are declared in the same file (`DEFAULT_RUNTIME_PANELS`):
 numbers come only from `GET /api/admin/usage`; `GET /api/admin/stats`,
 `/api/admin/runs`, and `/api/admin/sessions` describe conversation lifecycle.
 
+These four reads take an optional `app_id` filter. An admin whose sign-in
+token carries an app claim (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`)
+reads only that app: another `app_id` is refused with 403, and no `app_id`
+means its own app. An admin with no app claim, such as the deployment's
+operator, may filter by any app or read them all.
+
 If a future product genuinely needs bounded app-level page overrides, add a
 new explicit contract rather than reintroducing `app/config/admin.json`.
 

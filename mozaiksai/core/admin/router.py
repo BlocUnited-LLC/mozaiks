@@ -324,6 +324,22 @@ async def _require_admin(
     raise HTTPException(status_code=403, detail="Admin access required")
 
 
+def _admin_app_scope(user: UserPrincipal, requested_app_id: str | None) -> str | None:
+    """The app an admin read covers.
+
+    A principal bound to one app (its token carries an app claim) reads that
+    app only: naming another app is refused, and naming none means its own
+    app, never every app. An admin bound to no app, the deployment's
+    operator, may filter by any app or read them all.
+    """
+    requested = str(requested_app_id or "").strip() or None
+    bound = str(getattr(user, "app_id", None) or "").strip() or None
+    if bound and requested and requested != bound:
+        logger.warning("ADMIN_APP_SCOPE_MISMATCH: bound=%s requested=%s", bound, requested)
+        raise HTTPException(status_code=403, detail="app_id does not match the admin's app")
+    return bound or requested
+
+
 # ---------------------------------------------------------------------------
 # Stats — aggregate across persisted chat sessions
 # ---------------------------------------------------------------------------
@@ -334,6 +350,7 @@ async def get_admin_stats(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """Aggregate lifecycle stats. Token metering is served by /api/admin/usage."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         return await _build_persisted_admin_stats(app_id=app_id)
     except Exception as e:
@@ -353,6 +370,7 @@ async def get_admin_runs(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """List current and recent workflow runs, preferring persisted chat sessions."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         return await _build_persisted_admin_runs(app_id=app_id, active_only=active_only, limit=limit)
     except Exception as e:
@@ -378,6 +396,7 @@ async def get_admin_usage(
     from the token wallet ledger — provider-neutral. Returns an empty list
     when the wallet ledger is unavailable or no wallets are configured.
     """
+    app_id = _admin_app_scope(user, app_id)
     try:
         from mozaiksai.core.usage import (
             get_runtime_token_budget_alert_ledger,
@@ -430,22 +449,19 @@ async def get_admin_usage(
 
         # The deployment's model provider refusing its account: shown to admins
         # so they hear of it before their users do. Provider details only when
-        # MOZAIKS_PROVIDER_ALERT_DETAILS is on. A principal bound to one app
-        # sees that app's alerts only, whatever app_id it asks for.
+        # MOZAIKS_PROVIDER_ALERT_DETAILS is on.
         provider_alerts: list[dict[str, Any]] = []
-        bound_app_id = getattr(user, "app_id", None)
-        if not (bound_app_id and app_id and app_id != bound_app_id):
-            try:
-                from mozaiksai.core.usage.provider_alerts import (
-                    admin_provider_alerts,
-                    get_runtime_provider_alert_ledger,
-                )
+        try:
+            from mozaiksai.core.usage.provider_alerts import (
+                admin_provider_alerts,
+                get_runtime_provider_alert_ledger,
+            )
 
-                provider_alerts = admin_provider_alerts(
-                    await get_runtime_provider_alert_ledger().active(app_id=bound_app_id or app_id),
-                )
-            except Exception as provider_alert_exc:
-                logger.debug("[admin] provider alerts unavailable: %s", provider_alert_exc)
+            provider_alerts = admin_provider_alerts(
+                await get_runtime_provider_alert_ledger().active(app_id=app_id),
+            )
+        except Exception as provider_alert_exc:
+            logger.debug("[admin] provider alerts unavailable: %s", provider_alert_exc)
 
         return {
             **usage,
@@ -564,6 +580,7 @@ async def get_admin_sessions(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """List persisted chat sessions from MongoDB (most recent first)."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         from mozaiksai.core.core_config import get_mongo_client
         client = get_mongo_client()
