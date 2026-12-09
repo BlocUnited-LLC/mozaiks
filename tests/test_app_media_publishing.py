@@ -130,6 +130,46 @@ def media_build(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_studio_text_only_media_leaves_decorative_slot_and_publishes_upload_placeholder(media_build, monkeypatch):
+    from importlib import import_module
+
+    from factory_app.workflows.AppMediaGenerator.tools.compose_media_jobs import compose_media_jobs
+    from mozaiksai.core.media.ag2 import prepare_llm_config_for_media
+    from mozaiksai.core.session.build_binding import refinement_model_config
+
+    loader = import_module("factory_app.workflows.AppMediaGenerator.tools.load_media_requests")
+    context = media_build.context
+    context.update(app_id="factory-host", user_id="owner_1")
+    context["run_build_binding"]["refinement_model"] = "gemini"
+    media_build.save_parent()
+    monkeypatch.delenv("MOZAIKS_STUDIO_GEMINI_MODEL", raising=False)
+    provider = refinement_model_config("gemini")
+    assert provider["model"] == "gemini-3.8-flash"
+    assert (await loader.load_media_requests(context))["request_count"] == 1
+    direction = {"style_guide": "Flat illustration.", "images": [{"asset_id": "hero", "prompt": "A book."}]}
+    result = compose_media_jobs(MediaArtDirection=direction, context_variables=context)
+    transport = Mock()
+    for job in context["media_job_items"]:
+        transport(job, prepare_llm_config_for_media({"image_generation": True}, {"config_list": [provider]}))
+    assert result["outcome"] == "image_output_unavailable"
+    transport.assert_not_called()
+
+    media_build.media.list_generated_assets_for_chat.return_value = []
+    published = await publisher.publish_app_media(context)
+    assert (published["published"], published["missing"], published["placeholders"]) == (True, ["hero"], ["photo"])
+    files, diagnostics = await read_artifact_bundle(media_build.artifacts[published["artifact_version_id"]], include_binary=True)
+    assert diagnostics == []
+    manifest = json.loads(files["config/asset_manifest.json"])
+    assert manifest["assets"][0]["path"] is None
+    assert b"Photo to upload" in files["ui/assets/placeholders/photo.svg"]
+    assert context["app_media_complete"] is True
+
+    monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-3.1-flash-image-preview")
+    assert refinement_model_config("gemini")["model"] == "gemini-3.1-flash-image-preview"
+    assert compose_media_jobs(MediaArtDirection=direction, context_variables=context)["job_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_publish_preserves_parent_bytes_and_registers_owned_draft_child(media_build):
     result = await publisher.publish_app_media(media_build.context)
     assert result["published"] is True
