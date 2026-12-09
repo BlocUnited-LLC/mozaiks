@@ -143,6 +143,7 @@ function UpdateList({ updates }) {
 
 export default function SubscriptionContractReview({ payload = {}, onResponse }) {
   const [confirmed, setConfirmed] = useState(false);
+  const [meteredUsage, setMeteredUsage] = useState(false);
   const [changeText, setChangeText] = useState('');
   const [submitted, setSubmitted] = useState(null);
 
@@ -158,6 +159,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
   const forbiddenOutputs = asList(payload.forbidden_outputs);
   const validationNotes = asList(payload.validation_notes);
   const contractRequired = Boolean(payload.contract_required);
+  const customerAiUsage = payload.customer_ai_usage;
   const canRequestChanges = changeText.trim().length > 0 && submitted !== 'changes_requested';
 
   const summary = payload.review_boundary?.summary || (
@@ -165,22 +167,24 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
   );
 
   function confirmContract() {
+    if (customerAiUsage && !meteredUsage) return;
     setSubmitted('confirmed');
     onResponse?.({
       action: 'confirm',
       approved: true,
       status: 'approved',
+      ...(customerAiUsage ? { customer_ai_usage_choice: 'metered' } : {}),
     });
   }
 
-  function requestChanges() {
-    const requestedChanges = changeText.trim();
+  function requestChanges(requestedChanges, customerAiUsageChoice) {
     setSubmitted('changes_requested');
     onResponse?.({
       action: 'request_changes',
       approved: false,
       status: 'changes_requested',
       requested_changes: requestedChanges,
+      ...(customerAiUsageChoice ? { customer_ai_usage_choice: customerAiUsageChoice } : {}),
     });
   }
 
@@ -198,7 +202,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
       <Button
         variant="secondary"
         disabled={!canRequestChanges}
-        onClick={requestChanges}
+        onClick={() => requestChanges(changeText.trim())}
         data-testid="request-subscription-contract-changes-cta"
       >
         {submitted === 'changes_requested' ? 'Changes Requested' : 'Request Changes'}
@@ -384,6 +388,34 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
         </Section>
       )}
 
+      {customerAiUsage && (
+        <Section title="Customer AI usage">
+          <p className="mb-3 text-sm text-foreground">
+            This plan meters app LLM usage by tokens through {customerAiUsage.wallet_label}.
+          </p>
+          <label className="flex items-start gap-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              checked={meteredUsage}
+              disabled={Boolean(submitted)}
+              onChange={(event) => setMeteredUsage(event.target.checked)}
+            />
+            Use {customerAiUsage.wallet_label} for metered AI usage
+          </label>
+          <Button
+            variant="secondary"
+            className="mt-3"
+            disabled={Boolean(submitted)}
+            onClick={() => requestChanges(
+              'Include customer AI usage in the plan without a metered AI wallet. Keep unrelated pricing and entitlements unchanged.',
+              'included',
+            )}
+          >
+            Request included AI usage
+          </Button>
+        </Section>
+      )}
+
       <div className="mt-4 rounded-lg border border-border/60 bg-background/60 p-4">
           <label className="flex items-start gap-3 text-sm text-foreground">
             <input
@@ -403,7 +435,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
         <div className="mt-4 flex flex-col gap-3">
           <Button
             variant="primary"
-            disabled={!confirmed || submitted === 'confirmed'}
+            disabled={!confirmed || (customerAiUsage && (!meteredUsage || Boolean(submitted))) || submitted === 'confirmed'}
             onClick={confirmContract}
             data-testid="confirm-subscription-contract-cta"
           >
