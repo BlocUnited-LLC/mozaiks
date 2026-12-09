@@ -36,6 +36,10 @@ class _Transport(UIToolsMixin):
     def _get_conn_meta(self, chat_id):
         return self.connections.get(chat_id, {})
 
+    def release_spawn_permit(self, chat_id):
+        # SimpleTransport frees a spawned run's parallel-workflow slot here; no run holds one.
+        return False
+
 
 @pytest.fixture
 def harness(monkeypatch):

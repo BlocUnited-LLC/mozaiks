@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -74,6 +75,31 @@ def _persist_context_kwargs(
     return kwargs
 
 
+class _SpawnPermit:
+    """One journey-spawned run's slot in the parallel-workflow cap, released once."""
+
+    def __init__(self, semaphore: asyncio.Semaphore, loop: asyncio.AbstractEventLoop) -> None:
+        self._semaphore = semaphore
+        self._loop = loop
+        self._lock = threading.Lock()
+        self._held = True
+
+    def release(self) -> bool:
+        with self._lock:
+            if not self._held:
+                return False
+            self._held = False
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            self._semaphore.release()
+        else:
+            self._loop.call_soon_threadsafe(self._semaphore.release)
+        return True
+
+
 class WorkflowBridgeMixin:
     """Mixin providing workflow integration functionality.
 
@@ -88,6 +114,43 @@ class WorkflowBridgeMixin:
     # ==================================================================================
     # API-DRIVEN WORKFLOW EXECUTION
     # ==================================================================================
+
+    def _spawn_permits(self) -> dict[str, _SpawnPermit]:
+        permits = getattr(self, "_spawn_permits_by_chat", None)
+        if not isinstance(permits, dict):
+            permits = {}
+            self._spawn_permits_by_chat = permits
+        return permits
+
+    @asynccontextmanager
+    async def _hold_spawn_permit(self, chat_id: str) -> AsyncIterator[None]:
+        """Hold one slot of MOZAIKS_MAX_PARALLEL_WORKFLOWS for a journey-spawned run.
+
+        The slot covers the run until it first waits for a person. A run that
+        stops to wait for a chat reply returns, and the slot is freed here. A
+        run that waits inside a tool for a UI response frees it through
+        ``release_spawn_permit``, so a build left open on its final screen
+        cannot hold the cap and stall every later build.
+        """
+        semaphore = self._workflow_spawn_semaphore
+        await semaphore.acquire()
+        permit = _SpawnPermit(semaphore, asyncio.get_running_loop())
+        permits = self._spawn_permits()
+        permits[chat_id] = permit
+        try:
+            yield
+        finally:
+            if permits.get(chat_id) is permit:
+                del permits[chat_id]
+            permit.release()
+
+    def release_spawn_permit(self, chat_id: str | None) -> bool:
+        """Free a spawned run's slot while it waits for a person; True if it held one."""
+        permit = self._spawn_permits().get(chat_id) if chat_id else None
+        if permit is None or not permit.release():
+            return False
+        logger.info("WORKFLOW_SPAWN_PERMIT_RELEASED chat=%s reason=awaiting_ui_response", chat_id)
+        return True
 
     def _ui_run_complete_registry(self) -> dict[str, bool]:
         registry = getattr(self, "_ui_run_complete_sent", None)
@@ -1105,7 +1168,7 @@ class WorkflowBridgeMixin:
         """
         run_status_value = "failed"
         try:
-            async with self._workflow_spawn_semaphore:
+            async with self._hold_spawn_permit(chat_id):
                 try:
                     result = await self.handle_user_input_from_api(
                         chat_id=chat_id,
