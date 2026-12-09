@@ -244,7 +244,7 @@ def test_invalid_gemini_timeout_fails_before_client_creation(timeout):
 @pytest.mark.parametrize(
     ("model", "limit"),
     [("test-model", "max_tokens"), ("test-model", "max_completion_tokens"),
-     ("gpt-5-nano", "max_completion_tokens"), ("gpt-4.1-nano", "max_tokens")],
+     ("gpt-4.1-nano", "max_tokens")],
 )
 async def test_limit_reaches_provider_http_through_real_ag2_agent(model, limit, monkeypatch):
     from ag2 import Agent
@@ -418,3 +418,17 @@ async def test_luna_reasoning_and_function_tools_reach_responses_http():
     assert requests[0]["tools"][0]["name"] == "inspect_workspace"
     assert any(item.get("type") == "function_call_output" and item.get("output") == "ready" for item in requests[1]["input"])
     assert all("temperature" not in body for body in requests)
+
+
+@pytest.mark.parametrize("model", ["gpt-5-nano", "gpt-5-nano-2025-08-07"])
+def test_legacy_nano_is_refused_before_provider_construction(model, monkeypatch):
+    from mozaiksai.core.adapters import llm_fallback
+
+    def unexpected_credentials(*args, **kwargs):
+        pytest.fail("retired primary reached credential resolution")
+
+    monkeypatch.setattr(llm_fallback, "resolve_model_api_key", unexpected_credentials)
+    with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+        llm_fallback.build_fallback_config_list(primary_model=model, primary_api_type="openai")
+    with pytest.raises(ValueError, match="verify its API protocol and request limits"):
+        llm_config_to_ag2_config({"config_list": [{"api_type": "openai", "model": model}]})

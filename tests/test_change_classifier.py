@@ -67,7 +67,7 @@ class _FakeToolExecutor:
 def _enabled_refinement_policy() -> ControlPlaneConfig:
     return ControlPlaneConfig(
         enabled=True,
-        llm_profiles={"classifier": {"llm_config": {"model": "gpt-5-nano", "temperature": 0.0}}},
+        llm_profiles={"classifier": {"llm_config": {"model": "gpt-5-mini", "temperature": 0.0}}},
         classifier=ControlPlaneCapabilityConfig(enabled=True, llm_profile="classifier"),
     )
 
@@ -152,7 +152,7 @@ async def test_change_classifier_uses_refinement_policy_llm_config() -> None:
 
     assert len(created) == 1
     assert created[0].system_prompt == "system prompt from pack"
-    assert created[0].llm_config == {"model": "gpt-5-nano", "temperature": 0.0}
+    assert created[0].llm_config == {"model": "gpt-5-mini", "temperature": 0.0}
 
     assert len(created[0].calls) == 1
     assert "refinement_context_json:" in created[0].calls[0]["user_prompt"]

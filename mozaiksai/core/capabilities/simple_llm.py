@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any
 
 from logs.logging_config import get_workflow_logger
-from mozaiksai.core.adapters.llm_fallback import create_gemini_http_client
+from mozaiksai.core.adapters.llm_fallback import create_gemini_http_client, require_active_model
 from mozaiksai.core.tokens.guard import TokenUsageGuard
 from mozaiksai.core.workflow.llm_config import get_llm_config
 
@@ -104,6 +104,10 @@ class SimpleLLMCapabilityService:
         """Execute one provider call and return content + usage."""
         provider = await self._select_provider(llm_config)
         model = provider["model"]
+        require_active_model(str(model))
+        # Request overrides are applied to both provider payloads.
+        if extra_payload and "model" in extra_payload:
+            require_active_model(str(extra_payload["model"]))
         if temperature is None and provider.get("temperature") is not None:
             try:
                 temperature = float(provider["temperature"])

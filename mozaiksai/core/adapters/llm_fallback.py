@@ -166,7 +166,24 @@ DEFAULT_LLM_MODEL = "gemini-3.8-flash"
 # the read timeout bounds that wait. Live builds' longest model calls took about
 # 200 s; this leaves room above that.
 DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
-DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL, "openai": "gpt-5-nano"}
+DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL}
+
+
+def configured_default_model(api_type: str) -> str | None:
+    """Keep the generic model override from crossing into an OpenAI route."""
+    model = _env("DEFAULT_LLM_MODEL").strip()
+    if api_type == "openai" and model.lower().removeprefix("models/").startswith("gemini-"):
+        return None
+    return model or None
+
+
+def require_active_model(model: str) -> None:
+    model_id = model.strip().lower()
+    if model_id == "gpt-5-nano" or model_id.startswith("gpt-5-nano-"):
+        raise ValueError(
+            "GPT-5 Nano has been retired. Configure an explicit supported model and "
+            "verify its API protocol and request limits before retrying."
+        )
 
 MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
     "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "LLM_PRIMARY_API_KEY"),
@@ -259,11 +276,12 @@ def build_fallback_config_list(
     if resolved_api_type not in MODEL_API_KEY_ENV_NAMES:
         raise ValueError("Unsupported LLM provider api_type")
     resolved_primary = (
-        primary_model or _env("LLM_PRIMARY_MODEL") or _env("DEFAULT_LLM_MODEL")
+        primary_model or _env("LLM_PRIMARY_MODEL") or configured_default_model(resolved_api_type)
         or DEFAULT_MODELS_BY_API_TYPE.get(resolved_api_type)
     )
     if not resolved_primary:
         raise ValueError("LLM_PRIMARY_MODEL is required for the selected provider")
+    require_active_model(resolved_primary)
     resolved_api_key = resolve_model_api_key(
         resolved_api_type,
         primary_api_key or None,
@@ -293,6 +311,7 @@ def build_fallback_config_list(
     resolved_fallback_urls = fallback_base_urls if fallback_base_urls is not None else _env_list("LLM_FALLBACK_BASE_URLS")
 
     for idx, model in enumerate(resolved_fallback_models):
+        require_active_model(model)
         entry: dict[str, Any] = {"model": model, "api_type": resolved_api_type}
         if idx < len(resolved_fallback_keys) and resolved_fallback_keys[idx]:
             entry["api_key"] = resolved_fallback_keys[idx]
@@ -367,6 +386,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     entry = config_list[0]
     api_type = (entry.get("api_type") or "openai").lower()
     model = entry.get("model") or "gpt-4o-mini"
+    require_active_model(model)
     api_key = entry.get("api_key") or None
     base_url = entry.get("base_url") or None
     temperature = llm_config.get("temperature")
