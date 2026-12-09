@@ -124,7 +124,7 @@ def test_load_selected_refinement_harness_uses_app_override(tmp_path: Path) -> N
             {
                 "control_plane": {
                     "enabled": True,
-                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-nano"}},
+                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-mini"}},
                 }
             }
         ),
@@ -186,7 +186,7 @@ def test_load_selected_refinement_harness_extends_default_with_overlay(tmp_path:
             {
                 "control_plane": {
                     "enabled": True,
-                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-nano"}},
+                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-mini"}},
                 }
             }
         ),

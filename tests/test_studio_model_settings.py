@@ -53,10 +53,10 @@ def test_defaults_without_settings():
 
 
 def test_model_and_label_overrides(monkeypatch):
-    # The previous default model restores the previous configuration exactly.
-    _openai(monkeypatch, model="gpt-5-nano")
-    assert refinement_model_config("openai") == {"api_type": "openai", "model": "gpt-5-nano"}
-    assert studio_model_spec("openai")["label"] == "GPT-5 Nano"
+    # An explicit supported OpenAI model keeps its configured protocol.
+    _openai(monkeypatch, model="gpt-5-mini")
+    assert refinement_model_config("openai") == {"api_type": "openai", "model": "gpt-5-mini"}
+    assert studio_model_spec("openai")["label"] == "gpt-5-mini"
     # An unknown model has no default options and shows its id until the operator names it.
     monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-4.0-pro")
     assert studio_model_spec("gemini")["label"] == "gemini-4.0-pro"
@@ -73,8 +73,8 @@ def test_model_and_label_overrides(monkeypatch):
         (None, None, "high", {"use_responses_api": True, "reasoning": {"effort": "high"}}),
         (None, "1", "MAX", {"use_responses_api": True, "reasoning": {"effort": "max"}}),
         (None, None, "none", {"use_responses_api": True, "reasoning": {"effort": "none"}}),
-        ("gpt-5-nano", None, "low", {"reasoning_effort": "low"}),
-        ("gpt-5-nano", "TRUE", None, {"use_responses_api": True}),
+        ("gpt-5-mini", None, "low", {"reasoning_effort": "low"}),
+        ("gpt-5-mini", "TRUE", None, {"use_responses_api": True}),
     ],
 )
 def test_openai_request_options_use_stored_provider_keys(monkeypatch, model, responses, effort, options):
@@ -150,7 +150,7 @@ async def test_studio_lists_configured_labels(monkeypatch):
 def test_provider_key_check_follows_the_fixed_provider(monkeypatch):
     from mozaiksai.hosts import studio_model_policy as policy
 
-    _openai(monkeypatch, model="gpt-5-nano")
+    _openai(monkeypatch, model="gpt-5-mini")
     monkeypatch.setattr(policy, "resolve_configured_provider_key", lambda provider: "key" if provider == "openai" else "")
     assert policy._configured_models() == {"openai"}
 
@@ -214,9 +214,9 @@ async def test_resumed_run_model_resolves_current_settings(monkeypatch):
 
     monkeypatch.setattr(llm_config, "resolve_configured_provider_key", lambda provider: f"{provider}-key")
     assert await llm_config.resolve_workflow_model("openai") == {**_LUNA, "api_key": "openai-key"}
-    _openai(monkeypatch, model="gpt-5-nano")
+    _openai(monkeypatch, model="gpt-5-mini")
     assert await llm_config.resolve_workflow_model("openai") == {
-        "api_type": "openai", "model": "gpt-5-nano", "api_key": "openai-key",
+        "api_type": "openai", "model": "gpt-5-mini", "api_key": "openai-key",
     }
 
 
@@ -251,8 +251,8 @@ def test_refinement_override_reaches_the_structured_agent_config(monkeypatch):
 
 def test_module_reads_settings_at_call_time(monkeypatch):
     assert studio_models.studio_model_spec("openai")["model"] == "gpt-6-luna"
-    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-nano")
-    assert studio_models.studio_model_spec("openai")["model"] == "gpt-5-nano"
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-mini")
+    assert studio_models.studio_model_spec("openai")["model"] == "gpt-5-mini"
 
 
 @pytest.mark.parametrize("model_name", ["gpt-6-luna", "gpt-6-luna-2026-11-15"])
@@ -272,3 +272,11 @@ def test_gpt_6_luna_usage_estimate_uses_published_rates(monkeypatch, model_name)
     # Per 1K tokens: input 0.0001, cached input 0.00001, output 0.0005.
     assert estimate.cost_source == "default_table"
     assert estimate.estimated_cost_usd == pytest.approx(0.0001 + 0.00001 + 0.0005)
+
+
+def test_explicit_nano_setting_fails_closed_with_migration_message(monkeypatch):
+    from mozaiksai.core.session.studio_models import StudioModelConfigError
+
+    _openai(monkeypatch, model="gpt-5-nano")
+    with pytest.raises(StudioModelConfigError, match="MOZAIKS_STUDIO_OPENAI_MODEL: GPT-5 Nano has been retired"):
+        refinement_model_config("openai")
