@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Link } from 'react-router-dom'
+import { Button } from '../../ui/primitives/Button.jsx'
 import { useChatUI } from '../../context/ChatUIContext'
 
 // ---------------------------------------------------------------------------
@@ -101,6 +102,56 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
   const [wallets, setWallets] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [openingPortal, setOpeningPortal] = useState(false)
+  const portalRequest = useRef(null)
+  const [portalError, setPortalError] = useState('')
+  const hasCustomerBilling = tab?.module_id === 'billing_portal' && tab.visibility === 'owner_only'
+
+  useEffect(() => {
+    setOpeningPortal(false)
+    setPortalError('')
+    return () => {
+      portalRequest.current?.abort()
+      portalRequest.current = null
+    }
+  }, [auth, apiBase])
+
+  async function openPortal() {
+    if (portalRequest.current) return
+    const controller = new AbortController()
+    portalRequest.current = controller
+    setOpeningPortal(true)
+    setPortalError('')
+    try {
+      const token = (await auth?.getAccessToken?.()) ?? (await auth?.getToken?.())
+      if (controller.signal.aborted) return
+      const headers = { 'Content-Type': 'application/json' }
+      if (token) headers.Authorization = `Bearer ${token}`
+      const result = await fetch(`${apiBase}/api/modules/billing_portal/open_billing_portal`, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({ return_url: new URL('/me?tab=tokens', window.location.origin).href }),
+      })
+      if (!result.ok) throw new Error('Billing portal request failed')
+      const { success, portal_url: portalUrl } = await result.json()
+      if (controller.signal.aborted) return
+      const target = new URL(portalUrl)
+      if (!success || target.protocol !== 'https:' || target.username || target.password) {
+        throw new Error('Billing portal is unavailable')
+      }
+      window.location.assign(target.href)
+    } catch {
+      if (!controller.signal.aborted) {
+        setPortalError('Could not open the payment portal. Try again or contact the app owner.')
+      }
+    } finally {
+      if (portalRequest.current === controller) {
+        portalRequest.current = null
+        setOpeningPortal(false)
+      }
+    }
+  }
 
   const load = useCallback(async () => {
     // Use pre-hydrated data when present and valid
@@ -135,10 +186,18 @@ export default function TokenStatusTab({ tab, data: preloaded }) {
 
   return (
     <div className="space-y-3">
-      {tab?.module_id === 'billing_portal' && tab.visibility === 'owner_only' && (
-        <Link to="/billing" className="inline-flex text-sm font-medium text-primary underline">
-          Manage my plan and payments
-        </Link>
+      {hasCustomerBilling && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button disabled={openingPortal} onClick={openPortal}>
+              {openingPortal ? 'Opening billing…' : 'Manage my plan and payments'}
+            </Button>
+            <Link to="/billing" className="text-sm font-medium text-primary underline">
+              View plan details
+            </Link>
+          </div>
+          {portalError && <p role="alert" className="text-sm text-destructive">{portalError}</p>}
+        </div>
       )}
       {walletContent}
     </div>

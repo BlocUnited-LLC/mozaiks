@@ -171,10 +171,11 @@ async def _review_access_policy(
     checkpoints.extend(f"Selected pack {row['pack_id']} version {row['version']} ({row['digest']})." for row in identities)
     from factory_app.workflows._shared.pack_selection import rows_for_pack_choices
 
+    reviewed_packs = rows_for_pack_choices(context_variables, identities)
     checkpoints.extend(
         f"Managed provider choice: {row['id']}. Approve only if you choose this provider for this app. "
         "Selection does not activate a provider, collect payment, or grant entitlements."
-        for row in rows_for_pack_choices(context_variables, identities)
+        for row in reviewed_packs
         if row.get("capability_source") == "managed_capability"
     )
     checkpoints.extend(
@@ -184,12 +185,46 @@ async def _review_access_policy(
         )
         for route, roles in page_roles.items()
     )
+    def readable(name: str) -> str:
+        return name.replace("_", " ").replace("-", " ")
+
+    role_note = "Login does not assign roles." if policy["roles"] else ""
+    permissions_breakdown = {
+        "features": [
+            str(surface.get("label") or readable(surface["surface_id"]))
+            for surface in surface_map["surfaces"] if surface["surface_kind"] in {"module", "workflow"}
+        ],
+        "access": ([role_note] if role_note else []) + [
+            f"{labels[grant['role_id']]} can {', '.join(map(readable, grant['actions']))} in {readable(grant['collection'])}."
+            for grant in policy["grants"]
+        ] + [
+            f"{', '.join(labels[role] for role in roles)} can open {readable(route.strip('/')) or 'Home'}."
+            for route, roles in page_roles.items() if roles
+        ] + [
+            f"An owner can share a {readable(row['collection'])} record with one verified teammate in the same workspace. "
+            "The teammate can read it. Only the owner can edit it or change sharing."
+            for row in read_grants
+        ] + [
+            f"{readable(row['collection'])} supports " + ", ".join(map(readable, row["actions"])) + "."
+            for row in module_writes if row["actions"]
+        ] + [
+            f"Selected pack: {readable(row['pack_id'])}." for row in identities
+        ] + [
+            f"Selected managed provider: {row['id']}. Approval does not activate it or collect payment."
+            for row in reviewed_packs
+            if row.get("capability_source") == "managed_capability"
+        ],
+    }
     raw_response = await use_ui_tool(
         "save_design_docs_bundle",
         {
-            "title": "Review app packs, module writes and role permissions" if module_writes else "Review app packs and role permissions",
-            "summary": "Approve the selected packs, any explicitly named managed provider, and who may perform the listed read and write actions and open each page. Available offerings are not automatically selected. People without a granted role cannot use restricted actions or pages. Login does not assign roles. Record ownership still applies.",
+            "title": "Review app permissions",
+            "summary": (
+                "Review the listed read and write actions, who can use app features, and any selected packs."
+                + (f" {role_note}" if role_note else "")
+            ),
             "review_id": review_id, "checkpoints": checkpoints,
+            "permissions_breakdown": permissions_breakdown,
             "actions": [
                 {"id": action, "label": label, "variant": variant, "approved": action == "approve",
                  "payload": {"review_id": review_id}}

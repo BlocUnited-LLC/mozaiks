@@ -241,9 +241,15 @@ def test_invalid_gemini_timeout_fails_before_client_creation(timeout):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit", ["max_tokens", "max_completion_tokens"])
-async def test_limit_reaches_provider_http_through_real_ag2_agent(limit):
+@pytest.mark.parametrize(
+    ("model", "limit"),
+    [("test-model", "max_tokens"), ("test-model", "max_completion_tokens"),
+     ("gpt-5-nano", "max_completion_tokens"), ("gpt-4.1-nano", "max_tokens")],
+)
+async def test_limit_reaches_provider_http_through_real_ag2_agent(model, limit, monkeypatch):
     from ag2 import Agent
+
+    from mozaiksai.core.workflow.llm_config import get_llm_config
 
     requests = []
 
@@ -266,19 +272,26 @@ async def test_limit_reaches_provider_http_through_real_ag2_agent(limit):
         })
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
-        config = llm_config_to_ag2_config({
-            "config_list": [{"model": "test-model", "api_key": "test", "base_url": "https://provider.invalid/v1"}],
+        config_options = {
+            "config_list": [{"api_type": "openai", "model": model, "api_key": "test",
+                             "base_url": "https://provider.invalid/v1"}],
             "streaming": False,
-            limit: 128,
             "max_retries": 0,
-        }).copy(http_client=http)
+        }
+        if model == "test-model":
+            config_options[limit] = 128
+        else:
+            monkeypatch.setenv("LLM_MAX_TOKENS", "128")
+            _, config_options = await get_llm_config(extra_config=config_options, cache=False)
+        config = llm_config_to_ag2_config(config_options).copy(http_client=http)
         with warnings.catch_warnings():
             warnings.simplefilter("error", DeprecationWarning)
             async with Agent("bounded", config=config).run("Complete the task.") as run:
                 await run.result()
 
     assert len(requests) == 1
-    assert requests[0][limit] == 128
+    assert {key: requests[0][key] for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")
+            if key in requests[0]} == {limit: 128}
 
 
 @pytest.mark.asyncio

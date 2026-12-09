@@ -48,6 +48,8 @@ def _approve(monkeypatch, persistence, *, action="approve", overrides=None, acti
         assert kwargs["workflow_name"] == "DesignDocs"
         expected_actions = actions or ["create_report", "update_report", "delete_report"]
         assert f"{label} may {', '.join(expected_actions)} on reports." in payload["checkpoints"]
+        readable = ", ".join(action.replace("_", " ") for action in expected_actions)
+        assert f"{label} can {readable} in reports." in payload["permissions_breakdown"]["access"]
         assert all(item["payload"]["review_id"] == payload["review_id"] for item in payload["actions"])
         return {
             "action": action, "approved": action == "approve", "review_id": payload["review_id"],

@@ -89,6 +89,7 @@ import {
   buildComposerArtifactContext,
   patchToolCallMessage,
   projectSavedArtifact,
+  refreshOpenPermissionsBreakdown,
   upsertInlineToolCallMessage,
 } from '../components/chat/inlineSurfaces';
 import { isArtifactViewDisplay, isCanvasDisplay } from '../state/uiSurfaceReducer';
@@ -5291,6 +5292,13 @@ const ChatPage = () => {
             chatId: currentChatId,
             workflowName: resolvedWorkflowNameForMessage,
           });
+          if (!update.replay && inlineMessage.metadata.awaiting_response) {
+            setCurrentArtifactMessages(previous => {
+              const current = previous[0];
+              const next = refreshOpenPermissionsBreakdown(current, inlineMessage.toolCall, true);
+              return next === current ? previous : [next];
+            });
+          }
           setMessagesWithLogging((prev) => upsertInlineToolCallMessage(
             prev.filter(m => !m.isThinking),
             inlineMessage,
@@ -6219,6 +6227,13 @@ const ChatPage = () => {
     setWidgetOverlayOpen(false);
   }, [setWidgetOverlayOpen]);
 
+  const viewPermissionsBreakdown = (message) => {
+    setCurrentArtifactMessages([message]);
+    setIsSidePanelOpen(true);
+    if (isMobileView) setMobileDrawerState('expanded');
+    else setLayoutMode('split');
+  };
+
   const viewWidgetChatContent = (
     <ChatInterface
       messages={messages}
@@ -6254,6 +6269,7 @@ const ChatPage = () => {
       appDisplayName={resolvedAppDisplayName}
       artifactContext={currentArtifactContext}
       onArtifactAction={sendArtifactAction}
+      onViewPermissionsBreakdown={viewPermissionsBreakdown}
       actionStatusMap={actionStatusMap}
       pendingComposerInputToolCall={pendingComposerInputToolCall}
       pendingComposerReply={pendingWorkflowReply}
@@ -6497,6 +6513,7 @@ const ChatPage = () => {
               appDisplayName={resolvedAppDisplayName}
               artifactContext={currentArtifactContext}
               onArtifactAction={sendArtifactAction}
+              onViewPermissionsBreakdown={viewPermissionsBreakdown}
         actionStatusMap={actionStatusMap}
         pendingComposerInputToolCall={pendingComposerInputToolCall}
         pendingComposerReply={pendingWorkflowReply}
