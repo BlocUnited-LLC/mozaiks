@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -440,3 +441,108 @@ def test_designer_declares_inventory_hook_and_no_model_authored_gates() -> None:
     assert "module_contract_updates" not in output_fields
     assert "workflow_contract_updates" not in output_fields
     assert "code_files" not in output_fields
+
+
+@pytest.mark.parametrize("choice", [None, "included", "metered", "byok"])
+async def test_customer_ai_workflow_wallet_requires_explicit_review(side_effects, choice):
+    review, persist = side_effects
+    output = _design()
+    output["subscription_config_file"]["token_wallets"] = [{
+        "wallet_id": "ai_tokens", "label": "Task Tracker credits", "unit": "tokens",
+        "usage_meter_id": "ai_tokens", "scope": "user", "auto_debit_usage": True,
+        "allow_negative_balance": False,
+    }]
+    output["metering_declarations"] = [{
+        **_metering_declaration(), "surface_type": "workflow", "surface_id": "TaskAnalysis",
+        "action_id": None,
+    }]
+    review.return_value = {"action": "confirm", "approved": True, "customer_ai_usage_choice": choice}
+    context = _context(output, agentic=True)
+    result = await module.save_subscription_contract(context)
+    payload = review.await_args.args[1]
+    assert payload["customer_ai_usage"] == {"wallet_label": "Task Tracker credits"}
+    if choice != "metered":
+        persist.assert_not_awaited()
+        assert result["review_status"] == "changes_requested"
+        assert not context.get("subscription_contract_files")
+        if choice == "included":
+            assert result["requested_changes"].startswith("Include customer AI usage")
+        return
+    assert result["success"] is True
+    accepted = persist.await_args.kwargs["summary_payload"]
+    assert accepted["review_response"]["customer_ai_usage_choice"] == "metered"
+    assert yaml.safe_load(payload["yaml_preview"]) == accepted["subscription_config_file"]
+    assert accepted["subscription_config_file"]["token_wallets"] == output["subscription_config_file"]["token_wallets"]
+
+
+async def test_access_only_catalog_does_not_offer_customer_ai_usage(side_effects):
+    review, persist = side_effects
+    result = await module.save_subscription_contract(_context(_design()))
+    assert result["success"] is True
+    payload = review.await_args.args[1]
+    assert "customer_ai_usage" not in payload
+    assert "token_wallets" not in yaml.safe_load(payload["yaml_preview"])
+    assert not persist.await_args.kwargs["summary_payload"]["metering_declarations"]
+
+
+@pytest.mark.parametrize("unrelated_edit", ["price", "plan", "gate", "quota", "explicit"])
+async def test_included_usage_preserves_reviewed_terms_in_the_same_session(side_effects, unrelated_edit):
+    review, persist = side_effects
+    original = _design()
+    config = original["subscription_config_file"]
+    config["plans"][1]["price"] = {"amount_cents": 1800, "currency": "usd", "interval": "month"}
+    config["plans"][1]["token_allowances"] = [{"wallet_id": "ai_tokens", "amount": 1000}]
+    config["token_wallets"] = [{
+        "wallet_id": "ai_tokens", "usage_meter_id": "ai_tokens", "scope": "user",
+        "auto_debit_usage": True, "allow_negative_balance": False,
+    }]
+    original["metering_declarations"] = [{
+        **_metering_declaration(), "surface_type": "workflow", "surface_id": "TaskAnalysis", "action_id": None,
+    }]
+    context = _context(original, agentic=True)
+    review.return_value = {"action": "request_changes", "approved": False, "customer_ai_usage_choice": "included"}
+    assert (await module.save_subscription_contract(context))["review_status"] == "changes_requested"
+    reviewed = yaml.safe_load(review.await_args.args[1]["yaml_preview"])
+    persist.assert_not_awaited()
+
+    included = deepcopy(original)
+    included["subscription_config_file"].pop("token_wallets")
+    included["subscription_config_file"]["plans"][1].pop("token_allowances")
+    included["metering_declarations"] = []
+    changed = deepcopy(included)
+    plans = changed["subscription_config_file"]["plans"]
+    if unrelated_edit in {"price", "explicit"}:
+        plans[1]["price"]["amount_cents"] = 2300
+    elif unrelated_edit == "plan":
+        plans.append({"plan_id": "team", "label": "Team", "included_features": []})
+    elif unrelated_edit == "gate":
+        plans[1]["included_features"].remove("module.tasks.summarize_tasks")
+    else:
+        plans[0]["usage_limits"][0]["monthly_limit"] = 20
+
+    async def submit(output):
+        return await module.save_subscription_contract(StructuredOutputOverlay(context._base, output))
+
+    review.return_value = {"action": "confirm", "approved": True}
+    assert (await submit(changed))["review_status"] == "changes_requested"
+    assert review.await_count == 1
+    persist.assert_not_awaited()
+
+    if unrelated_edit == "explicit":
+        review.return_value = {
+            "action": "request_changes", "approved": False, "requested_changes": "Change Pro to $23.",
+        }
+        assert (await submit(included))["review_status"] == "changes_requested"
+        persist.assert_not_awaited()
+        review.return_value = {"action": "confirm", "approved": True}
+        assert (await submit(changed))["success"]
+        reviewed["plans"][1]["price"]["amount_cents"] = 2300
+    else:
+        assert (await submit(included))["success"]
+
+    reviewed.pop("token_wallets")
+    reviewed["plans"][1].pop("token_allowances")
+    saved = persist.await_args.kwargs["summary_payload"]
+    assert yaml.safe_load(saved["code_files"][0]["content"]) == reviewed
+    assert not saved["metering_declarations"]
+    assert not context.get(module._INCLUDED_USAGE_BASELINE)

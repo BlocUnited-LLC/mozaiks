@@ -12,7 +12,7 @@ import { reactAlias } from './artifactPreviewFixture.js';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ui = path.resolve(shell, '../chat-ui/src');
 
-async function startWorkflowFixture(t, {localCanvas = false, viewport, chooseRunModel = false, catalogFailure = false,
+async function startWorkflowFixture(t, {localCanvas = false, viewport, chooseRunModel = false, catalogFailure = false, permissionsReview = false,
   modelCatalog = {default:'gemini', models:[{id:'gemini',label:'Gemini'},{id:'openai',label:'OpenAI'}]}} = {}) {
   const boundaries = {
     '../../adapters/api': `export {authFetch} from ${JSON.stringify(path.join(ui,'adapters/api.js'))};
@@ -56,12 +56,15 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, chooseRun
       };`,
     '../../session/chatSessionStorage': 'export const logChatPersistence=()=>{};',
     '../../context/ChatUIContext': `import React from 'react';
+      import ApprovalCard from ${JSON.stringify(path.join(ui,'core/ui/ApprovalCard.js'))};
       function Review({event,onResponse}) {
         return <section><h3>{event.payload.title}</h3>
           <button onClick={()=>onResponse(event.payload.decision || {answer:'approve'})}>Approve review</button></section>;
       }
       export const useChatUI = () => ({uiToolRenderer: (event,onResponse) =>
-        event.tool_name === 'StudyReview' ? <Review event={event} onResponse={onResponse}/> : null});
+        event.tool_name === 'StudyReview' ? <Review event={event} onResponse={onResponse}/>
+          : event.tool_name === 'save_design_docs_bundle' ? <ApprovalCard payload={event.payload}
+              workflowName={event.workflow_name} onResponse={onResponse}/> : null});
       export const useOptionalChatUI = useChatUI;`,
     '../../primitives/PrimitiveRenderer': 'export default () => null;',
     '../../core/ui/ShellUIToolRenderer': 'export default () => null;',
@@ -77,7 +80,7 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, chooseRun
         const [id,setId]=useState('first'); const [draft,setDraft]=useState('');
         const [token,setToken]=useState('test-scope');
         window.select=setId; window.rotateToken=setToken;
-        if(location.pathname === '/workflow') return <WorkflowChat workflow="StudyReview" appId="orchard"
+        if(location.pathname === '/workflow') return <WorkflowChat workflow={${JSON.stringify(permissionsReview ? "DesignDocs" : "StudyReview")}} appId="orchard"
           userId="owner" brandName="Orchard Kitchen" logo="/orchard-mark.svg" backgroundImage={null}
           initialContext={{id}} getAccessToken={()=>token} chooseRunModel={${JSON.stringify(chooseRunModel)}}
           composerLabel="Study message" transcriptLabel="Study conversation"/>;
@@ -510,3 +513,66 @@ test('a resumed app canvas restores its saved review from session metadata and p
   await expect(composer).toBeVisible();
   assert.deepEqual(errors,[]);
 });
+
+
+for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
+  test(`DesignDocs breakdown follows the active review at ${viewport.width}px`, async t => {
+    const {page,errors} = await startWorkflowFixture(t,{localCanvas:true,permissionsReview:true,viewport});
+    await page.waitForFunction(()=>window.channels?.['private-first']);
+    const submitted = [];
+    await page.route('**/api/tool-call/respond',route=>{
+      submitted.push(route.request().postDataJSON());
+      return route.fulfill({json:{status:'success'}});
+    });
+    const show = (id) => page.evaluate(id => window.channels['private-first'].onMessage({
+      type:'chat.tool_call', tool_call_id:id, tool_name:'save_design_docs_bundle', component_type:'ApprovalCard',
+      display:'inline', workflow_name:'DesignDocs', awaiting_response:true,
+      payload:{review_id:id,title:'Review permissions '+id,checkpoints:['Internal role id'],
+        permissions_breakdown:{features:['Reports'],access:['Login does not assign roles.',id === 'original' ? 'Reader can read reports.' : 'Manager can edit reports.']},
+        actions:[
+          {id:'approve',label:'Approve permissions',approved:true,payload:{review_id:id}},
+          {id:'request_changes',label:'Request changes',approved:false,payload:{review_id:id}},
+        ],
+      },
+    }),id);
+    await show('original');
+    const original = page.locator('section').filter({has:page.getByRole('heading',{name:'Review permissions original'})});
+    const opener = original.getByRole('button',{name:'View breakdown'});
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading',{name:'Permissions breakdown'})).toBeVisible();
+    await expect(page.getByText('Reader can read reports.')).toBeVisible();
+    await expect(page.getByText('Login does not assign roles.', {exact:true})).toBeVisible();
+    const panel = page.getByRole('region',{name:'Artifact output stream'});
+    await show('revised');
+    await expect(panel.getByText('Manager can edit reports.')).toBeVisible({timeout:3000});
+    await expect(panel.getByText('Reader can read reports.')).toHaveCount(0);
+    await expect(panel.getByRole('button',{name:'Approve permissions'})).toHaveCount(0);
+    assert.deepEqual(submitted,[]);
+    const revised = page.locator('section').filter({has:page.getByRole('heading',{name:'Review permissions revised'})});
+    const revisedOpener = revised.getByRole('button',{name:'View breakdown'});
+    const collapse = page.getByRole('button',{name:'Collapse artifact workspace'});
+    if (viewport.width === 390) await collapse.click();
+    await revisedOpener.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel.getByText('Manager can edit reports.')).toBeVisible();
+    await expect(panel.getByText('Reader can read reports.')).toHaveCount(0);
+    await expect(panel.getByRole('button',{name:'Approve permissions'})).toHaveCount(0);
+    assert.deepEqual(submitted,[]);
+    if (viewport.width === 390) {
+      await expect(collapse).toBeFocused();
+      await collapse.click();
+      await expect(revisedOpener).toBeFocused();
+    }
+    await expect(page.getByText('Superseded by a newer permissions review.')).toBeVisible();
+    await expect(page.getByRole('button',{name:'View breakdown',exact:true})).toHaveCount(1);
+    await expect(page.getByRole('button',{name:'Approve permissions',exact:true})).toHaveCount(1);
+    const approve = revised.getByRole('button',{name:'Approve permissions'});
+    await approve.evaluate(button=>{ button.click(); button.click(); });
+    await expect.poll(()=>submitted.length).toBe(1);
+    await expect(approve).toHaveCount(0);
+    assert.equal(submitted[0].event_id,'revised');
+    assert.equal(submitted[0].response_data.review_id,'revised');
+    assert.deepEqual(errors,[]);
+  });
+}

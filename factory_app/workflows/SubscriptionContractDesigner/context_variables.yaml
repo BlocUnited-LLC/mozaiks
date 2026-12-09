@@ -369,6 +369,13 @@ definitions:
     writer_ids: [deterministic_tool]
     persisted: true
     source: {type: state, default: 0}
+  subscription_contract_included_usage_baseline:
+    type: object
+    description: Reviewed contract terms pinned while revising a proposed AI wallet to included usage.
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: null}
   subscription_contract_review_response:
     type: object
     description: Last user response from the subscription contract review UI.

@@ -1,3 +1,4 @@
+import { designPermissionsBreakdownMessage } from './inlineSurfaces';
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import ChatMessage from "./ChatMessage";
 import ChatStatusBar from "./ChatStatusBar";
@@ -20,7 +21,7 @@ const PENDING_HARNESS_DECISION_TITLES = {
 
 // Tool-call renderer for workflow-agnostic UI surfaces
 // NOTE: Hooks must run unconditionally; define state first, then early-return.
-const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, actionStatusMap, ToolRenderer }) => {
+const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, onViewPermissionsBreakdown, actionStatusMap, ToolRenderer }) => {
   const [completed, setCompleted] = React.useState(isCompleted || false);
   const [hasInteracted, setHasInteracted] = React.useState(false);
   const rootRef = React.useRef(null);
@@ -94,6 +95,12 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
     return null;
   }
 
+  const breakdownMessage = onViewPermissionsBreakdown && designPermissionsBreakdownMessage(toolCall);
+  const renderEvent = breakdownMessage ? {
+    ...toolCall,
+    payload: {...toolCall.payload, openPermissionsBreakdown: () => onViewPermissionsBreakdown(breakdownMessage)},
+  } : toolCall;
+
   const handleResponse = async (resp) => {
     if (!onResponse) throw new Error('This review cannot receive a decision.');
     if (await onResponse(resp) === false) {
@@ -132,7 +139,7 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
               onKeyDown={handleUserInteraction}
             >
               <ToolRenderer
-                event={toolCall}
+                event={renderEvent}
                 onResponse={handleResponse}
                 onArtifactAction={onArtifactAction}
                 actionStatusMap={actionStatusMap}
@@ -192,6 +199,7 @@ const ModernChatInterface = ({
   overlayMode = false,
   onOverlayClose = null,
   onArtifactAction = null,
+  onViewPermissionsBreakdown = null,
   actionStatusMap = null,
   pendingComposerInputToolCall = null,
   pendingComposerReply = null,
@@ -534,10 +542,14 @@ const ModernChatInterface = ({
   const renderedMessages = (() => {
     // Determine the last chat index with a primary content message
     let lastContentIndex = -1;
+    let latestPermissionsReviewIndex = -1;
     if (Array.isArray(messages)) {
       messages.forEach((m, i) => {
         if (m && m.content && !m.isTokenMessage && !m.isWarningMessage) {
           lastContentIndex = i;
+        }
+        if (!m?.metadata?.hideInTranscript && designPermissionsBreakdownMessage(m?.toolCall)) {
+          latestPermissionsReviewIndex = i;
         }
       });
     }
@@ -550,6 +562,8 @@ const ModernChatInterface = ({
       const isEmptyContent = !(chat.content && String(chat.content).trim().length);
       const hasStructured = !!(chat.structuredOutput && typeof chat.structuredOutput === 'object');
       const hasToolCall = !!chat.toolCall;
+      const supersededPermissionsReview = index < latestPermissionsReviewIndex
+        && Boolean(designPermissionsBreakdownMessage(chat.toolCall));
       const hasAttachment = !!chat.attachment;
       const hasTrace = Array.isArray(chat.trace) && chat.trace.length > 0;
       const isSystem = chat.isTokenMessage || chat.isWarningMessage;
@@ -584,12 +598,16 @@ const ModernChatInterface = ({
             metadata={chat.metadata}
           />
 
-          {chat.toolCall && (
+          {supersededPermissionsReview && (
+            <p>Superseded by a newer permissions review.</p>
+          )}
+          {chat.toolCall && !supersededPermissionsReview && (
             <ToolCallRenderer
               ToolRenderer={ToolRenderer}
               toolCall={chat.toolCall}
               isCompleted={chat.tool_call_completed || false}
               onArtifactAction={onArtifactAction}
+              onViewPermissionsBreakdown={onViewPermissionsBreakdown}
               actionStatusMap={actionStatusMap}
               onResponse={(response) => {
                 return handleAgentAction({
