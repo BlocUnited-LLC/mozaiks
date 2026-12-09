@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Button, StatusPill, SurfaceCard } from '../../ui/primitives/index.js';
 import { normalizePrimitiveActions, sendPrimitiveResponse } from './workflowPrimitiveUtils.js';
 
@@ -11,16 +11,19 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
   const [rationale, setRationale] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
   const [requestingChanges, setRequestingChanges] = useState(false);
+  const responseInFlight = useRef(false);
   const actions = normalizePrimitiveActions(payload, fallbackActions);
   const checkpoints = Array.isArray(payload.checkpoints) ? payload.checkpoints : payload.items || [];
 
   const breakdown = payload.permissions_breakdown;
   const canOpenBreakdown = breakdown && typeof payload.openPermissionsBreakdown === 'function';
   const submit = async (action) => {
+    if (responseInFlight.current) return;
     if (canOpenBreakdown && action.id === 'request_changes' && !requestingChanges) {
       setRequestingChanges(true);
       return;
     }
+    responseInFlight.current = true;
     setSubmittingAction(action.id);
     try {
       await sendPrimitiveResponse(onResponse, action, {
@@ -28,6 +31,7 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
         workflow_name: workflowName,
       });
     } finally {
+      responseInFlight.current = false;
       setSubmittingAction('');
     }
   };
