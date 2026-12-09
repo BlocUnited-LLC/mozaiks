@@ -116,6 +116,7 @@ If you need to start a local database, follow
 
 ### 3. Set a provider key
 
+You can open Studio without a key, but set an LLM API key before running builds.
 Studio defaults to Gemini when available. Set `GEMINI_API_KEY` for Gemini.
 To use Studio’s OpenAI choice, set `OPENAI_API_KEY`:
 

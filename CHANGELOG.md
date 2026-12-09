@@ -1608,6 +1608,12 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- The admin API's stats, runs, sessions and usage reads now honour an
+  admin's app binding. An admin whose sign-in token carries an app claim
+  (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an
+  `app_id` naming another app is refused with 403, and no `app_id` means its
+  own app rather than every app. Admins whose tokens carry no app claim, such
+  as a deployment's operator, can still filter by any app or read them all.
 - Updated the AG2 runtime, provider extras and ACP images from 1.3.0 to 1.3.4
   for CVE-2026-141554 (GHSA-xhqj-2fcc-8vf7, low). In AG2 1.3.0 to 1.3.3, a
   `SandboxShellTool` created with `readonly=True` and `ignore` patterns let a
