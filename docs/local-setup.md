@@ -12,8 +12,8 @@ Use one setup path at a time:
 
 | Path | Use When | Environment |
 | --- | --- | --- |
-| Public package install | You want to create and use local Mozaiks workspaces | Install with `python -m pip install mozaiks`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
-| Repo contributor setup | You are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
+| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install mozaiks`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
+| Repo contributor setup (source checkout) | You want current Studio and Factory with Gemini, or are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
 | Standalone workspace setup | A generated app workspace is being developed as its own repo | `.venv` lives inside that app workspace; run that workspace's `scripts/run-studio` |
 
 Do not create a shared `.venv` in the parent folder that contains multiple
@@ -37,7 +37,8 @@ set `MONGO_URI` and launch repo scripts with `-SkipInfra`.
 - Python 3.11+
 - Node.js 20.19+ or 22.12+ (required by the Vite 8 frontend toolchain)
 - MongoDB Atlas or a local MongoDB server
-- a credential and installed SDK for the selected LLM provider; OpenAI is the default
+- a credential and installed SDK for the selected LLM provider. In the current source checkout,
+  Studio defaults to Gemini when Gemini is available.
 
 Tree-sitter parser packages are installed with Mozaiks itself. They are the
 baseline parser path for source-backed App Intelligence; deterministic
@@ -81,8 +82,7 @@ services, and opens Studio.
 
 ## Manual Editable Setup
 
-Use this only when you need to run each step yourself from a cloned `mozaiks/`
-repo:
+From the cloned `mozaiks/` repo, create an isolated environment and install the checkout:
 
 === "Windows"
 
