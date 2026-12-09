@@ -4,7 +4,6 @@ Usage:
     cd mozaiks
     python scripts/smoke_appplan_persistent_projects.py
     python scripts/smoke_appplan_persistent_projects.py --save-fixture
-    python scripts/smoke_appplan_persistent_projects.py --model gpt-5-nano
 
 What it does:
     1. Builds AppPlanAgent system prompt from agents.yaml.
@@ -20,9 +19,8 @@ What it does:
                 tests/fixtures/appplan_persistent_projects_output.json for
                 pytest fixture replay.
 
-Environment:
-    OPENAI_API_KEY     Required for live run.
-    DEFAULT_LLM_MODEL  Override model (default: gpt-5-nano).
+Live execution requires a qualified Luna Responses route and an approved output bound.
+The CLI refuses until that route is available.
 """
 
 from __future__ import annotations
@@ -30,13 +28,17 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+if __name__ == "__main__":
+    from smoke_luna_responses import MODEL, call_inert_luna, preflight
+else:
+    from scripts.smoke_luna_responses import MODEL, call_inert_luna, preflight
 
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 
@@ -134,27 +136,11 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise ValueError(f"Could not extract JSON from response:\n{text[:600]}")
 
 
-def _call_openai(system_message: str, user_message: str, model: str) -> str:
-    try:
-        from openai import OpenAI  # type: ignore
-    except ImportError as exc:
-        raise ImportError("openai package required: pip install openai") from exc
-
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY environment variable not set")
-
-    client = OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": user_message},
-        ],
-        temperature=0.1,
-        timeout=120,
+def _call_openai(system_message: str, user_message: str, *, transport=None, max_output_tokens=None) -> str:
+    return call_inert_luna(
+        system_message, user_message, transport=transport,
+        max_output_tokens=max_output_tokens, timeout=120,
     )
-    return response.choices[0].message.content or ""
 
 
 def _validate_plan(plan: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -289,7 +275,14 @@ def check_plan_shape(plan: dict[str, Any], *, data_contract: dict[str, Any]) -> 
     return violations
 
 
-def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
+def run(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -> int:
+    try:
+        preflight(transport, max_output_tokens)
+        if save_fixture:
+            raise ValueError("Inert smoke runs cannot write historical fixtures")
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     print("=" * 72)
     print("AppPlanAgent Persistent Projects Planning Smoke Test")
     print("=" * 72)
@@ -321,23 +314,23 @@ def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
         return 1
     print(f"      Final prompt: {len(system_message):,} chars")
 
-    print(f"\n[3/6] Calling OpenAI ({model})...")
+    print(f"\n[3/6] Calling Luna ({MODEL})...")
     print(f"      User request: {USER_REQUEST}")
     try:
         response_text = _call_openai(
             system_message, USER_REQUEST + "\nApproved data_contract (consume unchanged):\n"
-            + json.dumps(_approved_context()["data_contract"]), model,
+            + json.dumps(_approved_context()["data_contract"]),
+            transport=transport, max_output_tokens=max_output_tokens,
         )
     except Exception as exc:
-        print(f"      ERROR: LLM call failed - {exc}")
+        print(f"      ERROR: LLM call failed - {type(exc).__name__}")
         return 1
 
     print("\n[4/6] Parsing AppBuildPlan JSON...")
     try:
         raw = _extract_json(response_text)
     except Exception as exc:
-        print(f"      ERROR: JSON parse failed - {exc}")
-        print(response_text[:800])
+        print(f"      ERROR: JSON parse failed - {type(exc).__name__}")
         return 1
     plan = raw.get("AppBuildPlan") or raw
     if not isinstance(plan, dict):
@@ -350,7 +343,7 @@ def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
     try:
         ctx_data, result_msg = _validate_plan(plan)
     except Exception as exc:
-        print(f"      Validation: FAILED - {exc}")
+        print(f"      Validation: FAILED - {type(exc).__name__}")
         return 1
     if ctx_data.get("app_plan_ready") is not True:
         print(f"      ERROR: app_plan_ready={ctx_data.get('app_plan_ready')!r}")
@@ -379,13 +372,6 @@ def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
 
 
 def main() -> int:
-    try:
-        from dotenv import load_dotenv  # type: ignore
-
-        load_dotenv(_REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
     parser = argparse.ArgumentParser(
         description="AppPlanAgent persistent projects planning smoke test",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -396,13 +382,8 @@ def main() -> int:
         action="store_true",
         help="Save plan output to tests/fixtures/appplan_persistent_projects_output.json",
     )
-    parser.add_argument(
-        "--model",
-        default=os.getenv("DEFAULT_LLM_MODEL", "gpt-5-nano"),
-        help="OpenAI model to use (default: gpt-5-nano or DEFAULT_LLM_MODEL env var)",
-    )
     args = parser.parse_args()
-    return run(save_fixture=args.save_fixture, model=args.model)
+    return run(save_fixture=args.save_fixture)
 
 
 if __name__ == "__main__":

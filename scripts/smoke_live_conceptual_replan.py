@@ -4,7 +4,6 @@ Usage:
     cd mozaiks
     python scripts/smoke_live_conceptual_replan.py
     python scripts/smoke_live_conceptual_replan.py --save-fixture
-    python scripts/smoke_live_conceptual_replan.py --model gpt-5-nano
     python scripts/smoke_live_conceptual_replan.py --fixture-path tests/fixtures/live_conceptual_replan_output.json
 
 What is live (real LLM + real code):
@@ -46,9 +45,8 @@ Scenario: CRM -> Marketplace conceptual pivot
     16. No custom React in preserved_paths
     17. carry_forward_report shape valid (all required keys present)
 
-Environment:
-    OPENAI_API_KEY     Required for live run.
-    DEFAULT_LLM_MODEL  Override model (default: gpt-5-nano).
+Live execution requires a qualified Luna Responses route and an approved output bound.
+The CLI refuses until that route is available.
 """
 
 from __future__ import annotations
@@ -57,7 +55,6 @@ import argparse
 import asyncio
 import importlib.util
 import json
-import os
 import re
 import sys
 import tempfile
@@ -66,6 +63,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import yaml
+
+if __name__ == "__main__":
+    from smoke_luna_responses import MODEL, call_inert_luna, preflight
+else:
+    from scripts.smoke_luna_responses import MODEL, call_inert_luna, preflight
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -177,13 +179,6 @@ _MARKETPLACE_TOKENS = (
 # ---------------------------------------------------------------------------
 
 
-def _load_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv  # type: ignore
-        load_dotenv(_REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
 
 def _load_module(path: Path, module_name: str) -> Any:
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -286,27 +281,11 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise ValueError(f"Could not extract JSON from response:\n{text[:600]}")
 
 
-def _call_openai(system_message: str, user_message: str, model: str) -> str:
-    try:
-        from openai import OpenAI  # type: ignore
-    except ImportError as exc:
-        raise ImportError("openai package required: pip install openai") from exc
-
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY environment variable not set")
-
-    client = OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": user_message},
-        ],
-        temperature=0.1,
-        timeout=180,
+def _call_openai(system_message: str, user_message: str, *, transport=None, max_output_tokens=None) -> str:
+    return call_inert_luna(
+        system_message, user_message, transport=transport,
+        max_output_tokens=max_output_tokens, timeout=180,
     )
-    return response.choices[0].message.content or ""
 
 
 def _write_crm_workspace(tmp_dir: Path) -> None:
@@ -447,7 +426,7 @@ def _build_benchmark_system_message() -> str:
     )
 
 
-def _run_appplan_agent(model: str) -> dict[str, Any]:
+def _run_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
     """Call AppPlanAgent live via OpenAI with conceptual_replan context."""
     print("  [2a] Building focused system message (key agents.yaml sections + carry-forward schema)...")
     system_message = _build_benchmark_system_message()
@@ -481,8 +460,9 @@ def _run_appplan_agent(model: str) -> dict[str, Any]:
         '"capability_packs": [...], "build_tasks": [...]}}'
     )
 
-    print(f"  [2b] Calling OpenAI ({model})...")
-    response_text = _call_openai(system_message, user_message, model)
+    print(f"  [2b] Calling Luna ({MODEL})...")
+    response_text = _call_openai(system_message, user_message, transport=transport,
+                                 max_output_tokens=max_output_tokens)
     print(f"       Response: {len(response_text):,} chars")
 
     print("  [2c] Parsing AppBuildPlan JSON...")
@@ -688,8 +668,15 @@ def _validate_output(
 # ---------------------------------------------------------------------------
 
 
-async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
-    _load_dotenv()
+async def run_benchmark(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -> int:
+    try:
+        preflight(transport, max_output_tokens)
+        if save_fixture:
+            raise ValueError("Inert smoke runs cannot write historical fixtures")
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    model = MODEL
 
     print("=" * 72)
     print("Live LLM Conceptual Replan Benchmark: CRM -> Marketplace")
@@ -703,7 +690,7 @@ async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano"
     try:
         routing = await _run_routing()
     except Exception as exc:
-        print(f"  ERROR: routing failed -- {exc}")
+        print(f"  ERROR: routing failed -- {type(exc).__name__}")
         return 1
     route = routing.get("route")
     print(f"  route={route!r}, change_class={routing.get('change_class')!r}")
@@ -713,9 +700,9 @@ async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano"
     # Phase 2: Live LLM AppPlanAgent
     print("\n[2/4] Live LLM -- AppPlanAgent (conceptual_replan)...")
     try:
-        agent_output = _run_appplan_agent(model)
+        agent_output = _run_appplan_agent(transport=transport, max_output_tokens=max_output_tokens)
     except Exception as exc:
-        print(f"  ERROR: LLM call failed -- {exc}")
+        print(f"  ERROR: LLM call failed -- {type(exc).__name__}")
         return 1
     plan = agent_output["plan"]
 
@@ -727,7 +714,7 @@ async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano"
         try:
             report = await _run_preservation(plan, tmp_dir)
         except Exception as exc:
-            print(f"  ERROR: Phase 7A failed -- {exc}")
+            print(f"  ERROR: Phase 7A failed -- {type(exc).__name__}")
             return 1
 
     preserved_count = len(report.get("preserved_paths") or [])
@@ -803,12 +790,6 @@ async def run_benchmark(*, save_fixture: bool = False, model: str = "gpt-5-nano"
 
 
 def main() -> int:
-    try:
-        from dotenv import load_dotenv  # type: ignore
-        load_dotenv(_REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
     parser = argparse.ArgumentParser(
         description="Live LLM conceptual_replan benchmark",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -821,11 +802,6 @@ def main() -> int:
         help="Write output to tests/fixtures/live_conceptual_replan_output.json",
     )
     parser.add_argument(
-        "--model",
-        default=os.getenv("DEFAULT_LLM_MODEL", "gpt-5-nano"),
-        help="OpenAI model to use (default: gpt-5-nano)",
-    )
-    parser.add_argument(
         "--fixture-path",
         default=None,
         help="Override fixture output path",
@@ -836,7 +812,7 @@ def main() -> int:
     if args.fixture_path:
         _FIXTURE_PATH = Path(args.fixture_path)
 
-    return asyncio.run(run_benchmark(save_fixture=args.save_fixture, model=args.model))
+    return asyncio.run(run_benchmark(save_fixture=args.save_fixture))
 
 
 if __name__ == "__main__":
