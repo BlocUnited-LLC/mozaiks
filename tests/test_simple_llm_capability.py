@@ -861,3 +861,45 @@ async def test_generate_response_renders_workspace_context_lines(monkeypatch) ->
     assert "Workspace apps: 8 total — 8 draft" in system_content
     assert "Active workflows: ValueEngine" in system_content
     assert "Empty:" not in system_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-5-nano", "gpt-5-nano-2025-08-07"])
+@pytest.mark.parametrize("responses", [False, True], ids=["chat-completions", "responses"])
+@pytest.mark.parametrize("override", ["explicit", "model-only", "payload"])
+async def test_capability_retired_model_cannot_be_submitted(model, responses, override, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    default = {"api_type": "openai", "model": "gpt-5-mini", "api_key": "synthetic-key"}
+    monkeypatch.setattr(simple_llm, "get_llm_config", AsyncMock(return_value=(None, {"config_list": [default]})))
+    wallet = AsyncMock()
+    client = _FakeClient({
+        "choices": [{"message": {"content": "inert reply"}}],
+        "output_text": "inert reply",
+        "usage": {"total_tokens": 3},
+    })
+    monkeypatch.setattr(simple_llm, "create_gemini_http_client", lambda _: client)
+    service = SimpleLLMCapabilityService(token_usage_guard=wallet)
+    config = {"use_responses_api": responses}
+    extra_payload = None
+    if override == "explicit":
+        config.update(default, model=model)
+    elif override == "model-only":
+        config["model"] = model
+    else:
+        config.update(default)
+        extra_payload = {"model": model}
+
+    try:
+        with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+            await service.generate_chat_completion(
+                messages=[{"role": "user", "content": "fixture prompt"}],
+                llm_config=config,
+                extra_payload=extra_payload,
+                app_id="fixture-app",
+                user_id="fixture-user",
+            )
+        assert client.calls == []
+        wallet.check_or_raise.assert_not_awaited()
+    finally:
+        await service.aclose()
