@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import site
+import stat
 import subprocess
 import sys
 import tempfile
@@ -648,6 +649,50 @@ def test_imported_probe_mount_excludes_app_python(tmp_path):
     assert {path.relative_to(plan_root).as_posix() for path in plan_root.rglob("*") if path.is_file()} == {
         "app.json", "data/contract.json", "modules/tasks/module.yaml",
     }
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX bind-mount mode contract")
+def test_imported_smoke_stages_readable_mounts_under_restrictive_umask(tmp_path):
+    source = tmp_path / "source"
+    files = {
+        "app.json": b"{}",
+        "data/contract.json": b"{}",
+        "modules/books/module.yaml": b"schema_version: mozaiks.module.v1\n",
+        "modules/books/contracts/fixtures.yaml": b"{}",
+        "modules/books/backend/handler.py": b"# observer must not receive app code",
+        "private-notes.txt": b"not a declarative input",
+    }
+    for relative, content in files.items():
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    digests = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+
+    original_umask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as temporary:
+            private_root = Path(temporary)
+            app, plan = private_root / "app", private_root / "plan"
+            app_runtime_smoke._copy_imported_app(source, app, expected_sha256=digests)
+            app_runtime_smoke._copy_probe_plan(app, plan)
+            assert stat.S_IMODE(private_root.stat().st_mode) == 0o700
+            for mount, expected in (
+                (app, files),
+                (plan, {name: content for name, content in files.items()
+                        if not name.endswith((".py", ".txt"))}),
+            ):
+                assert stat.S_IMODE(mount.stat().st_mode) == 0o755
+                actual = {}
+                for path in mount.rglob("*"):
+                    mode = path.lstat().st_mode
+                    if stat.S_ISDIR(mode):
+                        assert stat.S_IMODE(mode) == 0o755
+                    else:
+                        assert stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o644
+                        actual[path.relative_to(mount).as_posix()] = path.read_bytes()
+                assert actual == expected
+    finally:
+        os.umask(original_umask)
 
 
 async def test_contained_server_refuses_recorded_boot_failure(monkeypatch):

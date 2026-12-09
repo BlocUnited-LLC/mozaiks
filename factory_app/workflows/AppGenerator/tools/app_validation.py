@@ -1281,6 +1281,15 @@ def require_contained_imported_smoke_runner():
     return runner
 
 
+# App output contributes to smoke.output, so that check cannot suppress repair.
+_SMOKE_INFRASTRUCTURE_CHECKS = frozenset({"smoke.environment", "smoke.container", "smoke.cleanup"})
+_UNVERIFIED_SMOKE_CHECKS = _SMOKE_INFRASTRUCTURE_CHECKS | {"smoke.observer", "smoke.error"}
+
+
+def _smoke_has_check(smoke: dict[str, Any], checks: frozenset[str]) -> bool:
+    return any(item.get("check") in checks for item in smoke.get("failed_tests", []))
+
+
 async def _app_runtime_smoke_result(
     generated_files: dict[str, str], *, binary_assets: dict[str, bytes] | None = None,
     contained_imported_source: bool = False,
@@ -2343,6 +2352,7 @@ async def run_app_bundle_acceptance_gate(
         "resolved_capability_packs": resolved_capability_packs,
         **subresults,
     }
+    smoke_unverified = _smoke_has_check(runtime_smoke_result, _UNVERIFIED_SMOKE_CHECKS)
     repair_diagnostics = [
         *planned_diagnostics,
         *[{"error": error} for error in all_scan_errors],
@@ -2356,13 +2366,15 @@ async def run_app_bundle_acceptance_gate(
         *[
             {**item, "error": f"app_runtime_smoke: {item['error']}"}
             for item in runtime_smoke_result.get("failed_tests", [])
-            if not (item.get("check") == "boot.app_load" and not app_runtime_load_result.get("passed"))
+            if item.get("check") not in _UNVERIFIED_SMOKE_CHECKS
+            and not (item.get("check") == "boot.app_load" and not app_runtime_load_result.get("passed"))
         ],
     ]
-    recovery_request = prepare_task_recovery(context_variables)
+    recovery_request = None if smoke_unverified else prepare_task_recovery(context_variables)
+    result[INFRASTRUCTURE_FAILURE] = _smoke_has_check(runtime_smoke_result, _SMOKE_INFRASTRUCTURE_CHECKS)
     bundle_repair = _prepare_bundle_repair(
         {"passed": acceptance_passed, "diagnostics": repair_diagnostics},
-        context_variables, select_repairs=recovery_request is None and not acceptance_passed,
+        context_variables, select_repairs=not smoke_unverified and recovery_request is None and not acceptance_passed,
     )
     result["bundle_repair"] = bundle_repair
     result["task_recovery_request"] = recovery_request
@@ -2694,10 +2706,15 @@ def _log_validation_outcome(
     acceptance_status = acceptance_status if isinstance(acceptance_status, str) and acceptance_status in {"passed", "failed", "pending", "skipped"} else None
     status = (validation or {}).get("validation_status")
     status = status if isinstance(status, str) and status in {"passed", "failed", "pending", "skipped"} else None
-    infrastructure = (validation or {}).get(INFRASTRUCTURE_FAILURE)
+    infrastructure = (True if acceptance.get(INFRASTRUCTURE_FAILURE) is True
+                      else (validation or {}).get(INFRASTRUCTURE_FAILURE))
     infrastructure = infrastructure if type(infrastructure) is bool else None
     report = {
         "stage": "app_validation",
+        "unverified_smoke_checks": sorted({
+            item["check"] for item in (acceptance.get("app_runtime_smoke") or {}).get("failed_tests", [])
+            if item.get("check") in _UNVERIFIED_SMOKE_CHECKS
+        }),
         "chat_id_hash": _diagnostic_id(_context_get(context_variables, "chat_id")),
         "outcome": outcome,
         "failed_task_count": len(failed),
@@ -2752,9 +2769,12 @@ def _record_validation_outcome(
     # so only an outcome with neither ends the run (transition_graph.yaml).
     unverified = not passed and (
         acceptance.get("status") == "pending"
+        or _smoke_has_check(acceptance.get("app_runtime_smoke") or {}, _UNVERIFIED_SMOKE_CHECKS)
         or (acceptance.get("passed") is True and (validation or {}).get("validation_status") in {"pending", "skipped"})
     )
-    infrastructure = not passed and bool((validation or {}).get(INFRASTRUCTURE_FAILURE))
+    infrastructure = not passed and bool(
+        acceptance.get(INFRASTRUCTURE_FAILURE) or (validation or {}).get(INFRASTRUCTURE_FAILURE)
+    )
     ends_run = not passed and repair.get("target_agent") is None and recovery_request is None
     _context_set(context_variables, "app_validation_ends_run", ends_run)
     _context_set(
