@@ -35,7 +35,7 @@ snapshot.
 | Graph | Source of truth | Runtime critical? | FalkorDB role |
 | --- | --- | --- | --- |
 | `artifact_dependency_graph` | `factory_app/workflows/extended_orchestration/extension_registry.json` | Yes, for artifact invalidation and refinement impact | Optional backend mirror |
-| Workflow sequences and transitions | Registry `workflow_sequences[]` and `transitions[]` | Yes, for phase routing and context handoff | Optional backend mirror |
+| `workflow_sequence` / handoffs | Registry `workflow_sequences[]` and `transitions[]` | Yes, for phase routing and context handoff | Optional backend mirror |
 | Workflow-local agent transitions | Workflow `transition_graph.yaml` and loaded AG2 handoffs | Yes, for agent transitions within a workflow | Optional backend mirror |
 | Task-batch execution DAG | Workflow `extended_orchestration/task_batches.yaml`, approved task inputs and dependencies, and durable task checkpoints | Yes, for task readiness, execution, and recovery | Inspection only |
 | Refinement Engine refinement impact graph | `factory_app/refinement_harness/config/harness.yaml`, artifact metadata, app context policy, and artifact dependency config | Yes, for refinement routing and stale artifact decisions | Optional backend mirror |
