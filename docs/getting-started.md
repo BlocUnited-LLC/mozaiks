@@ -197,7 +197,7 @@ not replace them.
 
 ??? "Builds fail or hang"
     Make sure the selected model’s provider key is set in the current shell
-    session. You can open Studio without a key, but builds require one.
+    session. You can open Studio without a key but builds will not run.
 
 ---
 
