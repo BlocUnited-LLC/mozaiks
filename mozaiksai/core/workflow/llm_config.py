@@ -43,6 +43,7 @@ from mozaiksai.core.adapters.llm_fallback import (
     DEFAULT_MODELS_BY_API_TYPE,
     MODEL_API_KEY_ENV_NAMES,
     build_fallback_config_list,
+    configured_default_model,
     resolve_configured_provider_key,
     resolve_structured_output_mode,
 )
@@ -175,7 +176,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                     raise ValueError("Stored LLM provider must be an object")
                 api_type = str(provider.get("api_type") or "openai").strip().lower()
                 model = provider.get("model") or provider.get("Model") or provider.get("name")
-                model = model or os.getenv("DEFAULT_LLM_MODEL")
+                model = model or configured_default_model(api_type)
                 if not model:
                     raise ValueError("Stored LLM provider requires an explicit model")
                 key = provider.get("api_key") or provider.get("ApiKey")
@@ -211,7 +212,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
             api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
             primary_model = (
                 os.getenv("LLM_PRIMARY_MODEL", "").strip()
-                or os.getenv("DEFAULT_LLM_MODEL", "").strip()
+                or configured_default_model(api_type)
                 or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
             )
             if not primary_model:

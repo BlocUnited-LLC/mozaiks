@@ -169,6 +169,14 @@ DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
 DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL}
 
 
+def configured_default_model(api_type: str) -> str | None:
+    """Keep the generic model override from crossing into an OpenAI route."""
+    model = _env("DEFAULT_LLM_MODEL").strip()
+    if api_type == "openai" and model.lower().removeprefix("models/").startswith("gemini-"):
+        return None
+    return model or None
+
+
 def require_active_model(model: str) -> None:
     model_id = model.strip().lower()
     if model_id == "gpt-5-nano" or model_id.startswith("gpt-5-nano-"):
@@ -268,7 +276,7 @@ def build_fallback_config_list(
     if resolved_api_type not in MODEL_API_KEY_ENV_NAMES:
         raise ValueError("Unsupported LLM provider api_type")
     resolved_primary = (
-        primary_model or _env("LLM_PRIMARY_MODEL") or _env("DEFAULT_LLM_MODEL")
+        primary_model or _env("LLM_PRIMARY_MODEL") or configured_default_model(resolved_api_type)
         or DEFAULT_MODELS_BY_API_TYPE.get(resolved_api_type)
     )
     if not resolved_primary:
