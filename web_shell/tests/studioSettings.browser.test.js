@@ -148,7 +148,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     const errors = [];page.on('pageerror', error => errors.push(error.message));
     try {
       await page.goto(origin + '/apps/first-dashboard/billing');
-      await expect(page.getByRole('heading', { name: 'Subscription', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Customer plans', exact: true, level: 1 })).toBeVisible();
       await expect(page.getByText('Plans in selected build', { exact: true })).toBeVisible();
       await expect(page.getByText('$0.00 / month', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Edit subscription', exact: true }).click();
@@ -253,7 +253,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByText('The selected build changed. Refresh settings before editing.', { exact: true })).toBeVisible();
       await expect(page).toHaveURL(/first-dashboard\/billing$/);
       payload = { ...billing, settings_refinement: undefined };
-      await page.reload();await expect(page.getByRole('heading', { name: 'Subscription', exact: true })).toBeVisible();
+      await page.reload();await expect(page.getByRole('heading', { name: 'Customer plans', exact: true, level: 1 })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Edit subscription', exact: true })).toHaveCount(0);
       payload = { status: 'configured', dashboard_app_id: 'first-dashboard', app_name: 'First app', theme: { theme: { primary: '#123456', font: 'Inter' } }, settings_refinement: { ...descriptor, artifact_kind: 'app_bundle', artifact_key: 'app_bundle', selection: { ...selection, kind: 'branding', artifact_version_id: 'selected-bundle' } } };
       pending = { decision_id: 'subscription-pending', metadata: { settings_selection: selection } };
