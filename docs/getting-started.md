@@ -12,12 +12,21 @@ apps. No separate parser setup is required.
 
 ## 1. Install
 
+Use a source checkout for the current Studio and Factory with Gemini.
+
 ```bash
-python -m pip install mozaiks
+git clone https://github.com/BlocUnited-LLC/mozaiks.git
+cd mozaiks
 ```
 
-For framework development, clone the repository and run
-`python -m pip install -e ".[dev]"` instead.
+Follow [Local Setup’s editable install steps](local-setup.md#manual-editable-setup)
+to create and activate a virtual environment and install the checkout. Keep that
+environment active for the remaining commands.
+
+The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
+0.2.0 release from October 2026 and predates the Gemini setup below. Use
+`python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you
+need that release.
 
 ## 2. Start MongoDB
 
