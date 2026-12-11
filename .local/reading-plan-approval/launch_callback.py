@@ -204,7 +204,12 @@ async def main(root):
                     or len({actor["subject"], *(reader["subject"] for reader in readers)}) != 3
                     or any(not reader["username"].startswith("fixture-reader-") for reader in readers)):
                 raise ValueError("independent v2 fixture readers required")
-            for mode in ("seed", "cancel", "confirm"):
+            positive = root / "reading-v2-positive.json"
+            positive_only = positive.exists()
+            if positive_only and private_json(root, positive.name) != {"positiveOnly": True}:
+                raise ValueError("invalid positive-only fixture selection")
+            modes = ("seed", "confirm") if positive_only else ("seed", "cancel", "confirm")
+            for mode in modes:
                 try:
                     run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                                  issuer=issuer, readers=readers, mode=mode, **inventory)
@@ -225,7 +230,7 @@ async def main(root):
                     raise
 
                 preview_id = preview["session_id"]
-                count = {"seed": 0, "cancel": 3, "confirm": 9}[mode]
+                count = {"seed": 0, "cancel": 3, "confirm": 6 if positive_only else 9}[mode]
                 check = f"""
 import time, urllib.error, urllib.request
 for _ in range(15):

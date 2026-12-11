@@ -61,11 +61,11 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|preview_http_preflight|credentialless_browser_start"
                           r"|preview_login|preview_navigation|preview_login_action|issuer_redirect|token_exchange|signed_callback|authorized_preview_read|browser_close|container_create"
-                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_mongo_cancel|v2_mongo_confirm|v2_reader_sign_in|v2_owned_row|v2_select_radio|v2_workflow_button|v2_workflow_trigger|v2_workflow_socket|v2_approval_heading|v2_approval_proposal|v2_decision_click|v2_decision_settled|v2_reload_readback|v2_reload_goto|v2_reload_document|v2_reload_auth|v2_reload_fetch|v2_mongo_decline_after_error) result=(failed|passed)", line):
+                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_mongo_cancel|v2_mongo_confirm|v2_reader_sign_in|v2_owned_row|v2_select_radio|v2_workflow_button|v2_workflow_trigger|v2_workflow_socket|v2_approval_heading|v2_approval_proposal|v2_decision_click|v2_decision_settled|v2_reload_readback|v2_decline_terminal|v2_reload_books_ready|v2_reload_goto|v2_reload_document|v2_reload_auth|v2_reload_fetch|v2_mongo_decline_after_error) result=(failed|passed)", line):
             yield line
         elif re.fullmatch(r"reading_plan_(preview_navigation|v2_workflow_trigger|v2_reload_readback)_http=[1-5][0-9]{2}", line):
             yield line
-        elif re.fullmatch(r"reading_plan_browser_error=v2_(reader_sign_in|owned_row|select_radio|workflow_button|workflow_trigger|workflow_socket|approval_heading|approval_proposal|decision_click|decision_settled|reload_readback|reload_goto|reload_document|reload_auth|reload_fetch) category=(timeout|assertion|error)", line):
+        elif re.fullmatch(r"reading_plan_browser_error=v2_(reader_sign_in|owned_row|select_radio|workflow_button|workflow_trigger|workflow_socket|approval_heading|approval_proposal|decision_click|decision_settled|reload_readback|decline_terminal|reload_books_ready|reload_goto|reload_document|reload_auth|reload_fetch) category=(timeout|assertion|error)", line):
             yield line
         elif re.fullmatch(rf"reading_plan_browser_phase={SEED_PHASE_PATTERN} result=(failed|passed)", line):
             yield line
@@ -95,7 +95,7 @@ def report_failure(phase, error):
     status = f" exit={code}" if type(code) is int and -255 <= code <= 255 else ""
     print(f"reading_plan_fixture_phase={phase} result=failed class={category}{status}", flush=True)
 
-def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None, reader_v2=False):
+def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None, reader_v2=False, positive_only=False):
     images = (preview_image, browser_image, keycloak_image, mongo_image)
     if any(not image.startswith("sha256:") or not ID.fullmatch(image[7:]) for image in images):
         raise ValueError("fixture job only accepts immutable local images")
@@ -131,7 +131,11 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
                 or info["Labels"].get(LABEL) != job or info["Id"] != network):
             raise RuntimeError("fixture network boundary rejected")
         realm = realm_payload(owner, registrar_secret)
+        if positive_only and not reader_v2:
+            raise ValueError("positive-only mode requires the v2 fixture")
         if reader_v2:
+            if positive_only:
+                private_write(root, "reading-v2-positive.json", {"positiveOnly": True})
             sys.path.insert(0, str(ROOT.with_name("reading-plan-approval-v2")))
             from fixture_v2 import reader_identities, realm_with_readers
 
@@ -262,13 +266,14 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
         require_public_job(os.environ, sys.platform)
-        if sys.argv[1:] not in ([], ["--reader-v2"]):
+        if sys.argv[1:] not in ([], ["--reader-v2"], ["--reader-v2-positive"]):
             raise ValueError("unknown fixture mode")
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="reading-approval-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             run_owned(Path(temporary), preview_image=os.environ["READING_PREVIEW_IMAGE"],
                       browser_image=os.environ["READING_BROWSER_IMAGE"],
-                      keycloak_image=os.environ["READING_KEYCLOAK_IMAGE"], mongo_image=os.environ["READING_MONGO_IMAGE"], reader_v2=(sys.argv[1:] == ["--reader-v2"]))
+                      keycloak_image=os.environ["READING_KEYCLOAK_IMAGE"], mongo_image=os.environ["READING_MONGO_IMAGE"], reader_v2=bool(sys.argv[1:]),
+                      positive_only=(sys.argv[1:] == ["--reader-v2-positive"]))
     except Exception as error:
         print(f"reading_plan_fixture_job=failed category={type(error).__name__}", file=sys.stderr)
         raise SystemExit(1) from None

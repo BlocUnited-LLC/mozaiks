@@ -299,14 +299,27 @@ def test_reload_waits_for_exact_reader_and_usable_session(capsys):
 import assert from 'node:assert/strict';
 import {readPlanAfterReload} from DRIVER;
 globalThis.window = {};
-globalThis.location = {origin: 'http://127.0.0.1:3000'};
+globalThis.location = {origin: 'http://127.0.0.1:3000', pathname: '/books'};
 let installed = 0;
 let authAttempts = 0;
 let fetches = 0;
+let reloads = 0;
+let readyBeforeReload = false;
 const page = {
   goto: async () => {},
-  reload: async () => { delete window.mozaiksAuth; },
+  reload: async () => {
+    assert(readyBeforeReload);
+    reloads++;
+    delete window.mozaiksAuth;
+  },
   waitForFunction: async (predicate, subject) => {
+    if (!reloads) {
+      assert.equal(await predicate(subject), false);
+      window.mozaiksAuth = {getCurrentUser: async () => ({id:'right-reader'}), getAccessToken: () => 'synthetic'};
+      assert.equal(await predicate(subject), true);
+      readyBeforeReload = true;
+      return;
+    }
     authAttempts++;
     assert.equal(await predicate(subject), false);
     const install = (id, token) => {
@@ -316,10 +329,10 @@ const page = {
     await Promise.resolve().then(() => install('wrong-reader', 'synthetic'));
     authAttempts++;
     assert.equal(await predicate(subject), false);
-    install(subject, null);
+    install(subject.expectedSubject, null);
     authAttempts++;
     assert.equal(await predicate(subject), false);
-    install(subject, 'synthetic');
+    install(subject.expectedSubject, 'synthetic');
     authAttempts++;
     assert.equal(await predicate(subject), true);
   },
@@ -331,10 +344,11 @@ globalThis.fetch = async (url, options) => {
   assert.equal(options.headers.Authorization, 'Bearer synthetic');
   return {status: 200, json: async () => ({plan: null})};
 };
-await page.reload();
+assert.equal(reloads, 0);
 // The old immediate protected action dereferenced the not-yet-installed adapter.
 assert.throws(() => window.mozaiksAuth.getAccessToken(), TypeError);
 const value = await readPlanAfterReload(page, location.origin, 'right-reader', 'fixture-reader-a-book');
+assert.equal(reloads, 1);
 assert.equal(authAttempts, 4);
 assert.equal(fetches, 1);
 assert.deepEqual(value, {status: 200, data: {plan: null}});
@@ -343,7 +357,7 @@ assert.deepEqual(value, {status: 200, data: {plan: null}});
                          text=True, capture_output=True, timeout=10, check=False)
     assert run.returncode == 0, run.stderr
     assert [json.loads(row)["phase"] for row in run.stdout.splitlines()] == [
-        "v2_reload_goto", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
+        "v2_reload_goto", "v2_reload_books_ready", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
     ]
 
 
@@ -380,3 +394,23 @@ def test_decline_snapshot_keeps_browser_failure_primary(monkeypatch, tmp_path, c
     assert list(safe_callback_receipts(capsys.readouterr().out)) == [
         "reading_plan_browser_phase=v2_mongo_decline_after_error result=" + ("failed" if snapshot_fails else "passed")
     ]
+
+
+def test_positive_model_starts_with_a_then_b_without_decline(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    from scripted_model import MODEL
+    from scripted_model_v2 import ModelPositive, ModelV2
+
+    positive = object.__new__(ModelPositive)
+    positive.server = SimpleNamespace(admitted=0)
+    request = {"model": MODEL, "messages": [{"role": "user", "content": "Make a short reading plan."}],
+               "tools": [{"function": {"name": name}} for name in ("read_owned_book", "approve_plan")]}
+    assert ModelPositive.request_limit == 6 and ModelV2.request_limit == 9
+    for index, book in zip((1, 4), BOOKS):
+        response = positive.reply(request, index)
+        invocation, = response["choices"][0]["message"]["tool_calls"]
+        assert json.loads(invocation["function"]["arguments"]) == {"book_id": book}
+    assert positive.server.admitted == 2

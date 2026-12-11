@@ -80,12 +80,15 @@ function action(page, name, fields) {
 export async function readPlanAfterReload(page, origin, subject, bookId) {
   await milestone('v2_reload_goto', () =>
     page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'}));
-  await milestone('v2_reload_document', () => page.reload({timeout: 8000, waitUntil: 'domcontentloaded'}));
-  await milestone('v2_reload_auth', () => page.waitForFunction(async expected => {
+  const booksReady = () => page.waitForFunction(async ({expectedOrigin, expectedSubject}) => {
+    if (location.origin !== expectedOrigin || location.pathname !== '/books') return false;
     const auth = window.mozaiksAuth;
-    if (!auth || (await auth.getCurrentUser())?.id !== expected) return false;
+    if (!auth || (await auth.getCurrentUser())?.id !== expectedSubject) return false;
     return Boolean(await auth.getAccessToken());
-  }, subject, {timeout: 6000}));
+  }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
+  await milestone('v2_reload_books_ready', booksReady);
+  await milestone('v2_reload_document', () => page.reload({timeout: 8000, waitUntil: 'domcontentloaded'}));
+  await milestone('v2_reload_auth', booksReady);
   return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
 }
 
@@ -131,19 +134,34 @@ async function approve(page, origin, index, accepted, subject) {
     const button = document.querySelector('[data-testid="' + testId + '"]');
     return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
   }, accepted ? 'approval-action-approve' : 'approval-action-request_changes', {timeout: 10000}));
-  if (accepted) {
-    let result;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      result = await action(page, 'get_plan', {book_id: books[index]});
-      if (result.status === 200 && result.data.plan === proposal) break;
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
-    assert.deepEqual(result, {status: 200, data: {plan: proposal}});
+  if (!accepted) {
+    await milestone('v2_decline_terminal', async () => {
+      // Keep the real socket alive until the final scripted turn reaches the
+      // existing loopback observer. Mongo is checked independently by the supervisor.
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        const response = await fetch('http://127.0.0.1:18763/count/3', {
+          redirect: 'error', signal: AbortSignal.timeout(1000),
+        });
+        await response.body?.cancel();
+        if (response.status === 204) return;
+        assert.equal(response.status, 409);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      throw new Error('decline terminal turn not observed');
+    });
+    return;
   }
+  let result;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    result = await action(page, 'get_plan', {book_id: books[index]});
+    if (result.status === 200 && result.data.plan === proposal) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.deepEqual(result, {status: 200, data: {plan: proposal}});
   const stored = await readPlanAfterReload(page, origin, subject, books[index]);
   await milestone('v2_reload_readback', () => {
     console.log(JSON.stringify({phase: 'v2_reload_readback', httpStatus: stored.status}));
-    assert.deepEqual(stored, {status: 200, data: {plan: accepted ? proposal : null}});
+    assert.deepEqual(stored, {status: 200, data: {plan: proposal}});
   });
 }
 

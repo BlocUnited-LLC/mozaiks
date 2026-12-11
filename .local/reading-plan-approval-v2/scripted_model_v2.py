@@ -2,6 +2,7 @@
 
 from http.server import HTTPServer
 import json
+import sys
 
 from fixture_v2 import BOOKS, MODEL_REQUEST_LIMIT, plan_from_admitted_book
 from scripted_model import MODEL, Model
@@ -74,7 +75,7 @@ class ModelV2(Model):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path not in {"/count/0", "/count/3", "/count/9"}:
+        if self.path not in {"/count/0", "/count/3", "/count/6", "/count/9"}:
             super().do_GET()
             return
         expected = int(self.path.rsplit("/", 1)[1])
@@ -82,8 +83,20 @@ class ModelV2(Model):
         self.end_headers()
 
 
+class ModelPositive(ModelV2):
+    request_limit = MODEL_REQUEST_LIMIT - 3
+
+    def reply(self, body, index):
+        # Keep the already-qualified A-confirm/B-confirm dialogue and omit
+        # the first three requests reserved for the independent decline run.
+        return super().reply(body, index + 3)
+
+
 if __name__ == "__main__":
-    with HTTPServer(("127.0.0.1", 18763), ModelV2) as server:
+    if sys.argv[1:] not in ([], ["--positive-only"]):
+        raise ValueError("unknown scripted model fixture mode")
+    model = ModelPositive if sys.argv[1:] else ModelV2
+    with HTTPServer(("127.0.0.1", 18763), model) as server:
         server.requests = 0
         server.admitted = 0
         server.serve_forever()

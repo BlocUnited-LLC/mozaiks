@@ -157,6 +157,12 @@ async def main(root):
                     "import runpy,sys;sys.path.insert(0,'/tmp');"
                     "runpy.run_path('/tmp/scripted_model_v2.py',run_name='__main__')"
                 )
+            positive = root / "reading-v2-positive.json"
+            if positive.exists():
+                if (receipt.get("fixtureVersion") != "reader-v2"
+                        or launch_callback.private_json(root, positive.name) != {"positiveOnly": True}):
+                    raise ValueError("invalid positive-only fixture selection")
+                model_command += " --positive-only"
             mark("model_start")
             model = await adapter.run_command(session_id=state.session_id,
                 command=model_command, background=True, timeout_seconds=8)
