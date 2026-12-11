@@ -42,6 +42,6 @@ def browser_command(*, job, network, preview, identity, image, browser_image):
         "--pids-limit=256", "--memory=1g", "--shm-size=256m", "--tmpfs",
         "/tmp:rw,nosuid,nodev,size=128m,mode=1777", "-e", "HOME=/tmp",
         "-e", f"READING_PREVIEW_ORIGIN={PREVIEW_ORIGIN}",
-        "-e", f"READING_BROWSER_RESOLVER=MAP identity {address}, EXCLUDE localhost, MAP * ~NOTFOUND",
+        "-e", f"READING_BROWSER_RESOLVER=MAP identity {address}, EXCLUDE localhost, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND",
         image_id, "node", "/opt/mozaiks-fixture/reading-plan-callback.mjs",
     ]

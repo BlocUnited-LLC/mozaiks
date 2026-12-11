@@ -28,7 +28,8 @@ def test_browser_joins_exact_preview_namespace_without_host_access():
     assert command[command.index("--network") + 1] == "container:" + options["preview"]["Id"]
     assert not set(command) & {"-p", "--publish", "-v", "--mount", "--privileged"}
     assert f"READING_PREVIEW_ORIGIN={PREVIEW_ORIGIN}" in command
-    assert any("MAP identity 172.28.0.3" in arg for arg in command)
+    assert ("READING_BROWSER_RESOLVER=MAP identity 172.28.0.3, EXCLUDE localhost, "
+            "EXCLUDE 127.0.0.1, MAP * ~NOTFOUND") in command
     assert _callback(PREVIEW_ORIGIN, "/auth/callback") == (
         PREVIEW_ORIGIN, PREVIEW_ORIGIN + "/auth/callback")
 

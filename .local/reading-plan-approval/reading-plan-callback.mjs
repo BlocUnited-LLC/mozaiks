@@ -12,7 +12,7 @@ try {
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'fixture_handoff';
   assert.equal(origin, 'http://127.0.0.1:3000');
-  assert.match(resolver, /^MAP identity (?:\d{1,3}\.){3}\d{1,3}, EXCLUDE localhost, MAP \* ~NOTFOUND$/);
+  assert.match(resolver, /^MAP identity (?:\d{1,3}\.){3}\d{1,3}, EXCLUDE localhost, EXCLUDE 127\.0\.0\.1, MAP \* ~NOTFOUND$/);
   let input = '';
   for await (const chunk of process.stdin) {
     input += chunk.toString('utf8');
@@ -29,6 +29,13 @@ try {
     assert(receipt[key]);
     assert.equal(activePreview[key], receipt[key]);
   }
+  phase = 'preview_http_preflight';
+  const preflight = await fetch(origin + '/login', {
+    redirect: 'error', signal: AbortSignal.timeout(4000),
+  });
+  await preflight.body?.cancel();
+  assert.equal(preflight.status, 200);
+  console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'credentialless_browser_start';
   browser = await chromium.launch({headless: true, args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server']});
   const page = await browser.newPage();

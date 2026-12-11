@@ -34,7 +34,7 @@ def callback_input(*, receipt, active_preview, actor, issuer):
 
 
 BROWSER_PHASES = frozenset({
-    "browser_import", "fixture_handoff", "credentialless_browser_start", "preview_login",
+    "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
     "signed_callback", "token_exchange", "authorized_preview_read", "browser_close",
 })

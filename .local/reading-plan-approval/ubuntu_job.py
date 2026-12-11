@@ -58,7 +58,7 @@ def safe_callback_receipts(output):
             "reading_plan_callback_stage="
         ):
             yield line
-        elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|credentialless_browser_start"
+        elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|preview_http_preflight|credentialless_browser_start"
                           r"|preview_login|preview_navigation|preview_login_action|issuer_redirect|token_exchange|signed_callback|authorized_preview_read|browser_close|container_create"
                           r"|container_attach|container_cleanup|client_deregistration|preview_cleanup) result=(failed|passed)", line):
             yield line
