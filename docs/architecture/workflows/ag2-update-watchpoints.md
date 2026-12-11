@@ -18,6 +18,8 @@ replacement plan lives in
 - [Upstream 1.3.4 to 1.4.1 comparison](https://github.com/ag2ai/ag2/compare/v1.3.4...v1.4.1)
 - the adapter retains explicit Chat Completions configuration, defaults Responses
   storage off, and declares Developer API v1beta for the default Gemini model
+- standalone task-batch workers construct AG2 Tasks directly after removal of
+  the deprecated Agent task method in AG2 1.4
 - AG2 docs:
   - <https://docs.ag2.ai/docs/user-guide/network/overview/>
   - <https://docs.ag2.ai/docs/user-guide/network/hub_and_identity/>
