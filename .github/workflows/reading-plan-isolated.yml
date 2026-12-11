@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: factory-launcher-boundary
+  # This GitHub-hosted job owns its VM-local Docker network, identities, and databases.
+  group: factory-reading-plan-callback
   cancel-in-progress: false
 jobs:
   callback:
