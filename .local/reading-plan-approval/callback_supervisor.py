@@ -55,6 +55,15 @@ APPROVAL_RECEIPT = (
 )
 
 
+RELOAD_STEPS = r"(?:navigation|reload|session|read)"
+RELOAD_OUTCOMES = r"(?:headers|passed|navigation|timeout|session|evaluation|token|fetch|fetch_timeout|parse)"
+RELOAD_RECEIPT = (
+    rf"reading_plan_v2_reload_reader=[ab] step={RELOAD_STEPS} outcome={RELOAD_OUTCOMES} "
+    r"http=(?:[1-5][0-9]{2}|none) elapsed_ms=[0-9]{1,6} remaining_ms=[0-9]{1,6}"
+    + "".join(rf"(?: {field}=[0-9]{{1,9}})?" for field in READBACK_LIMIT_FIELDS)
+)
+
+
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
@@ -74,6 +83,24 @@ def browser_receipt(output, *, expected_phase=None):
         except ValueError:
             continue
         if not isinstance(value, dict) or not isinstance(value.get("phase"), str):
+            continue
+        if value["phase"] == "v2_reload_boundary":
+            reader, step, outcome, status, elapsed, remaining, limits = (
+                value.get(key) for key in ("reader", "step", "outcome", "httpStatus", "elapsed_ms", "remaining_ms", "limits")
+            )
+            if (reader in ("a", "b") and isinstance(step, str) and re.fullmatch(RELOAD_STEPS, step)
+                    and isinstance(outcome, str) and re.fullmatch(RELOAD_OUTCOMES, outcome)
+                    and ((type(status) is int and 100 <= status <= 599) if outcome == "headers" else status is None)
+                    and type(elapsed) is int and type(remaining) is int
+                    and 0 <= elapsed <= 150000 and 0 <= remaining <= 150000 and elapsed + remaining == 150000
+                    and isinstance(limits, dict)):
+                numeric = "".join(
+                    f" {field}={limits[field]}" for field in READBACK_LIMIT_FIELDS
+                    if status is not None and type(limits.get(field)) is int and 0 <= limits[field] <= 999_999_999
+                )
+                print(f"reading_plan_v2_reload_reader={reader} step={step} outcome={outcome} "
+                      f"http={status if status is not None else 'none'} elapsed_ms={elapsed} "
+                      f"remaining_ms={remaining}{numeric}", flush=True)
             continue
         if value["phase"] == "v2_approval_boundary":
             reader, sent, status, dismissed, limits = (

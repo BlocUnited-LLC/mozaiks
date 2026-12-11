@@ -93,8 +93,80 @@ function action(page, name, fields, timeout = 4000, observeLimit = false) {
   }, {name, fields, timeout, observeLimit});
 }
 
-export async function readPlanAfterReload(page, origin, subject, bookId) {
-  await milestone('v2_reload_goto', () => {
+export async function diagnoseReloadStep(page, origin, step, report, run) {
+  const receive = response => {
+    const request = response.request();
+    if (request.method() !== 'GET') return;
+    const url = new URL(response.url());
+    if (url.origin !== origin) return;
+    if (step === 'read') {
+      if (url.pathname !== '/api/modules/books/get_plan') return;
+    } else if (url.pathname !== '/books' || !request.isNavigationRequest()
+        || request.frame() !== page.mainFrame()) return;
+    const limits = {};
+    const headers = response.headers();
+    for (const [name, header] of Object.entries({
+      retry_after: 'retry-after', limit: 'x-ratelimit-limit',
+      remaining: 'x-ratelimit-remaining', reset: 'x-ratelimit-reset',
+    })) {
+      const raw = headers[header];
+      if (typeof raw === 'string' && /^[0-9]{1,9}$/.test(raw)) limits[name] = Number(raw);
+    }
+    report(step, 'headers', response.status(), limits);
+  };
+  if (!report) return run();
+  page.on('response', receive);
+  try {
+    let result;
+    try {
+      result = await run();
+    } catch (error) {
+      const kind = step === 'session' ? 'session'
+        : error?.name === 'TimeoutError' ? 'timeout'
+        : step === 'read' ? 'evaluation' : 'navigation';
+      report(step, kind);
+      throw error;
+    }
+    if (result?.failure) {
+      report(step, result.failure);
+      throw new Error('protected reload read failed');
+    }
+    report(step, 'passed');
+    return result;
+  } finally {
+    page.off('response', receive);
+  }
+}
+
+export function reloadProtectedRead(page, bookId) {
+  return page.evaluate(async book => {
+    let token;
+    try {
+      token = await window.mozaiksAuth?.getAccessToken();
+    } catch {
+      return {failure: 'token'};
+    }
+    if (!token) return {failure: 'token'};
+    const url = new URL('/api/modules/books/get_plan', location.origin);
+    url.searchParams.set('book_id', book);
+    let response;
+    try {
+      response = await fetch(url, {headers: {Authorization: 'Bearer ' + token},
+        redirect: 'error', signal: AbortSignal.timeout(4000)});
+    } catch (error) {
+      return {failure: error?.name === 'TimeoutError' ? 'fetch_timeout' : 'fetch'};
+    }
+    try {
+      return {status: response.status, data: await response.json()};
+    } catch {
+      return {failure: 'parse'};
+    }
+  }, bookId);
+}
+
+export async function readPlanAfterReload(page, origin, subject, bookId, report) {
+  const step = (name, phase, run) => milestone(name, () => diagnoseReloadStep(page, origin, phase, report, run));
+  await step('v2_reload_goto', 'navigation', () => {
     if (page.url?.() === origin + '/books') return;
     return page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
   });
@@ -104,15 +176,16 @@ export async function readPlanAfterReload(page, origin, subject, bookId) {
     if (!auth || (await auth.getCurrentUser())?.id !== expectedSubject) return false;
     return Boolean(await auth.getAccessToken());
   }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
-  await milestone('v2_reload_books_ready', booksReady);
-  await milestone('v2_reload_document', async () => {
+  await step('v2_reload_books_ready', 'session', booksReady);
+  await step('v2_reload_document', 'reload', async () => {
     const response = await page.reload({timeout: 8000, waitUntil: 'load'});
     const status = response?.status();
     seedHttp('v2_reload_document', status);
     assert.equal(status, 200);
   });
-  await milestone('v2_reload_auth', booksReady);
-  return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
+  await step('v2_reload_auth', 'session', booksReady);
+  return step('v2_reload_fetch', 'read', () => report
+    ? reloadProtectedRead(page, bookId) : action(page, 'get_plan', {book_id: bookId}));
 }
 
 async function admittedTurns() {
@@ -425,7 +498,15 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     const proposals = [first.proposal, second.proposal];
     await milestone('v2_confirm_privacy', () => checkReaderPrivacy([a, b], proposals));
     await verifyReaderPersistence([a, b], async ({page}, index) => {
-      const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index]);
+      const report = (step, outcome, httpStatus = null, limits = {}) => {
+        const delta = Math.ceil(deadline - performance.now());
+        console.log(JSON.stringify({
+          phase: 'v2_reload_boundary', reader: index === 0 ? 'a' : 'b', step, outcome, httpStatus, limits,
+          elapsed_ms: Math.min(150000, Math.max(0, 150000 - delta)),
+          remaining_ms: Math.min(150000, Math.max(0, delta)),
+        }));
+      };
+      const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index], report);
       await milestone('v2_reload_readback', () => {
         seedHttp('v2_reload_readback', stored.status);
         assert.deepEqual(stored, {status: 200, data: {plan: proposals[index]}});

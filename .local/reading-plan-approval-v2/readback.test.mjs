@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {diagnoseReloadStep, reloadProtectedRead, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -122,4 +122,42 @@ test('reader B fails closed if the scheduled window wait overruns the deadline',
   await assert.rejects(waitForReaderWindow({limit: 60, remaining: 0, reset: 47}, 150000, {
     now: () => time, sleep: async () => { time = 130000; },
   }), /did not complete within fixture deadline/);
+});
+
+test('reload diagnostic records HTTP headers before failed JSON parse and distinguishes no response', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  const originalFetch = globalThis.fetch;
+  globalThis.location = {origin};
+  globalThis.window = {mozaiksAuth: {getAccessToken: async () => 'synthetic-only'}};
+  try {
+    for (const hasHeaders of [true, false]) {
+      const receipts = [];
+      const page = new EventEmitter();
+      page.evaluate = (fn, arg) => fn(arg);
+      globalThis.fetch = async () => {
+        if (!hasHeaders) throw new TypeError('private network exception');
+        page.emit('response', {
+          request: () => ({method: () => 'GET'}),
+          url: () => origin + '/api/modules/books/get_plan?book_id=private',
+          status: () => 502,
+          headers: () => ({'x-ratelimit-remaining': '12', authorization: 'private'}),
+        });
+        return {status: 502, json: async () => {
+          assert.deepEqual(receipts, [['read', 'headers', 502, {remaining: 12}]]);
+          throw new SyntaxError('private response body');
+        }};
+      };
+      await assert.rejects(diagnoseReloadStep(page, origin, 'read',
+        (...receipt) => receipts.push(receipt), () => reloadProtectedRead(page, 'private')),
+      /^Error: protected reload read failed$/);
+      assert.deepEqual(receipts, hasHeaders
+        ? [['read', 'headers', 502, {remaining: 12}], ['read', 'parse']]
+        : [['read', 'fetch']]);
+      assert.equal(page.listenerCount('response'), 0);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.window;
+    delete globalThis.location;
+  }
 });
