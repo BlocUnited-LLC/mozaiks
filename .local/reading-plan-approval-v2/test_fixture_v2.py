@@ -476,3 +476,123 @@ def test_positive_mongo_fallback_requires_both_confirmations_and_privacy(monkeyp
     assert list(safe_callback_receipts(capsys.readouterr().out)) == [
         "reading_plan_browser_phase=v2_mongo_confirm_after_error result=passed",
     ]
+
+
+from tests.test_runtime_owner_scoping_http import http_runtime  # noqa: F401
+
+
+def test_exact_books_http_contract_rejects_cross_reader_access(monkeypatch, http_runtime):
+    from copy import deepcopy
+    from pathlib import Path
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import yaml
+
+    from time import time
+    from unittest.mock import AsyncMock
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import jwt
+
+    from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
+    from mozaiksai.core.runtime.app.auth_contract import AppAuthContract
+    from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
+    from mozaiksai.hosts.routers import modules
+    from selected_book_surface import materialize_selected_book_surface
+    from tests.test_runtime_owner_scoping_http import _Collection, _matches
+
+    runtime = http_runtime
+    # Extend the existing in-memory Mongo driver double to apply the v2 atomic
+    # counter. Its filter comes from the real persistence adapter.
+    async def update_one(collection, query, update, *, upsert=False, **kwargs):
+        assert not upsert
+        assert set(update) <= {"$set", "$inc"}
+        for row in collection.rows:
+            if _matches(row, query):
+                row.update(deepcopy(update.get("$set", {})))
+                for field, increment in update.get("$inc", {}).items():
+                    row[field] = row.get(field, 0) + increment
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
+
+    monkeypatch.setattr(_Collection, "update_one", update_one)
+
+    archive = Path(__file__).parent.with_name("reading-plan-approval") / "variant.zip"
+    with ZipFile(archive) as original:
+        contract = json.loads(original.read("ReadingList/data/contract.json"))
+        auth = AppAuthContract.model_validate(yaml.safe_load(original.read("ReadingList/config/auth.yaml")))
+    surface = materialize_selected_book_surface(archive.read_bytes())
+    namespace = {}
+    exec(compile(surface["modules/books/backend/handler.py"], "fixture-books", "exec"), namespace)
+    declaration = yaml.safe_load(surface["modules/books/module.yaml"])
+    actions = {item["id"]: item for item in declaration["actions"]}
+    for action in actions.values():
+        action["permissions"] = ["books.list_books" if action["api_surface"] == "public_readonly" else "books.create_book"]
+    executor = ModuleExecutor(data_contract=contract)
+    executor.register(
+        "books", namespace["Books"](),
+        action_method_map={name: item["handler_method"] for name, item in actions.items()},
+        action_permissions={name: item["permissions"] for name, item in actions.items()},
+        action_schemas={name: {"input": item["input_schema"], "output": item["output_schema"]}
+                        for name, item in actions.items()},
+    )
+    app = FastAPI()
+    app.state.auth_contract = auth
+    app.state.loaded_app_id = "ownership-test-app"
+    app.state.module_action_surfaces = {"books": {name: item["api_surface"] for name, item in actions.items()}}
+    app.state.executor_registry = SimpleNamespace(module_executor=executor)
+    app.include_router(modules.router)
+
+    readers = {"fixture-reader-a", "fixture-reader-b"}
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk.update(kid="fixture", alg="RS256", use="sig")
+    adapter = GenericJWTAdapter(config=JWTAdapterConfig(
+        jwks_url="https://auth.test/jwks", issuer="https://auth.test", audience="ownership-test",
+    ))
+    monkeypatch.setattr(adapter, "_get_jwks_client_async", AsyncMock(return_value=SimpleNamespace(
+        get_signing_key=AsyncMock(return_value=jwk),
+    )))
+    monkeypatch.setattr("mozaiksai.core.auth.dependencies.get_auth_adapter", lambda: adapter)
+    headers = {
+        actor: {"Authorization": "Bearer " + jwt.encode({
+            "sub": actor, "iss": "https://auth.test", "aud": "ownership-test", "exp": int(time()) + 300,
+            "app_id": app.state.loaded_app_id, "roles": "reader",
+        }, key, algorithm="RS256", headers={"kid": "fixture", "typ": "at+jwt"})}
+        for actor in readers
+    }
+    subjects = sorted(readers)
+    books = list(BOOKS)
+    path = "/api/modules/books/"
+    with TestClient(app) as client:
+        def call(actor, method, action, **fields):
+            body = {"params": fields} if method == "GET" else {"json": fields}
+            response = client.request(method, path + action, headers=headers[actor], **body)
+            return response.status_code, response.json()
+
+        for actor, book in zip(subjects, books, strict=True):
+            assert call(actor, "POST", "add_book", book_id=book) == (200, {"book_id": book})
+        # Attempt foreign writes while the target is still unset. Once a plan
+        # exists the one-write guard would mask a missing owner filter.
+        for actor, foreign in zip(subjects, reversed(books), strict=True):
+            assert call(actor, "POST", "save_plan", book_id=foreign, reading_plan="Denied") == (200, {"saved": False})
+        assert all(row["committed_plan_writes"] == 0 and row.get("reading_plan") is None
+                   for collection in runtime.database.values() for row in collection.rows)
+
+        expected = {}
+        for actor, book in zip(subjects, books, strict=True):
+            plan = f"Plan for {BOOKS[book]}"
+            expected[book] = (actor, plan)
+            assert call(actor, "POST", "save_plan", book_id=book, reading_plan=plan) == (200, {"saved": True})
+
+        for actor, own, foreign in zip(subjects, books, reversed(books), strict=True):
+            assert call(actor, "GET", "get_plan", book_id=foreign) == (200, {"plan": None})
+            assert call(actor, "POST", "save_plan", book_id=foreign, reading_plan="Denied") == (200, {"saved": False})
+            assert call(actor, "GET", "get_plan", book_id=own) == (200, {"plan": expected[own][1]})
+        rows = [row for collection in runtime.database.values() for row in collection.rows]
+        assert len(rows) == 2
+        assert {row["book_id"]: (row["created_by"], row["reading_plan"]) for row in rows} == expected
+        assert [row["committed_plan_writes"] for row in rows] == [1, 1]
