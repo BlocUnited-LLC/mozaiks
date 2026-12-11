@@ -205,6 +205,7 @@ def test_v2_diagnostics_allow_only_fixed_milestones_and_bounded_http(monkeypatch
 
 
 @pytest.mark.parametrize(("fault", "phase", "category", "status"), [
+    ("none", None, None, None),
     ("login", "v2_seed_owner_login", "timeout", None),
     ("token", "v2_seed_reader_a_token", "assertion", 401),
     ("insert", "v2_seed_reader_b_insert", "assertion", 403),
@@ -224,22 +225,29 @@ def test_seed_browser_failure_survives_both_filters(monkeypatch, capsys, fault, 
     script = """
 import {exerciseReaderV2} from DRIVER;
 let contexts = 0;
+let authenticated = 0;
+let inserts = 0;
 const fault = FAULT;
 const browser = {newContext: async () => {
+  if (contexts !== authenticated) throw new Error("overlapping sign-ins");
   const index = contexts++;
   return {newPage: async () => ({
     goto: async () => ({status: () => 200}),
     waitForURL: async () => {},
-    waitForFunction: async () => {},
+    waitForFunction: async () => { authenticated++; },
     getByRole: () => ({click: async () => {
       if (fault === 'login' && index === 0) throw Object.assign(new Error('do not forward'), {name:'TimeoutError'});
     }}),
     locator: () => ({fill: async () => {}, click: async () => {}}),
     waitForResponse: async () => ({status: () => fault === 'token' && index === 1 ? 401 : 200}),
-    evaluate: async (_, payload) => ({
-      status: fault === 'insert' && index === 2 ? 403 : 200,
-      data: {book_id: payload.fields.book_id, detail: 'do not forward'},
-    }),
+    evaluate: async (_, payload) => {
+      if (authenticated !== 3) throw new Error("insert before sign-in completes");
+      inserts++;
+      return {
+        status: fault === 'insert' && index === 2 ? 403 : 200,
+        data: {book_id: payload.fields.book_id, detail: 'do not forward'},
+      };
+    },
   })};
 }};
 const readers=['a','b'].map(x=>({subject:x,username:'fixture-reader-'+x,password:'test-only',book_id:'fixture-reader-'+x+'-book'}));
@@ -250,11 +258,22 @@ try {
   console.error(JSON.stringify({phase:'v2_seed', status:'failed'}));
   process.exitCode=1;
 }
-if (contexts !== 3) process.exitCode=9;
+const expectedContexts = fault === 'login' ? 1 : fault === 'token' ? 2 : 3;
+const expectedInserts = fault === 'login' || fault === 'token' ? 0 : 2;
+if (contexts !== expectedContexts || inserts !== expectedInserts) process.exitCode=9;
 """
     script = script.replace("DRIVER", json.dumps((fixture / "reader-v2.mjs").as_uri())).replace("FAULT", json.dumps(fault))
     run = subprocess.run([node, "--input-type=module", "-"], input=script, text=True,
                          capture_output=True, timeout=10, check=False)
+    if fault == "none":
+        assert run.returncode == 0, run.stderr
+        browser_receipt(run.stdout)
+        receipts = list(safe_callback_receipts(capsys.readouterr().out))
+        assert [line for line in receipts if line.endswith("_identity result=passed")] == [
+            f"reading_plan_browser_phase=v2_seed_{role}_identity result=passed"
+            for role in ("owner", "reader_a", "reader_b")
+        ]
+        return
     assert run.returncode == 1
     assert not browser_receipt(run.stdout, expected_phase="v2_seed")
     assert not browser_receipt(run.stderr, expected_phase="v2_seed")

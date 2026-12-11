@@ -155,7 +155,11 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     assert(reader.username.startsWith('fixture-reader-'));
   }
   if (mode === 'seed') {
-    const [owner, ...sessions] = await Promise.all([actor, ...readers].map((identity, index) => signIn(browser, origin, issuer, identity, seedRoles[index])));
+    const signedIn = [];
+    for (const [index, identity] of [actor, ...readers].entries()) {
+      signedIn.push(await signIn(browser, origin, issuer, identity, seedRoles[index]));
+    }
+    const [owner, ...sessions] = signedIn;
     await milestone('v2_seed_distinct_contexts', () => assert.equal(new Set([owner, ...sessions].map(session => session.context)).size, 3));
     for (const [index, {page}] of sessions.entries()) {
       const phase = 'v2_seed_' + seedRoles[index + 1] + '_insert';
@@ -170,7 +174,8 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
     await approve(page, origin, 0, false, readers[0].subject);
   } else if (mode === 'confirm') {
-    const [a, b] = await Promise.all(readers.map(reader => signIn(browser, origin, issuer, reader)));
+    const a = await signIn(browser, origin, issuer, readers[0]);
+    const b = await signIn(browser, origin, issuer, readers[1]);
     assert.notEqual(a.context, b.context);
     await approve(a.page, origin, 0, true, readers[0].subject);
     assert.deepEqual(await action(b.page, 'get_plan', {book_id: books[0]}),
