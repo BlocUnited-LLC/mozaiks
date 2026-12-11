@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from boot_callback import private_write
+from callback_supervisor import SEED_HTTP_PATTERN, SEED_PHASE_PATTERN
 from isolated_preview import GATEWAY, ID, LABEL
 from issuer_relay import ORIGIN
 from keycloak_fixture import keycloak_command
@@ -65,6 +66,12 @@ def safe_callback_receipts(output):
         elif re.fullmatch(r"reading_plan_(preview_navigation|v2_workflow_trigger|v2_reload_readback)_http=[1-5][0-9]{2}", line):
             yield line
         elif re.fullmatch(r"reading_plan_browser_error=v2_(reader_sign_in|owned_row|select_radio|workflow_button|workflow_trigger|workflow_socket|approval_heading|approval_proposal|decision_click|decision_settled|reload_readback) category=(timeout|assertion|error)", line):
+            yield line
+        elif re.fullmatch(rf"reading_plan_browser_phase={SEED_PHASE_PATTERN} result=(failed|passed)", line):
+            yield line
+        elif re.fullmatch(rf"reading_plan_browser_error={SEED_PHASE_PATTERN} category=(timeout|assertion|error)", line):
+            yield line
+        elif re.fullmatch(rf"reading_plan_{SEED_HTTP_PATTERN}_http=[1-5][0-9]{{2}}", line):
             yield line
         elif re.fullmatch(r"reading_plan_v2_model_requests=[0-9] admitted=[0-9]", line):
             yield line

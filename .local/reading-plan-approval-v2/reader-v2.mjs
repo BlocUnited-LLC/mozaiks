@@ -16,22 +16,44 @@ async function milestone(phase, action) {
 const books = ['fixture-reader-a-book', 'fixture-reader-b-book'];
 const markers = ['SYNTHETIC_BOOK_MARKER_A', 'SYNTHETIC_BOOK_MARKER_B'];
 
-async function signIn(browser, origin, issuer, identity) {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(origin + '/login', {timeout: 9000, waitUntil: 'domcontentloaded'});
-  await page.getByRole('button', {name: 'Sign in', exact: true}).click({timeout: 8000});
-  const authorization = new URL(issuer + '/protocol/openid-connect/auth');
-  await page.waitForURL(url => url.origin === authorization.origin && url.pathname === authorization.pathname,
-    {timeout: 8000, waitUntil: 'domcontentloaded'});
-  await page.locator('#username').fill(identity.username, {timeout: 5000});
-  await page.locator('#password').fill(identity.password, {timeout: 5000});
-  const exchange = page.waitForResponse(response => response.url() === issuer + '/protocol/openid-connect/token'
-    && response.request().method() === 'POST', {timeout: 10000});
-  const [tokenResponse] = await Promise.all([exchange, page.locator('#kc-login').click({timeout: 5000})]);
-  assert.equal(tokenResponse.status(), 200);
-  await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 10000});
-  await assertIdentity(page, identity.subject);
+const seedRoles = ['owner', 'reader_a', 'reader_b'];
+
+function seedHttp(phase, status) {
+  if (Number.isInteger(status) && status >= 100 && status <= 599) {
+    console.log(JSON.stringify({phase, httpStatus: status}));
+  }
+}
+
+async function signIn(browser, origin, issuer, identity, seedRole) {
+  const step = (name, run) => seedRole ? milestone('v2_seed_' + seedRole + '_' + name, run) : run();
+  const {context, page} = await step('context', async () => {
+    const context = await browser.newContext();
+    return {context, page: await context.newPage()};
+  });
+  await step('navigation', async () => {
+    const response = await page.goto(origin + '/login', {timeout: 9000, waitUntil: 'domcontentloaded'});
+    if (seedRole) seedHttp('v2_seed_' + seedRole + '_navigation', response?.status());
+  });
+  await step('login', async () => {
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click({timeout: 8000});
+    const authorization = new URL(issuer + '/protocol/openid-connect/auth');
+    await page.waitForURL(url => url.origin === authorization.origin && url.pathname === authorization.pathname,
+      {timeout: 8000, waitUntil: 'domcontentloaded'});
+    await page.locator('#username').fill(identity.username, {timeout: 5000});
+    await page.locator('#password').fill(identity.password, {timeout: 5000});
+  });
+  await step('token', async () => {
+    const exchange = page.waitForResponse(response => response.url() === issuer + '/protocol/openid-connect/token'
+      && response.request().method() === 'POST', {timeout: 10000});
+    const [tokenResponse] = await Promise.all([exchange, page.locator('#kc-login').click({timeout: 5000})]);
+    const status = tokenResponse.status();
+    if (seedRole) seedHttp('v2_seed_' + seedRole + '_token', status);
+    assert.equal(status, 200);
+  });
+  await step('identity', async () => {
+    await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 10000});
+    await assertIdentity(page, identity.subject);
+  });
   return {context, page};
 }
 
@@ -123,12 +145,16 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     assert(reader.username.startsWith('fixture-reader-'));
   }
   if (mode === 'seed') {
-    const [owner, ...sessions] = await Promise.all([actor, ...readers].map(identity => signIn(browser, origin, issuer, identity)));
-    assert.equal(new Set([owner, ...sessions].map(session => session.context)).size, 3);
+    const [owner, ...sessions] = await Promise.all([actor, ...readers].map((identity, index) => signIn(browser, origin, issuer, identity, seedRoles[index])));
+    await milestone('v2_seed_distinct_contexts', () => assert.equal(new Set([owner, ...sessions].map(session => session.context)).size, 3));
     for (const [index, {page}] of sessions.entries()) {
-      const result = await action(page, 'add_book', {book_id: books[index]});
-      assert.equal(result.status, 200);
-      assert.equal(result.data.book_id, books[index]);
+      const phase = 'v2_seed_' + seedRoles[index + 1] + '_insert';
+      await milestone(phase, async () => {
+        const result = await action(page, 'add_book', {book_id: books[index]});
+        seedHttp(phase, result.status);
+        assert.equal(result.status, 200);
+        assert.equal(result.data.book_id, books[index]);
+      });
     }
   } else if (mode === 'cancel') {
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));

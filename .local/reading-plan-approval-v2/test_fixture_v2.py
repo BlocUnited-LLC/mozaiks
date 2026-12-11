@@ -202,3 +202,67 @@ def test_v2_diagnostics_allow_only_fixed_milestones_and_bounded_http(monkeypatch
         "reading_plan_browser_phase=v2_approval_heading result=failed",
         "reading_plan_v2_model_requests=3 admitted=2",
     ]
+
+
+@pytest.mark.parametrize(("fault", "phase", "category", "status"), [
+    ("login", "v2_seed_owner_login", "timeout", None),
+    ("token", "v2_seed_reader_a_token", "assertion", 401),
+    ("insert", "v2_seed_reader_b_insert", "assertion", 403),
+])
+def test_seed_browser_failure_survives_both_filters(monkeypatch, capsys, fault, phase, category, status):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node, "the composed browser fixture requires Node"
+    fixture = Path(__file__).resolve().parent
+    monkeypatch.syspath_prepend(str(fixture.with_name("reading-plan-approval")))
+    from callback_supervisor import browser_receipt
+    from ubuntu_job import safe_callback_receipts
+
+    script = """
+import {exerciseReaderV2} from DRIVER;
+let contexts = 0;
+const fault = FAULT;
+const browser = {newContext: async () => {
+  const index = contexts++;
+  return {newPage: async () => ({
+    goto: async () => ({status: () => 200}),
+    waitForURL: async () => {},
+    waitForFunction: async () => {},
+    getByRole: () => ({click: async () => {
+      if (fault === 'login' && index === 0) throw Object.assign(new Error('do not forward'), {name:'TimeoutError'});
+    }}),
+    locator: () => ({fill: async () => {}, click: async () => {}}),
+    waitForResponse: async () => ({status: () => fault === 'token' && index === 1 ? 401 : 200}),
+    evaluate: async (_, payload) => ({
+      status: fault === 'insert' && index === 2 ? 403 : 200,
+      data: {book_id: payload.fields.book_id, detail: 'do not forward'},
+    }),
+  })};
+}};
+const readers=['a','b'].map(x=>({subject:x,username:'fixture-reader-'+x,password:'test-only',book_id:'fixture-reader-'+x+'-book'}));
+try {
+  await exerciseReaderV2({browser,origin:'http://127.0.0.1:3000',issuer:'http://127.0.0.1:18182/realms/native-fixture',
+    actor:{subject:'owner'},readers,mode:'seed'});
+} catch {
+  console.error(JSON.stringify({phase:'v2_seed', status:'failed'}));
+  process.exitCode=1;
+}
+if (contexts !== 3) process.exitCode=9;
+"""
+    script = script.replace("DRIVER", json.dumps((fixture / "reader-v2.mjs").as_uri())).replace("FAULT", json.dumps(fault))
+    run = subprocess.run([node, "--input-type=module", "-"], input=script, text=True,
+                         capture_output=True, timeout=10, check=False)
+    assert run.returncode == 1
+    assert not browser_receipt(run.stdout, expected_phase="v2_seed")
+    assert not browser_receipt(run.stderr, expected_phase="v2_seed")
+    receipt = list(safe_callback_receipts(capsys.readouterr().out))
+    assert f"reading_plan_browser_error={phase} category={category}" in receipt
+    assert f"reading_plan_browser_phase={phase} result=failed" in receipt
+    assert "reading_plan_browser_phase=v2_seed result=failed" in receipt
+    assert sum("category=" in row for row in receipt) == 1
+    assert all("do not forward" not in row and "test-only" not in row for row in receipt)
+    if status is not None:
+        assert f"reading_plan_{phase}_http={status}" in receipt

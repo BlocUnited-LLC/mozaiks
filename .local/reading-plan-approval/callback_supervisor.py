@@ -1,5 +1,6 @@
 """Pass the verified registration and synthetic identity to the isolated browser."""
 import json
+import re
 import subprocess
 from urllib.parse import urlsplit
 
@@ -33,6 +34,11 @@ def callback_input(*, receipt, active_preview, actor, issuer):
     }, separators=(",", ":"))
 
 
+SEED_HTTP_PATTERN = r"v2_seed_(?:(?:owner|reader_a|reader_b)_(?:navigation|token)|(?:reader_a|reader_b)_insert)"
+SEED_PHASE_PATTERN = (
+    rf"(?:{SEED_HTTP_PATTERN}|v2_seed_(?:owner|reader_a|reader_b)_(?:context|login|identity)|v2_seed_distinct_contexts)"
+)
+
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
@@ -51,10 +57,12 @@ def browser_receipt(output, *, expected_phase=None):
             value = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, dict) and value.get("phase") in BROWSER_PHASES:
+        if not isinstance(value, dict) or not isinstance(value.get("phase"), str):
+            continue
+        if value["phase"] in BROWSER_PHASES or re.fullmatch(SEED_PHASE_PATTERN, value["phase"]):
             phase = value["phase"]
             status = value.get("httpStatus")
-            if phase in {"preview_navigation", "v2_workflow_trigger", "v2_workflow_socket", "v2_reload_readback"} and type(status) is int and 100 <= status <= 599:
+            if (phase in {"preview_navigation", "v2_workflow_trigger", "v2_reload_readback"} or re.fullmatch(SEED_HTTP_PATTERN, phase)) and type(status) is int and 100 <= status <= 599:
                 receipt = "preview_navigation" if phase == "preview_navigation" else phase
                 print(f"reading_plan_{receipt}_http={status}", flush=True)
             category = value.get("category")
