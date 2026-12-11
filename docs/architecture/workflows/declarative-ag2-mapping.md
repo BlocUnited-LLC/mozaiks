@@ -56,14 +56,22 @@ the compiled `transition_graph.yaml` transition graph.
 Each agent entry becomes an AG2 agent definition after prompt composition and
 tool binding.
 
-Provider selection stays explicit in `llm_config`. With AG2 1.2.2,
-`api_type: openai` maps to `OpenAICompletionsConfig` and keeps Chat Completions;
-setting `use_responses_api: true` selects `OpenAIResponsesConfig` instead.
-AG2's `OpenAIConfig` name is not used because its meaning changes
-in AG2 1.4.0.
-Anthropic configs omit the shared `temperature` setting: Anthropic SDK 2.x
-rejects that sampling parameter. OpenAI and Gemini retain their supported
-temperature settings.
+With AG2 1.4.1, `api_type: openai` selects `OpenAICompletionsConfig`.
+An explicit `use_responses_api: true` selects `OpenAIResponsesConfig`.
+Both workflow and single-call Responses requests set `store: false` by default.
+Only a boolean `store: true` enables provider storage. An unknown provider or
+a missing model in a selected entry fails before constructing a client.
+
+A Google provider entry can specify `api_version: v1` or `v1beta`. The entry
+takes precedence over the shared setting and the SDK's `GOOGLE_GENAI_API_VERSION`.
+Without an explicit version the Factory default model uses `v1beta` and other
+models use the SDK default. Set a beta-only preview or latest alias to `v1beta`.
+With a declared `max_output_tokens`, AG2 disables the Gemini SDK's automatic
+continuation across additional requests. Each build or refinement workflow
+still applies its own declared retry and schema-correction budgets.
+
+Anthropic configurations omit the shared sampling settings removed in SDK 2.x.
+OpenAI and Gemini retain their supported temperature settings.
 
 The canonical Factory loader uses the existing provider config builder for
 `LLM_PRIMARY_API_TYPE` and `LLM_PRIMARY_MODEL`, with the matching secret handle.
@@ -76,12 +84,10 @@ lookup. Config logs never include credential values.
 The Factory typed-config path selects the first configured entry; additional
 entries do not provide automatic provider failover in this path.
 
-`LLM_MAX_TOKENS` is an optional positive integer for the existing native
-`max_tokens` field. Explicit per-call limits override this environment default;
-stored provider-entry limits retain the adapter's precedence. AG2 validates
-provider support, so Gemini's distinct `max_output_tokens` field must be supplied
-through explicit config or a stored provider entry. No provider default changes
-when the environment setting is absent.
+`LLM_MAX_TOKENS` supplies an optional positive output limit. The loader maps
+it to `max_output_tokens` for Gemini and OpenAI Responses and to `max_tokens`
+for other supported protocols. Explicit limits in a provider entry or call
+override the environment default. An omitted limit keeps the provider default.
 
 ### Returning a tool's exact text
 

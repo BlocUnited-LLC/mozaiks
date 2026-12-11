@@ -169,7 +169,13 @@ class ControlPlaneConfig(BaseModel):
             ):
                 # Keep only the matching protocol's operator-owned transport
                 # settings. The saved selector does not supply these values.
-                protocol_options = ("max_output_tokens", "store") if use_responses else ("max_completion_tokens",)
+                protocol_options: tuple[str, ...]
+                if selected["api_type"] == "google":
+                    protocol_options = ("api_version", "max_output_tokens", "thinking_level")
+                elif use_responses:
+                    protocol_options = ("max_output_tokens", "store")
+                else:
+                    protocol_options = ("max_completion_tokens", "max_tokens")
                 selected.update({
                     key: llm_config[key]
                     for key in (

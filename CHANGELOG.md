@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Factory and generated-app workflows use AG2 1.4.1. Saved Gemini endpoints
+  and matching refinement budgets reach the SDK. An explicit output cap stops
+  automatic continuation requests. Studio Ask and workflow agents request
+  OpenAI Responses storage only when explicitly enabled.
+
 - When an app's module refuses a request because the input breaks one of its
   rules, the person now sees the module's own reason, such as "Tool is not
   available for the requested date range", instead of "Invalid parameters for

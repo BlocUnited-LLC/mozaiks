@@ -18,8 +18,7 @@ replacement plan lives in
 - [Upstream 1.3.4 to 1.4.1 comparison](https://github.com/ag2ai/ag2/compare/v1.3.4...v1.4.1)
 - the adapter retains explicit Chat Completions configuration, defaults Responses
   storage off, and declares Developer API v1beta for the default Gemini model
-- standalone task-batch workers construct AG2 Tasks directly after removal of
-  the deprecated Agent task method in AG2 1.4
+- standalone task-batch workers construct AG2 Tasks directly using `TaskSpec`
 - AG2 docs:
   - <https://docs.ag2.ai/docs/user-guide/network/overview/>
   - <https://docs.ag2.ai/docs/user-guide/network/hub_and_identity/>
@@ -107,7 +106,7 @@ intent below remain authoritative for maintainers.
 | `AG2-WP-007` | Channel-turn and task-worker schema correction | The factory gives each agent its provider `response_schema`, and AG2's channel turn uses it (the notify handler asks without one, so `Agent` falls back to its own). AG2 then packs the raw `reply.body`, so `AgentReply.content()` validation and correction never run on channel turns, and an agent whose provider takes its schema in the prompt has no AG2 schema to correct against. `AG2TaskBatchRunner` validates a task worker's body itself, so the same holds there (run 61 of mozaiks#1198 lost a module contract's one bounded correction to a reply that wrapped one list entry under its own name). The factory gives every agent a tool-less twin (`_mozaiks_correction_agent`) with the same prompt, model config, response schema, middleware and observers. For a contract-bound agent, the network runner overrides `ask` on that agent's AG2 instance for the duration of one turn, and the task runner corrects the worker's reply inside the task's timeout unless the call used a per-call response model. `correct_structured_reply` (`structured_reply_correction.py`) validates the reply with the same validator as the packet check (`structured_model_for_agent`). On failure it asks the twin, in a fresh conversation, with the rejected reply and the validation error, at most twice. The twin is offered no tools, so provider-executed built-ins cannot run either. `RefuseToolsDuringCorrection` refuses execution as defense in depth. The turn's own stream, from which AG2 routes the round envelope, never sees a correction. `_validate_wal_structured_outputs` and the packet check still fail the run closed. AG2 1.4.0's notify handler is unchanged. | When channel turns validate and correct against the agent's structured output before packing, and AG2 can correct an agent whose schema is in its prompt, delete `correct_structured_reply`, its `ask` override and task-batch call, and the factory twin; keep Mozaiks packet and task-output validation. | `ACTIVE` | 1.4.1 | `test_structured_output_fail_closed.py`, `test_ag2_network_tool_routing.py` (the channel-turn response-schema and correction tests), `test_channel_turn_schema_correction.py`, `test_task_reply_correction.py` |
 | `AG2-WP-008` | Deterministic task graph | `AG2TaskBatchRunner` wraps pre-authorized turns in AG2 `Task`; Mozaiks still dependency-sorts, scopes paths, and merges artifacts. | Move lifecycle execution to AG2 when it supplies deterministic scheduling and lineage; keep product ownership checks. | `DEFERRED` | 1.4.1 | `test_task_batch_contracts.py`, `test_runtime_task_batch_smoke.py` |
 | `AG2-WP-009` | Parent/child workflow lineage | Parent planning and continuation share one AG2 channel; task workers still use standalone AG2 Task lifecycle streams. | Replace standalone task observation when AG2 supplies parent/child context, WAL lineage, cancellation, and observation. | `DEFERRED` | 1.4.1 | `test_runtime_task_batch_smoke.py`, `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-010` | Typed one-shot Consulting | The approved-generation smoke uses a direct AG2 task call because the single-agent Network coordinator did not close deterministically. | Move to Consulting when typed response, packet emission, and hard-close behavior are stable. | `DEFERRED` | 1.4.1 | None offline. Only the paid live `test_live_agentgenerator_pack_smoke` reaches the direct calls; CI skips it, and it was not run for 1.3.4. The stamp is a source review of Consulting only. |
+| `AG2-WP-010` | Typed one-shot Consulting | The approved-generation smoke uses a direct AG2 task call because the single-agent Network coordinator did not close deterministically. | Move to Consulting when typed response, packet emission, and hard-close behavior are stable. | `DEFERRED` | 1.4.1 | None offline. Only the paid live `test_live_agentgenerator_pack_smoke` reaches the direct calls; CI skips it. The 1.4.1 stamp records a source review of Consulting. |
 | `AG2-WP-011` | Typed one-shot Consulting | `AG2StructuredAgentRunner` performs refinement LLM checkpoints while Mozaiks retains artifact policy. | Adopt Consulting when it supports a typed one-question/one-response contract. | `WATCH` | 1.4.1 | `test_ag2_agent_runner.py` |
 | `AG2-WP-012` | App-scoped channel events | Mozaiks projects AG2 WAL events into app-scoped websocket and chat persistence contracts. | Shrink WAL polling when native subscriptions preserve those product boundaries. | `WATCH` | 1.4.1 | `test_ag2_network_execution_alignment.py` |
 | `AG2-WP-013` | Durable human attachment | `_attach_human_client` reconnects hydrated human identity because AG2 lacks public `HubClient.attach_human(...)`. | Delete the private fallback when AG2 exposes public human reattachment. | `ACTIVE` | 1.4.1 | `test_ag2_network_execution_alignment.py` |
@@ -115,7 +114,7 @@ intent below remain authoritative for maintainers.
 | `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.4.1 | `test_ag2_on_accepted_recall.py` |
 
 For `AG2-WP-003`, also recheck explicit broadcast audiences for declared
-self-edges. AG2 1.3.4 `Hub._dispatch` excludes the sender when `audience=None`,
+self-edges. AG2 1.4.1 `Hub._dispatch` excludes the sender when `audience=None`,
 while the default handler can process explicit self-delivery through `can_send`.
 The existing packet adapter includes all participants only for agents with a
 declared self-edge. `test_declared_self_transition_runs_again_and_then_terminates`
@@ -127,7 +126,7 @@ attribution described in [Declarative Config to AG2 Mapping](declarative-ag2-map
 when replacing the packet hook. Ordinary packet updates must not acquire
 deterministic-tool authority merely because a variable permits that writer.
 
-For `AG2-WP-004`, AG2 1.3.4 recognizes static routing tools through a top-level
+For `AG2-WP-004`, AG2 1.4.1 recognizes static routing tools through a top-level
 `isinstance(condition, ToolCalled)` check in its packet builder. A standalone
 condition that delegates only `evaluate()` is insufficient. The registered
 subclass preserves source checking at native graph selection and survives
@@ -138,8 +137,8 @@ Mozaiks does not replace AG2's tool-event interpretation or packet builder.
 
 For `AG2-WP-016`, the second `on_accepted` call decides every pause, not only
 a rare close. Calling it again is safe only because `on_accepted` has no side
-effects. That is how AG2 1.3.4 implements it, not something its
-`ChannelAdapter` protocol promises. The hub accepts a packet, dispatches it, runs its
+effects. AG2 1.4.1 implements it this way. The `ChannelAdapter` protocol leaves
+this behavior unspecified. The hub accepts a packet, dispatches it, runs its
 `on_envelope_posted` listeners, and only then applies the close. Ordinary runs
 therefore settle through the `is_terminal()` early return, and no test reached
 the outcome where the second call itself reports the close.
@@ -190,8 +189,8 @@ it does not justify retaining both paths.
 
 ## Auxiliary Usage Provenance
 
-`AG2-WP-014` (`WATCH`, source-reverified against installed `ag2==1.3.4` on
-December 2, 2026): `ag2/agent.py` implements schema correction in
+`AG2-WP-014` (`WATCH`, rechecked with installed `ag2==1.4.1` on
+December 11, 2026): `ag2/agent.py` implements schema correction in
 `AgentReply.content` via `AgentReply.ask`. Per-ask middleware is not
 inherited, but agent-level middleware is reapplied. The auxiliary runner
 therefore registers existing Mozaiks usage middleware and native AG2
@@ -281,8 +280,8 @@ need the Anthropic extra, which the 1.3.4 upgrade environment installs.
 
 ## Workflow Provider History
 
-`AG2-WP-015` (`ACTIVE`, source-reverified December 2, 2026): native workflow views in the
-installed AG2 1.3.4 pin project an agent's own earlier packets as bare `ModelMessage` events.
+`AG2-WP-015` (`ACTIVE`, rechecked December 11, 2026): native workflow views in the
+installed AG2 1.4.1 pin project an agent's own earlier packets as bare `ModelMessage` events.
 The OpenAI Chat, OpenAI Responses, and Anthropic mappers consume assistant
 history through `ModelResponse`; bare messages are omitted. A real discovery
 run consequently repeated its opening after human confirmation. An isolated
@@ -378,6 +377,34 @@ upstream changelog into this document.
 - [ ] Independent review requested before merge.
 
 ## History
+
+### December 11, 2026
+
+- **AG2 1.4.1 migration, outcome `MIGRATE`.** All declared install paths use
+  1.4.1, with ACP 1.1.0 on its optional paths. The normal install resolves
+  the Gemini 3.x SDK. The Anthropic extra resolves SDK 2.17 or newer within
+  2.x. The Factory provider set has no Mistral integration.
+- Workflows explicitly construct Chat Completions or Responses configurations.
+  Saved Gemini endpoints, matched refinement profile limits, and the host SDK
+  endpoint override reach the client. A declared Gemini output cap disables
+  SDK continuation. Unknown providers and missing selected models fail closed.
+- Standalone workers use native AG2 Tasks. Factory prompts and generated
+  workflow templates have no dependency on removed delegation tools or agent
+  constructor keywords. Mozaiks retains deterministic DAG scheduling, strict
+  output validation, artifact ownership, and promotion.
+- Channel restart uses the pinned Hub's durable human reattachment seam. The
+  unused probe for a future public method was removed. A2A, Ollama, and local
+  reply-only tools inherit AG2's concrete unsupported-Files behavior. Mongo
+  history round-trips both ordinary events and Anthropic's signed replay blocks.
+  The provider SDK owns the Anthropic Files and Skills wire formats.
+- The container's synthetic ACP agent records the negotiated terminal capability.
+  Its report requires an explicit disabled value alongside the scoped-file and
+  process-isolation checks. No terminal is needed for the file-edit fixture.
+- Native token-budget assembly can trim old replies with large tool or model
+  output. It can also evict the user's original instructions. The runtime keeps
+  approved specifications, output schemas, and file ownership outside trimmed
+  conversational history. An opt-in policy needs build and edit acceptance on
+  the same brief before becoming a Factory default.
 
 ### December 2, 2026
 

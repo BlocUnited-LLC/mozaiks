@@ -231,6 +231,40 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
         await external_client.aclose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("output_cap, expected_calls", [(32, 1), (None, 2)])
+async def test_gemini_sdk_continuation_respects_explicit_output_cap(streaming, output_cap, expected_calls):
+    from ag2 import Agent
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        candidate = {"content": {"role": "model", "parts": [{"text": "part"}]}, "finishReason": "STOP"}
+        if len(requests) == 1:
+            candidate.update(finishReason="CONTINUATION", continuationToken="bmV4dA==")
+        payload = {"candidates": [candidate]}
+        if streaming:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=f"data: {json.dumps(payload)}\n\n")
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        config = llm_config_to_ag2_config({
+            "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fixture"}],
+            "streaming": streaming, "http_client": client,
+            **({"max_output_tokens": output_cap} if output_cap is not None else {}),
+        })
+        try:
+            await Agent("bounded", config=config).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(config.http_client)
+    assert len(requests) == expected_calls
+    if output_cap is not None:
+        assert requests[0]["generationConfig"]["maxOutputTokens"] == output_cap
+
+
 @pytest.mark.parametrize("timeout", [0, -1, True, float("inf"), float("nan"), "10"])
 def test_invalid_gemini_timeout_fails_before_client_creation(timeout):
     with pytest.raises(ValueError, match="timeout must be a finite positive number"):

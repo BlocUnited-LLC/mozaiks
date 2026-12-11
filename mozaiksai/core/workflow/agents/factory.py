@@ -641,7 +641,7 @@ def _prepare_response_schema_for_agent(
         ((llm_config_dict or {}).get("config_list") or [{}])[0].get("api_type")
         or "openai"
     ).lower()
-    if api_type in ("openai", "azure"):
+    if api_type == "openai":
         supports_strict, offending_path = supports_provider_response_format(structured_model_cls)
         if not supports_strict:
             if _structured_outputs_required(agent_config):

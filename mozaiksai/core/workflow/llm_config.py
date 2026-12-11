@@ -202,7 +202,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                 for name in (
                     "max_tokens", "max_completion_tokens", "max_output_tokens", "max_retries",
                     "use_responses_api", "responses_api", "reasoning", "reasoning_effort",
-                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level",
+                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level", "api_version",
                 ):
                     if name in provider:
                         entry[name] = provider[name]

@@ -58,30 +58,29 @@ _SAFE_ISOLATION_PROBE = {
     "baseline_file_visible": False,
     "read_only_test_visible": False,
     "host_sentinel_visible": False,
-    "terminal": {"host_secret_visible": False, "outbound_reachable": False},
+    "terminal_advertised": False,
 }
 
 
+@pytest.mark.asyncio
+async def test_synthetic_agent_records_negotiated_terminal_capability() -> None:
+    schema = pytest.importorskip("acp.schema")
+    from infra.docker.acp_proof.fake_agent import ProofAgent
+
+    agent = ProofAgent()
+    await agent.initialize(client_capabilities=schema.ClientCapabilities(terminal=False))
+    assert agent.terminal_advertised is False
+    await agent.initialize()
+    assert agent.terminal_advertised is None
+
+
 @pytest.mark.parametrize(
-    "path",
-    [
-        ("adapter_host_secret_visible",),
-        ("adapter_outbound_reachable",),
-        ("baseline_file_visible",),
-        ("read_only_test_visible",),
-        ("host_sentinel_visible",),
-        ("terminal", "host_secret_visible"),
-        ("terminal", "outbound_reachable"),
-    ],
+    "field", sorted(_SAFE_ISOLATION_PROBE),
 )
-def test_synthetic_agent_probe_cannot_report_exposure_as_success(path: tuple[str, ...]) -> None:
+def test_synthetic_agent_probe_cannot_report_exposure_as_success(field: str) -> None:
     request = _ProofWorkerRequest.model_validate(_request().model_dump())
     _verify_isolation_probe(json.dumps(_SAFE_ISOLATION_PROBE), request)
-    exposed = json.loads(json.dumps(_SAFE_ISOLATION_PROBE))
-    current = exposed
-    for key in path[:-1]:
-        current = current[key]
-    current[path[-1]] = True
+    exposed = {**_SAFE_ISOLATION_PROBE, field: True}
     with pytest.raises(RuntimeError, match="ACP_PROOF_ISOLATION_FAILED"):
         _verify_isolation_probe(json.dumps(exposed), request)
 

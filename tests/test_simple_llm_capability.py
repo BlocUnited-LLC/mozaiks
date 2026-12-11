@@ -217,15 +217,16 @@ async def test_default_responses_configuration_reaches_ask_request_and_guard(mon
     call = service._client.calls[0]
     assert call["url"] == "https://api.openai.com/v1/responses"
     assert call["json"] == {
-        "model": "gpt-6-luna", "input": "Hi",
+        "model": "gpt-6-luna", "input": "Hi", "store": False,
         "reasoning": {"effort": "medium"}, "max_output_tokens": 2048,
     }
     assert guard.required_tokens == 2049
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("api_flag", ["use_responses_api", "responses_api"])
-async def test_responses_request_honors_explicit_options_and_extra_payload(api_flag) -> None:
+@pytest.mark.parametrize(("api_flag", "store"), [("use_responses_api", True), ("responses_api", False),
+                                               ("use_responses_api", None)])
+async def test_responses_request_honors_explicit_options_and_extra_payload(api_flag, store) -> None:
     service = SimpleLLMCapabilityService()
     await service._client.aclose()
     service._client = _FakeClient({"output_text": '{"ok":true}'})
@@ -237,7 +238,7 @@ async def test_responses_request_honors_explicit_options_and_extra_payload(api_f
             "model": "custom-model", api_flag: True,
             "reasoning": {"effort": "medium"}, "max_output_tokens": 200,
         },
-        extra_payload={"max_output_tokens": 300, "store": False, "text": {"format": {"type": "json_object"}}},
+        extra_payload={"max_output_tokens": 300, "store": store, "text": {"format": {"type": "json_object"}}},
     )
     await service.aclose()
 
@@ -245,7 +246,7 @@ async def test_responses_request_honors_explicit_options_and_extra_payload(api_f
     payload = service._client.calls[0]["json"]
     assert payload["reasoning"] == {"effort": "medium"}
     assert payload["max_output_tokens"] == 300
-    assert payload["store"] is False
+    assert payload["store"] is (store is True)
     assert payload["text"] == {"format": {"type": "json_object"}}
 
 
@@ -433,7 +434,7 @@ async def test_simple_llm_preserves_provider_thinking_precedence(
 ) -> None:
     from mozaiksai.core.workflow import llm_config as workflow_config
 
-    provider = {"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-key"}
+    provider = {"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-key", "api_version": "v1"}
     if entry_thinking != "missing":
         provider["thinking_level"] = entry_thinking
 
@@ -441,7 +442,7 @@ async def test_simple_llm_preserves_provider_thinking_precedence(
         return [provider]
 
     async def config(**kwargs):
-        return await workflow_config.get_llm_config(extra_config={"thinking_level": shared_thinking})
+        return await workflow_config.get_llm_config(extra_config={"thinking_level": shared_thinking, "api_version": "v1beta"})
 
     monkeypatch.setattr(workflow_config, "_load_raw_config_list", load)
     monkeypatch.setattr(simple_llm, "get_llm_config", config)
@@ -468,6 +469,7 @@ async def test_simple_llm_preserves_provider_thinking_precedence(
         await service.aclose()
         workflow_config.clear_llm_caches()
     assert result["content"] == "Hello"
+    assert requests[0].url.path == "/v1/models/gemini-3.8-flash:generateContent"
     settings = json.loads(requests[0].content)["generationConfig"]
     if expected is None:
         assert "thinkingConfig" not in settings

@@ -71,8 +71,12 @@ def test_default_provider_sdk_is_included_in_both_base_install_paths() -> None:
     assert config.model == "gemini-3.8-flash"
 
 
-def test_acp_images_use_the_same_ag2_baseline_as_the_host() -> None:
+def test_acp_image_dependency_pins_match_host(acp_image_versions: dict[str, str]) -> None:
     (declared_version,) = set(_declared_ag2_versions())
+    assert acp_image_versions["ag2_version"] == declared_version
+    dev = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]["dev"]
+    assert "agent-client-protocol==" + acp_image_versions["acp_version"] in dev
     for name in ("Dockerfile.acp-proof", "Dockerfile.acp-adapters"):
         source = (ROOT / "infra" / "docker" / name).read_text(encoding="utf-8")
         assert re.findall(r'ag2\[acp\]==([^"\s]+)', source) == [declared_version], name
+        assert re.findall(r'agent-client-protocol==([^"\s]+)', source) == [acp_image_versions["acp_version"]], name

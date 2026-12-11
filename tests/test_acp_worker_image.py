@@ -36,6 +36,7 @@ _ADAPTERS = {
 def test_combined_image_initializes_real_adapter_offline(
     adapter: str,
     monkeypatch: pytest.MonkeyPatch,
+    acp_image_versions: dict[str, str],
 ) -> None:
     monkeypatch.setenv("MOZAIKS_ACP_HOST_SECRET", "host-only-canary")
     completed = subprocess.run(
@@ -85,8 +86,8 @@ def test_combined_image_initializes_real_adapter_offline(
     assert result["adapter"] == adapter
     assert result["adapter_version"] == version
     assert result["agent_name"] == name
-    assert result["ag2_version"] == "1.4.1"
-    assert result["acp_version"] == "1.0.0"
+    for key, expected in acp_image_versions.items():
+        assert result[key] == expected
     assert result["node_version"] == "v22.23.3"
     assert result["protocol_version"] == 1
 

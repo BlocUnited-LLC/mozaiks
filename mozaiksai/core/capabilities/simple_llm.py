@@ -6,7 +6,11 @@ from dataclasses import asdict
 from typing import Any
 
 from logs.logging_config import get_workflow_logger
-from mozaiksai.core.adapters.llm_fallback import create_gemini_http_client, require_active_model
+from mozaiksai.core.adapters.llm_fallback import (
+    create_gemini_http_client,
+    require_active_model,
+    resolve_response_storage,
+)
 from mozaiksai.core.tokens.guard import TokenUsageGuard
 from mozaiksai.core.workflow.llm_config import get_llm_config
 
@@ -284,11 +288,12 @@ class SimpleLLMCapabilityService:
         config = {**(llm_config or {}), **(extra_payload or {})}
         if any(key in config for key in ("max_tokens", "max_completion_tokens")):
             raise ValueError("Responses API requires max_output_tokens for its output token limit")
-        for key in ("reasoning", "max_output_tokens", "max_tool_calls", "parallel_tool_calls", "store"):
+        for key in ("reasoning", "max_output_tokens", "max_tool_calls", "parallel_tool_calls"):
             if key in config:
                 payload[key] = config[key]
         if extra_payload:
             payload.update(extra_payload)
+        payload["store"] = resolve_response_storage(config.get("store"))
 
         logger.debug(
             "[CAPABILITY_LLM] Request",
@@ -442,6 +447,14 @@ class SimpleLLMCapabilityService:
             raise ValueError("LLM JSON response must be an object")
         return parsed
 
+    @staticmethod
+    def _provider_settings(entry: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:
+        settings = {**entry, **shared}
+        for key in ("api_version", "thinking_level"):
+            if key in entry:
+                settings[key] = entry[key]
+        return settings
+
     async def _select_provider(self, llm_config: dict[str, Any] | None = None) -> dict[str, Any]:
         """Select a provider entry with a usable API key."""
         if not llm_config:
@@ -452,9 +465,7 @@ class SimpleLLMCapabilityService:
         if isinstance(config_list, list):
             first = next((entry for entry in config_list if isinstance(entry, dict)), None)
             if isinstance(first, dict):
-                candidate = {**first, **candidate}
-                if "thinking_level" in first:
-                    candidate["thinking_level"] = first["thinking_level"]
+                candidate = self._provider_settings(first, candidate)
 
         if candidate.get("api_type") and candidate.get("model"):
             from mozaiksai.core.adapters.llm_fallback import (
@@ -483,10 +494,7 @@ class SimpleLLMCapabilityService:
         for entry in config_list:
             if entry.get("model") and (entry.get("api_key") or entry.get("api_type") == "ollama"):
                 shared = {key: value for key, value in llm_config.items() if key != "config_list"}
-                candidate = {**entry, **shared}
-                if "thinking_level" in entry:
-                    candidate["thinking_level"] = entry["thinking_level"]
-                return candidate
+                return self._provider_settings(entry, shared)
         raise RuntimeError("No LLM provider available for capability execution")
 
 
