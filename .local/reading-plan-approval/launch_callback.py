@@ -133,8 +133,8 @@ with MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000) as 
         json.dump({"verified": True, "committedWrites": 2 if settled else 0}, stream)
 
 
-def browser_decline_settled(error):
-    expected = {"phase": "v2_decision_settled", "status": "passed"}
+def browser_phase_passed(error, phase):
+    expected = {"phase": phase, "status": "passed"}
     for channel in (getattr(error, "stdout", None), getattr(error, "stderr", None)):
         if isinstance(channel, bytes):
             channel = channel.decode(errors="replace")
@@ -148,7 +148,7 @@ def browser_decline_settled(error):
 
 
 def capture_failed_decline(root, *, error, docker, preview_id, app_id, readers):
-    if not browser_decline_settled(error):
+    if not browser_phase_passed(error, "v2_decision_settled"):
         return
     status = "failed"
     try:
@@ -161,6 +161,24 @@ def capture_failed_decline(root, *, error, docker, preview_id, app_id, readers):
         # The browser failure remains the primary exception.
         pass
     print(f"reading_plan_browser_phase=v2_mongo_decline_after_error result={status}", flush=True)
+
+
+def capture_failed_persistence(root, *, error, docker, preview_id, app_id, readers):
+    if not all(browser_phase_passed(error, phase) for phase in (
+        "v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy",
+    )):
+        return
+    status = "failed"
+    try:
+        phase_root = root / "v2-confirm-after-error"
+        phase_root.mkdir(mode=0o700)
+        v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
+                          app_id=app_id, readers=readers, settled=True)
+        status = "passed"
+    except Exception:
+        # The browser reload evidence remains independent and primary.
+        pass
+    print(f"reading_plan_browser_phase=v2_mongo_confirm_after_error result={status}", flush=True)
 
 
 async def main(root):
@@ -227,6 +245,9 @@ async def main(root):
                     if mode == "cancel":
                         capture_failed_decline(root, error=browser_error, docker=docker,
                                                preview_id=preview["session_id"], app_id=receipt["appId"], readers=readers)
+                    if mode == "confirm":
+                        capture_failed_persistence(root, error=browser_error, docker=docker,
+                                                   preview_id=preview["session_id"], app_id=receipt["appId"], readers=readers)
                     raise
 
                 preview_id = preview["session_id"]

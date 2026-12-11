@@ -311,6 +311,7 @@ const page = {
     assert(readyBeforeReload);
     reloads++;
     delete window.mozaiksAuth;
+    return {status: () => 200};
   },
   waitForFunction: async (predicate, subject) => {
     if (!reloads) {
@@ -357,7 +358,7 @@ assert.deepEqual(value, {status: 200, data: {plan: null}});
                          text=True, capture_output=True, timeout=10, check=False)
     assert run.returncode == 0, run.stderr
     assert [json.loads(row)["phase"] for row in run.stdout.splitlines()] == [
-        "v2_reload_goto", "v2_reload_books_ready", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
+        "v2_reload_goto", "v2_reload_books_ready", "v2_reload_document", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
     ]
 
 
@@ -414,3 +415,64 @@ def test_positive_model_starts_with_a_then_b_without_decline(monkeypatch):
         invocation, = response["choices"][0]["message"]["tool_calls"]
         assert json.loads(invocation["function"]["arguments"]) == {"book_id": book}
     assert positive.server.admitted == 2
+
+
+def test_navigation_failure_is_redacted_and_still_checks_second_reader(monkeypatch, capsys):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    fixture = Path(__file__).resolve().parent
+    monkeypatch.syspath_prepend(str(fixture.with_name("reading-plan-approval")))
+    from callback_supervisor import browser_receipt
+    from ubuntu_job import safe_callback_receipts
+
+    node = shutil.which("node")
+    assert node
+    script = """
+import assert from 'node:assert/strict';
+import {verifyReaderPersistence} from DRIVER;
+const primary = new Error('page.reload: net::ERR_ABORTED at http://fixture.invalid/?secret=not-for-logs');
+const calls = [];
+await assert.rejects(verifyReaderPersistence(['a','b'], async reader => {
+  calls.push(reader);
+  if (reader === 'a') throw primary;
+}), error => error === primary);
+assert.deepEqual(calls, ['a','b']);
+"""
+    result = subprocess.run([node, "--input-type=module", "-"],
+        input=script.replace("DRIVER", json.dumps((fixture / "reader-v2.mjs").as_uri())),
+        text=True, capture_output=True, timeout=10, check=True)
+    browser_receipt(result.stdout, expected_phase="v2_confirm")
+    forwarded = list(safe_callback_receipts(capsys.readouterr().out))
+    assert forwarded == [
+        "reading_plan_browser_error=v2_persist_reader_a category=navigation-aborted",
+        "reading_plan_browser_phase=v2_persist_reader_a result=failed",
+        "reading_plan_browser_phase=v2_persist_reader_b result=passed",
+    ]
+
+
+def test_positive_mongo_fallback_requires_both_confirmations_and_privacy(monkeypatch, tmp_path, capsys):
+    from pathlib import Path
+    import subprocess
+    from unittest.mock import Mock
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    import launch_callback
+    from ubuntu_job import safe_callback_receipts
+
+    snapshot = Mock()
+    monkeypatch.setattr(launch_callback, "v2_mongo_snapshot", snapshot)
+    params = dict(docker=object(), preview_id="preview", app_id="app", readers=[])
+    phases = ["v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy"]
+    def failure(receipts):
+        output = "\n".join(json.dumps({"phase": phase, "status": "passed"}) for phase in receipts)
+        return subprocess.CalledProcessError(1, "browser", output=output)
+
+    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:2]), **params)
+    snapshot.assert_not_called()
+    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases), **params)
+    snapshot.assert_called_once_with(tmp_path / "v2-confirm-after-error", settled=True, **params)
+    assert list(safe_callback_receipts(capsys.readouterr().out)) == [
+        "reading_plan_browser_phase=v2_mongo_confirm_after_error result=passed",
+    ]

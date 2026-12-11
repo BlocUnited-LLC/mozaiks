@@ -6,7 +6,10 @@ async function milestone(phase, action) {
     console.log(JSON.stringify({phase, status: 'passed'}));
     return result;
   } catch (error) {
+    const message = typeof error?.message === 'string' ? error.message : '';
     const category = error?.name === 'TimeoutError' ? 'timeout'
+      : /\b(?:net::ERR_ABORTED|NS_BINDING_ABORTED)\b/.test(message) ? 'navigation-aborted'
+      : error?.name === 'TargetClosedError' || message.includes('Target page, context or browser has been closed') ? 'target-closed'
       : error?.name === 'AssertionError' ? 'assertion' : 'error';
     console.log(JSON.stringify({phase, status: 'failed', category}));
     throw error;
@@ -87,12 +90,17 @@ export async function readPlanAfterReload(page, origin, subject, bookId) {
     return Boolean(await auth.getAccessToken());
   }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
   await milestone('v2_reload_books_ready', booksReady);
-  await milestone('v2_reload_document', () => page.reload({timeout: 8000, waitUntil: 'domcontentloaded'}));
+  await milestone('v2_reload_document', async () => {
+    const response = await page.reload({timeout: 8000, waitUntil: 'load'});
+    const status = response?.status();
+    seedHttp('v2_reload_document', status);
+    assert.equal(status, 200);
+  });
   await milestone('v2_reload_auth', booksReady);
   return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
 }
 
-async function approve(page, origin, index, accepted, subject) {
+async function approve(page, origin, index, accepted) {
   const marker = markers[index];
   const peer = markers[1 - index];
   await milestone('v2_owned_row', () =>
@@ -158,11 +166,20 @@ async function approve(page, origin, index, accepted, subject) {
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   assert.deepEqual(result, {status: 200, data: {plan: proposal}});
-  const stored = await readPlanAfterReload(page, origin, subject, books[index]);
-  await milestone('v2_reload_readback', () => {
-    console.log(JSON.stringify({phase: 'v2_reload_readback', httpStatus: stored.status}));
-    assert.deepEqual(stored, {status: 200, data: {plan: proposal}});
-  });
+  return proposal;
+}
+
+export async function verifyReaderPersistence(sessions, check) {
+  let primary;
+  for (const [index, session] of sessions.entries()) {
+    try {
+      await milestone(index === 0 ? 'v2_persist_reader_a' : 'v2_persist_reader_b',
+        () => check(session, index));
+    } catch (error) {
+      primary ??= error;
+    }
+  }
+  if (primary) throw primary;
 }
 
 export async function exerciseReaderV2({browser, origin, issuer, actor, readers, mode}) {
@@ -190,19 +207,33 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     }
   } else if (mode === 'cancel') {
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
-    await approve(page, origin, 0, false, readers[0].subject);
+    await approve(page, origin, 0, false);
   } else if (mode === 'confirm') {
     const a = await signIn(browser, origin, issuer, readers[0]);
     const b = await signIn(browser, origin, issuer, readers[1]);
     assert.notEqual(a.context, b.context);
-    await approve(a.page, origin, 0, true, readers[0].subject);
-    assert.deepEqual(await action(b.page, 'get_plan', {book_id: books[0]}),
-      {status: 200, data: {plan: null}});
-    const denied = await action(b.page, 'save_plan', {book_id: books[0], reading_plan: 'Synthetic denied write'});
-    assert(denied.status === 403 || (denied.status === 200 && denied.data.saved === false));
-    await approve(b.page, origin, 1, true, readers[1].subject);
-    assert.deepEqual(await action(a.page, 'get_plan', {book_id: books[1]}),
-      {status: 200, data: {plan: null}});
+    const proposals = [
+      await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true)),
+      await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true)),
+    ];
+    await milestone('v2_confirm_privacy', async () => {
+      for (const [index, {page}] of [a, b].entries()) {
+        const peerBook = books[1 - index];
+        assert.deepEqual(await action(page, 'get_plan', {book_id: peerBook}),
+          {status: 200, data: {plan: null}});
+        const denied = await action(page, 'save_plan', {book_id: peerBook, reading_plan: 'Synthetic denied write'});
+        assert(denied.status === 403 || (denied.status === 200 && denied.data.saved === false));
+        assert.deepEqual(await action(page, 'get_plan', {book_id: books[index]}),
+          {status: 200, data: {plan: proposals[index]}});
+      }
+    });
+    await verifyReaderPersistence([a, b], async ({page}, index) => {
+      const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index]);
+      await milestone('v2_reload_readback', () => {
+        seedHttp('v2_reload_readback', stored.status);
+        assert.deepEqual(stored, {status: 200, data: {plan: proposals[index]}});
+      });
+    });
   } else {
     throw new Error('unsupported fixture mode');
   }
