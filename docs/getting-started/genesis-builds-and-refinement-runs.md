@@ -20,6 +20,25 @@ flowchart LR
     E -.->|next change| D
 ```
 
+## Build, preview, and edit in Studio
+
+1. Open Studio with [Getting Started](../getting-started.md). Start a new build, describe the app,
+   and review the saved design and permissions before approving the build plan.
+2. Open the exact saved build in **Build Review** and select **Start draft preview**. Check that
+   the preview belongs to the version you reviewed. Accept the draft when validation has passed
+   and the preview behaves as expected.
+3. Ask for one change in the app's build chat. Name the pages or behavior to change and the
+   permissions or data that should stay the same. Review the new draft and preview that version
+   before accepting it. If validation fails, use the saved build history to identify the
+   previous accepted version and inspect the failed draft separately.
+
+Start debugging in the build chat. If there is no draft yet, find the first missing design or
+build-plan approval, failed task, or validation check. If a draft exists, open its Build Review
+and compare its version, validation result, and preview status before trying again. See the
+[end-to-end build lifecycle](../architecture/builder/end-to-end-build-lifecycle.md) for the
+ownership of each stage and the [editing loop](../architecture/workflows/e2e-app-editing-loop.md)
+for revision details.
+
 ## The Genesis Build
 
 A Genesis Build is the first full creation of your app. It starts from a

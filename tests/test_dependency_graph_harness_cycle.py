@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import zipfile
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -125,6 +126,7 @@ class ScriptedBackend:
         self.target_path = TARGET
         self.test_path = TEST
         self.update_path = TARGET
+        self.extra_update: tuple[str, str] | None = None
 
     def factory(self, system_prompt: str, llm_config: dict[str, Any], *, middleware: list[Any]) -> Any:
         owner = self
@@ -138,14 +140,22 @@ class ScriptedBackend:
                 elif user_prompt.startswith("Propose"):
                     kind = "scope"
                     payload = json.JSONDecoder().raw_decode(user_prompt.split("payload_json:\n", 1)[1])[0]
-                    response = {"resolution": "scoped_files", "selected_paths": [owner.target_path],
+                    paths = [owner.target_path]
+                    if owner.extra_update is not None:
+                        paths.append(owner.extra_update[0])
+                    response = {"resolution": "scoped_files", "selected_paths": paths,
                                 "rationale": "The requested page owns this copy.", "confidence": 0.99,
                                 "clarification_question": None, "signals": ["exact_path"]}
                 elif user_prompt.startswith("Plan"):
                     kind = "coding"
                     payload = json.JSONDecoder().raw_decode(user_prompt.split("payload_json:\n", 1)[1])[0]
-                    response = {"summary": "Update the page dependency.", "owned_paths": [owner.update_path],
-                                "updated_files": [{"path": owner.update_path, "content": owner.replacement}],
+                    updates = [{"path": owner.update_path, "content": owner.replacement}]
+                    if owner.extra_update is not None:
+                        path, content = owner.extra_update
+                        updates.append({"path": path, "content": content})
+                    response = {"summary": "Update the page dependency.",
+                                "owned_paths": [update["path"] for update in updates],
+                                "updated_files": updates,
                                 "validation_strategy": "skip", "validation_commands": [], "start_preview": False,
                                 "needs_human_review": False, "rationale": "Apply the requested scoped change."}
                 else:
@@ -252,10 +262,14 @@ def tool_context(record: BuildRecord) -> ControlPlaneToolContext:
     )
 
 
-async def refine(harness, record: BuildRecord, baseline: dict[str, str], *, target_path=TARGET, validation_strategy="skip"):
+async def refine(
+    harness, record: BuildRecord, baseline: dict[str, str], *,
+    target_path=TARGET, extra_paths: tuple[str, ...] = (), validation_strategy="skip",
+):
+    requested_paths = (target_path, *extra_paths)
     request = RefinementRequest(
         app_id="factory", target_app_id=record.app_id, user_id="owner", build_family="app_bundle",
-        build_key="app_bundle", build_record_id=record.id, raw_user_request=f"Update the copy in {target_path}.",
+        build_key="app_bundle", build_record_id=record.id, raw_user_request=f"Update the copy in {', '.join(requested_paths)}.",
         usage_context=AuxiliaryUsageContext(app_id="factory", user_id="owner"),
     )
     route = await harness.route_refinement_request(request)
@@ -263,10 +277,17 @@ async def refine(harness, record: BuildRecord, baseline: dict[str, str], *, targ
     coding = harness.build_coding_request(refinement_request=request, routing_decision=route,
                                           payload={"validation_strategy": validation_strategy})
     assert coding is not None
-    coding, decision = await harness.prepare_coding_request(coding, confirmation_required_paths=())
-    assert coding is not None, decision
-    assert set(coding.files) == {target_path}
-    assert coding.files[target_path] == baseline[target_path]
+    prepared, decision = await harness.prepare_coding_request(coding, confirmation_required_paths=())
+    if extra_paths:
+        assert prepared is None
+        assert decision.decision_type == "clarify_scope"
+        assert set(decision.selected_paths) == set(requested_paths)
+        # Exercise the control-plane entry for an explicit selection of the proposed files.
+        coding = coding.model_copy(update={"files": {path: baseline[path] for path in requested_paths}})
+        prepared, decision = await harness.prepare_coding_request(coding, confirmation_required_paths=())
+    assert prepared is not None, decision
+    coding = prepared
+    assert coding.files == {path: baseline[path] for path in requested_paths}
     coding = coding.model_copy(update={"baseline_files": baseline, "run_build_binding": RunBuildBinding(
         target_app_id=record.app_id, build_registry_id=f"registry-{record.app_id}",
         build_id=f"refine-{record.id}", phase="refinement",
@@ -359,6 +380,55 @@ async def test_factory_build_and_repeated_refinements_use_exact_graph_prompts(cy
             prefix = record.commit_metadata.metadata["bundle_name"] + "/"
             assert bundle.read(prefix + TARGET).decode() == expected
             assert bundle.read(prefix + "ui/unrelated.ts").decode() == baseline["ui/unrelated.ts"]
+
+
+@pytest.mark.asyncio
+async def test_two_owned_files_stage_against_the_same_saved_build(cycle, tmp_path, record_property):
+    store, backend, harness, _runtime = cycle
+    parent, baseline = await register_build(tmp_path, store)
+    parent_bytes = await read_verified_artifact_bundle(parent)
+    replacement = 'export function newLabel(): string { return "Updated"; }\n'
+    backend.extra_update = (NEW, replacement)
+
+    children = []
+    for _ in range(2):
+        result = await refine(harness, parent, baseline, extra_paths=(NEW,))
+        assert result.status == "planned", result.error
+        child = store.records[result.metadata["build_record_id"]]
+        assert child.parent_build_record_id == parent.id
+        assert child.lifecycle_status == BuildRecordStatus.DRAFT
+        assert child.validation_status.value != "passed"
+        children.append(child)
+        raw = await read_verified_artifact_bundle(child)
+        assert hashlib.sha256(raw).hexdigest() == resolve_canonical_bundle_entry(child).sha256
+        with zipfile.ZipFile(child.commit_metadata.metadata["artifact_path"]) as archive:
+            prefix = child.commit_metadata.metadata["bundle_name"] + "/"
+            saved = {
+                name.removeprefix(prefix): archive.read(name).decode("utf-8")
+                for name in archive.namelist()
+                if name.startswith(prefix) and name.removeprefix(prefix) in baseline
+            }
+        assert saved == {**baseline, TARGET: SOURCE_B, NEW: replacement}
+
+    assert children[0].id != children[1].id
+    assert await read_verified_artifact_bundle(parent) == parent_bytes
+    attempts = Counter(call["kind"] for call in backend.calls)
+    assert attempts == {"classifier": 2, "scope": 2, "graph": 4, "coding": 2}
+    record_property("staged_refinement", json.dumps({
+        "parent": parent.id,
+        "parent_sha256": resolve_canonical_bundle_entry(parent).sha256,
+        "children": [{"id": child.id, "sha256": resolve_canonical_bundle_entry(child).sha256} for child in children],
+        "changed_paths": [TARGET, NEW],
+        "outcome": "draft_unvalidated",
+        "scope_intervention": "explicit_file_selection",
+        "scripted_attempt_counts": dict(attempts),
+        "provider_requests": 0,
+        "model_tokens": None,
+    }, sort_keys=True))
+    for call in (call for call in backend.calls if call["kind"] == "coding"):
+        payload = call["payload"]
+        assert_numbered_file_inputs(payload["input_files"], {TARGET: baseline[TARGET], NEW: baseline[NEW]})
+        assert payload["dependency_graph"]["build_record_id"] == parent.id
 
 
 @pytest.mark.asyncio
