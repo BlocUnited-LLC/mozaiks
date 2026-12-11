@@ -35,7 +35,8 @@ def callback_input(*, receipt, active_preview, actor, issuer):
 
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "credentialless_browser_start", "preview_login",
-    "signed_callback", "authorized_preview_read", "browser_close",
+    "preview_navigation", "preview_login_action", "issuer_redirect",
+    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close",
 })
 
 
@@ -50,6 +51,9 @@ def browser_receipt(output):
             continue
         if isinstance(value, dict) and value.get("phase") in BROWSER_PHASES:
             phase = value["phase"]
+            status = value.get("httpStatus")
+            if phase == "preview_navigation" and type(status) is int and 100 <= status <= 599:
+                print(f"reading_plan_preview_navigation_http={status}", flush=True)
             if value.get("status") in ("failed", "passed"):
                 print(f"reading_plan_browser_phase={phase} result={value['status']}", flush=True)
             if value == {"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True}:

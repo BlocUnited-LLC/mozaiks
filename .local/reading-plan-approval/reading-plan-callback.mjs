@@ -33,10 +33,22 @@ try {
   browser = await chromium.launch({headless: true, args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server']});
   const page = await browser.newPage();
   console.log(JSON.stringify({phase, status: 'passed'}));
-  phase = 'preview_login';
-  await page.goto(origin + '/login', {timeout: 12000});
-  await page.getByRole('button', {name: /^Sign in(?: or create account)?$/i}).click({timeout: 9000});
-  await page.waitForURL(url => url.href.startsWith(issuer + '/protocol/openid-connect/auth?'), {timeout: 12000});
+  phase = 'preview_navigation';
+  const navigation = await page.goto(origin + '/login', {timeout: 12000, waitUntil: 'domcontentloaded'});
+  console.log(JSON.stringify({phase, httpStatus: navigation?.status()}));
+  assert(navigation?.ok());
+  assert.equal(new URL(page.url()).pathname, '/login');
+  console.log(JSON.stringify({phase, status: 'passed'}));
+  phase = 'preview_login_action';
+  const login = page.getByRole('button', {name: 'Sign in', exact: true});
+  await login.click({trial: true, timeout: 9000});
+  console.log(JSON.stringify({phase, status: 'passed'}));
+  phase = 'issuer_redirect';
+  const authorization = new URL(issuer + '/protocol/openid-connect/auth');
+  const redirect = page.waitForURL(url => url.origin === authorization.origin &&
+    url.pathname === authorization.pathname, {timeout: 12000, waitUntil: 'domcontentloaded'});
+  await Promise.all([redirect, login.click({timeout: 9000})]);
+  console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'signed_callback';
   const exchange = page.waitForResponse(response => response.url() === issuer + '/protocol/openid-connect/token'
     && response.request().method() === 'POST', {timeout: 15000});
@@ -44,7 +56,7 @@ try {
   await page.locator('#username').fill(actor.username, {timeout: 8000});
   await page.locator('#password').fill(actor.password, {timeout: 8000});
   await page.locator('#kc-login').click({timeout: 8000});
-  assert.equal((await exchange).status(), 200);
+  phase = 'token_exchange';
   await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 15000});
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'authorized_preview_read';

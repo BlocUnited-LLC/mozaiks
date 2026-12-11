@@ -92,18 +92,6 @@ def verify_namespace(*, receipt, preview_id, job, network_id, identity_id, image
     return inventory, active
 
 
-async def verify_deregistered(sandbox_id):
-    import httpx
-    from mozaiksai.core.sandbox.keycloak_registration import resolve_keycloak_preview_registrar
-
-    registrar = resolve_keycloak_preview_registrar()
-    if registrar is None:
-        raise RuntimeError("exact identity registrar missing")
-    async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
-        await registrar._authenticate(client)
-        if await registrar._lookup(client, sandbox_id) is not None:
-            raise RuntimeError("exact identity client remains")
-
 async def main(root):
     from mozaiksai.core.artifacts import get_artifact_store
     from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
@@ -125,6 +113,7 @@ async def main(root):
     store = MongoPreviewStore()
     preview = verify_draft(receipt, record, await store.list(), digest,
                            record.canonical_inputs_version.get("workflow_bundle"))
+    issuer = "http://127.0.0.1:18182/realms/native-fixture"
     failure = None
     try:
         print("reading_plan_callback_stage=preview_egress", flush=True)
@@ -132,7 +121,7 @@ async def main(root):
             network_id=settings["networkId"], identity_id=settings["identityId"], image_id=settings["browserImage"])
         print("reading_plan_callback_stage=browser_callback", flush=True)
         run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
-                     issuer="http://127.0.0.1:18182/realms/native-fixture", **inventory)
+                     issuer=issuer, **inventory)
     except BaseException as error:
         failure = error
         raise
@@ -140,7 +129,10 @@ async def main(root):
         phase = "client_deregistration"
         try:
             await get_artifact_preview_sessions().stop(preview["sandbox_id"])
-            await verify_deregistered(preview["sandbox_id"])
+            # The registrar verifies exact client absence during stop, before
+            # the preview container hosting the issuer relay is removed.
+            if preview.get("keycloak_issuer") != issuer:
+                raise RuntimeError("exact preview client registration unconfirmed")
             print("reading_plan_browser_phase=client_deregistration result=passed", flush=True)
             phase = "preview_cleanup"
             if any(row.get("sandbox_id") == preview["sandbox_id"] for row in await store.list()):

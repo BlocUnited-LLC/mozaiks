@@ -14,8 +14,8 @@ def test_callback_job_refuses_untrusted_runner():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad_digest", [False, True])
-async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, tmp_path, bad_digest):
+@pytest.mark.parametrize("bad_digest, registered", [(True, True), (False, True), (False, False)])
+async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, tmp_path, bad_digest, registered, capsys):
     from mozaiksai.core import artifacts
     from mozaiksai.core.artifacts import models
     from mozaiksai.core.sandbox import preview_sessions
@@ -42,6 +42,8 @@ async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, 
     monkeypatch.setattr(models, "resolve_canonical_bundle_entry", lambda _: SimpleNamespace(sha256=digest))
     row = {"app_id": "mozaiks-factory", "target_app_id": "app", "sandbox_id": "sandbox", "artifact_id": "draft", "build_registry_id": "build", "user_id": "owner",
            "provider": "docker", "phase": "active", "status": "running", "session_id": "e" * 64}
+    if registered:
+        row["keycloak_issuer"] = "http://127.0.0.1:18182/realms/native-fixture"
     monkeypatch.setattr(preview_sessions, "MongoPreviewStore",
                         lambda: SimpleNamespace(list=AsyncMock(side_effect=[[row], []])))
     stop = AsyncMock()
@@ -51,17 +53,20 @@ async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, 
     invoke = Mock()
     monkeypatch.setattr(launch, "verify_namespace", verify)
     monkeypatch.setattr(launch, "run_callback", invoke)
-    deregistered = AsyncMock()
-    monkeypatch.setattr(launch, "verify_deregistered", deregistered)
     if bad_digest:
         with pytest.raises(ValueError, match="digest mismatch"):
             await launch.main(tmp_path)
         verify.assert_not_called()
         invoke.assert_not_called()
+    elif not registered:
+        with pytest.raises(RuntimeError, match="client registration unconfirmed"):
+            await launch.main(tmp_path)
+        stop.assert_awaited_once_with("sandbox")
+        assert "client_deregistration result=failed" in capsys.readouterr().out
     else:
         await launch.main(tmp_path)
         assert verify.call_args.kwargs["preview_id"] == row["session_id"]
         assert invoke.call_args.kwargs["receipt"] == receipt
         assert invoke.call_args.kwargs["actor"] == actor
         stop.assert_awaited_once_with("sandbox")
-        deregistered.assert_awaited_once_with("sandbox")
+        assert "client_deregistration result=passed" in capsys.readouterr().out
