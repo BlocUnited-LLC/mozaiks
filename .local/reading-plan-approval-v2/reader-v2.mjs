@@ -172,6 +172,60 @@ export async function readApprovedPlan(read, proposal, report, {
   throw new Error('approved-plan readback deadline or attempt limit reached');
 }
 
+export async function observeApproval(page, socket, origin, report, run) {
+  let request;
+  let eventId;
+  let httpStatus = null;
+  let dismissed = false;
+  const limits = {};
+  const sent = candidate => {
+    if (request || candidate.method() !== 'POST') return;
+    try {
+      const url = new URL(candidate.url());
+      if (url.origin !== origin || url.pathname !== '/api/tool-call/respond') return;
+      const body = candidate.postDataJSON();
+      if (body?.response_data?.action !== 'approve' || typeof body.event_id !== 'string' || !body.event_id) return;
+      request = candidate;
+      eventId = body.event_id;
+    } catch {
+      // An unrelated or malformed request cannot establish correlation.
+    }
+  };
+  const received = response => {
+    if (!request || response.request() !== request) return;
+    httpStatus = response.status();
+    const headers = response.headers();
+    for (const [key, header] of Object.entries({
+      retry_after: 'retry-after', limit: 'x-ratelimit-limit',
+      remaining: 'x-ratelimit-remaining', reset: 'x-ratelimit-reset',
+    })) {
+      const raw = headers[header];
+      if (typeof raw === 'string' && /^[0-9]{1,9}$/.test(raw)) limits[key] = Number(raw);
+    }
+  };
+  const frameReceived = ({payload}) => {
+    if (!eventId) return;
+    try {
+      const frame = JSON.parse(payload);
+      if (frame?.schema_version === 'mozaiks.ui.event.v1' && frame.type === 'ui.dismiss'
+          && (frame.data || frame).tool_call_id === eventId) dismissed = true;
+    } catch {
+      // Ignore non-JSON frames.
+    }
+  };
+  page.on('request', sent);
+  page.on('response', received);
+  socket.on('framereceived', frameReceived);
+  try {
+    return await run();
+  } finally {
+    page.off('request', sent);
+    page.off('response', received);
+    socket.off('framereceived', frameReceived);
+    report({sent: Boolean(request), httpStatus, dismissed, limits});
+  }
+}
+
 async function approve(page, origin, index, accepted, subject) {
   const startingTurns = accepted ? await admittedTurns() : null;
   const marker = markers[index];
@@ -200,7 +254,7 @@ async function approve(page, origin, index, accepted, subject) {
     assert.equal(result?.workflow_id, 'ReadingPlan');
     assert(typeof result?.chat_id === 'string' && result.chat_id.length > 0);
   });
-  await milestone('v2_workflow_socket', () => socket);
+  const workflowSocket = await milestone('v2_workflow_socket', () => socket);
   const title = page.getByText('Save your reading plan?', {exact: true}).filter({visible: true});
   const proposal = 'Read one chapter from ' + marker + '.';
   await milestone("v2_approval_heading", () => title.waitFor({state: "visible", timeout: 15000}));
@@ -208,57 +262,63 @@ async function approve(page, origin, index, accepted, subject) {
     .filter({visible: true}).first().waitFor({state: 'visible', timeout: 5000}));
   assert.equal(await page.getByText('Read one chapter from ' + peer + '.', {exact: true}).filter({visible: true}).count(), 0);
   const decision = page.getByTestId(accepted ? 'approval-action-approve' : 'approval-action-request_changes');
-  await milestone('v2_decision_click', () => accepted
-    ? decision.dblclick({timeout: 6000}) : decision.click({timeout: 6000}));
-  if (accepted) {
-    // A disabled action can mean submission is still in flight.
-    await milestone('v2_approve_card_closed', () => decision.waitFor({state: 'hidden', timeout: 10000}));
-  } else {
-    await milestone('v2_decision_settled', () => page.waitForFunction(testId => {
-      const button = document.querySelector('[data-testid="' + testId + '"]');
-      return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
-    }, 'approval-action-request_changes', {timeout: 10000}));
-  }
-  if (!accepted) {
-    await milestone('v2_decline_terminal', async () => {
-      // Keep the real socket alive until the final scripted turn reaches the
-      // existing loopback observer. Mongo is checked independently by the supervisor.
+  const decide = async () => {
+    await milestone('v2_decision_click', () => accepted
+      ? decision.dblclick({timeout: 6000}) : decision.click({timeout: 6000}));
+    if (accepted) {
+      // A disabled action can mean submission is still in flight.
+      await milestone('v2_approve_card_closed', () => decision.waitFor({state: 'hidden', timeout: 10000}));
+    } else {
+      await milestone('v2_decision_settled', () => page.waitForFunction(testId => {
+        const button = document.querySelector('[data-testid="' + testId + '"]');
+        return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
+      }, 'approval-action-request_changes', {timeout: 10000}));
+    }
+    if (!accepted) {
+      await milestone('v2_decline_terminal', async () => {
+        // Keep the real socket alive until the final scripted turn reaches the
+        // existing loopback observer. Mongo is checked independently by the supervisor.
+        for (let attempt = 0; attempt < 15; attempt += 1) {
+          const response = await fetch('http://127.0.0.1:18763/count/3', {
+            redirect: 'error', signal: AbortSignal.timeout(1000),
+          });
+          await response.body?.cancel();
+          if (response.status === 204) return;
+          assert.equal(response.status, 409);
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        throw new Error('decline terminal turn not observed');
+      });
+      return;
+    }
+    await milestone('v2_approve_own_session', () => page.waitForFunction(async expected => {
+      const auth = window.mozaiksAuth;
+      return (await auth?.getCurrentUser())?.id === expected && Boolean(await auth.getAccessToken());
+    }, subject, {timeout: 6000}));
+    await milestone('v2_approve_terminal_reply', async () => {
+      // This is the admitted terminal reply after the approval-tool result.
       for (let attempt = 0; attempt < 15; attempt += 1) {
-        const response = await fetch('http://127.0.0.1:18763/count/3', {
-          redirect: 'error', signal: AbortSignal.timeout(1000),
-        });
-        await response.body?.cancel();
-        if (response.status === 204) return;
-        assert.equal(response.status, 409);
+        const turns = await admittedTurns();
+        if (turns === startingTurns + 3) return;
+        assert(turns < startingTurns + 3);
         await new Promise(resolve => setTimeout(resolve, 200));
       }
-      throw new Error('decline terminal turn not observed');
+      throw new Error('approval terminal reply not observed');
     });
-    return;
-  }
-  await milestone('v2_approve_own_session', () => page.waitForFunction(async expected => {
-    const auth = window.mozaiksAuth;
-    return (await auth?.getCurrentUser())?.id === expected && Boolean(await auth.getAccessToken());
-  }, subject, {timeout: 6000}));
-  await milestone('v2_approve_terminal_reply', async () => {
-    // This is the admitted terminal reply after the approval-tool result.
-    for (let attempt = 0; attempt < 15; attempt += 1) {
-      const turns = await admittedTurns();
-      if (turns === startingTurns + 3) return;
-      assert(turns < startingTurns + 3);
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-    throw new Error('approval terminal reply not observed');
-  });
-  await milestone('v2_approve_own_readback', () => readApprovedPlan(
-    timeout => action(page, 'get_plan', {book_id: books[index]}, timeout, true),
-    proposal,
-    (attempt, httpStatus, limits, outcome) => console.log(JSON.stringify({
-      phase: 'v2_approve_own_readback', reader: index === 0 ? 'a' : 'b',
-      attempt, httpStatus, limits, outcome,
-    })),
-  ));
-  return proposal;
+    await milestone('v2_approve_own_readback', () => readApprovedPlan(
+      timeout => action(page, 'get_plan', {book_id: books[index]}, timeout, true),
+      proposal,
+      (attempt, httpStatus, limits, outcome) => console.log(JSON.stringify({
+        phase: 'v2_approve_own_readback', reader: index === 0 ? 'a' : 'b',
+        attempt, httpStatus, limits, outcome,
+      })),
+    ));
+    return proposal;
+  };
+  if (!accepted) return decide();
+  return observeApproval(page, workflowSocket, origin, evidence => console.log(JSON.stringify({
+    phase: 'v2_approval_boundary', reader: index === 0 ? 'a' : 'b', ...evidence,
+  })), decide);
 }
 
 export async function verifyReaderPersistence(sessions, check) {

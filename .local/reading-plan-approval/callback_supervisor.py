@@ -48,6 +48,13 @@ READBACK_RECEIPT = (
     + "".join(rf"(?: {field}=[0-9]{{1,9}})?" for field in READBACK_LIMIT_FIELDS)
 )
 
+APPROVAL_RECEIPT = (
+    r"reading_plan_v2_approval_reader=[ab] sent=(?:yes|no) "
+    r"http=(?:[1-5][0-9]{2}|none) dismissed=(?:yes|no)"
+    + "".join(rf"(?: {field}=[0-9]{{1,9}})?" for field in READBACK_LIMIT_FIELDS)
+)
+
+
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
@@ -67,6 +74,21 @@ def browser_receipt(output, *, expected_phase=None):
         except ValueError:
             continue
         if not isinstance(value, dict) or not isinstance(value.get("phase"), str):
+            continue
+        if value["phase"] == "v2_approval_boundary":
+            reader, sent, status, dismissed, limits = (
+                value.get(key) for key in ("reader", "sent", "httpStatus", "dismissed", "limits")
+            )
+            if (reader in ("a", "b") and type(sent) is bool and type(dismissed) is bool
+                    and (status is None or (sent and type(status) is int and 100 <= status <= 599))
+                    and (sent or not dismissed) and isinstance(limits, dict)):
+                numeric = "".join(
+                    f" {field}={limits[field]}" for field in READBACK_LIMIT_FIELDS
+                    if status is not None and type(limits.get(field)) is int and 0 <= limits[field] <= 999_999_999
+                )
+                print(f"reading_plan_v2_approval_reader={reader} sent={'yes' if sent else 'no'} "
+                      f"http={status if status is not None else 'none'} "
+                      f"dismissed={'yes' if dismissed else 'no'}{numeric}", flush=True)
             continue
         if value["phase"] in BROWSER_PHASES or re.fullmatch(SEED_PHASE_PATTERN, value["phase"]) or re.fullmatch(PRIVACY_PHASE_PATTERN, value["phase"]):
             phase = value["phase"]

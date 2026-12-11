@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readApprovedPlan} from './reader-v2.mjs';
+import {EventEmitter} from 'node:events';
+import {observeApproval, readApprovedPlan} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -57,4 +58,43 @@ test('unexpected successful payload fails without polling', async () => {
   await assert.rejects(run, /unexpected/);
   assert.deepEqual(waits, []);
   assert.deepEqual(receipts, [[1, 200, {}, 'unexpected']]);
+});
+
+test('approval observer distinguishes rejected POST, matching dismissal, and no send', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  for (const status of [429, 200, null]) {
+    const page = new EventEmitter();
+    const socket = new EventEmitter();
+    const receipts = [];
+    const primary = new Error('original approval timeout');
+    const request = {
+      method: () => 'POST',
+      url: () => origin + '/api/tool-call/respond?private=never-report',
+      postDataJSON: () => ({event_id: 'private-event', response_data: {action: 'approve', private: 'never-report'}}),
+    };
+    const frame = id => socket.emit('framereceived', {payload: JSON.stringify({
+      schema_version: 'mozaiks.ui.event.v1', type: 'ui.dismiss', data: {tool_call_id: id},
+    })});
+    const run = observeApproval(page, socket, origin, value => receipts.push(value), async () => {
+      if (status !== null) {
+        page.emit('request', request);
+        frame('different-event');
+        if (status === 200) frame('private-event');
+        page.emit('response', {
+          request: () => request, status: () => status,
+          headers: () => ({'retry-after': '48', 'x-ratelimit-remaining': '0',
+            'x-ratelimit-limit': 'not-a-number', authorization: 'never-report'}),
+        });
+      }
+      throw primary;
+    });
+    await assert.rejects(run, error => error === primary);
+    assert.deepEqual(receipts, [{
+      sent: status !== null, httpStatus: status, dismissed: status === 200,
+      limits: status === null ? {} : {retry_after: 48, remaining: 0},
+    }]);
+    assert.equal(page.listenerCount('request'), 0);
+    assert.equal(page.listenerCount('response'), 0);
+    assert.equal(socket.listenerCount('framereceived'), 0);
+  }
 });

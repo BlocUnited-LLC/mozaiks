@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from boot_callback import private_write
-from callback_supervisor import PRIVACY_PHASE_PATTERN, READBACK_RECEIPT, SEED_HTTP_PATTERN, SEED_PHASE_PATTERN
+from callback_supervisor import APPROVAL_RECEIPT, PRIVACY_PHASE_PATTERN, READBACK_RECEIPT, SEED_HTTP_PATTERN, SEED_PHASE_PATTERN
 from isolated_preview import GATEWAY, ID, LABEL
 from issuer_relay import ORIGIN
 from keycloak_fixture import keycloak_command
@@ -71,7 +71,7 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(rf"reading_plan_browser_error={SEED_PHASE_PATTERN} category=(timeout|assertion|error)", line):
             yield line
-        elif re.fullmatch(READBACK_RECEIPT, line):
+        elif re.fullmatch(READBACK_RECEIPT, line) or re.fullmatch(APPROVAL_RECEIPT, line):
             yield line
         elif re.fullmatch(r"reading_plan_(?:v2_approve_own_readback_http=[1-5][0-9]{2}|v2_mongo_reader_[ab]_writes=(?:zero|one|unexpected))", line):
             yield line
