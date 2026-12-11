@@ -3,40 +3,32 @@
     python scripts/smoke_appplan_persistent_projects.py --replay --max-output-tokens 8192
 
 The replay applies the Factory prompt hooks and validates the plan's persistence
-contracts. A direct invocation without --replay requires a qualified live gateway.
+contracts offline. Both flags are required.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-if __name__ == "__main__" and not __package__:
-    from smoke_luna_responses import (
-        MODEL,
-        call_inert_luna,
-        parse_replay_args,
-        plan_replay_transport,
-        preflight,
-    )
-else:
-    from scripts.smoke_luna_responses import (
-        MODEL,
-        call_inert_luna,
-        parse_replay_args,
-        plan_replay_transport,
-        preflight,
-    )
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+from scripts.smoke_luna_responses import (
+    MODEL,
+    plan_replay_transport,
+    preflight,
+    replay_luna_plan,
+    replay_output_limit,
+)
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
 _AGENTS_YAML = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "agents.yaml"
 _TOOLS_DIR = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "tools"
 _FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "appplan_persistent_projects_output.json"
@@ -108,32 +100,6 @@ def _apply_hooks(agent: _FakeAgent) -> None:
         f"smoke_domain_catalog.{id(agent)}",
     )
     domain_hook.inject_domain_catalog_context(agent, [])
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        return json.loads(stripped)
-
-    for pattern in (r"```json\s*([\s\S]+?)\s*```", r"```\s*([\s\S]+?)\s*```"):
-        match = re.search(pattern, stripped)
-        if match:
-            candidate = match.group(1).strip()
-            if candidate.startswith("{"):
-                return json.loads(candidate)
-
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if 0 <= start < end:
-        return json.loads(stripped[start : end + 1])
-    raise ValueError(f"Could not extract JSON from response:\n{text[:600]}")
-
-
-def _call_openai(system_message: str, user_message: str, *, transport=None, max_output_tokens=None) -> str:
-    return call_inert_luna(
-        system_message, user_message, transport=transport,
-        max_output_tokens=max_output_tokens, timeout=120,
-    )
 
 
 def _validate_plan(plan: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -268,21 +234,21 @@ def check_plan_shape(plan: dict[str, Any], *, data_contract: dict[str, Any]) -> 
     return violations
 
 
-def run(*, transport=None, max_output_tokens=None) -> int:
+def run(*, transport, max_output_tokens) -> int:
     try:
         preflight(transport, max_output_tokens)
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 1
     print("=" * 72)
-    print("AppPlanAgent Persistent Projects Planning Smoke Test")
+    print("AppPlanAgent persistent projects offline replay")
     print("=" * 72)
 
-    print("\n[1/6] Building AppPlanAgent system prompt...")
+    print("\n[1/5] Building AppPlanAgent system prompt...")
     base_prompt = _build_agent_system_prompt("AppPlanAgent")
     print(f"      Base prompt: {len(base_prompt):,} chars")
 
-    print("[2/6] Applying hooks (file contracts + domain catalog)...")
+    print("[2/5] Applying hooks (file contracts + domain catalog)...")
     agent = _FakeAgent(
         name="AppPlanAgent",
         context_variables={
@@ -305,32 +271,21 @@ def run(*, transport=None, max_output_tokens=None) -> int:
         return 1
     print(f"      Final prompt: {len(system_message):,} chars")
 
-    print(f"\n[3/6] Replaying the {MODEL} Responses request...")
+    print(f"\n[3/5] Replaying the {MODEL} Responses request...")
     print(f"      User request: {USER_REQUEST}")
     try:
-        response_text = _call_openai(
+        plan = replay_luna_plan(
             system_message, USER_REQUEST + "\nApproved data_contract (consume unchanged):\n"
             + json.dumps(_approved_context()["data_contract"]),
-            transport=transport, max_output_tokens=max_output_tokens,
+            transport=transport, max_output_tokens=max_output_tokens, timeout=120,
         )
     except Exception as exc:
-        print(f"      ERROR: LLM call failed - {type(exc).__name__}")
-        return 1
-
-    print("\n[4/6] Parsing AppBuildPlan JSON...")
-    try:
-        raw = _extract_json(response_text)
-    except Exception as exc:
-        print(f"      ERROR: JSON parse failed - {type(exc).__name__}")
-        return 1
-    plan = raw.get("AppBuildPlan") or raw
-    if not isinstance(plan, dict):
-        print("      ERROR: AppBuildPlan payload missing or invalid")
+        print(f"      ERROR: plan replay failed - {type(exc).__name__}")
         return 1
     print(f"      Build tasks: {len(plan.get('build_tasks') or [])}")
     print(f"      Pages: {len(plan.get('pages') or [])}")
 
-    print("\n[5/6] Validating with app_build_plan.py...")
+    print("\n[4/5] Validating with app_build_plan.py...")
     try:
         ctx_data, result_msg = _validate_plan(plan)
     except Exception as exc:
@@ -341,7 +296,7 @@ def run(*, transport=None, max_output_tokens=None) -> int:
         return 1
     print(f"      {result_msg}")
 
-    print("\n[6/6] Checking persistence planning shape...")
+    print("\n[5/5] Checking persistence planning shape...")
     for task in plan.get("build_tasks") or []:
         if isinstance(task, dict):
             print(f"      [{task.get('task_type')}] {task.get('task_id')} -> {task.get('owned_paths') or []}")
@@ -358,12 +313,9 @@ def run(*, transport=None, max_output_tokens=None) -> int:
 
 
 def main() -> int:
-    args = parse_replay_args("Validate the persistent projects planning fixture.")
-    transport = None
-    if args.replay:
-        fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
-        transport = plan_replay_transport(fixture["AppBuildPlan"])
-    return run(transport=transport, max_output_tokens=args.max_output_tokens)
+    limit = replay_output_limit("Validate the persistent projects planning fixture.")
+    fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+    return run(transport=plan_replay_transport(fixture["AppBuildPlan"]), max_output_tokens=limit)
 
 
 if __name__ == "__main__":

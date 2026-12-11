@@ -3,15 +3,13 @@
     python scripts/smoke_live_conceptual_replan.py --replay --max-output-tokens 8192
 
 Replay checks the refinement route, a focused request using the AppPlanAgent role,
-and carry-forward preservation against the recorded plan. A direct invocation without --replay requires a
-qualified live gateway.
+and carry-forward preservation against the recorded plan offline. Both flags are required.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -20,26 +18,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import yaml
 
-if __name__ == "__main__" and not __package__:
-    from smoke_luna_responses import (
-        MODEL,
-        call_inert_luna,
-        parse_replay_args,
-        plan_replay_transport,
-        preflight,
-    )
-else:
-    from scripts.smoke_luna_responses import (
-        MODEL,
-        call_inert_luna,
-        parse_replay_args,
-        plan_replay_transport,
-        preflight,
-    )
-
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.smoke_luna_responses import (
+    MODEL,
+    plan_replay_transport,
+    preflight,
+    replay_luna_plan,
+    replay_output_limit,
+)
 
 _APP_ROOT = _REPO_ROOT / "factory_app" / "app"
 _AGENTS_YAML = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "agents.yaml"
@@ -122,15 +111,14 @@ _MARKETPLACE_GENERATED_FILES: dict[str, str] = {
 # Valid carry_forward_decisions decision values
 _VALID_DECISIONS = {"reuse", "adapt", "regenerate", "drop"}
 
-# Phase 7A allowlist (must match _PHASE_7A_MODULE_ALLOWLIST in the tool)
-_PHASE_7A_ALLOWLIST = {
-    "module.yaml",
-    "contracts/events.yaml",
-    "contracts/reactions.yaml",
-    "contracts/notifications.yaml",
-    "contracts/settings.yaml",
-    "contracts/admin.yaml",
-    "contracts/profile.yaml",
+# The recorded plan reuses the settings and notifications modules in this CRM workspace.
+EXPECTED_PRESERVED_PATHS = {
+    "modules/notifications/contracts/events.yaml",
+    "modules/notifications/contracts/notifications.yaml",
+    "modules/notifications/module.yaml",
+    "modules/settings/contracts/events.yaml",
+    "modules/settings/contracts/settings.yaml",
+    "modules/settings/module.yaml",
 }
 
 # Marketplace-indicator tokens -- at least one must appear in the build plan
@@ -143,39 +131,6 @@ _MARKETPLACE_TOKENS = (
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    stripped = text.strip()
-    # Try code-fenced JSON first
-    for pattern in (r"```json\s*([\s\S]+?)\s*```", r"```\s*([\s\S]+?)\s*```"):
-        match = re.search(pattern, stripped)
-        if match:
-            candidate = match.group(1).strip()
-            if candidate.startswith("{"):
-                try:
-                    return json.loads(candidate)
-                except json.JSONDecodeError:
-                    pass
-    # Use raw_decode to parse the first complete JSON object starting at the first {
-    # This correctly handles trailing text, second objects, or markdown after the JSON.
-    start = stripped.find("{")
-    if start >= 0:
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(stripped, start)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            pass
-    raise ValueError(f"Could not extract JSON from response:\n{text[:600]}")
-
-
-def _call_openai(system_message: str, user_message: str, *, transport=None, max_output_tokens=None) -> str:
-    return call_inert_luna(
-        system_message, user_message, transport=transport,
-        max_output_tokens=max_output_tokens, timeout=180,
-    )
 
 
 def _write_crm_workspace(tmp_dir: Path) -> None:
@@ -236,7 +191,7 @@ async def _run_routing() -> dict[str, Any]:
                 "build_family": "concept",
                 "build_key": "concept",
                 "raw_user_request": _PIVOT_REQUEST,
-                "source_surface": "live_conceptual_replan_smoke",
+                "source_surface": "conceptual_replan_replay",
                 "extra": {
                     "previous_app_bundle_ref": _PREV_ARTIFACT_VERSION_ID,
                     "existing_concept_ref": "concept_crm_v1",
@@ -270,7 +225,7 @@ async def _run_routing() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _build_benchmark_system_message() -> str:
+def _build_replay_system_message() -> str:
     """Combine the AppPlanAgent role with the decision schema used in this replay."""
     raw = yaml.safe_load(_AGENTS_YAML.read_text(encoding="utf-8"))
     agents_list = raw.get("agents") if isinstance(raw, dict) else raw
@@ -305,10 +260,10 @@ def _build_benchmark_system_message() -> str:
     )
 
 
-def _run_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
+def _replay_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
     """Build and replay the Luna request with conceptual_replan context."""
     print("  [2a] Building the AppPlanAgent role and carry-forward decision schema...")
-    system_message = _build_benchmark_system_message()
+    system_message = _build_replay_system_message()
     print(f"       System message: {len(system_message):,} chars")
 
     candidate_ids = [m["module_id"] for m in _CARRY_FORWARD_MODULES]
@@ -340,30 +295,20 @@ def _run_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
     )
 
     print(f"  [2b] Replaying the {MODEL} request...")
-    response_text = _call_openai(system_message, user_message, transport=transport,
-                                 max_output_tokens=max_output_tokens)
-    print(f"       Response: {len(response_text):,} chars")
-
-    print("  [2c] Parsing AppBuildPlan JSON...")
-    raw = _extract_json(response_text)
-    plan = raw.get("AppBuildPlan") or raw
-    if not isinstance(plan, dict):
-        raise ValueError("AppBuildPlan payload missing or not a dict")
-
+    plan = replay_luna_plan(
+        system_message, user_message, transport=transport, max_output_tokens=max_output_tokens, timeout=180,
+    )
     cfd = plan.get("carry_forward_decisions") or []
     print(f"       carry_forward_decisions: {len(cfd)} entries")
     for entry in cfd:
         if isinstance(entry, dict):
             print(f"         {entry.get('module_id')}: {entry.get('decision')}")
 
-    return {
-        "plan": plan,
-        "raw_response": response_text[:2000],
-    }
+    return plan
 
 
 # ---------------------------------------------------------------------------
-# Phase 3: Phase 7A preservation with LLM decisions
+# Phase 3: Phase 7A preservation with recorded decisions
 # ---------------------------------------------------------------------------
 
 
@@ -371,7 +316,7 @@ async def _run_preservation(
     plan: dict[str, Any],
     tmp_dir: Path,
 ) -> dict[str, Any]:
-    """Run Phase 7A with the LLM's actual carry_forward_decisions."""
+    """Run Phase 7A with the recorded carry_forward_decisions."""
     from factory_app.refinement_harness.tools.resolve_carry_forward_preservation import (
         resolve_carry_forward_preservation,
     )
@@ -390,7 +335,11 @@ async def _run_preservation(
         context_variables=context_variables,
         artifact_store=mock_store,
     )
-    return result.get("carry_forward_report", {})
+    expected = {path: _CRM_WORKSPACE_FILES[path] for path in EXPECTED_PRESERVED_PATHS}
+    if (context_variables.get("carry_forward_additions") != expected
+            or context_variables["generated_files"] != _MARKETPLACE_GENERATED_FILES | expected):
+        raise ValueError("Phase 7A did not produce the expected marketplace workspace")
+    return result["carry_forward_report"]
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +383,7 @@ def _validate_output(
     if not cfm:
         failures.append("[4] context_seed.carry_forward_modules is empty or absent")
 
-    # --- LLM output assertions (5-11) ---
+    # --- Recorded plan assertions (5-11) ---
     # 5. carry_forward_decisions exists and is a list
     raw_cfd = plan.get("carry_forward_decisions")
     if not isinstance(raw_cfd, list):
@@ -502,18 +451,17 @@ def _validate_output(
         )
 
     # --- Phase 7A assertions (12-17) ---
-    # 12. carry_forward_report exists
-    if not report:
-        failures.append("[12] carry_forward_report is empty -- Phase 7A did not run or returned nothing")
+    # 12. The prior workspace was available to the preservation tool.
+    if report.get("workspace_available") is not True:
+        failures.append("[12] Phase 7A did not load the prior CRM workspace")
 
-    # 13. preserved_paths only allowlisted files
-    preserved = report.get("preserved_paths") or []
-    bad_paths = [
-        p for p in preserved
-        if not any(str(p).endswith(a) for a in _PHASE_7A_ALLOWLIST)
-    ]
-    if bad_paths:
-        failures.append(f"[13] non-allowlisted paths in preserved_paths: {bad_paths}")
+    # 13. Every expected file from the two reused modules was preserved exactly once.
+    paths = report.get("preserved_paths")
+    preserved = paths if isinstance(paths, list) else []
+    if (not all(isinstance(path, str) for path in preserved)
+            or len(preserved) != len(EXPECTED_PRESERVED_PATHS)
+            or set(preserved) != EXPECTED_PRESERVED_PATHS):
+        failures.append("[13] preserved_paths differs from the six expected CRM files")
 
     # 14. No backend Python in preserved_paths
     backend_py = [p for p in preserved if "/backend/" in str(p) and str(p).endswith(".py")]
@@ -547,7 +495,7 @@ def _validate_output(
 # ---------------------------------------------------------------------------
 
 
-async def run_benchmark(*, transport=None, max_output_tokens=None) -> int:
+async def run_benchmark(*, transport, max_output_tokens) -> int:
     try:
         preflight(transport, max_output_tokens)
     except ValueError as exc:
@@ -555,7 +503,7 @@ async def run_benchmark(*, transport=None, max_output_tokens=None) -> int:
         return 1
 
     print("=" * 72)
-    print("Conceptual replan fixture replay: CRM -> Marketplace")
+    print("Conceptual replan offline replay: CRM -> Marketplace")
     print("=" * 72)
     print(f"Replay request model: {MODEL}")
     print("Scenario: CRM -> Marketplace pivot")
@@ -576,15 +524,14 @@ async def run_benchmark(*, transport=None, max_output_tokens=None) -> int:
     # Phase 2: AppPlanAgent request replay
     print("\n[2/4] AppPlanAgent request replay (conceptual_replan)...")
     try:
-        agent_output = _run_appplan_agent(transport=transport, max_output_tokens=max_output_tokens)
+        plan = _replay_appplan_agent(transport=transport, max_output_tokens=max_output_tokens)
     except Exception as exc:
-        print(f"  ERROR: LLM call failed -- {type(exc).__name__}")
+        print(f"  ERROR: plan replay failed -- {type(exc).__name__}")
         return 1
-    plan = agent_output["plan"]
 
     # Phase 3: Phase 7A preservation with the fixture's decisions
     print("\n[3/4] Phase 7A -- resolve_carry_forward_preservation (real)...")
-    with tempfile.TemporaryDirectory(prefix="mozaiks_live_smoke_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mozaiks_replan_replay_") as tmp:
         tmp_dir = Path(tmp)
         _write_crm_workspace(tmp_dir)
         try:
@@ -611,17 +558,15 @@ async def run_benchmark(*, transport=None, max_output_tokens=None) -> int:
         print("  All 17 assertions passed.")
 
     status = "FAILED" if failures else "PASSED"
-    print(f"\nBENCHMARK {status} ({17 - len(failures)}/17 assertions)")
+    print(f"\nREPLAY {status} ({17 - len(failures)}/17 assertions)")
     return 1 if failures else 0
 
 
 def main() -> int:
-    args = parse_replay_args("Validate the conceptual replan fixture.")
-    transport = None
-    if args.replay:
-        fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
-        transport = plan_replay_transport(fixture["appplan_agent"]["plan"])
-    return asyncio.run(run_benchmark(transport=transport, max_output_tokens=args.max_output_tokens))
+    limit = replay_output_limit("Validate the conceptual replan fixture.")
+    fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+    transport = plan_replay_transport(fixture["appplan_agent"]["plan"])
+    return asyncio.run(run_benchmark(transport=transport, max_output_tokens=limit))
 
 
 if __name__ == "__main__":

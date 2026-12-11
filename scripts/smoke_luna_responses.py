@@ -6,11 +6,16 @@ import json
 MODEL = "gpt-6-luna"
 
 
-def parse_replay_args(description):
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--replay", action="store_true", help="Use the checked planning fixture offline.")
-    parser.add_argument("--max-output-tokens", type=int, help="Explicit output limit for the replay request.")
-    return parser.parse_args()
+def replay_output_limit(description: str) -> int:
+    parser = argparse.ArgumentParser(
+        description=f"{description} Offline fixture replay only.",
+        epilog="Direct live mode is retired. For live Factory acceptance, see "
+               "docs/architecture/app/usage-and-token-display.md.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--replay", action="store_true", required=True, help="Replay the checked plan offline.")
+    parser.add_argument("--max-output-tokens", type=int, required=True, help="Luna output limit from 1 to 128000.")
+    return parser.parse_args().max_output_tokens
 
 
 def plan_replay_transport(plan):
@@ -30,8 +35,6 @@ def plan_replay_transport(plan):
 
 
 def preflight(transport, max_output_tokens):
-    if transport is None:
-        raise ValueError("No qualified Luna Responses launch route is configured")
     from httpx import MockTransport
 
     if type(transport) is not MockTransport:
@@ -40,7 +43,7 @@ def preflight(transport, max_output_tokens):
         raise ValueError("An explicit Luna output bound is required")
 
 
-def call_inert_luna(system_message, user_message, *, transport, max_output_tokens, timeout):
+def replay_luna_plan(system_message, user_message, *, transport, max_output_tokens, timeout):
     preflight(transport, max_output_tokens)
     import httpx
     from openai import OpenAI
@@ -59,6 +62,7 @@ def call_inert_luna(system_message, user_message, *, transport, max_output_token
 _SAFE_RESPONSE_ERRORS = {
     "Luna response did not complete", "Unsupported Luna output", "Invalid Luna output",
     "Luna refused the request", "Invalid Luna output text", "Luna returned no text",
+    "Invalid AppBuildPlan envelope",
 }
 
 
@@ -98,4 +102,12 @@ def _call_luna(client, system_message, user_message, *, max_output_tokens, timeo
     result = "".join(text)
     if not result.strip():
         raise ValueError("Luna returned no text")
-    return result
+    try:
+        payload = json.loads(result)
+    except json.JSONDecodeError:
+        raise ValueError("Invalid AppBuildPlan envelope") from None
+    if (not isinstance(payload, dict)
+            or set(payload) != {"AppBuildPlan"}
+            or not isinstance(payload["AppBuildPlan"], dict)):
+        raise ValueError("Invalid AppBuildPlan envelope")
+    return payload["AppBuildPlan"]
