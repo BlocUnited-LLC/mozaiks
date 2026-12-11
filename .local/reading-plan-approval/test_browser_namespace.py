@@ -58,7 +58,7 @@ def test_callback_handoff_only_contains_disposable_identity_and_registered_draft
     draft = {**receipt}
     actor = {"username": "fixture-owner", "password": "synthetic", "subject": "owner",
              "access_token": "drop"}
-    issuer = "http://identity:8080/realms/native-fixture"
+    issuer = "http://127.0.0.1:18182/realms/native-fixture"
     payload = json.loads(callback_input(receipt=receipt, active_preview=draft, actor=actor, issuer=issuer))
     assert "drop" not in str(payload)
     assert payload["receipt"]["artifactId"] == "draft"

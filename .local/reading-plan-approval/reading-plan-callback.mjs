@@ -17,7 +17,7 @@ try {
     assert(input.length <= 12000);
   }
   const {receipt, activePreview, actor, issuer} = JSON.parse(input);
-  assert.equal(new URL(issuer).hostname, 'identity');
+  assert.equal(new URL(issuer).host, '127.0.0.1:18182');
   assert.equal(new URL(issuer).pathname, '/realms/native-fixture');
   assert.equal(new URL(issuer).protocol, 'http:');
   assert.equal(actor.subject, receipt.ownerSubject);

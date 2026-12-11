@@ -11,7 +11,7 @@ DRAFT_FIELDS = RECEIPT_FIELDS[:-1]
 
 def callback_input(*, receipt, active_preview, actor, issuer):
     parsed = urlsplit(issuer)
-    if (parsed.scheme, parsed.hostname, parsed.path) != ("http", "identity", "/realms/native-fixture"):
+    if (parsed.scheme, parsed.netloc, parsed.path) != ("http", "127.0.0.1:18182", "/realms/native-fixture"):
         raise ValueError("unexpected disposable issuer")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("unexpected disposable issuer fields")

@@ -1,14 +1,17 @@
 """Fixture-only orchestration for the Ubuntu Reading Plan callback trial."""
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
+import ipaddress
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
 import launch_callback
 from isolated_preview import IsolatedPreviewAdapter
 
-ISSUER = "http://identity:8080/realms/native-fixture"
+from issuer_relay import ISSUER, host_forward, loopback
 
 
 def private_write(root, name, payload):
@@ -17,7 +20,7 @@ def private_write(root, name, payload):
         json.dump(payload, stream)
 
 
-async def allocate_and_launch(root, *, receipt, inventory, actor, manager, resolve_files, launch, store):
+async def allocate_and_launch(root, *, receipt, inventory, actor, manager, resolve_files, launch, store, prepare=lambda state: nullcontext()):
     if actor["subject"] != receipt["ownerSubject"] or not actor["username"].startswith("fixture-"):
         raise ValueError("synthetic actor does not own the registered draft")
     app, files = await resolve_files()
@@ -26,21 +29,28 @@ async def allocate_and_launch(root, *, receipt, inventory, actor, manager, resol
     state = await manager.create_or_reuse(receipt["artifactId"], app_id="mozaiks-factory",
         user_id=receipt["ownerSubject"], target_app_id=app, build_registry_id=receipt["buildRegistryId"])
     handoffs = []
+    cleanup_attempted = False
     try:
         await manager.sync(state.sandbox_id, [{"path": path, "content": body} for path, body in files.items()], [])
-        started = await manager.start(state.sandbox_id)
-        if started.status != "running" or started.preview_url != "http://127.0.0.1:3000":
-            raise RuntimeError("isolated preview failed to start")
-        private_write(root, "reading-callback-job.json",
-                      {key: inventory[key] for key in ("job", "networkId", "identityId", "browserImage")})
-        handoffs.append("reading-callback-job.json")
-        private_write(root, "reading-callback-actor.json",
-                      {key: actor[key] for key in ("username", "password", "subject")})
-        handoffs.append("reading-callback-actor.json")
-        await launch(root)
+        async with prepare(state):
+            try:
+                started = await manager.start(state.sandbox_id)
+                if started.status != "running" or started.preview_url != "http://127.0.0.1:3000":
+                    raise RuntimeError("isolated preview failed to start")
+                private_write(root, "reading-callback-job.json",
+                              {key: inventory[key] for key in ("job", "networkId", "identityId", "browserImage")})
+                handoffs.append("reading-callback-job.json")
+                private_write(root, "reading-callback-actor.json",
+                              {key: actor[key] for key in ("username", "password", "subject")})
+                handoffs.append("reading-callback-actor.json")
+                await launch(root)
+            finally:
+                if await store.get(state.sandbox_id) is not None:
+                    cleanup_attempted = True
+                    await manager.stop(state.sandbox_id)
     finally:
         try:
-            if await store.get(state.sandbox_id) is not None:
+            if not cleanup_attempted and await store.get(state.sandbox_id) is not None:
                 await manager.stop(state.sandbox_id)
         finally:
             for name in handoffs:
@@ -72,9 +82,43 @@ async def main(root):
     async def resolve_files():
         return await studio._resolve_preview_artifact(principal, receipt["artifactId"], receipt["buildRegistryId"])
 
+    @asynccontextmanager
+    async def prepare(state):
+        import httpx
+
+        docker = launch_callback.docker
+        peer, = json.loads(docker(["container", "inspect", inventory["identityId"]], timeout=10).stdout)
+        endpoint = peer["NetworkSettings"]["Networks"][inventory["job"]]
+        if (peer["Id"] != inventory["identityId"]
+                or peer["Config"]["Labels"].get("org.mozaiks.test-boundary") != inventory["job"]
+                or endpoint["NetworkID"] != inventory["networkId"]):
+            raise ValueError("fixture identity is outside its owned network")
+        address = str(ipaddress.IPv4Address(endpoint["IPAddress"]))
+        source = Path(__file__).with_name("issuer_relay.py").read_text(encoding="utf-8")
+        docker(["exec", "-i", state.session_id, "python", "-IB", "-c",
+                "from pathlib import Path; import sys; Path('/tmp/issuer_relay.py').write_text(sys.stdin.read())"],
+               input=source, timeout=10)
+        result = await adapter.run_command(session_id=state.session_id,
+            command=f"python -IB /tmp/issuer_relay.py preview {address}", background=True, timeout_seconds=8)
+        if not result.success:
+            raise RuntimeError("preview loopback issuer failed to start")
+        discovery = ISSUER + "/.well-known/openid-configuration"
+        with loopback(host_forward(docker, preview_id=state.session_id, address=address), registrar=True):
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=8) as client:
+                response = await client.get(discovery)
+                if response.status_code != 200 or response.json().get("issuer") != ISSUER:
+                    raise RuntimeError("registrar discovery issuer mismatch")
+            exact = ("import json, urllib.request; "
+                     f"assert json.load(urllib.request.urlopen('{discovery}', timeout=3))['issuer']=='{ISSUER}'")
+            ready = await adapter.run_command(session_id=state.session_id,
+                command="python -IB -c " + shlex.quote(exact), timeout_seconds=8)
+            if not ready.success:
+                raise RuntimeError("preview discovery issuer mismatch")
+            yield
+
     await allocate_and_launch(root, receipt=receipt, inventory=inventory, actor=actor,
                               manager=manager, resolve_files=resolve_files, launch=launch_callback.main,
-                              store=store)
+                              store=store, prepare=prepare)
 
 
 if __name__ == "__main__":

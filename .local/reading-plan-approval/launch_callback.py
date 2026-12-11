@@ -116,7 +116,7 @@ async def main(root):
         inventory, active = verify_namespace(receipt=receipt, preview_id=preview["session_id"], job=settings["job"],
             network_id=settings["networkId"], identity_id=settings["identityId"], image_id=settings["browserImage"])
         run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
-                     issuer="http://identity:8080/realms/native-fixture", **inventory)
+                     issuer="http://127.0.0.1:18182/realms/native-fixture", **inventory)
     finally:
         await get_artifact_preview_sessions().stop(preview["sandbox_id"])
         if any(row.get("sandbox_id") == preview["sandbox_id"] for row in await store.list()):
