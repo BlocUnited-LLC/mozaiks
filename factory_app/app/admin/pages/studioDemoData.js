@@ -309,7 +309,7 @@ function buildDemoUsageRows(appIdFilter = null) {
           estimated_cost_usd: estimatedCost,
           cost: estimatedCost,
           cost_source: 'catalog',
-          model_name: seed % 9 === 0 ? 'gpt-4o-mini-2024-07-18' : 'gpt-5-nano',
+          model_name: seed % 9 === 0 ? 'gpt-4o-mini-2024-07-18' : 'gpt-4o-mini',
           llm_calls: llmCalls,
           agent_turns: Math.max(2, llmCalls * 2 + (seed % 4)),
           tool_calls: Math.max(1, llmCalls + (seed % 6)),
@@ -495,7 +495,7 @@ export function buildStudioDemoAppSummary(appId) {
     },
     ai: {
       provider: 'openai',
-      model: 'gpt-5-nano',
+      model: 'gpt-4o-mini',
       control_plane: {
         enabled: true,
         profile: 'default',

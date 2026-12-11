@@ -9,7 +9,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.3.4-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Qnsywad9kp)
 
 [![Studio](https://img.shields.io/badge/Studio-management%20interface-7c3aed)](https://docs.mozaiks.ai/studio/)
@@ -70,20 +70,22 @@ Commands below are shown for Windows PowerShell and for macOS / Linux shells
 
 ### 1. Install
 
-Install the public package from PyPI:
-
-```bash
-python -m pip install mozaiks
-```
-
-Contributors working on the framework should instead use an editable checkout.
+Use an editable source checkout for the current Studio and Factory with Gemini.
 These commands are the same in every shell:
 
 ```bash
 git clone https://github.com/BlocUnited-LLC/mozaiks.git
 cd mozaiks
-python -m pip install -e ".[dev]"
 ```
+
+Follow [Local Setup’s editable install steps](https://docs.mozaiks.ai/local-setup/#manual-editable-setup)
+to create and activate a virtual environment and install the checkout.
+
+The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
+0.2.0 release from October 2026 and predates the Gemini setup below.
+Use `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you need that release.
+Framework contributors can install development
+dependencies with `python -m pip install -e ".[dev]"`.
 
 On macOS and Linux, use `python3` wherever these steps say `python` if your
 system has no `python` command. If pip refuses with an
@@ -114,30 +116,34 @@ For another MongoDB server, replace the local URI with its connection string.
 If you need to start a local database, follow
 [Getting Started](https://docs.mozaiks.ai/getting-started/#2-start-mongodb).
 
-### 3. Set an OpenAI key
+### 3. Set a provider key
 
-Builds call OpenAI today: the runtime builds OpenAI clients only, so set
-`OPENAI_API_KEY`:
+You can open Studio without a key, but set an LLM API key before running builds.
+Studio defaults to Gemini 3.8 Flash when Gemini is available.
+For no-cost testing, use a key from a project shown as **Free Tier** in
+[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
+Google applies the project’s billing tier. The same model can incur charges on a paid project.
 
 **Windows (PowerShell)**
 
 ```powershell
-$env:OPENAI_API_KEY="sk-..."
+$env:GEMINI_API_KEY="your-gemini-api-key"
 ```
 
 **macOS / Linux (bash or zsh)**
 
 ```bash
-export OPENAI_API_KEY="sk-..."
+export GEMINI_API_KEY="your-gemini-api-key"
 ```
 
-Replace `sk-...` with your own key and keep the quotes. In PowerShell, an
+Replace `your-gemini-api-key` with your own key and keep the quotes. In PowerShell, an
 unquoted key is treated as a command and produces "not recognized". Keep the
 key private when sharing terminal output.
 
-The default model is `gpt-5-nano`; set `DEFAULT_LLM_MODEL` to use another
-OpenAI model. Gemini and Anthropic keys are not used for builds yet, and the
-provider you pick in Studio or with `--provider` is recorded for display only.
+To use OpenAI in Studio, configure `OPENAI_API_KEY`. That choice defaults to
+GPT-6 Luna with the
+Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
+for overrides and how they affect unfinished builds.
 
 Variables set this way last only for the current terminal session. Run
 step 4 in the same terminal, or set them again in a new one.
@@ -185,8 +191,8 @@ for examples ranging from a typo fix to a major product rethink.
 
 If setup fails, check three things first: use `python -m mozaiks` if the
 `mozaiks` command is unavailable, make sure `MONGO_URI` points to a reachable
-MongoDB instance, and set an LLM API key before running builds. Builds use
-`OPENAI_API_KEY` only today.
+MongoDB instance, and set the API key for your selected Studio model before
+running builds.
 
 For `[WinError 5] Access is denied`, return to your user folder as shown in
 step 4. Administrator access is not needed. If you see `Setup complete` followed

@@ -112,6 +112,29 @@ def _isolated_runtime_summary(monkeypatch):
     return module
 
 
+def test_unknown_model_provider_reports_invalid_without_inspecting_model_credentials(monkeypatch):
+    module = _isolated_runtime_summary(monkeypatch)
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "unrecognised")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setattr(module, "inspect_secret_config", Mock(wraps=module.inspect_secret_config))
+    llm = asyncio.run(module.build_integrations_summary())["integrations"]["llm"]
+
+    assert llm["configured"] is False
+    assert llm["source"] == "invalid"
+    assert llm["api_key_env"] is None
+    assert llm["api_key_set"] is False
+    inspected = {call.args[0] for call in module.inspect_secret_config.call_args_list}
+    assert inspected.isdisjoint({"OPENAI_API_KEY", "LLM_PRIMARY_API_KEY"})
+
+
+def test_openai_model_summary_excludes_generic_gemini_default(monkeypatch):
+    module = _isolated_runtime_summary(monkeypatch)
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("DEFAULT_LLM_MODEL", "models/gemini-3.8-flash")
+    llm = asyncio.run(module.build_integrations_summary())["integrations"]["llm"]
+    assert llm["primary_model"] is None
+
+
 def test_model_summary_default_and_explicit_primary_match_runtime(monkeypatch):
     module = _isolated_runtime_summary(monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "test-google-key")

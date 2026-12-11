@@ -180,7 +180,7 @@ AG2 does not currently assign or dependency-sort tasks, so Mozaiks may own:
 AG2 should own:
 
 - worker agent invocation;
-- task lifecycle events through `Agent.task(...)`;
+- task lifecycle events through `Task(owner_id=..., spec=TaskSpec(...))`;
 - task observation through `TaskMirror`;
 - per-worker channel or subtask streams where practical.
 

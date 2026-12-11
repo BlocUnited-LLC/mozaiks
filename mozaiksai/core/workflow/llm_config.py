@@ -43,6 +43,7 @@ from mozaiksai.core.adapters.llm_fallback import (
     DEFAULT_MODELS_BY_API_TYPE,
     MODEL_API_KEY_ENV_NAMES,
     build_fallback_config_list,
+    configured_default_model,
     resolve_configured_provider_key,
     resolve_structured_output_mode,
 )
@@ -87,7 +88,6 @@ logger.info("LLM_CONFIG_DEFAULT_CACHE_SEED_SELECTED seed=%s randomized=%s env_ov
 PRICE_MAP: dict[str, list[float]] = {
     "o3-mini": [0.0011, 0.0044],
     "gpt-4.1-nano": [0.0001, 0.0004],
-    "gpt-5-nano": [0.00015, 0.0006],
     "gpt-6-luna": [0.0001, 0.0005],
 }
 
@@ -175,7 +175,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                     raise ValueError("Stored LLM provider must be an object")
                 api_type = str(provider.get("api_type") or "openai").strip().lower()
                 model = provider.get("model") or provider.get("Model") or provider.get("name")
-                model = model or os.getenv("DEFAULT_LLM_MODEL") or ("gpt-5-nano" if api_type == "openai" else None)
+                model = model or configured_default_model(api_type)
                 if not model:
                     raise ValueError("Stored LLM provider requires an explicit model")
                 key = provider.get("api_key") or provider.get("ApiKey")
@@ -201,7 +201,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                 for name in (
                     "max_tokens", "max_completion_tokens", "max_output_tokens", "max_retries",
                     "use_responses_api", "responses_api", "reasoning", "reasoning_effort",
-                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level",
+                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level", "api_version",
                 ):
                     if name in provider:
                         entry[name] = provider[name]
@@ -211,7 +211,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
             api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
             primary_model = (
                 os.getenv("LLM_PRIMARY_MODEL", "").strip()
-                or os.getenv("DEFAULT_LLM_MODEL", "").strip()
+                or configured_default_model(api_type)
                 or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
             )
             if not primary_model:
@@ -344,8 +344,6 @@ async def get_llm_config(
         if not {"max_tokens", "max_output_tokens", "max_completion_tokens"}.intersection(selected):
             if api_type == "google" or (api_type == "openai" and responses):
                 limit_name = "max_output_tokens"
-            elif api_type == "openai" and selected.get("model") == "gpt-5-nano":
-                limit_name = "max_completion_tokens"
             else:
                 limit_name = "max_tokens"
             extra_config[limit_name] = limit

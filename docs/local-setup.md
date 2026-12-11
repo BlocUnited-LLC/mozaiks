@@ -12,8 +12,8 @@ Use one setup path at a time:
 
 | Path | Use When | Environment |
 | --- | --- | --- |
-| Public package install | You want to create and use local Mozaiks workspaces | Install with `python -m pip install mozaiks`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
-| Repo contributor setup | You are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
+| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install 'mozaiks==0.2.0'`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
+| Repo contributor setup (source checkout) | You want current Studio and Factory with Gemini, or are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
 | Standalone workspace setup | A generated app workspace is being developed as its own repo | `.venv` lives inside that app workspace; run that workspace's `scripts/run-studio` |
 
 Do not create a shared `.venv` in the parent folder that contains multiple
@@ -37,7 +37,8 @@ set `MONGO_URI` and launch repo scripts with `-SkipInfra`.
 - Python 3.11+
 - Node.js 20.19+ or 22.12+ (required by the Vite 8 frontend toolchain)
 - MongoDB Atlas or a local MongoDB server
-- a credential and installed SDK for the selected LLM provider; OpenAI is the default
+- a credential and installed SDK for the selected LLM provider. In the current source checkout,
+  Studio defaults to Gemini when Gemini is available.
 
 Tree-sitter parser packages are installed with Mozaiks itself. They are the
 baseline parser path for source-backed App Intelligence; deterministic
@@ -81,8 +82,7 @@ services, and opens Studio.
 
 ## Manual Editable Setup
 
-Use this only when you need to run each step yourself from a cloned `mozaiks/`
-repo:
+From the cloned `mozaiks/` repo, create an isolated environment and install the checkout:
 
 === "Windows"
 
@@ -107,7 +107,7 @@ Set the minimum required environment:
 === "Windows"
 
     ```powershell
-    $env:OPENAI_API_KEY="sk-..."
+    $env:GEMINI_API_KEY="your-gemini-api-key"
     $env:MONGO_URI="mongodb://localhost:27017/mozaiks"
     $env:AUTH_ENABLED="false"
     $env:AUTH_ANON_ROLES="admin,user"
@@ -116,14 +116,17 @@ Set the minimum required environment:
 === "macOS / Linux"
 
     ```bash
-    export OPENAI_API_KEY="sk-..."
+    export GEMINI_API_KEY="your-gemini-api-key"
     export MONGO_URI="mongodb://localhost:27017/mozaiks"
     export AUTH_ENABLED="false"
     export AUTH_ANON_ROLES="admin,user"
     ```
 
-With only `OPENAI_API_KEY` set, Studio builds use the OpenAI choice, which runs
-`gpt-6-luna`; with a Gemini key they default to the free Gemini 3.8 Flash. Set
+Studio defaults to Gemini 3.8 Flash when Gemini is available.
+For no-cost testing, use a key from a project shown as **Free Tier** in
+[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
+Google applies the project’s billing tier. The same model can incur charges on a paid project.
+If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
 `MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
 behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).
 Other workflows use the runtime's provider settings. For Anthropic or Gemini, install `mozaiks[anthropic]` or
@@ -335,7 +338,7 @@ Administrator access is not needed. Keep workspaces in a writable folder outside
 Keep the quotes around the value when setting an environment variable:
 
 ```powershell
-$env:OPENAI_API_KEY="replace-with-your-openai-api-key"
+$env:GEMINI_API_KEY="replace-with-your-gemini-api-key"
 ```
 
 Replace only the placeholder text. An unquoted value can produce
@@ -366,7 +369,7 @@ contains an editable install.
     ```powershell
     Set-Location "$env:USERPROFILE\mozaiks-workspace"
     python -m venv .venv-pypi
-    .\.venv-pypi\Scripts\python.exe -m pip install mozaiks
+    .\.venv-pypi\Scripts\python.exe -m pip install 'mozaiks==0.2.0'
     .\.venv-pypi\Scripts\python.exe -m mozaiks studio --dir . --open
     ```
 
@@ -375,11 +378,11 @@ contains an editable install.
     ```bash
     cd "$HOME/mozaiks-workspace"
     python -m venv .venv-pypi
-    ./.venv-pypi/bin/python -m pip install mozaiks
+    ./.venv-pypi/bin/python -m pip install 'mozaiks==0.2.0'
     ./.venv-pypi/bin/python -m mozaiks studio --dir . --open
     ```
 
-Use your existing workspace's path and set `MONGO_URI` and `OPENAI_API_KEY` in
+Use your existing workspace's path and set `MONGO_URI` and your selected provider key in
 this terminal, or in the workspace's `.env`, before launching. If the workspace
 has not been scaffolded yet, use `quickstart --dir .` instead of
 `studio --dir . --open`. Calling the environment's Python directly avoids needing

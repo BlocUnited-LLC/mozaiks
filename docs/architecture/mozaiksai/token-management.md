@@ -364,10 +364,6 @@ Example:
 ```yaml
 schema_version: mozaiks.usage_pricing.v1
 models:
-  gpt-5-nano:
-    input_per_1m_usd: 0.05
-    cached_input_per_1m_usd: 0.005
-    output_per_1m_usd: 0.40
   claude-sonnet-4.6:
     input_per_1k_usd: 0.003
     cached_input_per_1k_usd: 0.0003
@@ -382,7 +378,7 @@ Precedence:
 
 1. Provider/runtime-supplied explicit cost, if present in the usage event
 2. Model-specific env vars, such as
-   `MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD`
+   `MOZAIKS_USAGE_GPT_6_LUNA_INPUT_PER_1K_USD`
 3. Global env vars, `MOZAIKS_USAGE_INPUT_PER_1K_USD` and
    `MOZAIKS_USAGE_OUTPUT_PER_1K_USD`
 4. `MOZAIKS_USAGE_PRICING_OVERRIDE_PATH` for negotiated/custom provider rates

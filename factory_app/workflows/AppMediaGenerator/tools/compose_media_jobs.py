@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
+from mozaiksai.core.session.build_binding import RunBuildBinding, refinement_model_config
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 
@@ -49,5 +50,16 @@ def compose_media_jobs(
                 f"Rules: {IMAGE_RULES}"
             ),
         })
+    # Studio binds its selected model to the build before this workflow starts.
+    # Resolve that binding as the worker factory does so operator model overrides
+    # still apply. A text-only Gemini model cannot produce the requested assets.
+    binding = detach(context_variables.get("run_build_binding"))
+    if jobs and binding is not None:
+        selected = RunBuildBinding.model_validate(binding).refinement_model
+        if selected is not None:
+            provider = refinement_model_config(selected)
+            if provider["api_type"] == "google" and provider["model"] == "gemini-3.8-flash":
+                context_variables.set("media_job_items", [])
+                return {"outcome": "image_output_unavailable", "job_count": 0, "ignored_asset_ids": ignored}
     context_variables.set("media_job_items", jobs)
     return {"outcome": "composed", "job_count": len(jobs), "ignored_asset_ids": ignored}

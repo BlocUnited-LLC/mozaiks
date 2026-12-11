@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +24,26 @@ def test_cli_fails_before_client_construction(script, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [script.__file__])
     assert script.main() == 1
     assert "No qualified Luna Responses launch route" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("script", "fixture"), [
+    (projects, "appplan_persistent_projects_output.json"),
+    (replan, "live_conceptual_replan_output.json"),
+])
+def test_module_cli_replays_without_rewriting_the_recorded_plan(script, fixture):
+    capture = FIXTURES / fixture
+    before = capture.read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-m", script.__name__, "--replay", "--max-output-tokens", "8192"],
+        cwd=FIXTURES.parents[1],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASSED" in result.stdout
+    assert capture.read_bytes() == before
+
 
 
 @pytest.mark.asyncio

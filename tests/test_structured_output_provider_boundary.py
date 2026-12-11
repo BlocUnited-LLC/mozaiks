@@ -336,7 +336,7 @@ async def test_explicit_provider_does_not_load_workspace_default(monkeypatch):
 
     default_loader = AsyncMock(side_effect=AssertionError("Default provider should not be loaded"))
     monkeypatch.setattr(llm_config, "_load_raw_config_list", default_loader)
-    selected = {"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"}
+    selected = {"api_type": "openai", "model": "gpt-5-mini", "api_key": "test-key"}
     _, config = await llm_config.get_llm_config(extra_config={"config_list": [selected]}, cache=False)
     assert config["config_list"] == [selected]
     default_loader.assert_not_awaited()

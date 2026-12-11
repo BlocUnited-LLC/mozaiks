@@ -1,6 +1,32 @@
-"""Inert Luna compatibility path until a bounded Responses gateway is qualified."""
+"""Offline Responses transport for the direct Factory planning smokes."""
+
+import argparse
+import json
 
 MODEL = "gpt-6-luna"
+
+
+def parse_replay_args(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--replay", action="store_true", help="Use the checked planning fixture offline.")
+    parser.add_argument("--max-output-tokens", type=int, help="Explicit output limit for the replay request.")
+    return parser.parse_args()
+
+
+def plan_replay_transport(plan):
+    import httpx
+
+    def respond(request):
+        message = {
+            "type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": json.dumps({"AppBuildPlan": plan}), "annotations": []}],
+        }
+        return httpx.Response(200, json={
+            "object": "response", "id": "resp_fixture", "created_at": 0, "model": MODEL,
+            "status": "completed", "output": [message],
+        })
+
+    return httpx.MockTransport(respond)
 
 
 def preflight(transport, max_output_tokens):

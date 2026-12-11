@@ -282,7 +282,7 @@ class TestEstimateTokenCost:
             """
 schema_version: mozaiks.usage_pricing.v1
 models:
-  gpt-5-nano:
+  fixture-model:
     input_per_1k_usd: 0.001
     output_per_1k_usd: 0.004
 """,
@@ -291,7 +291,7 @@ models:
         monkeypatch.setenv("MOZAIKS_USAGE_PRICING_CATALOG_PATH", str(catalog))
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=2000,
             completion_tokens=500,
         )
@@ -306,7 +306,7 @@ models:
             """
 schema_version: mozaiks.usage_pricing.v1
 models:
-  gpt-5-nano:
+  fixture-model:
     input_per_1k_usd: 0.001
     output_per_1k_usd: 0.004
 """,
@@ -315,7 +315,7 @@ models:
         monkeypatch.setenv("MOZAIKS_USAGE_PRICING_CATALOG_PATH", str(catalog))
 
         result = estimate_token_cost(
-            model_name="openai/gpt-5-nano",
+            model_name="openai/fixture-model",
             prompt_tokens=2000,
             completion_tokens=500,
         )
@@ -356,7 +356,7 @@ models:
         catalog.write_text(
             """
 models:
-  gpt-5-nano:
+  fixture-model:
     input_per_1m_usd: 0.05
     cached_input_per_1m_usd: 0.005
     output_per_1m_usd: 0.40
@@ -366,7 +366,7 @@ models:
         monkeypatch.setenv("MOZAIKS_USAGE_PRICING_CATALOG_PATH", str(catalog))
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=2000,
             cached_prompt_tokens=1500,
             completion_tokens=1000,
@@ -377,11 +377,11 @@ models:
 
     def test_env_supports_zero_model_specific_rate(self, monkeypatch):
         _clear_rates(monkeypatch)
-        monkeypatch.setenv("MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD", "0")
+        monkeypatch.setenv("MOZAIKS_USAGE_FIXTURE_MODEL_INPUT_PER_1K_USD", "0")
         monkeypatch.setenv("MOZAIKS_USAGE_INPUT_PER_1K_USD", "0.01")
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=1000,
             completion_tokens=0,
         )
@@ -424,7 +424,7 @@ models:
             """
 {
   "models": {
-    "gpt-5-nano": {
+    "fixture-model": {
       "input_per_1m_usd": 0.05,
       "output_per_1m_usd": 0.40
     }
@@ -437,7 +437,7 @@ models:
         monkeypatch.setattr(pricing, "_PACKAGE_GENERATED_CATALOG_PATH", packaged_catalog)
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=1000,
             completion_tokens=1000,
         )
@@ -451,18 +451,18 @@ models:
         catalog.write_text(
             """
 models:
-  gpt-5-nano:
+  fixture-model:
     input_per_1k_usd: 0.001
     output_per_1k_usd: 0.004
 """,
             encoding="utf-8",
         )
         monkeypatch.setenv("MOZAIKS_USAGE_PRICING_CATALOG_PATH", str(catalog))
-        monkeypatch.setenv("MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD", "0.1")
-        monkeypatch.setenv("MOZAIKS_USAGE_GPT_5_NANO_OUTPUT_PER_1K_USD", "0.2")
+        monkeypatch.setenv("MOZAIKS_USAGE_FIXTURE_MODEL_INPUT_PER_1K_USD", "0.1")
+        monkeypatch.setenv("MOZAIKS_USAGE_FIXTURE_MODEL_OUTPUT_PER_1K_USD", "0.2")
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=1000,
             completion_tokens=1000,
         )
@@ -478,7 +478,7 @@ models:
             """
 {
   "models": {
-    "gpt-5-nano": {
+    "fixture-model": {
       "input_per_1m_usd": 0.05,
       "output_per_1m_usd": 0.40
     }
@@ -491,7 +491,7 @@ models:
             """
 {
   "models": {
-    "gpt-5-nano": {
+    "fixture-model": {
       "input_per_1m_usd": 1.0,
       "output_per_1m_usd": 3.0
     }
@@ -504,7 +504,7 @@ models:
         monkeypatch.setenv("MOZAIKS_USAGE_PRICING_OVERRIDE_PATH", str(override))
 
         result = estimate_token_cost(
-            model_name="gpt-5-nano",
+            model_name="fixture-model",
             prompt_tokens=1000,
             completion_tokens=1000,
         )

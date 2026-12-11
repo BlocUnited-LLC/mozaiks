@@ -1,24 +1,10 @@
-"""Pytest fixture replay for the live conceptual_replan benchmark.
-
-These tests replay the saved fixture from scripts/smoke_live_conceptual_replan.py.
-They do NOT make live LLM calls. All tests are skipped when the fixture is absent.
-
-Run the benchmark first:
-    python scripts/smoke_live_conceptual_replan.py --save-fixture
-
-Then run these tests:
-    pytest tests/test_live_conceptual_replan_benchmark.py -v
-
-Assertions mirror the 17 required in the smoke script.
-"""
+"""Validate the recorded conceptual replan's routing, plan, and carry-forward report."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "live_conceptual_replan_output.json"
@@ -42,11 +28,6 @@ _MARKETPLACE_TOKENS = (
 
 
 def _require_fixture() -> dict[str, Any]:
-    if not _FIXTURE_PATH.exists():
-        pytest.skip(
-            f"Fixture not found: {_FIXTURE_PATH.name}. "
-            "Run: python scripts/smoke_live_conceptual_replan.py --save-fixture"
-        )
     return json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 
 

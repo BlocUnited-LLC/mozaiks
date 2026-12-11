@@ -185,7 +185,7 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
     def respond(request):
         requests.append(request)
         expected_path = ":streamGenerateContent" if streaming else ":generateContent"
-        assert expected_path in request.url.path
+        assert request.url.path == f"/v1beta/models/gemini-3.8-flash{expected_path}"
         assert request.extensions["timeout"]["read"] == 13.0
         if streaming:
             return httpx.Response(
@@ -200,7 +200,7 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
     )
     config = llm_config_to_ag2_config({
         "config_list": [{
-            "api_type": "google", "model": "gemini-test", "api_key": "fake-gemini-key",
+            "api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-gemini-key",
         }],
         "timeout": 13,
         "streaming": streaming,
@@ -231,6 +231,40 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
         await external_client.aclose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("output_cap, expected_calls", [(32, 1), (None, 2)])
+async def test_gemini_sdk_continuation_respects_explicit_output_cap(streaming, output_cap, expected_calls):
+    from ag2 import Agent
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        candidate = {"content": {"role": "model", "parts": [{"text": "part"}]}, "finishReason": "STOP"}
+        if len(requests) == 1:
+            candidate.update(finishReason="CONTINUATION", continuationToken="bmV4dA==")
+        payload = {"candidates": [candidate]}
+        if streaming:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=f"data: {json.dumps(payload)}\n\n")
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        config = llm_config_to_ag2_config({
+            "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fixture"}],
+            "streaming": streaming, "http_client": client,
+            **({"max_output_tokens": output_cap} if output_cap is not None else {}),
+        })
+        try:
+            await Agent("bounded", config=config).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(config.http_client)
+    assert len(requests) == expected_calls
+    if output_cap is not None:
+        assert requests[0]["generationConfig"]["maxOutputTokens"] == output_cap
+
+
 @pytest.mark.parametrize("timeout", [0, -1, True, float("inf"), float("nan"), "10"])
 def test_invalid_gemini_timeout_fails_before_client_creation(timeout):
     with pytest.raises(ValueError, match="timeout must be a finite positive number"):
@@ -244,7 +278,7 @@ def test_invalid_gemini_timeout_fails_before_client_creation(timeout):
 @pytest.mark.parametrize(
     ("model", "limit"),
     [("test-model", "max_tokens"), ("test-model", "max_completion_tokens"),
-     ("gpt-5-nano", "max_completion_tokens"), ("gpt-4.1-nano", "max_tokens")],
+     ("gpt-4.1-nano", "max_tokens")],
 )
 async def test_limit_reaches_provider_http_through_real_ag2_agent(model, limit, monkeypatch):
     from ag2 import Agent
@@ -350,6 +384,7 @@ async def test_disabled_sdk_retries_make_only_one_attempt(responses):
 
     def respond(request):
         assert request.url.host == "provider.invalid"
+        assert request.url.path == ("/v1/responses" if responses else "/v1/chat/completions")
         requests.append(json.loads(request.content))
         return httpx.Response(429, json={"error": {"message": "Rate limited", "type": "rate_limit_error"}})
 
@@ -368,6 +403,10 @@ async def test_disabled_sdk_retries_make_only_one_attempt(responses):
 
     assert len(requests) == 1
     assert requests[0][limit] == 128
+    if responses:
+        assert requests[0]["store"] is False
+    else:
+        assert "store" not in requests[0]
 
 
 @pytest.mark.asyncio
@@ -415,6 +454,21 @@ async def test_luna_reasoning_and_function_tools_reach_responses_http():
     assert len(requests) == 2
     assert all(body["reasoning"] == {"effort": "medium"} for body in requests)
     assert all(body["max_output_tokens"] == 128 for body in requests)
+    assert all(body["store"] is False and "previous_response_id" not in body for body in requests)
     assert requests[0]["tools"][0]["name"] == "inspect_workspace"
     assert any(item.get("type") == "function_call_output" and item.get("output") == "ready" for item in requests[1]["input"])
     assert all("temperature" not in body for body in requests)
+
+
+@pytest.mark.parametrize("model", ["gpt-5-nano", "gpt-5-nano-2025-08-07"])
+def test_legacy_nano_is_refused_before_provider_construction(model, monkeypatch):
+    from mozaiksai.core.adapters import llm_fallback
+
+    def unexpected_credentials(*args, **kwargs):
+        pytest.fail("retired primary reached credential resolution")
+
+    monkeypatch.setattr(llm_fallback, "resolve_model_api_key", unexpected_credentials)
+    with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+        llm_fallback.build_fallback_config_list(primary_model=model, primary_api_type="openai")
+    with pytest.raises(ValueError, match="verify its API protocol and request limits"):
+        llm_config_to_ag2_config({"config_list": [{"api_type": "openai", "model": model}]})

@@ -1,31 +1,13 @@
-"""Manual smoke script: AppPlanAgent persistent projects/tasks planning.
+"""Exercise the persistent projects planning request and validate its checked plan.
 
-Usage:
-    cd mozaiks
-    python scripts/smoke_appplan_persistent_projects.py
-    python scripts/smoke_appplan_persistent_projects.py --save-fixture
+    python scripts/smoke_appplan_persistent_projects.py --replay --max-output-tokens 8192
 
-What it does:
-    1. Builds AppPlanAgent system prompt from agents.yaml.
-    2. Injects [FILE CONTRACTS CONTEXT] and [DOMAIN CATALOG CONTEXT].
-    3. Calls OpenAI with a project-management CRUD request.
-    4. Parses the AppBuildPlan JSON output.
-    5. Validates with app_build_plan.py.
-    6. Checks persistence shape: projects/tasks modules, canonical database
-       intent/migration paths, repo.py/schemas.py paths, and no removed DB paths.
-    7. Reports results. Exits 0 on success, 1 on failure.
-
---save-fixture  Write output to
-                tests/fixtures/appplan_persistent_projects_output.json for
-                pytest fixture replay.
-
-Live execution requires a qualified Luna Responses route and an approved output bound.
-The CLI refuses until that route is available.
+The replay applies the Factory prompt hooks and validates the plan's persistence
+contracts. A direct invocation without --replay requires a qualified live gateway.
 """
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
 import json
 import re
@@ -35,18 +17,29 @@ from typing import Any
 
 import yaml
 
-if __name__ == "__main__":
-    from smoke_luna_responses import MODEL, call_inert_luna, preflight
+if __name__ == "__main__" and not __package__:
+    from smoke_luna_responses import (
+        MODEL,
+        call_inert_luna,
+        parse_replay_args,
+        plan_replay_transport,
+        preflight,
+    )
 else:
-    from scripts.smoke_luna_responses import MODEL, call_inert_luna, preflight
+    from scripts.smoke_luna_responses import (
+        MODEL,
+        call_inert_luna,
+        parse_replay_args,
+        plan_replay_transport,
+        preflight,
+    )
 
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _AGENTS_YAML = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "agents.yaml"
 _TOOLS_DIR = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "tools"
-_FIXTURES_DIR = _REPO_ROOT / "tests" / "fixtures"
-_FIXTURE_PATH = _FIXTURES_DIR / "appplan_persistent_projects_output.json"
+_FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "appplan_persistent_projects_output.json"
 
 USER_REQUEST = (
     "Build a project management app where users can create projects, create "
@@ -275,11 +268,9 @@ def check_plan_shape(plan: dict[str, Any], *, data_contract: dict[str, Any]) -> 
     return violations
 
 
-def run(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -> int:
+def run(*, transport=None, max_output_tokens=None) -> int:
     try:
         preflight(transport, max_output_tokens)
-        if save_fixture:
-            raise ValueError("Inert smoke runs cannot write historical fixtures")
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 1
@@ -314,7 +305,7 @@ def run(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -
         return 1
     print(f"      Final prompt: {len(system_message):,} chars")
 
-    print(f"\n[3/6] Calling Luna ({MODEL})...")
+    print(f"\n[3/6] Replaying the {MODEL} Responses request...")
     print(f"      User request: {USER_REQUEST}")
     try:
         response_text = _call_openai(
@@ -362,28 +353,17 @@ def run(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -
         return 1
     print("      Shape checks passed")
 
-    if save_fixture:
-        _FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
-        _FIXTURE_PATH.write_text(json.dumps({"AppBuildPlan": plan, "context": _approved_context()}, indent=2), encoding="utf-8")
-        print(f"\n      Fixture saved: {_FIXTURE_PATH}")
-
     print("\nSMOKE TEST PASSED")
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="AppPlanAgent persistent projects planning smoke test",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    parser.add_argument(
-        "--save-fixture",
-        action="store_true",
-        help="Save plan output to tests/fixtures/appplan_persistent_projects_output.json",
-    )
-    args = parser.parse_args()
-    return run(save_fixture=args.save_fixture)
+    args = parse_replay_args("Validate the persistent projects planning fixture.")
+    transport = None
+    if args.replay:
+        fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+        transport = plan_replay_transport(fixture["AppBuildPlan"])
+    return run(transport=transport, max_output_tokens=args.max_output_tokens)
 
 
 if __name__ == "__main__":

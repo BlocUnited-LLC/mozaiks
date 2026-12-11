@@ -130,6 +130,80 @@ def media_build(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_studio_text_only_media_leaves_decorative_slot_and_publishes_upload_placeholder(media_build, monkeypatch):
+    from importlib import import_module
+
+    from factory_app.workflows.AppMediaGenerator.tools.compose_media_jobs import compose_media_jobs
+    from mozaiksai.core.media.ag2 import prepare_llm_config_for_media
+    from mozaiksai.core.session.build_binding import refinement_model_config
+    from mozaiksai.core.workflow.execution.network_graph import (
+        compile_transition_rules_to_graph,
+        resolve_next_agent,
+    )
+    from mozaiksai.core.workflow.task_batches import (
+        execute_task_batches_for_trigger,
+        load_task_batches_config,
+    )
+
+    loader = import_module("factory_app.workflows.AppMediaGenerator.tools.load_media_requests")
+    context = media_build.context
+    context.update(app_id="factory-host", user_id="owner_1")
+    context["run_build_binding"]["refinement_model"] = "gemini"
+    media_build.save_parent()
+    monkeypatch.delenv("MOZAIKS_STUDIO_GEMINI_MODEL", raising=False)
+    provider = refinement_model_config("gemini")
+    assert provider["model"] == "gemini-3.8-flash"
+    assert (await loader.load_media_requests(context))["request_count"] == 1
+    direction = {"style_guide": "Flat illustration.", "images": [{"asset_id": "hero", "prompt": "A book."}]}
+    result = compose_media_jobs(MediaArtDirection=direction, context_variables=context)
+    transport = Mock()
+    for job in context["media_job_items"]:
+        transport(job, prepare_llm_config_for_media({"image_generation": True}, {"config_list": [provider]}))
+    assert result["outcome"] == "image_output_unavailable"
+    transport.assert_not_called()
+
+    workflows_root = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
+    media_root = workflows_root / "AppMediaGenerator"
+    tools = yaml.safe_load((media_root / "tools.yaml").read_text())["tools"]
+    assert any(
+        tool["agent"] == "MediaPlanAgent" and tool["function"] == "compose_media_jobs" and tool["auto_tool_call"]
+        for tool in tools
+    )
+    config = load_task_batches_config("AppMediaGenerator", workflows_root=workflows_root)
+    assert config is not None
+    assert any(batch.trigger_agent == "MediaPlanAgent" and batch.source.path == "media_job_items" for batch in config.batches)
+    agents_factory = AsyncMock(side_effect=AssertionError("empty media batch must not start a worker"))
+    await execute_task_batches_for_trigger(
+        workflow_name="AppMediaGenerator", trigger_agent="MediaPlanAgent", batches_config=config,
+        agents={}, context_variables=context, structured_output=direction, agents_factory=agents_factory,
+    )
+    agents_factory.assert_not_awaited()
+
+    rules = yaml.safe_load((media_root / "transition_graph.yaml").read_text())["transition_rules"]
+    agents = yaml.safe_load((media_root / "agents.yaml").read_text())["agents"]
+    graph = compile_transition_rules_to_graph(
+        rules, initial_agent_name="MediaPlanAgent", max_turns=8,
+        agent_id_by_name={agent["name"]: agent["name"] for agent in agents},
+    )
+    assert resolve_next_agent(graph, current_agent_name="MediaPlanAgent", context_variables=context) == "MediaPublishAgent"
+
+    media_build.media.list_generated_assets_for_chat.return_value = []
+    published = await publisher.publish_app_media(context)
+    assert (published["published"], published["missing"], published["placeholders"]) == (True, ["hero"], ["photo"])
+    files, diagnostics = await read_artifact_bundle(media_build.artifacts[published["artifact_version_id"]], include_binary=True)
+    assert diagnostics == []
+    manifest = json.loads(files["config/asset_manifest.json"])
+    assert manifest["assets"][0]["path"] is None
+    assert b"Photo to upload" in files["ui/assets/placeholders/photo.svg"]
+    assert context["app_media_complete"] is True
+    assert resolve_next_agent(graph, current_agent_name="MediaPublishAgent", context_variables=context) == "terminate"
+
+    monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-3.1-flash-image-preview")
+    assert refinement_model_config("gemini")["model"] == "gemini-3.1-flash-image-preview"
+    assert compose_media_jobs(MediaArtDirection=direction, context_variables=context)["job_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_publish_preserves_parent_bytes_and_registers_owned_draft_child(media_build):
     result = await publisher.publish_app_media(media_build.context)
     assert result["published"] is True

@@ -60,8 +60,8 @@ async def test_clean_environment_selects_gemini_and_openai_requires_explicit_sel
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
-async def test_non_openai_requires_explicit_model(provider, monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "ollama"])
+async def test_provider_without_a_default_requires_explicit_model(provider, monkeypatch):
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", provider)
     with pytest.raises(ValueError, match="LLM_PRIMARY_MODEL"):
         await llm_config.get_llm_config()
@@ -91,6 +91,60 @@ def stored_config(monkeypatch, providers):
     monkeypatch.setenv("MOZAIKS_LLM_CONFIG_SKIP_MONGO", "false")
     monkeypatch.setattr(llm_config, "get_mongo_client", lambda: stored)
     return stored
+
+
+def test_explicit_unknown_provider_fails_before_key_lookup_or_client_creation(monkeypatch):
+    monkeypatch.setattr(llm_fallback, "_optional_secret", lambda name: pytest.fail("Unexpected key lookup"))
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        _REAL_RESOLVE_MODEL_API_KEY("opneai")
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        llm_fallback.llm_config_to_ag2_config({"config_list": [{"api_type": "opneai", "model": "example"}]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "saved", "shared", "sdk_version", "expected"),
+    [
+        ("gemini-3.8-flash", "v1", "v1beta", None, "v1"),
+        ("gemini-flash-latest", "v1beta", None, "v1", "v1beta"),
+        ("gemini-3.8-flash", None, None, "v1", "v1"),
+        ("models/gemini-3.8-flash", None, None, None, "v1beta"),
+        ("gemini-flash-latest", None, None, None, "v1beta"),
+        ("models/gemini-2.5-flash-preview-05-20", None, None, None, "v1beta"),
+        ("gemini-3.1-flash-image-preview", None, None, None, "v1beta"),
+        ("gemini-flash-latest", None, None, "v1", "v1"),
+        ("gemini-flash-latest", None, "v1", None, "v1"),
+        ("custom-model", None, None, None, "v1"),
+    ],
+)
+async def test_saved_gemini_api_version_reaches_request(monkeypatch, model, saved, shared, sdk_version, expected):
+    import httpx
+    from ag2 import Agent
+
+    provider = {"api_type": "google", "model": model, "api_key": "test-key"}
+    if saved is not None:
+        provider["api_version"] = saved
+    stored_config(monkeypatch, [provider])
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
+    if sdk_version is not None:
+        monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", sdk_version)
+
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "Done"}]}, "finishReason": "STOP"}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        _, config = await llm_config.get_llm_config(extra_config={"api_version": shared} if shared else None)
+        typed = llm_fallback.llm_config_to_ag2_config({**config, "http_client": client})
+        try:
+            await Agent("fixture", config=typed).ask("Reply once")
+        finally:
+            await llm_fallback.close_ag2_session_http_client(typed.http_client)
+    assert paths == [f"/{expected}/models/{model.removeprefix('models/')}:generateContent"]
 
 
 @pytest.mark.asyncio
@@ -491,6 +545,7 @@ async def test_stored_responses_settings_remain_authoritative_and_refresh(monkey
 @pytest.mark.asyncio
 async def test_invalid_responses_environment_fails_closed(monkeypatch):
     monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-6-luna")
     monkeypatch.setenv("LLM_USE_RESPONSES_API", "automatic")
     with pytest.raises(ValueError, match="LLM_USE_RESPONSES_API"):
         await llm_config.get_llm_config()
@@ -506,3 +561,60 @@ async def test_stored_native_limit_overrides_environment_without_conflict(monkey
     actual = llm_fallback.llm_config_to_ag2_config(config)
     assert actual.max_completion_tokens == 256
     assert "max_tokens" not in config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["environment", "stored", "fallback"])
+async def test_retired_nano_selection_cannot_reach_the_ag2_client(source, monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    if source == "stored":
+        stored_config(monkeypatch, [{"api_type": "openai", "model": "gpt-5-nano"}])
+    elif source == "fallback":
+        monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-5-mini")
+        monkeypatch.setenv("LLM_FALLBACK_MODELS", "gpt-5-nano")
+    else:
+        monkeypatch.setenv("LLM_PRIMARY_MODEL", "gpt-5-nano")
+    with pytest.raises(ValueError, match="GPT-5 Nano has been retired"):
+        await llm_config.get_llm_config()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default_model", [None, "gemini-3.8-flash", "models/gemini-3.8-flash"])
+@pytest.mark.parametrize("source", ["environment", "stored", "fallback_builder"])
+async def test_openai_cannot_inherit_a_missing_or_gemini_default(default_model, source, monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    if default_model is not None:
+        monkeypatch.setenv("DEFAULT_LLM_MODEL", default_model)
+    if source == "stored":
+        stored_config(monkeypatch, [{"api_type": "openai"}])
+
+    def unexpected_credentials(*args, **kwargs):
+        pytest.fail("invalid model selection reached provider credential resolution")
+
+    monkeypatch.setattr(llm_fallback, "resolve_model_api_key", unexpected_credentials)
+    with pytest.raises(ValueError, match="explicit model|LLM_PRIMARY_MODEL"):
+        if source == "fallback_builder":
+            llm_fallback.build_fallback_config_list()
+        else:
+            await llm_config.get_llm_config()
+
+
+@pytest.mark.asyncio
+async def test_openai_preserves_a_compatible_configured_default(monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("DEFAULT_LLM_MODEL", "gpt-5-mini")
+    _, config = await llm_config.get_llm_config()
+    assert config["config_list"][0]["model"] == "gpt-5-mini"
+
+
+@pytest.mark.asyncio
+async def test_openai_preserves_an_explicit_model_on_a_custom_endpoint(monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("DEFAULT_LLM_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("LLM_PRIMARY_BASE_URL", "https://provider.invalid/v1")
+    _, config = await llm_config.get_llm_config()
+    entry = config["config_list"][0]
+    assert (entry["api_type"], entry["model"], entry["base_url"]) == (
+        "openai", "gemini-3.8-flash", "https://provider.invalid/v1",
+    )

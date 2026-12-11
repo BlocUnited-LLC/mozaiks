@@ -562,7 +562,8 @@ enabled: true
 llm_profiles:
   classifier:
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
       temperature: 0.0
   codegen:
     llm_config:
@@ -1874,8 +1875,7 @@ LLM config for the launched workflow session.
 
 **What does not change:**
 
-- The classifier uses `llm_profile: classifier` (deterministic,
-  `gpt-5-nano`). Unchanged.
+- This phase kept the classifier on its existing `llm_profile: classifier`.
 - The coding worker uses `llm_profile: codegen`. Unchanged.
 - Tool permissions do not change — no ShellTool or write tools are added to
   planning agents via this signal.
@@ -2470,14 +2470,9 @@ should be reused; CRM-specific modules (contacts, pipeline) should be dropped or
 | 16 | No custom React in `preserved_paths` |
 | 17 | `carry_forward_report` shape valid |
 
-**Running the live benchmark:**
-
-```bash
-# Requires OPENAI_API_KEY (funded account)
-python scripts/smoke_live_conceptual_replan.py
-python scripts/smoke_live_conceptual_replan.py --save-fixture
-python scripts/smoke_live_conceptual_replan.py --model gpt-5-nano
-```
+**Live benchmark.** Use a qualified provider route with an explicit approved
+output limit and the existing spending controls. Fixture replay is available
+independently of live qualification.
 
 **Running the fixture replay tests (no API key required):**
 

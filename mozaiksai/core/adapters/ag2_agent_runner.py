@@ -150,9 +150,9 @@ class AG2StructuredAgentRunner:
         # llm_config_to_ag2_config so provider routing works correctly.
         config_list_llm = dict(llm_config)
         if "config_list" not in config_list_llm:
-            entry = {**llm_config, "model": llm_config.get("model") or "gpt-4o"}
+            entry = dict(llm_config)
             provider = entry.get("api_type")
-            if provider in {"google", "openai", "anthropic"} and not entry.get("api_key"):
+            if entry.get("model") and provider in {"google", "openai", "anthropic"} and not entry.get("api_key"):
                 key = resolve_configured_provider_key(provider)
                 if key:
                     entry["api_key"] = key

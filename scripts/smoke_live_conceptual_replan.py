@@ -1,59 +1,15 @@
-"""Live LLM conceptual_replan benchmark: CRM -> Marketplace pivot.
+"""Exercise the CRM-to-marketplace replan using its checked planning fixture.
 
-Usage:
-    cd mozaiks
-    python scripts/smoke_live_conceptual_replan.py
-    python scripts/smoke_live_conceptual_replan.py --save-fixture
-    python scripts/smoke_live_conceptual_replan.py --fixture-path tests/fixtures/live_conceptual_replan_output.json
+    python scripts/smoke_live_conceptual_replan.py --replay --max-output-tokens 8192
 
-What is live (real LLM + real code):
-    1. RefinementTriggerRouteResolver with real refinement harness
-       (deterministic classifier -- no LLM for routing)
-    2. AppPlanAgent system prompt from agents.yaml + file contracts hook
-       + domain catalog hook (same hooks as the main workflow)
-    3. OpenAI call to AppPlanAgent with full conceptual_replan context seed
-       (carry_forward_modules, pivot_description, previous_app_bundle_ref)
-    4. Phase 7A resolve_carry_forward_preservation with the LLM's actual
-       carry_forward_decisions and a synthetic CRM workspace
-
-What is stubbed (no MongoDB, no full workflow sequence):
-    - Change classifier: _DeterministicChangeClassifier(change_class="core")
-    - BuildRecordStore.get_build_record: synthetic CRM doc + real temp dir
-    - This is a single-agent live benchmark, NOT a full workflow sequence run
-
-Scenario: CRM -> Marketplace conceptual pivot
-    Initial modules: contacts, pipeline, settings, notifications
-    Pivot: "Turn this into a marketplace for sellers and buyers"
-    Expected: settings/notifications likely reuse; contacts/pipeline not blindly reused
-
-17 required assertions (see _validate_output):
-    1.  route == "conceptual_replan"
-    2.  context_seed.pivot_description present
-    3.  context_seed.previous_app_bundle_ref present
-    4.  context_seed.carry_forward_modules non-empty list
-    5.  AppBuildPlan.carry_forward_decisions exists and is a list
-    6.  All decision values are valid (reuse/adapt/regenerate/drop)
-    7.  settings decision is reuse or adapt (domain-generic; should not be dropped)
-    8.  notifications decision is reuse or adapt (domain-generic)
-    9.  contacts decision is drop or regenerate (CRM-specific; not blindly reused)
-    10. pipeline decision is drop or regenerate (CRM-specific)
-    11. Marketplace-oriented modules appear in the build plan
-    12. carry_forward_report exists (Phase 7A ran)
-    13. preserved_paths only contains Phase 7A allowlisted files
-    14. No backend Python in preserved_paths
-    15. No runtime_extensions.yaml in preserved_paths
-    16. No custom React in preserved_paths
-    17. carry_forward_report shape valid (all required keys present)
-
-Live execution requires a qualified Luna Responses route and an approved output bound.
-The CLI refuses until that route is available.
+Replay checks the refinement route, a focused request using the AppPlanAgent role,
+and carry-forward preservation against the recorded plan. A direct invocation without --replay requires a
+qualified live gateway.
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
-import importlib.util
 import json
 import re
 import sys
@@ -64,10 +20,22 @@ from unittest.mock import AsyncMock, MagicMock
 
 import yaml
 
-if __name__ == "__main__":
-    from smoke_luna_responses import MODEL, call_inert_luna, preflight
+if __name__ == "__main__" and not __package__:
+    from smoke_luna_responses import (
+        MODEL,
+        call_inert_luna,
+        parse_replay_args,
+        plan_replay_transport,
+        preflight,
+    )
 else:
-    from scripts.smoke_luna_responses import MODEL, call_inert_luna, preflight
+    from scripts.smoke_luna_responses import (
+        MODEL,
+        call_inert_luna,
+        parse_replay_args,
+        plan_replay_transport,
+        preflight,
+    )
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -75,9 +43,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 _APP_ROOT = _REPO_ROOT / "factory_app" / "app"
 _AGENTS_YAML = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "agents.yaml"
-_TOOLS_DIR = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "tools"
-_FIXTURES_DIR = _REPO_ROOT / "tests" / "fixtures"
-_FIXTURE_PATH = _FIXTURES_DIR / "live_conceptual_replan_output.json"
+_FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "live_conceptual_replan_output.json"
 
 # ---------------------------------------------------------------------------
 # Scenario constants
@@ -178,82 +144,6 @@ _MARKETPLACE_TOKENS = (
 # Helpers
 # ---------------------------------------------------------------------------
 
-
-
-def _load_module(path: Path, module_name: str) -> Any:
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load module spec from {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-class _FakeAgent:
-    def __init__(self, name: str, context_variables: dict[str, Any]) -> None:
-        self.name = name
-        self.system_message = ""
-        self.context_variables = context_variables
-
-    def update_system_message(self, message: str) -> None:
-        self.system_message = message
-
-
-def _build_agent_system_prompt(agent_name: str) -> str:
-    raw = yaml.safe_load(_AGENTS_YAML.read_text(encoding="utf-8"))
-    agents = raw.get("agents") if isinstance(raw, dict) else raw
-    if not isinstance(agents, list):
-        raise ValueError("agents.yaml root must be a list")
-    for agent in agents:
-        if not isinstance(agent, dict) or agent.get("name") != agent_name:
-            continue
-        parts: list[str] = []
-        for section in agent.get("prompt_sections") or []:
-            if not isinstance(section, dict):
-                continue
-            heading = str(section.get("heading") or "").strip()
-            content = str(section.get("content") or "").strip()
-            if heading and content:
-                parts.append(f"{heading}\n{content}")
-            elif content:
-                parts.append(content)
-        return "\n\n".join(parts)
-    raise ValueError(f"Agent {agent_name!r} not found")
-
-
-def _apply_hooks(agent: _FakeAgent) -> None:
-    file_contract_hook = _load_module(
-        _TOOLS_DIR / "hook_file_contract_context.py",
-        f"live_smoke_file_contracts.{id(agent)}",
-    )
-    file_contract_hook.inject_cookie_cutter_contracts_context(agent, [])
-
-    domain_hook = _load_module(
-        _TOOLS_DIR / "hook_domain_catalog_context.py",
-        f"live_smoke_domain_catalog.{id(agent)}",
-    )
-    domain_hook.inject_domain_catalog_context(agent, [])
-
-
-def _build_conceptual_replan_context_block(
-    pivot_description: str,
-    carry_forward_modules: list[dict[str, Any]],
-    previous_app_bundle_ref: str,
-) -> str:
-    """Inject context variables as a [CONCEPTUAL REPLAN CONTEXT] section."""
-    cf_json = json.dumps(carry_forward_modules, indent=2)
-    return (
-        "[CONCEPTUAL REPLAN CONTEXT]\n"
-        f"build_mode: revision\n"
-        f"workflow_sequence: conceptual_replan\n"
-        f"pivot_description: {pivot_description}\n"
-        f"previous_app_bundle_ref: {previous_app_bundle_ref}\n"
-        f"carry_forward_modules (advisory candidates from prior CRM bundle):\n{cf_json}\n\n"
-        "Emit one CarryForwardDecision per candidate in carry_forward_decisions.\n"
-        "Do NOT blindly re-emit all as reuse. Evaluate each against the new marketplace concept.\n"
-        "contacts and pipeline are CRM-specific; settings and notifications are domain-generic.\n"
-        "Generate a fresh marketplace build plan. Do NOT base it on the old CRM plan."
-    )
 
 
 def _extract_json(text: str) -> dict[str, Any]:
@@ -376,23 +266,12 @@ async def _run_routing() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Phase 2: live LLM AppPlanAgent call
+# Phase 2: AppPlanAgent request replay
 # ---------------------------------------------------------------------------
 
 
 def _build_benchmark_system_message() -> str:
-    """Build a focused system message for the conceptual_replan benchmark.
-
-    Uses a self-contained message that combines the AppPlanAgent role with an
-    explicit carry_forward_decisions schema. Avoids the full 50k agents.yaml
-    prompt, which causes the model to ignore the carry_forward_decisions
-    requirement (buried too deeply in a long system message).
-
-    This is a benchmark, not a production run. Authenticity comes from:
-    - Using the real AppPlanAgent role statement from agents.yaml
-    - Applying the real carry-forward evaluation rules from the agents.yaml instructions
-    - Calling Phase 7A with the real LLM decisions after the call
-    """
+    """Combine the AppPlanAgent role with the decision schema used in this replay."""
     raw = yaml.safe_load(_AGENTS_YAML.read_text(encoding="utf-8"))
     agents_list = raw.get("agents") if isinstance(raw, dict) else raw
     role_text = ""
@@ -427,8 +306,8 @@ def _build_benchmark_system_message() -> str:
 
 
 def _run_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
-    """Call AppPlanAgent live via OpenAI with conceptual_replan context."""
-    print("  [2a] Building focused system message (key agents.yaml sections + carry-forward schema)...")
+    """Build and replay the Luna request with conceptual_replan context."""
+    print("  [2a] Building the AppPlanAgent role and carry-forward decision schema...")
     system_message = _build_benchmark_system_message()
     print(f"       System message: {len(system_message):,} chars")
 
@@ -460,7 +339,7 @@ def _run_appplan_agent(*, transport, max_output_tokens) -> dict[str, Any]:
         '"capability_packs": [...], "build_tasks": [...]}}'
     )
 
-    print(f"  [2b] Calling Luna ({MODEL})...")
+    print(f"  [2b] Replaying the {MODEL} request...")
     response_text = _call_openai(system_message, user_message, transport=transport,
                                  max_output_tokens=max_output_tokens)
     print(f"       Response: {len(response_text):,} chars")
@@ -668,20 +547,17 @@ def _validate_output(
 # ---------------------------------------------------------------------------
 
 
-async def run_benchmark(*, save_fixture: bool = False, transport=None, max_output_tokens=None) -> int:
+async def run_benchmark(*, transport=None, max_output_tokens=None) -> int:
     try:
         preflight(transport, max_output_tokens)
-        if save_fixture:
-            raise ValueError("Inert smoke runs cannot write historical fixtures")
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 1
-    model = MODEL
 
     print("=" * 72)
-    print("Live LLM Conceptual Replan Benchmark: CRM -> Marketplace")
+    print("Conceptual replan fixture replay: CRM -> Marketplace")
     print("=" * 72)
-    print(f"Model: {model}")
+    print(f"Replay request model: {MODEL}")
     print("Scenario: CRM -> Marketplace pivot")
     print()
 
@@ -697,8 +573,8 @@ async def run_benchmark(*, save_fixture: bool = False, transport=None, max_outpu
     cfm = (routing.get("context_seed") or {}).get("carry_forward_modules", [])
     print(f"  carry_forward_modules in seed: {cfm}")
 
-    # Phase 2: Live LLM AppPlanAgent
-    print("\n[2/4] Live LLM -- AppPlanAgent (conceptual_replan)...")
+    # Phase 2: AppPlanAgent request replay
+    print("\n[2/4] AppPlanAgent request replay (conceptual_replan)...")
     try:
         agent_output = _run_appplan_agent(transport=transport, max_output_tokens=max_output_tokens)
     except Exception as exc:
@@ -706,7 +582,7 @@ async def run_benchmark(*, save_fixture: bool = False, transport=None, max_outpu
         return 1
     plan = agent_output["plan"]
 
-    # Phase 3: Phase 7A preservation with LLM's decisions
+    # Phase 3: Phase 7A preservation with the fixture's decisions
     print("\n[3/4] Phase 7A -- resolve_carry_forward_preservation (real)...")
     with tempfile.TemporaryDirectory(prefix="mozaiks_live_smoke_") as tmp:
         tmp_dir = Path(tmp)
@@ -734,85 +610,18 @@ async def run_benchmark(*, save_fixture: bool = False, transport=None, max_outpu
     else:
         print("  All 17 assertions passed.")
 
-    # Assemble output
-    output = {
-        "schema_version": "mozaiks.live_conceptual_replan_benchmark.v1",
-        "success": not failures,
-        "model": model,
-        "assertions": {
-            "total": 17,
-            "passed": 17 - len(failures),
-            "failed": len(failures),
-        },
-        "approach": {
-            "live": [
-                "RefinementTriggerRouteResolver with real refinement harness",
-                f"AppPlanAgent via OpenAI ({model}) with full conceptual_replan context",
-                "resolve_carry_forward_preservation Phase 7A with real LLM decisions",
-            ],
-            "stubbed": [
-                "_DeterministicChangeClassifier(change_class='core')",
-                "BuildRecordStore.get_build_record -- synthetic CRM doc + temp dir",
-            ],
-            "note": (
-                "Single-agent live benchmark. Not a full workflow sequence run. "
-                "Tests AppPlanAgent reasoning and Phase 7A preservation integrity."
-            ),
-        },
-        "scenario": {
-            "app_id": _CRM_APP_ID,
-            "previous_artifact": _PREV_ARTIFACT_VERSION_ID,
-            "pivot_request": _PIVOT_REQUEST,
-            "carry_forward_candidates": [m["module_id"] for m in _CARRY_FORWARD_MODULES],
-        },
-        "routing": routing,
-        "appplan_agent": {
-            "carry_forward_decisions": plan.get("carry_forward_decisions") or [],
-            "capability_packs": plan.get("capability_packs") or [],
-            "pages_count": len(plan.get("pages") or []),
-            "build_tasks_count": len(plan.get("build_tasks") or []),
-            # Full plan stored so fixture replay tests can verify marketplace tokens
-            # across all plan fields (capability_packs, build_tasks, reasons, etc.)
-            "plan": plan,
-        },
-        "carry_forward_report": report,
-        "failures": failures,
-    }
-
-    if save_fixture:
-        _FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
-        _FIXTURE_PATH.write_text(json.dumps(output, indent=2), encoding="utf-8")
-        print(f"\nFixture saved: {_FIXTURE_PATH}")
-
-    status = "PASSED" if output["success"] else "FAILED"
+    status = "FAILED" if failures else "PASSED"
     print(f"\nBENCHMARK {status} ({17 - len(failures)}/17 assertions)")
-    return 0 if output["success"] else 1
+    return 1 if failures else 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Live LLM conceptual_replan benchmark",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    parser.add_argument(
-        "--save-fixture",
-        action="store_true",
-        default=False,
-        help="Write output to tests/fixtures/live_conceptual_replan_output.json",
-    )
-    parser.add_argument(
-        "--fixture-path",
-        default=None,
-        help="Override fixture output path",
-    )
-    args = parser.parse_args()
-
-    global _FIXTURE_PATH
-    if args.fixture_path:
-        _FIXTURE_PATH = Path(args.fixture_path)
-
-    return asyncio.run(run_benchmark(save_fixture=args.save_fixture))
+    args = parse_replay_args("Validate the conceptual replan fixture.")
+    transport = None
+    if args.replay:
+        fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+        transport = plan_replay_transport(fixture["appplan_agent"]["plan"])
+    return asyncio.run(run_benchmark(transport=transport, max_output_tokens=args.max_output_tokens))
 
 
 if __name__ == "__main__":

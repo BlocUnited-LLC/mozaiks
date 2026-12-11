@@ -72,9 +72,9 @@ python -m uvicorn mozaiksai.hosts.studio:app --host 127.0.0.1 --port 8000 --env-
 Importing `mozaiksai` never reads a `.env`, so `--env-file .env` is how the
 backend gets the repo `.env`, as `run-backend.ps1` does. Values already set in
 the shell win. Create the file with `cp .env.example .env`, then set
-`OPENAI_API_KEY`, and change `LLM_PRIMARY_API_TYPE` to `openai` and
-`DEFAULT_LLM_MODEL` to an OpenAI model such as `gpt-5-nano`: builds call OpenAI
-only, and `.env.example` ships Gemini values for both.
+`GEMINI_API_KEY` for the default Studio choice or `OPENAI_API_KEY` for Studio’s
+OpenAI choice. OpenAI defaults to GPT-6 Luna with the Responses API. See
+[Studio model configuration](../docs/model-configuration.md#studio-models).
 
 `.env.example` sets `AUTH_ENABLED=false` and `AUTH_ANON_ROLES=admin,user`,
 which run Studio without sign-in and give the anonymous user the admin role.

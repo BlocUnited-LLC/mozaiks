@@ -29,6 +29,15 @@ from mozaiksai.core.usage.context import AuxiliaryUsageContext
 _USAGE_CONTEXT = AuxiliaryUsageContext(app_id="host", user_id="owner")
 
 
+@pytest.mark.parametrize("options", [{}, {"api_type": "openai"}, {"config_list": [{"api_type": "google"}]}])
+def test_auxiliary_missing_model_fails_before_provider_selection(options, monkeypatch):
+    from mozaiksai.core.adapters import ag2_agent_runner
+
+    monkeypatch.setattr(ag2_agent_runner, "resolve_configured_provider_key", lambda _: pytest.fail("Unexpected key lookup"))
+    with pytest.raises(ValueError, match="nonempty model"):
+        AG2StructuredAgentRunner()._make_agent(agent_name="fixture", system_prompt="s", llm_config=options, middleware=[])
+
+
 @pytest.mark.parametrize("flat", [False, True])
 def test_auxiliary_config_preserves_responses_api_and_provider_controls(monkeypatch, flat):
     from copy import deepcopy
@@ -605,13 +614,13 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
 
     app_root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
-    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-nano")
+    monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_MODEL", "gpt-5-mini")
     monkeypatch.setenv("MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API", "false")
     raw = load_control_plane_config_yaml(app_root)
     profile = raw["llm_profiles"][raw[capability]["llm_profile"]]
     profile["llm_config"] = {
         "api_type": "google" if mismatch == "provider" else "openai",
-        "model": "gpt-4.1-nano" if mismatch == "model" else "gpt-5-nano",
+        "model": "gpt-4.1-nano" if mismatch == "model" else "gpt-5-mini",
         "base_url": "https://provider.invalid/v1",
         "max_completion_tokens": 128,
         "max_retries": 0,
@@ -623,7 +632,7 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     if mismatch is None:
         assert options == profile["llm_config"]
     else:
-        assert options == {"api_type": "openai", "model": "gpt-5-nano"}
+        assert options == {"api_type": "openai", "model": "gpt-5-mini"}
 
     reply = _FakeReply(_RunnerResponse(status="ok"))
     runner, created = _make_runner(reply)
@@ -639,6 +648,60 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     assert created[0].middleware[0]._max_retries == expected_retries  # noqa: SLF001
     assert reply.retries_received == expected_retries
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_model", "version", "expected"),
+    [
+        ("gemini-flash-latest", "v1", "v1"),
+        ("gemini-flash-latest", None, "v1beta"),
+        ("models/gemini-flash-latest", None, "v1beta"),
+    ],
+)
+async def test_saved_gemini_model_preserves_matching_profile_endpoint_and_limits(
+    monkeypatch, profile_model, version, expected,
+):
+    from pathlib import Path
+
+    import httpx
+    from ag2 import Agent
+
+    from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
+    from mozaiksai.core.adapters.llm_fallback import (
+        close_ag2_session_http_client,
+        llm_config_to_ag2_config,
+    )
+
+    monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-flash-latest")
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
+    raw = load_control_plane_config_yaml(Path(__file__).resolve().parents[1] / "factory_app" / "app")
+    profile = raw["llm_profiles"][raw["coding"]["llm_profile"]]["llm_config"]
+    profile.update(
+        model=profile_model, max_output_tokens=256, thinking_level="low",
+        retry_count=0, schema_validation_retries=0,
+    )
+    if version is not None:
+        profile["api_version"] = version
+    options = ControlPlaneConfig.model_validate(raw).for_refinement_model("gemini").resolve_capability_llm_config("coding")
+    assert options == {**profile, "model": "gemini-flash-latest"}
+
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "Done"}]}, "finishReason": "STOP"}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        typed = llm_config_to_ag2_config({"config_list": [{**options, "api_key": "test-key"}], "http_client": client})
+        try:
+            assert (typed.max_output_tokens, typed.thinking_level, typed.automatic_continuation) == (256, "low", False)
+            await Agent("fixture", config=typed).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(typed.http_client)
+    assert paths == [f"/{expected}/models/gemini-flash-latest:generateContent"]
 
 
 @pytest.mark.parametrize("profile_responses", [True, False])
