@@ -163,6 +163,9 @@ class ControlPlaneConfig(BaseModel):
             selected = refinement_model_config(self.model_override)
             use_responses = bool(selected.get("use_responses_api", selected.get("responses_api", False)))
             profile_responses = bool(llm_config.get("use_responses_api", llm_config.get("responses_api", False)))
+            if llm_config.get("api_type") == "google":
+                # The Studio selector uses bare IDs. Gemini also accepts models/<id>.
+                model = model.removeprefix("models/")
             if (
                 (llm_config.get("api_type"), model) == (selected["api_type"], selected["model"])
                 and profile_responses == use_responses

@@ -430,9 +430,13 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             # The SDK otherwise follows a continuation token with another billable request.
             kwargs["automatic_continuation"] = False
         api_version = entry.get("api_version", llm_config.get("api_version"))
-        if (api_version is None and model.removeprefix("models/") == DEFAULT_LLM_MODEL
-                and not _env("GOOGLE_GENAI_API_VERSION")):
-            api_version = "v1beta"
+        if api_version is None and not _env("GOOGLE_GENAI_API_VERSION"):
+            model_id = model.removeprefix("models/")
+            beta_alias = model_id.startswith("gemini-") and (
+                model_id.endswith("-latest") or "preview" in model_id.split("-")
+            )
+            if model_id == DEFAULT_LLM_MODEL or beta_alias:
+                api_version = "v1beta"
         if api_version is not None:
             if api_version not in ("v1", "v1beta"):
                 raise ValueError("Gemini api_version must be v1 or v1beta")

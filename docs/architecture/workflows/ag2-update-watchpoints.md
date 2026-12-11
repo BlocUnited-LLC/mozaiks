@@ -17,7 +17,8 @@ replacement plan lives in
 - dependency baseline: AG2 1.4.1 and agent-client-protocol 1.1.0
 - [Upstream 1.3.4 to 1.4.1 comparison](https://github.com/ag2ai/ag2/compare/v1.3.4...v1.4.1)
 - the adapter retains explicit Chat Completions configuration, defaults Responses
-  storage off, and declares Developer API v1beta for the default Gemini model
+  storage off, and selects Developer API v1beta for the default Gemini model,
+  Gemini latest aliases and preview models unless the operator specifies a version
 - standalone task-batch workers construct AG2 Tasks directly using `TaskSpec`
 - AG2 docs:
   - <https://docs.ag2.ai/docs/user-guide/network/overview/>

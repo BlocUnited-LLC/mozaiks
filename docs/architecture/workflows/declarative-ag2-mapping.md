@@ -64,8 +64,10 @@ a missing model in a selected entry fails before constructing a client.
 
 A Google provider entry can specify `api_version: v1` or `v1beta`. The entry
 takes precedence over the shared setting and the SDK's `GOOGLE_GENAI_API_VERSION`.
-Without an explicit version the Factory default model uses `v1beta` and other
-models use the SDK default. Set a beta-only preview or latest alias to `v1beta`.
+With no version override, the Factory default, Gemini `-latest` aliases and
+Gemini preview models use `v1beta`. Other models use the SDK default.
+A stored Google profile can use either `models/<id>` or the bare ID that
+Studio selects. Both spellings retain the matching profile's limits.
 With a declared `max_output_tokens`, AG2 disables the Gemini SDK's automatic
 continuation across additional requests. Each build or refinement workflow
 still applies its own declared retry and schema-correction budgets.

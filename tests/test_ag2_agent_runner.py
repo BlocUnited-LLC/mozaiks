@@ -650,20 +650,58 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
 
 
 
-def test_saved_gemini_model_preserves_matching_profile_endpoint_and_limits(monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_model", "version", "expected"),
+    [
+        ("gemini-flash-latest", "v1", "v1"),
+        ("gemini-flash-latest", None, "v1beta"),
+        ("models/gemini-flash-latest", None, "v1beta"),
+    ],
+)
+async def test_saved_gemini_model_preserves_matching_profile_endpoint_and_limits(
+    monkeypatch, profile_model, version, expected,
+):
     from pathlib import Path
 
+    import httpx
+    from ag2 import Agent
+
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
-    from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
+    from mozaiksai.core.adapters.llm_fallback import (
+        close_ag2_session_http_client,
+        llm_config_to_ag2_config,
+    )
 
     monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-flash-latest")
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
     raw = load_control_plane_config_yaml(Path(__file__).resolve().parents[1] / "factory_app" / "app")
     profile = raw["llm_profiles"][raw["coding"]["llm_profile"]]["llm_config"]
-    profile.update(model="gemini-flash-latest", api_version="v1beta", max_output_tokens=256, thinking_level="low")
+    profile.update(
+        model=profile_model, max_output_tokens=256, thinking_level="low",
+        retry_count=0, schema_validation_retries=0,
+    )
+    if version is not None:
+        profile["api_version"] = version
     options = ControlPlaneConfig.model_validate(raw).for_refinement_model("gemini").resolve_capability_llm_config("coding")
-    assert options == profile
-    typed = llm_config_to_ag2_config({"config_list": [options], "streaming": True})
-    assert (typed.api_version, typed.max_output_tokens, typed.thinking_level) == ("v1beta", 256, "low")
+    assert options == {**profile, "model": "gemini-flash-latest"}
+
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "Done"}]}, "finishReason": "STOP"}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        typed = llm_config_to_ag2_config({"config_list": [{**options, "api_key": "test-key"}], "http_client": client})
+        try:
+            assert (typed.max_output_tokens, typed.thinking_level, typed.automatic_continuation) == (256, "low", False)
+            await Agent("fixture", config=typed).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(typed.http_client)
+    assert paths == [f"/{expected}/models/gemini-flash-latest:generateContent"]
 
 
 @pytest.mark.parametrize("profile_responses", [True, False])

@@ -109,6 +109,11 @@ def test_explicit_unknown_provider_fails_before_key_lookup_or_client_creation(mo
         ("gemini-flash-latest", "v1beta", None, "v1", "v1beta"),
         ("gemini-3.8-flash", None, None, "v1", "v1"),
         ("models/gemini-3.8-flash", None, None, None, "v1beta"),
+        ("gemini-flash-latest", None, None, None, "v1beta"),
+        ("models/gemini-2.5-flash-preview-05-20", None, None, None, "v1beta"),
+        ("gemini-3.1-flash-image-preview", None, None, None, "v1beta"),
+        ("gemini-flash-latest", None, None, "v1", "v1"),
+        ("gemini-flash-latest", None, "v1", None, "v1"),
         ("custom-model", None, None, None, "v1"),
     ],
 )
