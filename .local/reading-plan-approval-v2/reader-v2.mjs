@@ -99,10 +99,9 @@ export async function diagnoseReloadStep(page, origin, step, report, run) {
     if (request.method() !== 'GET') return;
     const url = new URL(response.url());
     if (url.origin !== origin) return;
-    if (step === 'read') {
-      if (url.pathname !== '/api/modules/books/get_plan') return;
-    } else if (url.pathname !== '/books' || !request.isNavigationRequest()
-        || request.frame() !== page.mainFrame()) return;
+    const isBooksRead = url.pathname === '/api/modules/books/list_owned_books';
+    if (!isBooksRead && (!(step === 'navigation' || step === 'reload') || url.pathname !== '/books'
+        || !request.isNavigationRequest() || request.frame() !== page.mainFrame())) return;
     const limits = {};
     const headers = response.headers();
     for (const [name, header] of Object.entries({
@@ -112,7 +111,7 @@ export async function diagnoseReloadStep(page, origin, step, report, run) {
       const raw = headers[header];
       if (typeof raw === 'string' && /^[0-9]{1,9}$/.test(raw)) limits[name] = Number(raw);
     }
-    report(step, 'headers', response.status(), limits);
+    report(isBooksRead ? 'read' : step, 'headers', response.status(), limits);
   };
   if (!report) return run();
   page.on('response', receive);
@@ -127,10 +126,6 @@ export async function diagnoseReloadStep(page, origin, step, report, run) {
       report(step, kind);
       throw error;
     }
-    if (result?.failure) {
-      report(step, result.failure);
-      throw new Error('protected reload read failed');
-    }
     report(step, 'passed');
     return result;
   } finally {
@@ -138,33 +133,7 @@ export async function diagnoseReloadStep(page, origin, step, report, run) {
   }
 }
 
-export function reloadProtectedRead(page, bookId) {
-  return page.evaluate(async book => {
-    let token;
-    try {
-      token = await window.mozaiksAuth?.getAccessToken();
-    } catch {
-      return {failure: 'token'};
-    }
-    if (!token) return {failure: 'token'};
-    const url = new URL('/api/modules/books/get_plan', location.origin);
-    url.searchParams.set('book_id', book);
-    let response;
-    try {
-      response = await fetch(url, {headers: {Authorization: 'Bearer ' + token},
-        redirect: 'error', signal: AbortSignal.timeout(4000)});
-    } catch (error) {
-      return {failure: error?.name === 'TimeoutError' ? 'fetch_timeout' : 'fetch'};
-    }
-    try {
-      return {status: response.status, data: await response.json()};
-    } catch {
-      return {failure: 'parse'};
-    }
-  }, bookId);
-}
-
-export async function readPlanAfterReload(page, origin, subject, bookId, report) {
+export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPlan, report) {
   const step = (name, phase, run) => milestone(name, () => diagnoseReloadStep(page, origin, phase, report, run));
   await step('v2_reload_goto', 'navigation', () => {
     if (page.url?.() === origin + '/books') return;
@@ -173,8 +142,7 @@ export async function readPlanAfterReload(page, origin, subject, bookId, report)
   const booksReady = () => page.waitForFunction(async ({expectedOrigin, expectedSubject}) => {
     if (location.origin !== expectedOrigin || location.pathname !== '/books') return false;
     const auth = window.mozaiksAuth;
-    if (!auth || (await auth.getCurrentUser())?.id !== expectedSubject) return false;
-    return Boolean(await auth.getAccessToken());
+    return (await auth?.getCurrentUser())?.id === expectedSubject;
   }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
   await step('v2_reload_books_ready', 'session', booksReady);
   await step('v2_reload_document', 'reload', async () => {
@@ -184,8 +152,12 @@ export async function readPlanAfterReload(page, origin, subject, bookId, report)
     assert.equal(status, 200);
   });
   await step('v2_reload_auth', 'session', booksReady);
-  return step('v2_reload_fetch', 'read', () => report
-    ? reloadProtectedRead(page, bookId) : action(page, 'get_plan', {book_id: bookId}));
+  await step('v2_reload_readback', 'read', async () => {
+    assert.notEqual(ownPlan, peerPlan);
+    await page.getByText(ownPlan, {exact: true}).filter({visible: true})
+      .waitFor({state: 'visible', timeout: 6000});
+    assert.equal(await page.getByText(peerPlan, {exact: true}).filter({visible: true}).count(), 0);
+  });
 }
 
 async function admittedTurns() {
@@ -506,11 +478,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
           remaining_ms: Math.min(150000, Math.max(0, delta)),
         }));
       };
-      const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index], report);
-      await milestone('v2_reload_readback', () => {
-        seedHttp('v2_reload_readback', stored.status);
-        assert.deepEqual(stored, {status: 200, data: {plan: proposals[index]}});
-      });
+      await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
     });
   } else {
     throw new Error('unsupported fixture mode');

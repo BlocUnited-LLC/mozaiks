@@ -71,6 +71,7 @@ def test_v2_surface_uses_selected_row_and_read_only_permissions():
     AppPageSchema.model_validate(page)
     header, table = page["sections"]
     assert "actions" not in header["config"]
+    assert {"key": "reading_plan", "label": "Saved plan", "type": "text"} in table["config"]["columns"]
     action, = table["config"]["actions"]
     assert action["requires_selection"] is True
     assert action["context_variables"] == {"book_id": "{selected_row.book_id}"}
@@ -294,7 +295,7 @@ if (contexts !== expectedContexts || inserts !== expectedInserts || foreignWrite
         assert f"reading_plan_{phase}_http={status}" in receipt
 
 
-def test_reload_waits_for_exact_reader_and_usable_session(capsys):
+def test_reload_waits_for_exact_reader_and_checks_visible_plan(capsys):
     from pathlib import Path
     import shutil
     import subprocess
@@ -307,65 +308,44 @@ import assert from 'node:assert/strict';
 import {readPlanAfterReload} from DRIVER;
 globalThis.window = {};
 globalThis.location = {origin: 'http://127.0.0.1:3000', pathname: '/books'};
-let installed = 0;
-let authAttempts = 0;
-let fetches = 0;
 let reloads = 0;
-let readyBeforeReload = false;
+let checkedOwn = false;
+let checkedPeer = false;
 const page = {
   goto: async () => {},
   reload: async () => {
-    assert(readyBeforeReload);
     reloads++;
     delete window.mozaiksAuth;
     return {status: () => 200};
   },
   waitForFunction: async (predicate, subject) => {
-    if (!reloads) {
-      assert.equal(await predicate(subject), false);
-      window.mozaiksAuth = {getCurrentUser: async () => ({id:'right-reader'}), getAccessToken: () => 'synthetic'};
-      assert.equal(await predicate(subject), true);
-      readyBeforeReload = true;
-      return;
-    }
-    authAttempts++;
     assert.equal(await predicate(subject), false);
-    const install = (id, token) => {
-      window.mozaiksAuth = {getCurrentUser: () => Promise.resolve({id}), getAccessToken: () => token};
-      installed++;
-    };
-    await Promise.resolve().then(() => install('wrong-reader', 'synthetic'));
-    authAttempts++;
+    window.mozaiksAuth = {getCurrentUser: async () => ({id:'wrong-reader'})};
     assert.equal(await predicate(subject), false);
-    install(subject.expectedSubject, null);
-    authAttempts++;
-    assert.equal(await predicate(subject), false);
-    install(subject.expectedSubject, 'synthetic');
-    authAttempts++;
+    window.mozaiksAuth = {getCurrentUser: async () => ({id:'right-reader'})};
     assert.equal(await predicate(subject), true);
   },
-  evaluate: async (fn, args) => fn(args),
+  getByText: (text, {exact}) => {
+    assert(exact);
+    assert.equal(reloads, 1);
+    return {filter: ({visible}) => {
+      assert(visible);
+      return {
+        waitFor: async () => { assert.equal(text, 'own plan'); checkedOwn = true; },
+        count: async () => { assert.equal(text, 'peer plan'); checkedPeer = true; return 0; },
+      };
+    }};
+  },
 };
-globalThis.fetch = async (url, options) => {
-  fetches++;
-  assert.equal(installed, 3);
-  assert.equal(options.headers.Authorization, 'Bearer synthetic');
-  return {status: 200, json: async () => ({plan: null})};
-};
-assert.equal(reloads, 0);
-// The old immediate protected action dereferenced the not-yet-installed adapter.
-assert.throws(() => window.mozaiksAuth.getAccessToken(), TypeError);
-const value = await readPlanAfterReload(page, location.origin, 'right-reader', 'fixture-reader-a-book');
+await readPlanAfterReload(page, location.origin, 'right-reader', 'own plan', 'peer plan');
 assert.equal(reloads, 1);
-assert.equal(authAttempts, 4);
-assert.equal(fetches, 1);
-assert.deepEqual(value, {status: 200, data: {plan: null}});
+assert(checkedOwn && checkedPeer);
 """
     run = subprocess.run([node, "--input-type=module", "-"], input=script.replace("DRIVER", json.dumps(driver)),
                          text=True, capture_output=True, timeout=10, check=False)
     assert run.returncode == 0, run.stderr
     assert [json.loads(row)["phase"] for row in run.stdout.splitlines()] == [
-        "v2_reload_goto", "v2_reload_books_ready", "v2_reload_document", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
+        "v2_reload_goto", "v2_reload_books_ready", "v2_reload_document", "v2_reload_document", "v2_reload_auth", "v2_reload_readback",
     ]
 
 
@@ -618,6 +598,9 @@ def test_exact_books_http_contract_rejects_cross_reader_access(monkeypatch, http
             assert call(actor, "GET", "get_plan", book_id=foreign) == (200, {"plan": None})
             assert call(actor, "POST", "save_plan", book_id=foreign, reading_plan="Denied") == (200, {"saved": False})
             assert call(actor, "GET", "get_plan", book_id=own) == (200, {"plan": expected[own][1]})
+            assert call(actor, "GET", "list_owned_books") == (200, {
+                "items": [{"book_id": own, "marker": BOOKS[own], "reading_plan": expected[own][1]}],
+            })
         rows = [row for collection in runtime.database.values() for row in collection.rows]
         assert len(rows) == 2
         assert {row["book_id"]: (row["created_by"], row["reading_plan"]) for row in rows} == expected

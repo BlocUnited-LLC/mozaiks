@@ -15,10 +15,18 @@ BOOK_ROW_SCHEMA = {
     "properties": {"book_id": BOOK_ID_SCHEMA, "marker": {"type": ["string", "null"]}},
     "required": ["book_id", "marker"],
 }
+BOOK_LIST_ROW_SCHEMA = {
+    **BOOK_ROW_SCHEMA,
+    "properties": {**BOOK_ROW_SCHEMA["properties"], "reading_plan": {"type": ["string", "null"]}},
+    "required": [*BOOK_ROW_SCHEMA["required"], "reading_plan"],
+}
 HANDLER_ADDITIONS = """\
     async def list_owned_books(self, ctx):
         rows = await ctx.persistence.collection("books", "books").find_many({}, limit=8)
-        return {"items": [{"book_id": row["book_id"], "marker": row["marker"]} for row in rows]}
+        return {"items": [
+            {"book_id": row["book_id"], "marker": row["marker"], "reading_plan": row.get("reading_plan")}
+            for row in rows
+        ]}
 
     async def read_owned_book(self, ctx, *, book_id):
         row = await ctx.persistence.collection("books", "books").find_one({"book_id": book_id})
@@ -55,7 +63,10 @@ def materialize_selected_book_surface(archive_bytes):
         "config": {
             "api_endpoint": "/api/modules/books/list_owned_books",
             "data_key": "items", "selection": "single",
-            "columns": [{"key": "marker", "label": "Book", "type": "text"}],
+            "columns": [
+                {"key": "marker", "label": "Book", "type": "text"},
+                {"key": "reading_plan", "label": "Saved plan", "type": "text"},
+            ],
             "actions": [{
                 "id": "make-reading-plan", "label": "Make a reading plan", "action_type": "workflow",
                 "workflow_id": "ReadingPlan", "requires_selection": True,
@@ -65,7 +76,7 @@ def materialize_selected_book_surface(archive_bytes):
     })
     for action_id, properties, output in (
         ("list_owned_books", {}, {"type": "object", "required": ["items"],
-            "properties": {"items": {"type": "array", "items": BOOK_ROW_SCHEMA}}}),
+            "properties": {"items": {"type": "array", "items": BOOK_LIST_ROW_SCHEMA}}}),
         ("read_owned_book", {"book_id": BOOK_ID_SCHEMA}, BOOK_ROW_SCHEMA),
     ):
         module["actions"].append({
