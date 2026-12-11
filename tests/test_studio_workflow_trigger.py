@@ -2413,6 +2413,7 @@ def test_studio_artifact_review_endpoint_returns_diff_and_session_context(monkey
     assert body["review"]["write_back_label"] == "Update app version"
     assert body["review"]["route_decision"]["execution_mode"] == "coding_worker"
     assert body["review"]["route_decision"]["scope_summary"] == "Update the dashboard bundle output."
+    assert body["review"]["raw_user_request"] == store.change_request.raw_user_request
     assert body["review"]["can_accept"] is True
     assert body["review"]["can_promote"] is False
     assert body["review"]["actions"][0]["id"] == "accept"
@@ -2445,6 +2446,7 @@ def test_artifact_review_does_not_borrow_a_siblings_change_request(monkeypatch, 
     assert response.status_code == 200
     body = response.json()
     assert body["change_request"] is None
+    assert body["review"]["raw_user_request"] is None
     assert body["review"]["request_id"] == (store.session.change_request_id if has_result_session else None)
     assert body["review"]["route_decision"]["scope_summary"] is None
     assert body["review"]["changed_files"][0]["path"] == "src/App.jsx"

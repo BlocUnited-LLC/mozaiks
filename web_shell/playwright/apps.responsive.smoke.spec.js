@@ -2616,6 +2616,41 @@ test('app build review route stays responsive across desktop and mobile widths',
   }
 });
 
+test('saved sibling reviews show only the selected request and file changes', async ({ page }) => {
+  const siblings = {
+    'ver-16': { request: 'Rename the <title> to Reading queue.', path: 'title.txt', value: 'Reading queue' },
+    'ver-17': { request: 'Change the status to Finished.', path: 'status.txt', value: 'Finished' },
+  };
+  await page.route('**/api/studio/build/artifacts/*/review?**', async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2);
+    const sibling = siblings[id];
+    await route.fulfill({ json: { review: {
+      ...savedBuildBundle(id).review, artifact_version_id: id, parent_version_id: 'ver-15',
+      raw_user_request: sibling.request,
+      changed_files: [{ path: sibling.path, change_type: 'modified', diff_preview: '+' + sibling.value }],
+    } } });
+  });
+  await page.goto(`/apps/${APP_ID}/activity`);
+  const review = page.getByRole('region', { name: 'Artifact review' });
+  const versions = page.getByLabel('Starting version', { exact: true });
+  for (const [id, other] of [['ver-17', 'ver-16'], ['ver-16', 'ver-17']]) {
+    await versions.selectOption(id);
+    await expect(review.getByText(siblings[id].request, { exact: true })).toBeVisible();
+    await expect(review.getByText(siblings[other].request, { exact: true })).toHaveCount(0);
+    await review.getByText('Code changes (1)', { exact: true }).click();
+    await expect(review.getByText(siblings[id].path, { exact: true })).toBeVisible();
+    await expect(review.getByText('+' + siblings[id].value, { exact: true })).toBeVisible();
+    await expect(review.getByText(siblings[other].path, { exact: true })).toHaveCount(0);
+  }
+  // Reopen the newer sibling after its request record is lost.
+  siblings['ver-17'].request = null;
+  await versions.selectOption('ver-17');
+  await review.getByText('Code changes (1)', { exact: true }).click();
+  await expect(review.getByText('status.txt', { exact: true })).toBeVisible();
+  await expect(review.getByRole('heading', { name: 'Requested change' })).toHaveCount(0);
+  await expect(review.getByText(siblings['ver-16'].request, { exact: true })).toHaveCount(0);
+});
+
 test('saved build review retries errors and starts preview only on explicit action', async ({ page }) => {
   let attempts = 0;
   const previewRequests = [];

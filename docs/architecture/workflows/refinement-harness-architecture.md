@@ -579,8 +579,9 @@ review diff from those same verified bytes, keyed by saved BuildRecord ID;
 an independent review request verifies the archives again.
 Studio looks up a review's change request through the refinement session that
 produced the selected build. When that link or its request record is missing,
-the review returns a null `change_request`. Sibling builds can share a parent
-while answering different requests.
+both `change_request` and `review.raw_user_request` are null. The saved build
+workbench displays the linked request alongside that revision's file changes.
+Sibling builds can share a parent while answering different requests.
 
 Checkpoints are triggered by events, not by agent turns. Each checkpoint is a
 discrete unit of work with a declared handler and optional LLM backing.
