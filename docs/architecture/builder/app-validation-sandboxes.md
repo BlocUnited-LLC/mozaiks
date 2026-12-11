@@ -57,7 +57,15 @@ One-shot `app_validation` sessions have no network and publish no ports; the
 validation tool sets that purpose itself even when supplied other metadata.
 Before candidate files are staged, build validation requires a locally inspected
 immutable image ID in `MOZAIKS_APP_RUNTIME_IMAGE_ID` and runs that exact image.
-No image is pulled automatically. The Docker image filesystem is read-only;
+No image is pulled automatically. On Windows, `scripts/run-studio.ps1` and
+`scripts/run-backend.ps1` build `infra/docker/Dockerfile.preview` from the
+checkout as `mozaiks-sandbox:local` and start the backend with that image's ID,
+unless the ID is already set in the shell or `.env`
+(`scripts/validator-image.ps1`). When the operator explicitly selects
+`MOZAIKS_APP_VALIDATION_STRATEGY=docker` and no well-formed image ID is set,
+AppGenerator's plan review blocks the run with a setup message before any build
+task is dispatched, because such a build could only end unverified. Automatic
+and E2B strategies keep reporting a missing image at validation. The Docker image filesystem is read-only;
 generated files and build output are confined to bounded disposable tmpfs space
 as a non-root user. A missing image, unavailable sandbox or unconfirmed cleanup
 fails build validation and blocks promotion. Generated package scripts never

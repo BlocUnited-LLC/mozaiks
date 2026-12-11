@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,6 +33,157 @@ def test_run_studio_waits_for_backend_before_frontend() -> None:
     frontend_start = script.index('& "$ScriptDir/run-frontend.ps1" @frontendParams')
 
     assert clean_start < backend_start < readiness_wait < frontend_start
+
+
+def test_run_studio_resolves_the_app_test_image_before_the_backend_starts() -> None:
+    script = _read("scripts/run-studio.ps1")
+
+    assert '. "$ScriptDir/validator-image.ps1"' in script
+    assert "[switch]$SkipValidatorImage" in script
+    assert '$backendCmd += " -ValidatorImageId $(Quote-PowerShellArgument $validatorImageId)"' in script
+    assert '$backendCmd += " -SkipValidatorImage"' in script
+
+    clean_start = script.rindex("Clear-PreviousRunFiles")
+    image_resolution = script.index("Resolve-ValidatorImage -RepoRoot")
+    backend_start = script.index("Start-Process -FilePath $shellExe")
+    readiness_wait = script.index('Wait-ForHttpOk -Name "backend shell config"')
+    assert clean_start < image_resolution < backend_start < readiness_wait
+
+
+def test_run_backend_sets_the_app_test_image_for_the_backend_process_only() -> None:
+    script = _read("scripts/run-backend.ps1")
+
+    assert '. "$PSScriptRoot/validator-image.ps1"' in script
+    assert '[string]$ValidatorImageId = ""' in script
+    assert "[switch]$SkipValidatorImage" in script
+    resolve = script.index("Resolve-ValidatorImage -RepoRoot $RepoRoot")
+    set_image = script.index("$env:MOZAIKS_APP_RUNTIME_IMAGE_ID = $ValidatorImageId")
+    launch = script.index("& $pythonCmd @uvicornArgs")
+    restore = script.index("$env:MOZAIKS_APP_RUNTIME_IMAGE_ID = $previousValidatorImageId")
+    assert resolve < set_image < launch < restore
+    assert script.index("finally", launch) < restore
+
+
+_BUILT_IMAGE_ID = "sha256:" + "d" * 64
+_FAKE_DOCKER = r'''
+import json
+import os
+import sys
+from pathlib import Path
+
+state = Path(os.environ["FAKE_DOCKER_STATE"])
+args = sys.argv[1:]
+with (state / "calls.jsonl").open("a", encoding="utf-8") as calls:
+    calls.write(json.dumps(args) + "\n")
+if args[:1] == ["info"]:
+    sys.exit(int(os.environ["FAKE_DOCKER_INFO_EXIT"]))
+if args[:1] == ["build"]:
+    # Build output that must never leak into the resolved image ID.
+    print("#1 building")
+    print("sha256:" + "e" * 64)
+    if os.environ["FAKE_DOCKER_BUILD_EXIT"] != "0":
+        sys.exit(int(os.environ["FAKE_DOCKER_BUILD_EXIT"]))
+    (state / "built").write_text("1", encoding="utf-8")
+    sys.exit(0)
+if args[:2] == ["image", "inspect"]:
+    reference = args[-1]
+    if reference == "mozaiks-sandbox:local" and (state / "built").exists():
+        print(os.environ["FAKE_DOCKER_IMAGE_ID"])
+        sys.exit(0)
+    if reference and reference == os.environ.get("FAKE_DOCKER_EXISTING"):
+        print(reference)
+        sys.exit(0)
+    print("Error: No such image", file=sys.stderr)
+    sys.exit(1)
+sys.exit(2)
+'''
+
+
+def _resolve_validator_image(tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing=""):
+    """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output)."""
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("PowerShell 7 (pwsh) is not installed")
+    state, bin_dir, repo = tmp_path / "state", tmp_path / "bin", tmp_path / "repo"
+    for directory in (state, bin_dir, repo):
+        directory.mkdir()
+    fake = tmp_path / "fake_docker.py"
+    fake.write_text(_FAKE_DOCKER, encoding="utf-8")
+    if os.name == "nt":
+        (bin_dir / "docker.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\r\n', encoding="utf-8")
+    else:
+        shim = bin_dir / "docker"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+    if dotenv is not None:
+        (repo / ".env").write_text(dotenv, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if key != "MOZAIKS_APP_RUNTIME_IMAGE_ID"}
+    env.update(
+        PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", FAKE_DOCKER_STATE=str(state),
+        FAKE_DOCKER_INFO_EXIT=str(info_exit), FAKE_DOCKER_BUILD_EXIT=str(build_exit),
+        FAKE_DOCKER_IMAGE_ID=_BUILT_IMAGE_ID, FAKE_DOCKER_EXISTING=existing,
+    )
+    if shell_image is not None:
+        env["MOZAIKS_APP_RUNTIME_IMAGE_ID"] = shell_image
+    script = REPO_ROOT / "scripts" / "validator-image.ps1"
+    command = (
+        f". '{script}'; $id = Resolve-ValidatorImage -RepoRoot '{repo}'; "
+        "if ($null -eq $id) { 'RESULT=<null>' } else { 'RESULT=' + ($id -join '|') + ';COUNT=' + @($id).Count }"
+    )
+    completed = subprocess.run(
+        [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    results = [line for line in completed.stdout.splitlines() if line.startswith("RESULT=")]
+    assert len(results) == 1, completed.stdout
+    calls_file = state / "calls.jsonl"
+    calls = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()] if calls_file.exists() else []
+    return results[0], calls, completed.stdout
+
+
+def test_validator_image_builds_from_the_checkout_and_returns_only_its_id(tmp_path) -> None:
+    result, calls, output = _resolve_validator_image(tmp_path)
+
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    builds = [call for call in calls if call[:1] == ["build"]]
+    assert len(builds) == 1
+    build = builds[0]
+    assert build[build.index("--tag") + 1] == "mozaiks-sandbox:local"
+    assert Path(build[build.index("--file") + 1]) == tmp_path / "repo" / "infra" / "docker" / "Dockerfile.preview"
+    assert Path(build[-1]) == tmp_path / "repo"
+    assert "sha256:" + "e" * 64 in output  # the build output stayed on screen
+
+
+@pytest.mark.parametrize("source", ["dotenv", "shell"])
+def test_validator_image_uses_a_configured_id_without_building(tmp_path, source) -> None:
+    configured = "sha256:" + "a" * 64
+    if source == "dotenv":
+        result, calls, _ = _resolve_validator_image(
+            tmp_path, dotenv=f"MOZAIKS_APP_RUNTIME_IMAGE_ID={configured}\n", existing=configured,
+        )
+    else:
+        result, calls, _ = _resolve_validator_image(tmp_path, shell_image=configured, existing=configured)
+
+    assert result == f"RESULT={configured};COUNT=1"
+    assert not [call for call in calls if call[:1] == ["build"]]
+
+
+def test_validator_image_keeps_a_configured_id_docker_cannot_find_and_says_so(tmp_path) -> None:
+    configured = "sha256:" + "a" * 64
+    result, calls, output = _resolve_validator_image(tmp_path, shell_image=configured)
+
+    assert result == f"RESULT={configured};COUNT=1"
+    assert not [call for call in calls if call[:1] == ["build"]]
+    assert "Docker cannot find that image" in output
+
+
+@pytest.mark.parametrize(("info_exit", "build_exit"), [(1, 0), (0, 1)])
+def test_validator_image_is_absent_when_docker_cannot_provide_one(tmp_path, info_exit, build_exit) -> None:
+    result, calls, _ = _resolve_validator_image(tmp_path, info_exit=info_exit, build_exit=build_exit)
+
+    assert result == "RESULT=<null>"
+    assert bool([call for call in calls if call[:1] == ["build"]]) is (info_exit == 0)
 
 
 def test_run_infra_fails_early_when_docker_is_unavailable() -> None:

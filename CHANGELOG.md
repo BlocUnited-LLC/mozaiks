@@ -15,6 +15,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
+  generated apps are tested in from the checkout and start the backend with
+  its ID, so local app builds can be verified without setting
+  `MOZAIKS_APP_RUNTIME_IMAGE_ID` by hand. The first build, or the first after
+  an update, takes several minutes; later starts take seconds. An ID already
+  set in the shell or `.env` is used instead, and `-SkipValidatorImage` skips
+  the build. When `MOZAIKS_APP_VALIDATION_STRATEGY=docker` is set and no image
+  ID is configured, an app build now stops after planning with a message that
+  names the fix, instead of building the whole app and ending unverified.
+
 - Factory and generated-app workflows use AG2 1.4.1. Saved Gemini endpoints
   and matching refinement budgets reach the SDK. An explicit output cap stops
   automatic continuation requests. Studio Ask and workflow agents request

@@ -26,7 +26,9 @@ checkout installed, use a separate workspace environment as described under
 Studio requires MongoDB at startup. Docker Desktop is not required when you use
 MongoDB Atlas or a native local MongoDB server, but the repo convenience scripts
 start Docker Compose infra by default. If you already have MongoDB available,
-set `MONGO_URI` and launch repo scripts with `-SkipInfra`.
+set `MONGO_URI` and launch repo scripts with `-SkipInfra`. Generated apps are
+tested in a local Docker image, so without Docker app builds end unverified and
+cannot be exported.
 
 !!! tip "Want the full stack — MongoDB + Keycloak + app — all in one command?"
     Use the Docker Compose stack in `infra/compose/`. See the
@@ -160,6 +162,15 @@ Start the repo development Studio from Windows PowerShell:
 The script opens the backend in a separate terminal, waits for
 `http://localhost:8000/api/shell-config`, then starts the Vite frontend in the
 current terminal.
+
+Before the backend starts, the script builds the image that generated apps are
+tested in (`infra/docker/Dockerfile.preview`, tagged `mozaiks-sandbox:local`)
+from this checkout and starts the backend with its ID in
+`MOZAIKS_APP_RUNTIME_IMAGE_ID`. This needs Docker Desktop. The first build, or
+the first after an update, takes several minutes; later starts take seconds. An
+ID already set in your shell or `.env` is used instead, and `-SkipValidatorImage`
+skips the build. Without an image, app builds end unverified and cannot be
+exported.
 
 If Docker Desktop is not running because you are using MongoDB another way:
 

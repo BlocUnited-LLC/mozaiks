@@ -67,6 +67,9 @@ from mozaiksai.core.runtime.app.paths import (
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
+from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+    app_validation_setup_error,
+)
 from mozaiksai.core.workflow.generator_support.code_files import (
     describe_page_path_collisions,
     page_path_collisions,
@@ -2642,6 +2645,12 @@ def review_app_build_plan(
     _clear_plan(context_variables)
     context_variables.set("app_plan_outcome", "blocked")
     context_variables.set("app_build_failure_message", None)
+    # A build that cannot be verified is stopped before its tasks are
+    # dispatched, not after they have run. No plan attempt is spent.
+    setup_error = app_validation_setup_error()
+    if setup_error is not None:
+        context_variables.set("app_build_failure_message", setup_error)
+        return {"ok": False, "outcome": "blocked", "error": setup_error}
     attempts = context_variables.get("app_plan_attempts") or 0
     if type(attempts) is not int or attempts < 0:
         raise ValueError("Invalid runtime plan attempt counter")

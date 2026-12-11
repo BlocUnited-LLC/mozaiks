@@ -1338,6 +1338,28 @@ def test_invalid_plan_clears_prior_work_and_repairs_within_declared_budget():
     assert context.get("app_plan_attempts") == 2
 
 
+def test_docker_validation_without_a_test_image_stops_before_tasks_are_dispatched(monkeypatch):
+    monkeypatch.setenv("MOZAIKS_APP_VALIDATION_STRATEGY", "docker")
+    monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+    context = _context()
+    context.set("app_plan_ready", True)
+    context.set("app_task_batch_items", [{"task_id": "stale"}])
+
+    result = review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)
+
+    assert (result["ok"], result["outcome"]) == (False, "blocked")
+    assert context.get("app_plan_outcome") == "blocked"
+    assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in context.get("app_build_failure_message")
+    assert context.get("app_plan_ready") is False
+    assert not context.get("app_task_batch_items")
+    assert context.get("app_plan_attempts") == 0
+
+    monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", "sha256:" + "c" * 64)
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    assert context.get("app_build_failure_message") is None
+    assert context.get("app_plan_attempts") == 1
+
+
 def test_repair_budget_is_finite():
     review = review_app_build_plan
     context = _context()
