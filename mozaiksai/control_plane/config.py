@@ -163,13 +163,22 @@ class ControlPlaneConfig(BaseModel):
             selected = refinement_model_config(self.model_override)
             use_responses = bool(selected.get("use_responses_api", selected.get("responses_api", False)))
             profile_responses = bool(llm_config.get("use_responses_api", llm_config.get("responses_api", False)))
+            if llm_config.get("api_type") == "google":
+                # The Studio selector uses bare IDs. Gemini also accepts models/<id>.
+                model = model.removeprefix("models/")
             if (
                 (llm_config.get("api_type"), model) == (selected["api_type"], selected["model"])
                 and profile_responses == use_responses
             ):
                 # Keep only the matching protocol's operator-owned transport
                 # settings. The saved selector does not supply these values.
-                protocol_options = ("max_output_tokens", "store") if use_responses else ("max_completion_tokens",)
+                protocol_options: tuple[str, ...]
+                if selected["api_type"] == "google":
+                    protocol_options = ("api_version", "max_output_tokens", "thinking_level")
+                elif use_responses:
+                    protocol_options = ("max_output_tokens", "store")
+                else:
+                    protocol_options = ("max_completion_tokens", "max_tokens")
                 selected.update({
                     key: llm_config[key]
                     for key in (

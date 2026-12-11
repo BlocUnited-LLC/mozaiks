@@ -185,7 +185,7 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
     def respond(request):
         requests.append(request)
         expected_path = ":streamGenerateContent" if streaming else ":generateContent"
-        assert expected_path in request.url.path
+        assert request.url.path == f"/v1beta/models/gemini-3.8-flash{expected_path}"
         assert request.extensions["timeout"]["read"] == 13.0
         if streaming:
             return httpx.Response(
@@ -200,7 +200,7 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
     )
     config = llm_config_to_ag2_config({
         "config_list": [{
-            "api_type": "google", "model": "gemini-test", "api_key": "fake-gemini-key",
+            "api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-gemini-key",
         }],
         "timeout": 13,
         "streaming": streaming,
@@ -229,6 +229,40 @@ async def test_real_ag2_gemini_streaming_and_nonstreaming_use_finite_timeout(str
         await close_ag2_session_http_client(config.http_client)
         assert not external_client.is_closed
         await external_client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("output_cap, expected_calls", [(32, 1), (None, 2)])
+async def test_gemini_sdk_continuation_respects_explicit_output_cap(streaming, output_cap, expected_calls):
+    from ag2 import Agent
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        candidate = {"content": {"role": "model", "parts": [{"text": "part"}]}, "finishReason": "STOP"}
+        if len(requests) == 1:
+            candidate.update(finishReason="CONTINUATION", continuationToken="bmV4dA==")
+        payload = {"candidates": [candidate]}
+        if streaming:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=f"data: {json.dumps(payload)}\n\n")
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        config = llm_config_to_ag2_config({
+            "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fixture"}],
+            "streaming": streaming, "http_client": client,
+            **({"max_output_tokens": output_cap} if output_cap is not None else {}),
+        })
+        try:
+            await Agent("bounded", config=config).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(config.http_client)
+    assert len(requests) == expected_calls
+    if output_cap is not None:
+        assert requests[0]["generationConfig"]["maxOutputTokens"] == output_cap
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, float("inf"), float("nan"), "10"])
@@ -350,6 +384,7 @@ async def test_disabled_sdk_retries_make_only_one_attempt(responses):
 
     def respond(request):
         assert request.url.host == "provider.invalid"
+        assert request.url.path == ("/v1/responses" if responses else "/v1/chat/completions")
         requests.append(json.loads(request.content))
         return httpx.Response(429, json={"error": {"message": "Rate limited", "type": "rate_limit_error"}})
 
@@ -368,6 +403,10 @@ async def test_disabled_sdk_retries_make_only_one_attempt(responses):
 
     assert len(requests) == 1
     assert requests[0][limit] == 128
+    if responses:
+        assert requests[0]["store"] is False
+    else:
+        assert "store" not in requests[0]
 
 
 @pytest.mark.asyncio
@@ -415,6 +454,7 @@ async def test_luna_reasoning_and_function_tools_reach_responses_http():
     assert len(requests) == 2
     assert all(body["reasoning"] == {"effort": "medium"} for body in requests)
     assert all(body["max_output_tokens"] == 128 for body in requests)
+    assert all(body["store"] is False and "previous_response_id" not in body for body in requests)
     assert requests[0]["tools"][0]["name"] == "inspect_workspace"
     assert any(item.get("type") == "function_call_output" and item.get("output") == "ready" for item in requests[1]["input"])
     assert all("temperature" not in body for body in requests)

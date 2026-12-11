@@ -1986,9 +1986,9 @@ async def _seed_assignment(run: _SmokeRun, principal: _Principal, item: _PlanSto
                         if name not in fields:
                             raise ValueError(f"Unique assignment index field {name!r} is not declared")
                         record[name] = _unique_assignment_value(name, fields[name])
-            for name, field in fields.items():
-                if field.get("required") and name not in record:
-                    record[name] = _required_assignment_value(name, field, store, plan)
+            for name, field_spec in fields.items():
+                if field_spec.get("required") and name not in record:
+                    record[name] = _required_assignment_value(name, field_spec, store, plan)
     except ValueError as exc:
         message = f"Cannot seed assignment_store from data/contract.json: {exc}."
         if not any(outcome.message == message for outcome in run.outcomes):

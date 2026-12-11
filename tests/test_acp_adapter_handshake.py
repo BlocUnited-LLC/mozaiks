@@ -28,7 +28,7 @@ _EXPECTED = {
 
 @pytest.mark.parametrize("adapter", ["claude_code", "codex"])
 def test_real_acp_adapter_initializes_in_disposable_offline_container(
-    adapter: str, monkeypatch: pytest.MonkeyPatch,
+    adapter: str, monkeypatch: pytest.MonkeyPatch, acp_image_versions: dict[str, str],
 ) -> None:
     monkeypatch.setenv("MOZAIKS_ACP_HOST_SECRET", "host-only-sentinel")
     created = subprocess.run(
@@ -80,10 +80,9 @@ def test_real_acp_adapter_initializes_in_disposable_offline_container(
         result = json.loads(started.stdout)
         version, name = _EXPECTED[adapter]
         assert result == {
-            "acp_version": "1.0.0",
+            **acp_image_versions,
             "adapter": adapter,
             "adapter_version": version,
-            "ag2_version": "1.3.4",
             "agent_name": name,
             "agent_version": version,
             "node_version": "v22.23.3",

@@ -264,6 +264,10 @@ async def test_ag2_task_batch_runner_composes_task_with_public_agent_ask() -> No
     assert result.lifecycle_status == "completed"
     assert result.close_reason == "agent_ask_completed"
     assert _event_names(result) == ["TaskStarted", "TaskCompleted"]
+    started, completed = result.lifecycle_events
+    assert started["payload"]["agent_name"] == agent.name
+    assert started["payload"]["mozaiks_task_id"] == "review_a"
+    assert started["task_id"] == completed["task_id"] == result.task_id
 
 
 @pytest.mark.asyncio

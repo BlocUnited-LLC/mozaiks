@@ -62,6 +62,18 @@ class _FailingPingClient:
 
 
 class TestCanResolveApiKey:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["warn", "strict"])
+    async def test_unknown_provider_is_a_configuration_error_before_key_lookup(self, monkeypatch, mode):
+        monkeypatch.setenv("MOZAIKS_STARTUP_CHECKS", mode)
+        monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "unrecognised")
+        monkeypatch.setattr(
+            "mozaiksai.core.startup.validation.resolve_model_api_key",
+            lambda *_: pytest.fail("Unknown provider reached key lookup"),
+        )
+        with pytest.raises(StartupConfigError, match="LLM_PRIMARY_API_TYPE"):
+            await run_startup_checks(_mongo_client=_MockPingClient())
+
     def test_default_provider_needs_only_gemini_key(self, monkeypatch):
         monkeypatch.delenv("LLM_PRIMARY_API_TYPE")
         monkeypatch.setenv("GEMINI_API_KEY", "test-google-key")
