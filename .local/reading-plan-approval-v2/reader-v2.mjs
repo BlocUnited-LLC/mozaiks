@@ -77,7 +77,19 @@ function action(page, name, fields) {
   }, {name, fields});
 }
 
-async function approve(page, origin, index, accepted) {
+export async function readPlanAfterReload(page, origin, subject, bookId) {
+  await milestone('v2_reload_goto', () =>
+    page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'}));
+  await milestone('v2_reload_document', () => page.reload({timeout: 8000, waitUntil: 'domcontentloaded'}));
+  await milestone('v2_reload_auth', () => page.waitForFunction(async expected => {
+    const auth = window.mozaiksAuth;
+    if (!auth || (await auth.getCurrentUser())?.id !== expected) return false;
+    return Boolean(await auth.getAccessToken());
+  }, subject, {timeout: 6000}));
+  return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
+}
+
+async function approve(page, origin, index, accepted, subject) {
   const marker = markers[index];
   const peer = markers[1 - index];
   await milestone('v2_owned_row', () =>
@@ -128,10 +140,8 @@ async function approve(page, origin, index, accepted) {
     }
     assert.deepEqual(result, {status: 200, data: {plan: proposal}});
   }
-  await milestone('v2_reload_readback', async () => {
-    await page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
-    await page.reload({timeout: 8000, waitUntil: 'domcontentloaded'});
-    const stored = await action(page, 'get_plan', {book_id: books[index]});
+  const stored = await readPlanAfterReload(page, origin, subject, books[index]);
+  await milestone('v2_reload_readback', () => {
     console.log(JSON.stringify({phase: 'v2_reload_readback', httpStatus: stored.status}));
     assert.deepEqual(stored, {status: 200, data: {plan: accepted ? proposal : null}});
   });
@@ -158,16 +168,16 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     }
   } else if (mode === 'cancel') {
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
-    await approve(page, origin, 0, false);
+    await approve(page, origin, 0, false, readers[0].subject);
   } else if (mode === 'confirm') {
     const [a, b] = await Promise.all(readers.map(reader => signIn(browser, origin, issuer, reader)));
     assert.notEqual(a.context, b.context);
-    await approve(a.page, origin, 0, true);
+    await approve(a.page, origin, 0, true, readers[0].subject);
     assert.deepEqual(await action(b.page, 'get_plan', {book_id: books[0]}),
       {status: 200, data: {plan: null}});
     const denied = await action(b.page, 'save_plan', {book_id: books[0], reading_plan: 'Synthetic denied write'});
     assert(denied.status === 403 || (denied.status === 200 && denied.data.saved === false));
-    await approve(b.page, origin, 1, true);
+    await approve(b.page, origin, 1, true, readers[1].subject);
     assert.deepEqual(await action(a.page, 'get_plan', {book_id: books[1]}),
       {status: 200, data: {plan: null}});
   } else {

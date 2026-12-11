@@ -133,6 +133,36 @@ with MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000) as 
         json.dump({"verified": True, "committedWrites": 2 if settled else 0}, stream)
 
 
+def browser_decline_settled(error):
+    expected = {"phase": "v2_decision_settled", "status": "passed"}
+    for channel in (getattr(error, "stdout", None), getattr(error, "stderr", None)):
+        if isinstance(channel, bytes):
+            channel = channel.decode(errors="replace")
+        for line in (channel or "").splitlines():
+            try:
+                if json.loads(line) == expected:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def capture_failed_decline(root, *, error, docker, preview_id, app_id, readers):
+    if not browser_decline_settled(error):
+        return
+    status = "failed"
+    try:
+        phase_root = root / "v2-decline-after-error"
+        phase_root.mkdir(mode=0o700)
+        v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
+                          app_id=app_id, readers=readers, settled=False)
+        status = "passed"
+    except Exception:
+        # The browser failure remains the primary exception.
+        pass
+    print(f"reading_plan_browser_phase=v2_mongo_decline_after_error result={status}", flush=True)
+
+
 async def main(root):
     from mozaiksai.core.artifacts import get_artifact_store
     from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
@@ -178,7 +208,7 @@ async def main(root):
                 try:
                     run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                                  issuer=issuer, readers=readers, mode=mode, **inventory)
-                except Exception:
+                except Exception as browser_error:
                     from contextlib import suppress
 
                     with suppress(Exception):
@@ -189,6 +219,9 @@ async def main(root):
                         requests, admitted = counters["requests"], counters["admitted"]
                         if type(requests) is int and type(admitted) is int and 0 <= admitted <= requests <= 9:
                             print(f"reading_plan_v2_model_requests={requests} admitted={admitted}", flush=True)
+                    if mode == "cancel":
+                        capture_failed_decline(root, error=browser_error, docker=docker,
+                                               preview_id=preview["session_id"], app_id=receipt["appId"], readers=readers)
                     raise
 
                 preview_id = preview["session_id"]

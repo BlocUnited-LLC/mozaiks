@@ -266,3 +266,98 @@ if (contexts !== 3) process.exitCode=9;
     assert all("do not forward" not in row and "test-only" not in row for row in receipt)
     if status is not None:
         assert f"reading_plan_{phase}_http={status}" in receipt
+
+
+def test_reload_waits_for_exact_reader_and_usable_session(capsys):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node
+    driver = Path(__file__).resolve().with_name("reader-v2.mjs").as_uri()
+    script = """
+import assert from 'node:assert/strict';
+import {readPlanAfterReload} from DRIVER;
+globalThis.window = {};
+globalThis.location = {origin: 'http://127.0.0.1:3000'};
+let installed = 0;
+let authAttempts = 0;
+let fetches = 0;
+const page = {
+  goto: async () => {},
+  reload: async () => { delete window.mozaiksAuth; },
+  waitForFunction: async (predicate, subject) => {
+    authAttempts++;
+    assert.equal(await predicate(subject), false);
+    const install = (id, token) => {
+      window.mozaiksAuth = {getCurrentUser: () => Promise.resolve({id}), getAccessToken: () => token};
+      installed++;
+    };
+    await Promise.resolve().then(() => install('wrong-reader', 'synthetic'));
+    authAttempts++;
+    assert.equal(await predicate(subject), false);
+    install(subject, null);
+    authAttempts++;
+    assert.equal(await predicate(subject), false);
+    install(subject, 'synthetic');
+    authAttempts++;
+    assert.equal(await predicate(subject), true);
+  },
+  evaluate: async (fn, args) => fn(args),
+};
+globalThis.fetch = async (url, options) => {
+  fetches++;
+  assert.equal(installed, 3);
+  assert.equal(options.headers.Authorization, 'Bearer synthetic');
+  return {status: 200, json: async () => ({plan: null})};
+};
+await page.reload();
+// The old immediate protected action dereferenced the not-yet-installed adapter.
+assert.throws(() => window.mozaiksAuth.getAccessToken(), TypeError);
+const value = await readPlanAfterReload(page, location.origin, 'right-reader', 'fixture-reader-a-book');
+assert.equal(authAttempts, 4);
+assert.equal(fetches, 1);
+assert.deepEqual(value, {status: 200, data: {plan: null}});
+"""
+    run = subprocess.run([node, "--input-type=module", "-"], input=script.replace("DRIVER", json.dumps(driver)),
+                         text=True, capture_output=True, timeout=10, check=False)
+    assert run.returncode == 0, run.stderr
+    assert [json.loads(row)["phase"] for row in run.stdout.splitlines()] == [
+        "v2_reload_goto", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
+    ]
+
+
+@pytest.mark.parametrize("snapshot_fails", [False, True])
+def test_decline_snapshot_keeps_browser_failure_primary(monkeypatch, tmp_path, capsys, snapshot_fails):
+    from pathlib import Path
+    import subprocess
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    import launch_callback
+    from ubuntu_job import safe_callback_receipts
+
+    calls = []
+
+    def snapshot(root, **kwargs):
+        calls.append((root.name, kwargs))
+        if snapshot_fails:
+            raise RuntimeError("not for logs")
+
+    monkeypatch.setattr(launch_callback, "v2_mongo_snapshot", snapshot)
+    context = {"docker": object(), "preview_id": "preview", "app_id": "app", "readers": []}
+    before = subprocess.CalledProcessError(1, "browser", output='{"phase":"v2_approval_heading","status":"failed"}')
+    launch_callback.capture_failed_decline(tmp_path, error=before, **context)
+    assert calls == []
+    primary = subprocess.CalledProcessError(1, "browser", output=b'{"phase":"v2_decision_settled","status":"passed"}')
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        try:
+            raise primary
+        except subprocess.CalledProcessError as error:
+            launch_callback.capture_failed_decline(tmp_path, error=error, **context)
+            raise
+    assert raised.value is primary
+    assert calls == [("v2-decline-after-error", {**context, "settled": False})]
+    assert list(safe_callback_receipts(capsys.readouterr().out)) == [
+        "reading_plan_browser_phase=v2_mongo_decline_after_error result=" + ("failed" if snapshot_fails else "passed")
+    ]
