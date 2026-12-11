@@ -50,3 +50,15 @@ async def test_allocates_and_stops_exact_owned_preview(monkeypatch):
     assert await adapter.terminate_session(session_id=SESSION)
     assert backend.await_args_list[-2].args[0] == ["docker", "stop", SESSION]
     assert backend.await_args.args[0][-1] == f"id={SESSION}"
+
+@pytest.mark.asyncio
+async def test_private_preview_origin_requires_browser_namespace_handoff():
+    from mozaiksai.core.sandbox.keycloak_registration import KeycloakPreviewRegistrationError, _callback
+
+    adapter = IsolatedPreviewAdapter(network_id=NET, job=JOB, image=IMAGE, peer_ids=PEERS)
+    adapter.owned_sessions.add(SESSION)
+    origin = await adapter.get_preview_url(session_id=SESSION, port=3000)
+    with pytest.raises(KeycloakPreviewRegistrationError):
+        _callback(origin, "/auth/callback")
+    loopback, _ = _callback("http://127.0.0.1:3000", "/auth/callback")
+    assert loopback == "http://127.0.0.1:3000"
