@@ -9,8 +9,8 @@
 
   An ID set in the shell or in .env is the operator's choice. The backend reads
   it as before (inherited from the shell, or parsed from .env by uvicorn), so
-  nothing is built and nothing is overridden. .env is read with python-dotenv,
-  the parser uvicorn's --env-file uses, so the two cannot disagree. Otherwise
+  nothing is built and nothing is overridden. .env is read with the same
+  load_dotenv call uvicorn's --env-file makes, so the two cannot disagree. Otherwise
   Resolve-ValidatorImage builds infra/docker/Dockerfile.preview from this
   checkout as mozaiks-sandbox:local, the tag Docker previews also use, and
   returns that image's ID for the backend. Docker reuses cached layers: a start
@@ -46,11 +46,14 @@ function Get-RepoPython {
 function Get-DotEnvValue {
   <#
   .SYNOPSIS
-    The value python-dotenv reads for a key from a .env file.
+    The value the backend will read for a key after uvicorn loads a .env file.
 
   .DESCRIPTION
-    Returns "" when the file is missing or does not assign the key, and $null
-    when the file cannot be read with python-dotenv through this interpreter.
+    Makes the same call uvicorn's --env-file makes, load_dotenv(path) without
+    override, in this process's environment, so precedence and interpolation
+    match. Returns "" when the file is missing or leaves the key unset, and
+    $null when the file cannot be read with python-dotenv through this
+    interpreter.
   #>
   param([string]$Python, [string]$Path, [string]$Name)
 
@@ -61,7 +64,7 @@ function Get-DotEnvValue {
   if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
     return $null
   }
-  $program = "import sys; from dotenv import dotenv_values; sys.stdout.write(dotenv_values(sys.argv[1]).get(sys.argv[2]) or '')"
+  $program = "import os, sys; from dotenv import load_dotenv; load_dotenv(sys.argv[1], override=False); sys.stdout.write(os.environ.get(sys.argv[2]) or '')"
   $output = & $Python -c $program $Path $Name 2> $null
   if ($LASTEXITCODE -ne 0) {
     return $null

@@ -101,6 +101,7 @@ sys.exit(2)
 
 def _resolve_validator_image(
     tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing="", python_command=None,
+    extra_env=None,
 ):
     """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output).
 
@@ -131,6 +132,7 @@ def _resolve_validator_image(
     )
     if shell_image is not None:
         env["MOZAIKS_APP_RUNTIME_IMAGE_ID"] = shell_image
+    env.update(extra_env or {})
     script = REPO_ROOT / "scripts" / "validator-image.ps1"
     command = (
         f". '{script}'; $id = Resolve-ValidatorImage -RepoRoot '{repo}' -PythonCommand '{python_command or sys.executable}'; "
@@ -185,6 +187,19 @@ def test_validator_image_leaves_a_configured_id_to_the_backend(tmp_path, dotenv,
     )
 
     # Nothing is returned, so nothing overrides what the backend reads itself.
+    assert result == "RESULT=<null>"
+    assert not [call for call in calls if call[:1] == ["build"]]
+    assert f"App test image (configured): {_CONFIGURED_IMAGE_ID}" in output
+
+
+def test_validator_image_resolves_dotenv_interpolation_like_uvicorn(tmp_path) -> None:
+    # uvicorn's load_dotenv(override=False) lets the shell win inside ${...},
+    # so the backend reads the shell's pin here, not the empty file value.
+    result, calls, output = _resolve_validator_image(
+        tmp_path, dotenv="VALIDATOR_PIN=\nMOZAIKS_APP_RUNTIME_IMAGE_ID=${VALIDATOR_PIN}\n",
+        extra_env={"VALIDATOR_PIN": _CONFIGURED_IMAGE_ID}, existing=_CONFIGURED_IMAGE_ID,
+    )
+
     assert result == "RESULT=<null>"
     assert not [call for call in calls if call[:1] == ["build"]]
     assert f"App test image (configured): {_CONFIGURED_IMAGE_ID}" in output
