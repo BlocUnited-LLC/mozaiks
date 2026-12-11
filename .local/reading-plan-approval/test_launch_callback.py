@@ -51,6 +51,8 @@ async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, 
     invoke = Mock()
     monkeypatch.setattr(launch, "verify_namespace", verify)
     monkeypatch.setattr(launch, "run_callback", invoke)
+    deregistered = AsyncMock()
+    monkeypatch.setattr(launch, "verify_deregistered", deregistered)
     if bad_digest:
         with pytest.raises(ValueError, match="digest mismatch"):
             await launch.main(tmp_path)
@@ -62,3 +64,4 @@ async def test_launcher_validates_draft_before_invoking_supervisor(monkeypatch, 
         assert invoke.call_args.kwargs["receipt"] == receipt
         assert invoke.call_args.kwargs["actor"] == actor
         stop.assert_awaited_once_with("sandbox")
+        deregistered.assert_awaited_once_with("sandbox")

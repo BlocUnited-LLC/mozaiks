@@ -1,5 +1,6 @@
 """Pass the verified registration and synthetic identity to the isolated browser."""
 import json
+import subprocess
 from urllib.parse import urlsplit
 
 from browser_namespace import browser_command
@@ -32,29 +33,70 @@ def callback_input(*, receipt, active_preview, actor, issuer):
     }, separators=(",", ":"))
 
 
+BROWSER_PHASES = frozenset({
+    "browser_import", "fixture_handoff", "credentialless_browser_start", "preview_login",
+    "signed_callback", "authorized_preview_read", "browser_close",
+})
+
+
+def browser_receipt(output):
+    if not isinstance(output, str):
+        return False
+    complete = False
+    for line in output.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get("phase") in BROWSER_PHASES:
+            phase = value["phase"]
+            if value.get("status") in ("failed", "passed"):
+                print(f"reading_plan_browser_phase={phase} result={value['status']}", flush=True)
+            if value == {"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True}:
+                print("reading_plan_browser_phase=authorized_preview_read result=passed", flush=True)
+                complete = True
+    return complete
+
+
 def run_callback(docker, *, receipt, active_preview, actor, issuer, **inventory):
     """Use the host owner's bounded Docker command runner, never a mounted socket."""
     data = callback_input(receipt=receipt, active_preview=active_preview, actor=actor, issuer=issuer)
     command = browser_command(**inventory)
     name = inventory["job"] + "-browser"
+    phase = "container_create"
+    failure = None
     try:
         result = docker(command[1:], timeout=20)
         container_id = result.stdout.strip()
         if not ID.fullmatch(container_id):
             raise RuntimeError("invalid callback container ID")
-        outcome = docker(["start", "-ai", container_id], input=data, timeout=90)
-        rows = [json.loads(line) for line in outcome.stdout.splitlines() if line.startswith("{")]
-        if not any(row.get("signedCallback") is True and row.get("ownerRead") is True for row in rows):
+        print("reading_plan_browser_phase=container_create result=passed", flush=True)
+        phase = "container_attach"
+        outcome = docker(["start", "-ai", container_id], input=data + "\n", timeout=90)
+        if not browser_receipt(outcome.stdout):
             raise RuntimeError("missing exact signed callback receipt")
+    except BaseException as error:
+        failure = error
+        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            browser_receipt(error.stdout)
+            browser_receipt(error.stderr)
+        print(f"reading_plan_browser_phase={phase} result=failed", flush=True)
+        raise
     finally:
-        probe = docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"name=^/{name}$"],
-                       timeout=10)
-        if found := probe.stdout.strip():
-            row, = json.loads(docker(["container", "inspect", found], timeout=10).stdout)
-            if (not ID.fullmatch(found) or row["Id"] != found
-                    or row["Config"]["Labels"].get(LABEL) != inventory["job"]):
-                raise RuntimeError("callback container ownership mismatch")
-            docker(["rm", "-f", found], timeout=15)
-            if docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"id={found}"],
-                      timeout=10).stdout.strip():
-                raise RuntimeError("callback container cleanup unconfirmed")
+        try:
+            probe = docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"name=^/{name}$"],
+                           timeout=10)
+            if found := probe.stdout.strip():
+                row, = json.loads(docker(["container", "inspect", found], timeout=10).stdout)
+                if (not ID.fullmatch(found) or row["Id"] != found
+                        or row["Config"]["Labels"].get(LABEL) != inventory["job"]):
+                    raise RuntimeError("callback container ownership mismatch")
+                docker(["rm", "-f", found], timeout=15)
+                if docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"id={found}"],
+                          timeout=10).stdout.strip():
+                    raise RuntimeError("callback container cleanup unconfirmed")
+            print("reading_plan_browser_phase=container_cleanup result=passed", flush=True)
+        except Exception:
+            print("reading_plan_browser_phase=container_cleanup result=failed", flush=True)
+            if failure is None:
+                raise

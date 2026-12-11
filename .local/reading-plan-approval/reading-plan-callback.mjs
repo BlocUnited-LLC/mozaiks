@@ -2,19 +2,22 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire('/opt/mozaiks/web_shell/package.json');
-const { chromium } = require('playwright');
 const origin = process.env.READING_PREVIEW_ORIGIN;
 const resolver = process.env.READING_BROWSER_RESOLVER;
-let phase = 'fixture_handoff';
+let phase = 'browser_import';
 let browser;
 
 try {
+  const { chromium } = require('playwright');
+  console.log(JSON.stringify({phase, status: 'passed'}));
+  phase = 'fixture_handoff';
   assert.equal(origin, 'http://127.0.0.1:3000');
   assert.match(resolver, /^MAP identity (?:\d{1,3}\.){3}\d{1,3}, EXCLUDE localhost, MAP \* ~NOTFOUND$/);
   let input = '';
   for await (const chunk of process.stdin) {
     input += chunk.toString('utf8');
     assert(input.length <= 12000);
+    if (input.endsWith("\n")) break;
   }
   const {receipt, activePreview, actor, issuer} = JSON.parse(input);
   assert.equal(new URL(issuer).host, '127.0.0.1:18182');
@@ -29,6 +32,7 @@ try {
   phase = 'credentialless_browser_start';
   browser = await chromium.launch({headless: true, args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server']});
   const page = await browser.newPage();
+  console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'preview_login';
   await page.goto(origin + '/login', {timeout: 12000});
   await page.getByRole('button', {name: /^Sign in(?: or create account)?$/i}).click({timeout: 9000});
@@ -42,6 +46,7 @@ try {
   await page.locator('#kc-login').click({timeout: 8000});
   assert.equal((await exchange).status(), 200);
   await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 15000});
+  console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'authorized_preview_read';
   await page.waitForFunction(async sub => (await window.mozaiksAuth?.getCurrentUser?.())?.id === sub,
     receipt.ownerSubject, {timeout: 8000});
@@ -58,5 +63,10 @@ try {
   console.error(JSON.stringify({phase, status: 'failed'}));
   process.exitCode = 1;
 } finally {
-  await browser?.close();
+  try {
+    await browser?.close();
+  } catch {
+    console.error(JSON.stringify({phase: 'browser_close', status: 'failed'}));
+    process.exitCode = 1;
+  }
 }

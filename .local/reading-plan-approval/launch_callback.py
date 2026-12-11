@@ -92,6 +92,18 @@ def verify_namespace(*, receipt, preview_id, job, network_id, identity_id, image
     return inventory, active
 
 
+async def verify_deregistered(sandbox_id):
+    import httpx
+    from mozaiksai.core.sandbox.keycloak_registration import resolve_keycloak_preview_registrar
+
+    registrar = resolve_keycloak_preview_registrar()
+    if registrar is None:
+        raise RuntimeError("exact identity registrar missing")
+    async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
+        await registrar._authenticate(client)
+        if await registrar._lookup(client, sandbox_id) is not None:
+            raise RuntimeError("exact identity client remains")
+
 async def main(root):
     from mozaiksai.core.artifacts import get_artifact_store
     from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
@@ -113,6 +125,7 @@ async def main(root):
     store = MongoPreviewStore()
     preview = verify_draft(receipt, record, await store.list(), digest,
                            record.canonical_inputs_version.get("workflow_bundle"))
+    failure = None
     try:
         print("reading_plan_callback_stage=preview_egress", flush=True)
         inventory, active = verify_namespace(receipt=receipt, preview_id=preview["session_id"], job=settings["job"],
@@ -120,14 +133,26 @@ async def main(root):
         print("reading_plan_callback_stage=browser_callback", flush=True)
         run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                      issuer="http://127.0.0.1:18182/realms/native-fixture", **inventory)
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        print("reading_plan_callback_stage=preview_teardown", flush=True)
-        await get_artifact_preview_sessions().stop(preview["sandbox_id"])
-        if any(row.get("sandbox_id") == preview["sandbox_id"] for row in await store.list()):
-            raise RuntimeError("exact preview teardown unconfirmed")
-        if docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"id={preview['session_id']}"],
-                  timeout=10).stdout.strip():
-            raise RuntimeError("exact preview container remains")
+        phase = "client_deregistration"
+        try:
+            await get_artifact_preview_sessions().stop(preview["sandbox_id"])
+            await verify_deregistered(preview["sandbox_id"])
+            print("reading_plan_browser_phase=client_deregistration result=passed", flush=True)
+            phase = "preview_cleanup"
+            if any(row.get("sandbox_id") == preview["sandbox_id"] for row in await store.list()):
+                raise RuntimeError("exact preview teardown unconfirmed")
+            if docker(["container", "ls", "-aq", "--no-trunc", "--filter", f"id={preview['session_id']}"],
+                      timeout=10).stdout.strip():
+                raise RuntimeError("exact preview container remains")
+            print("reading_plan_browser_phase=preview_cleanup result=passed", flush=True)
+        except Exception:
+            print(f"reading_plan_browser_phase={phase} result=failed", flush=True)
+            if failure is None:
+                raise
     print("reading_plan_signed_callback=passed", flush=True)
 
 

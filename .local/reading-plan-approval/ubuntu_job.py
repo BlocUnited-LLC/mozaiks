@@ -58,6 +58,10 @@ def safe_callback_receipts(output):
             "reading_plan_callback_stage="
         ):
             yield line
+        elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|credentialless_browser_start"
+                          r"|preview_login|signed_callback|authorized_preview_read|browser_close|container_create"
+                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup) result=(failed|passed)", line):
+            yield line
         elif re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
                           r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired"
                           r"|ImportError|ModuleNotFoundError|IndexError|FileNotFoundError)", line):
@@ -181,9 +185,9 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
         def invoke(args, timeout):
             result = subprocess.run([sys.executable, "-B", *args], env=environment,
                                     text=True, capture_output=True, timeout=timeout)
+            for row in safe_callback_receipts(result.stdout + result.stderr):
+                print(row, flush=True)
             if result.returncode:
-                for row in safe_callback_receipts(result.stdout + result.stderr):
-                    print(row, flush=True)
                 raise subprocess.CalledProcessError(result.returncode, "fixture_python")
         call = python or invoke
         phase = "draft_seed"
