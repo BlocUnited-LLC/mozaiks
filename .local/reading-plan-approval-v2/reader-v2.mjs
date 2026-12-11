@@ -182,6 +182,40 @@ export async function verifyReaderPersistence(sessions, check) {
   if (primary) throw primary;
 }
 
+export async function checkReaderPrivacy(sessions, proposals, invoke = action) {
+  let primary;
+  for (const [index, {page}] of sessions.entries()) {
+    const role = index === 0 ? 'reader_a' : 'reader_b';
+    const peerBook = books[1 - index];
+    const checks = proposals === null ? [
+      ['foreign_write', async () => {
+        const response = await invoke(page, 'save_plan', {book_id: peerBook, reading_plan: 'Synthetic denied write'});
+        seedHttp('v2_privacy_' + role + '_foreign_write', response.status);
+        assert(response.status === 403 || (response.status === 200 && response.data.saved === false));
+      }],
+    ] : [
+      ['foreign_read', async () => {
+        const response = await invoke(page, 'get_plan', {book_id: peerBook});
+        seedHttp('v2_privacy_' + role + '_foreign_read', response.status);
+        assert.deepEqual(response, {status: 200, data: {plan: null}});
+      }],
+      ['own_readback', async () => {
+        const response = await invoke(page, 'get_plan', {book_id: books[index]});
+        seedHttp('v2_privacy_' + role + '_own_readback', response.status);
+        assert.deepEqual(response, {status: 200, data: {plan: proposals[index]}});
+      }],
+    ];
+    for (const [name, check] of checks) {
+      try {
+        await milestone('v2_privacy_' + role + '_' + name, check);
+      } catch (error) {
+        primary ??= error;
+      }
+    }
+  }
+  if (primary) throw primary;
+}
+
 export async function exerciseReaderV2({browser, origin, issuer, actor, readers, mode}) {
   assert.equal(readers.length, 2);
   assert.equal(new Set([actor.subject, ...readers.map(reader => reader.subject)]).size, 3);
@@ -205,6 +239,8 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         assert.equal(result.data.book_id, books[index]);
       });
     }
+    console.log(JSON.stringify({phase: 'v2_seed_books_inserted', status: 'passed'}));
+    await checkReaderPrivacy(sessions, null);
   } else if (mode === 'cancel') {
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
     await approve(page, origin, 0, false);
@@ -216,17 +252,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
       await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true)),
       await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true)),
     ];
-    await milestone('v2_confirm_privacy', async () => {
-      for (const [index, {page}] of [a, b].entries()) {
-        const peerBook = books[1 - index];
-        assert.deepEqual(await action(page, 'get_plan', {book_id: peerBook}),
-          {status: 200, data: {plan: null}});
-        const denied = await action(page, 'save_plan', {book_id: peerBook, reading_plan: 'Synthetic denied write'});
-        assert(denied.status === 403 || (denied.status === 200 && denied.data.saved === false));
-        assert.deepEqual(await action(page, 'get_plan', {book_id: books[index]}),
-          {status: 200, data: {plan: proposals[index]}});
-      }
-    });
+    await milestone('v2_confirm_privacy', () => checkReaderPrivacy([a, b], proposals));
     await verifyReaderPersistence([a, b], async ({page}, index) => {
       const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index]);
       await milestone('v2_reload_readback', () => {

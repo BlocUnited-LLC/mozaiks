@@ -227,6 +227,7 @@ import {exerciseReaderV2} from DRIVER;
 let contexts = 0;
 let authenticated = 0;
 let inserts = 0;
+let foreignWrites = 0;
 const fault = FAULT;
 const browser = {newContext: async () => {
   if (contexts !== authenticated) throw new Error("overlapping sign-ins");
@@ -242,6 +243,11 @@ const browser = {newContext: async () => {
     waitForResponse: async () => ({status: () => fault === 'token' && index === 1 ? 401 : 200}),
     evaluate: async (_, payload) => {
       if (authenticated !== 3) throw new Error("insert before sign-in completes");
+      if (payload.name === 'save_plan') {
+        if (inserts !== 2) throw new Error('write probe before both rows were seeded');
+        foreignWrites++;
+        return {status: 200, data: {saved: false}};
+      }
       inserts++;
       return {
         status: fault === 'insert' && index === 2 ? 403 : 200,
@@ -260,7 +266,8 @@ try {
 }
 const expectedContexts = fault === 'login' ? 1 : fault === 'token' ? 2 : 3;
 const expectedInserts = fault === 'login' || fault === 'token' ? 0 : 2;
-if (contexts !== expectedContexts || inserts !== expectedInserts) process.exitCode=9;
+const expectedForeignWrites = fault === 'none' ? 2 : 0;
+if (contexts !== expectedContexts || inserts !== expectedInserts || foreignWrites !== expectedForeignWrites) process.exitCode=9;
 """
     script = script.replace("DRIVER", json.dumps((fixture / "reader-v2.mjs").as_uri())).replace("FAULT", json.dumps(fault))
     run = subprocess.run([node, "--input-type=module", "-"], input=script, text=True,
@@ -452,7 +459,7 @@ assert.deepEqual(calls, ['a','b']);
     ]
 
 
-def test_positive_mongo_fallback_requires_both_confirmations_and_privacy(monkeypatch, tmp_path, capsys):
+def test_positive_mongo_fallback_requires_both_confirmations_even_when_privacy_fails(monkeypatch, tmp_path, capsys):
     from pathlib import Path
     import subprocess
     from unittest.mock import Mock
@@ -469,9 +476,9 @@ def test_positive_mongo_fallback_requires_both_confirmations_and_privacy(monkeyp
         output = "\n".join(json.dumps({"phase": phase, "status": "passed"}) for phase in receipts)
         return subprocess.CalledProcessError(1, "browser", output=output)
 
-    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:2]), **params)
+    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:1]), **params)
     snapshot.assert_not_called()
-    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases), **params)
+    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:2]), **params)
     snapshot.assert_called_once_with(tmp_path / "v2-confirm-after-error", settled=True, **params)
     assert list(safe_callback_receipts(capsys.readouterr().out)) == [
         "reading_plan_browser_phase=v2_mongo_confirm_after_error result=passed",
@@ -596,3 +603,50 @@ def test_exact_books_http_contract_rejects_cross_reader_access(monkeypatch, http
         assert len(rows) == 2
         assert {row["book_id"]: (row["created_by"], row["reading_plan"]) for row in rows} == expected
         assert [row["committed_plan_writes"] for row in rows] == [1, 1]
+
+
+def test_split_privacy_keeps_other_checks_and_rejects_ambiguous_write(monkeypatch, capsys):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    fixture = Path(__file__).resolve().parent
+    monkeypatch.syspath_prepend(str(fixture.with_name("reading-plan-approval")))
+    from callback_supervisor import browser_receipt
+    from ubuntu_job import safe_callback_receipts
+
+    script = """
+import assert from 'node:assert/strict';
+import {checkReaderPrivacy} from DRIVER;
+const sessions=[{page:0}, {page:1}];
+const writes=[];
+await assert.rejects(checkReaderPrivacy(sessions, null, async (actor, action, fields) => {
+  assert.equal(action, 'save_plan');
+  writes.push([actor,fields.book_id]);
+  return {status:200,data: actor===0 ? {} : {saved:false}};
+}));
+assert.deepEqual(writes, [[0,'fixture-reader-b-book'], [1,'fixture-reader-a-book']]);
+const reads=[];
+await assert.rejects(checkReaderPrivacy(sessions, ['plan A','plan B'], async (actor, action, {book_id}) => {
+  assert.equal(action, 'get_plan');
+  const own=book_id === (actor===0?'fixture-reader-a-book':'fixture-reader-b-book');
+  reads.push([actor,own]);
+  return {status:200,data:{plan: own ? (actor===0?'plan A':'plan B') : actor===0?'unexpected disclosure':null}};
+}));
+assert.deepEqual(reads, [[0,false],[0,true],[1,false],[1,true]]);
+"""
+    node = shutil.which("node")
+    assert node
+    run = subprocess.run([node, "--input-type=module", "-"],
+        input=script.replace("DRIVER", json.dumps((fixture / "reader-v2.mjs").as_uri())),
+        text=True, capture_output=True, timeout=10, check=True)
+    browser_receipt(run.stdout)
+    receipts = list(safe_callback_receipts(capsys.readouterr().out))
+    for phase, result in {
+        "reader_a_foreign_write": "failed", "reader_b_foreign_write": "passed",
+        "reader_a_foreign_read": "failed", "reader_b_foreign_read": "passed",
+        "reader_a_own_readback": "passed", "reader_b_own_readback": "passed",
+    }.items():
+        assert f"reading_plan_v2_privacy_{phase}_http=200" in receipts
+        assert f"reading_plan_browser_phase=v2_privacy_{phase} result={result}" in receipts
+    assert "unexpected disclosure" not in "\n".join(receipts)
