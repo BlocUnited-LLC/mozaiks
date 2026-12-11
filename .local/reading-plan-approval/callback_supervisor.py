@@ -67,7 +67,7 @@ RELOAD_RECEIPT = (
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
-    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_seed_books_inserted", "v2_cancel", "v2_confirm", "v2_reader_sign_in",
+    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_persistence_seed", "v2_persistence_seed_writes", "v2_persistence_display", "v2_seed_books_inserted", "v2_cancel", "v2_confirm", "v2_reader_sign_in",
     "v2_owned_row", "v2_select_radio", "v2_workflow_button", "v2_workflow_trigger", "v2_workflow_socket",
     "v2_approval_heading", "v2_approval_proposal", "v2_decision_click", "v2_decision_settled", "v2_approve_card_closed", "v2_approve_terminal_reply", "v2_reader_window", "v2_approve_own_session", "v2_approve_own_readback", "v2_reload_readback", "v2_decline_terminal", "v2_reload_books_ready", "v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy", "v2_persist_reader_a", "v2_persist_reader_b", "v2_reload_goto", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
 })
@@ -92,7 +92,7 @@ def browser_receipt(output, *, expected_phase=None):
                     and isinstance(outcome, str) and re.fullmatch(RELOAD_OUTCOMES, outcome)
                     and ((type(status) is int and 100 <= status <= 599) if outcome == "headers" else status is None)
                     and type(elapsed) is int and type(remaining) is int
-                    and 0 <= elapsed <= 150000 and 0 <= remaining <= 150000 and elapsed + remaining == 150000
+                    and 0 <= elapsed <= 150000 and 0 <= remaining <= 150000 and elapsed + remaining in (90000, 150000)
                     and isinstance(limits, dict)):
                 numeric = "".join(
                     f" {field}={limits[field]}" for field in READBACK_LIMIT_FIELDS
@@ -153,7 +153,7 @@ def run_callback(docker, *, receipt, active_preview, actor, issuer, readers=None
     """Use the host owner's bounded Docker command runner, never a mounted socket."""
     data = callback_input(receipt=receipt, active_preview=active_preview, actor=actor, issuer=issuer)
     if mode is not None:
-        if receipt.get("fixtureVersion") != "reader-v2" or mode not in {"seed", "cancel", "confirm"}:
+        if receipt.get("fixtureVersion") != "reader-v2" or mode not in {"seed", "cancel", "confirm", "persistence_seed", "persistence_display"}:
             raise ValueError("unexpected reader fixture mode")
         data = json.loads(data)
         data.update(mode=mode, readers=readers)

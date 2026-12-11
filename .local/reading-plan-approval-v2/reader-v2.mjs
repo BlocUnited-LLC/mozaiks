@@ -431,6 +431,28 @@ export async function waitForReaderWindow(limits, deadline, {
   }
 }
 
+async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline, requireFreshList = false) {
+  const budget = requireFreshList ? 90000 : 150000;
+  await verifyReaderPersistence(sessions, async ({page}, index) => {
+    let reloaded = false;
+    let freshList = false;
+    const report = (step, outcome, httpStatus = null, limits = {}) => {
+      if (step === 'reload' && outcome === 'headers' && httpStatus === 200) reloaded = true;
+      if (reloaded && step === 'read' && outcome === 'headers' && httpStatus === 200) freshList = true;
+      const delta = Math.ceil(deadline - performance.now());
+      console.log(JSON.stringify({
+        phase: 'v2_reload_boundary', reader: index === 0 ? 'a' : 'b', step, outcome, httpStatus, limits,
+        elapsed_ms: Math.min(budget, Math.max(0, budget - delta)),
+        remaining_ms: Math.min(budget, Math.max(0, delta)),
+      }));
+    };
+    await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
+    if (requireFreshList) assert(freshList, 'native Books list response missing after reload');
+  });
+}
+
+const seededPlans = markers.map(marker => 'Read one chapter from ' + marker + '.');
+
 export async function exerciseReaderV2({browser, origin, issuer, actor, readers, mode}) {
   assert.equal(readers.length, 2);
   assert.equal(new Set([actor.subject, ...readers.map(reader => reader.subject)]).size, 3);
@@ -438,13 +460,16 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     assert.equal(reader.book_id, books[index]);
     assert(reader.username.startsWith('fixture-reader-'));
   }
-  if (mode === 'seed') {
+  if (mode === 'seed' || mode === 'persistence_seed') {
+    const seedPlans = mode === 'persistence_seed';
+    const identities = seedPlans ? readers : [actor, ...readers];
     const signedIn = [];
-    for (const [index, identity] of [actor, ...readers].entries()) {
-      signedIn.push(await signIn(browser, origin, issuer, identity, seedRoles[index]));
+    for (const [index, identity] of identities.entries()) {
+      signedIn.push(await signIn(browser, origin, issuer, identity, seedRoles[index + Number(seedPlans)]));
     }
-    const [owner, ...sessions] = signedIn;
-    await milestone('v2_seed_distinct_contexts', () => assert.equal(new Set([owner, ...sessions].map(session => session.context)).size, 3));
+    const sessions = seedPlans ? signedIn : signedIn.slice(1);
+    await milestone('v2_seed_distinct_contexts', () =>
+      assert.equal(new Set(signedIn.map(session => session.context)).size, identities.length));
     for (const [index, {page}] of sessions.entries()) {
       const phase = 'v2_seed_' + seedRoles[index + 1] + '_insert';
       await milestone(phase, async () => {
@@ -456,6 +481,20 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     }
     console.log(JSON.stringify({phase: 'v2_seed_books_inserted', status: 'passed'}));
     await checkReaderPrivacy(sessions, null);
+    if (seedPlans) {
+      await milestone('v2_persistence_seed_writes', async () => {
+        for (const [index, {page}] of sessions.entries()) {
+          const response = await action(page, 'save_plan', {book_id: books[index], reading_plan: seededPlans[index]});
+          assert.deepEqual(response, {status: 200, data: {saved: true}});
+        }
+      });
+    }
+  } else if (mode === 'persistence_display') {
+    const deadline = performance.now() + 90000;
+    const first = await signIn(browser, origin, issuer, readers[0], 'reader_a');
+    const second = await signIn(browser, origin, issuer, readers[1], 'reader_b');
+    assert.notEqual(first.context, second.context);
+    await verifyVisiblePlans([first, second], origin, readers, seededPlans, deadline, true);
   } else if (mode === 'cancel') {
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
     await approve(page, origin, 0, false);
@@ -469,17 +508,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     const second = await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true, readers[1].subject));
     const proposals = [first.proposal, second.proposal];
     await milestone('v2_confirm_privacy', () => checkReaderPrivacy([a, b], proposals));
-    await verifyReaderPersistence([a, b], async ({page}, index) => {
-      const report = (step, outcome, httpStatus = null, limits = {}) => {
-        const delta = Math.ceil(deadline - performance.now());
-        console.log(JSON.stringify({
-          phase: 'v2_reload_boundary', reader: index === 0 ? 'a' : 'b', step, outcome, httpStatus, limits,
-          elapsed_ms: Math.min(150000, Math.max(0, 150000 - delta)),
-          remaining_ms: Math.min(150000, Math.max(0, delta)),
-        }));
-      };
-      await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
-    });
+    await verifyVisiblePlans([a, b], origin, readers, proposals, deadline);
   } else {
     throw new Error('unsupported fixture mode');
   }

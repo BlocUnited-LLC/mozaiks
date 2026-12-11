@@ -241,7 +241,13 @@ async def main(root):
             positive_only = positive.exists()
             if positive_only and private_json(root, positive.name) != {"positiveOnly": True}:
                 raise ValueError("invalid positive-only fixture selection")
-            modes = ("seed", "confirm") if positive_only else ("seed", "cancel", "confirm")
+            persistence_only = (root / "reading-v2-persistence.json").exists()
+            if persistence_only and (positive_only or private_json(root, "reading-v2-persistence.json") != {"persistenceOnly": True}):
+                raise ValueError("invalid seeded persistence fixture selection")
+            if persistence_only:
+                modes = ("persistence_seed", "persistence_display")
+            else:
+                modes = ("seed", "confirm") if positive_only else ("seed", "cancel", "confirm")
             for mode in modes:
                 try:
                     run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
@@ -263,10 +269,20 @@ async def main(root):
                     if mode in {"seed", "confirm"}:
                         capture_failed_persistence(root, error=browser_error, docker=docker,
                                                    preview_id=preview["session_id"], app_id=receipt["appId"], readers=readers, mode=mode)
+                    if mode == "persistence_display":
+                        status = "failed"
+                        with suppress(Exception):
+                            phase_root = root / "v2-persistence-display-after-error"
+                            phase_root.mkdir(mode=0o700)
+                            v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview["session_id"],
+                                              app_id=receipt["appId"], readers=readers, settled=True)
+                            status = "passed"
+                        print(f"reading_plan_browser_phase=v2_mongo_persistence_display_after_error result={status}", flush=True)
                     raise
 
                 preview_id = preview["session_id"]
-                count = {"seed": 0, "cancel": 3, "confirm": 6 if positive_only else 9}[mode]
+                count = {"seed": 0, "cancel": 3, "confirm": 6 if positive_only else 9,
+                         "persistence_seed": 0, "persistence_display": 0}[mode]
                 check = f"""
 import time, urllib.error, urllib.request
 for _ in range(15):
@@ -279,13 +295,23 @@ for _ in range(15):
 else:
     raise RuntimeError('synthetic physical request count mismatch')
 """
+                if persistence_only:
+                    check = ("import json, urllib.request; "
+                             "assert json.load(urllib.request.urlopen('http://127.0.0.1:18763/receipt', timeout=2)) "
+                             "== {'requests': 0, 'admitted': 0}")
                 docker(["exec", preview_id, "python", "-IB", "-c", check], timeout=8)
-                # Keep the zero-write checks independently attributable.
+                if persistence_only:
+                    print("reading_plan_v2_persistence_relay_requests=0 admitted=0", flush=True)
+                # Keep the phase's independent write-count check attributable.
                 phase_root = root / ("v2-" + mode)
                 phase_root.mkdir(mode=0o700)
                 v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
-                                  app_id=receipt["appId"], readers=readers, settled=(mode == "confirm"), diagnose=(mode == "confirm"))
+                                  app_id=receipt["appId"], readers=readers, settled=(mode == "confirm" or persistence_only),
+                                  diagnose=(mode == "confirm"))
                 print(f"reading_plan_browser_phase=v2_mongo_{mode} result=passed", flush=True)
+                if mode == "persistence_seed":
+                    # Close the seed browser and let its rolling-window traffic expire.
+                    await asyncio.sleep(61)
         else:
             run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                          issuer=issuer, **inventory)

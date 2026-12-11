@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -171,4 +171,71 @@ test('ordinary Books reload checks each distinct plan and rejects a visible peer
     globalThis.window = originalWindow;
     globalThis.location = originalLocation;
   }
+});
+
+test('seeded persistence uses authorized own saves and fresh read-only contexts', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  const readers = ['a', 'b'].map(id => ({
+    username: 'fixture-reader-' + id, subject: 'reader-' + id, book_id: 'fixture-reader-' + id + '-book',
+    password: 'synthetic',
+  }));
+  const books = new Map();
+  let contexts = 0;
+  let reloads = 0;
+  const browser = {newContext: async () => {
+    const index = contexts++;
+    const reader = readers[index % 2];
+    const page = new EventEmitter();
+    Object.assign(page, {
+      goto: async () => ({status: () => 200}),
+      url: () => origin + '/books',
+      waitForURL: async () => {},
+      waitForResponse: async () => ({status: () => 200}),
+      waitForFunction: async (_, subject) => assert.equal(subject.expectedSubject ?? subject, reader.subject),
+      getByRole: (_, {name}) => {
+        assert.equal(name, 'Sign in');
+        return {click: async () => {}};
+      },
+      locator: () => ({fill: async () => {}, click: async () => {}}),
+      evaluate: async (_, {name, fields}) => {
+        assert(index < 2, 'display context must not manually fetch or write');
+        if (name === 'add_book') {
+          assert.equal(fields.book_id, reader.book_id);
+          assert(!books.has(reader.book_id));
+          books.set(reader.book_id, null);
+          return {status: 200, data: {book_id: reader.book_id}};
+        }
+        assert.equal(name, 'save_plan');
+        const saved = fields.book_id === reader.book_id && books.get(reader.book_id) === null;
+        if (saved) books.set(reader.book_id, fields.reading_plan);
+        return {status: 200, data: {saved}};
+      },
+      reload: async () => {
+        assert(index >= 2);
+        reloads++;
+        for (const [path, nav] of [['/books', true], ['/api/modules/books/list_owned_books', false]]) {
+          page.emit('response', {
+            request: () => ({method: () => 'GET', isNavigationRequest: () => nav, frame: () => page}),
+            url: () => origin + path, status: () => 200, headers: () => ({}),
+          });
+        }
+        return {status: () => 200};
+      },
+      mainFrame: () => page,
+      getByText: text => ({filter: () => ({
+        waitFor: async () => assert.equal(text, books.get(reader.book_id)),
+        count: async () => Number(text === books.get(reader.book_id)),
+      })}),
+    });
+    return {newPage: async () => page};
+  }};
+  const config = {browser, origin, issuer: 'http://127.0.0.1:18182/realms/native-fixture', readers, actor: {subject: 'owner'}};
+  await exerciseReaderV2({...config, mode: 'persistence_seed'});
+  const before = [...books];
+  assert.equal(new Set(books.values()).size, 2);
+  assert([...books.values()].every(Boolean));
+  await exerciseReaderV2({...config, mode: 'persistence_display'});
+  assert.equal(contexts, 4);
+  assert.equal(reloads, 2);
+  assert.deepEqual([...books], before);
 });

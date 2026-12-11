@@ -61,7 +61,7 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|preview_http_preflight|credentialless_browser_start"
                           r"|preview_login|preview_navigation|preview_login_action|issuer_redirect|token_exchange|signed_callback|authorized_preview_read|browser_close|container_create"
-                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_seed_books_inserted|v2_mongo_seed_after_error|v2_mongo_cancel|v2_mongo_confirm|v2_reader_sign_in|v2_owned_row|v2_select_radio|v2_workflow_button|v2_workflow_trigger|v2_workflow_socket|v2_approval_heading|v2_approval_proposal|v2_decision_click|v2_decision_settled|v2_approve_card_closed|v2_approve_terminal_reply|v2_reader_window|v2_approve_own_session|v2_approve_own_readback|v2_reload_readback|v2_decline_terminal|v2_reload_books_ready|v2_reload_goto|v2_reload_document|v2_reload_auth|v2_reload_fetch|v2_mongo_decline_after_error|v2_mongo_confirm_after_error|v2_confirm_reader_a|v2_confirm_reader_b|v2_confirm_privacy|v2_persist_reader_a|v2_persist_reader_b) result=(failed|passed)", line):
+                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_persistence_seed|v2_persistence_seed_writes|v2_persistence_display|v2_mongo_persistence_seed|v2_mongo_persistence_display|v2_mongo_persistence_display_after_error|v2_mongo_seed|v2_seed_books_inserted|v2_mongo_seed_after_error|v2_mongo_cancel|v2_mongo_confirm|v2_reader_sign_in|v2_owned_row|v2_select_radio|v2_workflow_button|v2_workflow_trigger|v2_workflow_socket|v2_approval_heading|v2_approval_proposal|v2_decision_click|v2_decision_settled|v2_approve_card_closed|v2_approve_terminal_reply|v2_reader_window|v2_approve_own_session|v2_approve_own_readback|v2_reload_readback|v2_decline_terminal|v2_reload_books_ready|v2_reload_goto|v2_reload_document|v2_reload_auth|v2_reload_fetch|v2_mongo_decline_after_error|v2_mongo_confirm_after_error|v2_confirm_reader_a|v2_confirm_reader_b|v2_confirm_privacy|v2_persist_reader_a|v2_persist_reader_b) result=(failed|passed)", line):
             yield line
         elif re.fullmatch(r"reading_plan_(preview_navigation|v2_workflow_trigger|v2_reload_document|v2_reload_readback)_http=[1-5][0-9]{2}", line):
             yield line
@@ -83,7 +83,7 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(rf"reading_plan_{PRIVACY_PHASE_PATTERN}_http=[1-5][0-9]{{2}}", line):
             yield line
-        elif re.fullmatch(r"reading_plan_v2_model_requests=[0-9] admitted=[0-9]", line):
+        elif re.fullmatch(r"reading_plan_v2_(?:model_requests=[0-9] admitted=[0-9]|persistence_relay_requests=0 admitted=0)", line):
             yield line
         elif re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
                           r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired"
@@ -105,7 +105,7 @@ def report_failure(phase, error):
     status = f" exit={code}" if type(code) is int and -255 <= code <= 255 else ""
     print(f"reading_plan_fixture_phase={phase} result=failed class={category}{status}", flush=True)
 
-def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None, reader_v2=False, positive_only=False):
+def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None, reader_v2=False, positive_only=False, persistence_only=False):
     images = (preview_image, browser_image, keycloak_image, mongo_image)
     if any(not image.startswith("sha256:") or not ID.fullmatch(image[7:]) for image in images):
         raise ValueError("fixture job only accepts immutable local images")
@@ -141,11 +141,13 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
                 or info["Labels"].get(LABEL) != job or info["Id"] != network):
             raise RuntimeError("fixture network boundary rejected")
         realm = realm_payload(owner, registrar_secret)
-        if positive_only and not reader_v2:
-            raise ValueError("positive-only mode requires the v2 fixture")
+        if ((positive_only or persistence_only) and not reader_v2) or (positive_only and persistence_only):
+            raise ValueError("invalid reader-v2 mode selection")
         if reader_v2:
             if positive_only:
                 private_write(root, "reading-v2-positive.json", {"positiveOnly": True})
+            if persistence_only:
+                private_write(root, "reading-v2-persistence.json", {"persistenceOnly": True})
             sys.path.insert(0, str(ROOT.with_name("reading-plan-approval-v2")))
             from fixture_v2 import reader_identities, realm_with_readers
 
@@ -230,7 +232,8 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
               "--basetemp", str(root / "seed"), SEED.replace("[True]", "[reader-v2]") if reader_v2 else SEED], 95)
         phase = "callback_boot"
         call([str(ROOT / "boot_callback.py"), str(root)], 270 if reader_v2 else 210)
-        print("reading_plan_fixture_callback=passed", flush=True)
+        receipt = "persistence_display" if persistence_only else "callback"
+        print(f"reading_plan_fixture_{receipt}=passed", flush=True)
     except BaseException as error:
         failure = error
         report_failure(phase, error)
@@ -276,14 +279,15 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
         require_public_job(os.environ, sys.platform)
-        if sys.argv[1:] not in ([], ["--reader-v2"], ["--reader-v2-positive"]):
+        if sys.argv[1:] not in ([], ["--reader-v2"], ["--reader-v2-positive"], ["--reader-v2-persistence"]):
             raise ValueError("unknown fixture mode")
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="reading-approval-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             run_owned(Path(temporary), preview_image=os.environ["READING_PREVIEW_IMAGE"],
                       browser_image=os.environ["READING_BROWSER_IMAGE"],
                       keycloak_image=os.environ["READING_KEYCLOAK_IMAGE"], mongo_image=os.environ["READING_MONGO_IMAGE"], reader_v2=bool(sys.argv[1:]),
-                      positive_only=(sys.argv[1:] == ["--reader-v2-positive"]))
+                      positive_only=(sys.argv[1:] == ["--reader-v2-positive"]),
+                      persistence_only=(sys.argv[1:] == ["--reader-v2-persistence"]))
     except Exception as error:
         print(f"reading_plan_fixture_job=failed category={type(error).__name__}", file=sys.stderr)
         raise SystemExit(1) from None
