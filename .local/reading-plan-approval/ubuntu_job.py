@@ -60,9 +60,13 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|preview_http_preflight|credentialless_browser_start"
                           r"|preview_login|preview_navigation|preview_login_action|issuer_redirect|token_exchange|signed_callback|authorized_preview_read|browser_close|container_create"
-                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_mongo_cancel|v2_mongo_confirm) result=(failed|passed)", line):
+                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_mongo_cancel|v2_mongo_confirm|v2_reader_sign_in|v2_owned_row|v2_select_radio|v2_workflow_button|v2_workflow_trigger|v2_workflow_socket|v2_approval_heading|v2_approval_proposal|v2_decision_click|v2_decision_settled|v2_reload_readback) result=(failed|passed)", line):
             yield line
-        elif re.fullmatch(r"reading_plan_preview_navigation_http=[1-5][0-9]{2}", line):
+        elif re.fullmatch(r"reading_plan_(preview_navigation|v2_workflow_trigger|v2_reload_readback)_http=[1-5][0-9]{2}", line):
+            yield line
+        elif re.fullmatch(r"reading_plan_browser_error=v2_(reader_sign_in|owned_row|select_radio|workflow_button|workflow_trigger|workflow_socket|approval_heading|approval_proposal|decision_click|decision_settled|reload_readback) category=(timeout|assertion|error)", line):
+            yield line
+        elif re.fullmatch(r"reading_plan_v2_model_requests=[0-9] admitted=[0-9]", line):
             yield line
         elif re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
                           r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired"

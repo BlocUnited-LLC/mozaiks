@@ -175,8 +175,22 @@ async def main(root):
                     or any(not reader["username"].startswith("fixture-reader-") for reader in readers)):
                 raise ValueError("independent v2 fixture readers required")
             for mode in ("seed", "cancel", "confirm"):
-                run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
-                             issuer=issuer, readers=readers, mode=mode, **inventory)
+                try:
+                    run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
+                                 issuer=issuer, readers=readers, mode=mode, **inventory)
+                except Exception:
+                    from contextlib import suppress
+
+                    with suppress(Exception):
+                        probe = ("import urllib.request; "
+                                 "print(urllib.request.urlopen('http://127.0.0.1:18763/receipt', timeout=2).read().decode())")
+                        counters = json.loads(docker(["exec", preview["session_id"], "python", "-IB", "-c", probe],
+                                                     timeout=5).stdout)
+                        requests, admitted = counters["requests"], counters["admitted"]
+                        if type(requests) is int and type(admitted) is int and 0 <= admitted <= requests <= 9:
+                            print(f"reading_plan_v2_model_requests={requests} admitted={admitted}", flush=True)
+                    raise
+
                 preview_id = preview["session_id"]
                 count = {"seed": 0, "cancel": 3, "confirm": 9}[mode]
                 check = f"""

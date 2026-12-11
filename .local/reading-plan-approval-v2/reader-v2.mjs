@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict';
 
+async function milestone(phase, action) {
+  try {
+    const result = await action();
+    console.log(JSON.stringify({phase, status: 'passed'}));
+    return result;
+  } catch (error) {
+    const category = error?.name === 'TimeoutError' ? 'timeout'
+      : error?.name === 'AssertionError' ? 'assertion' : 'error';
+    console.log(JSON.stringify({phase, status: 'failed', category}));
+    throw error;
+  }
+}
+
 const books = ['fixture-reader-a-book', 'fixture-reader-b-book'];
 const markers = ['SYNTHETIC_BOOK_MARKER_A', 'SYNTHETIC_BOOK_MARKER_B'];
 
@@ -45,24 +58,45 @@ function action(page, name, fields) {
 async function approve(page, origin, index, accepted) {
   const marker = markers[index];
   const peer = markers[1 - index];
-  await page.getByText(marker, {exact: true}).filter({visible: true}).waitFor({state: 'visible', timeout: 7000});
+  await milestone('v2_owned_row', () =>
+    page.getByText(marker, {exact: true}).filter({visible: true}).waitFor({state: 'visible', timeout: 7000}));
   assert.equal(await page.getByText(peer, {exact: true}).filter({visible: true}).count(), 0);
-  await page.getByRole('radio').filter({visible: true}).check({timeout: 6000});
-  await page.getByRole('button', {name: 'Make a reading plan', exact: true}).click({timeout: 8000});
+  await milestone('v2_select_radio', () => page.getByRole('radio').filter({visible: true}).check({timeout: 6000}));
+  const launch = page.getByRole('button', {name: 'Make a reading plan', exact: true});
+  await milestone('v2_workflow_button', () => launch.click({trial: true, timeout: 8000}));
+  const socket = page.waitForEvent('websocket', {
+    predicate: connection => new URL(connection.url()).pathname.split('/')[1] === 'ws',
+    timeout: 12000,
+  });
+  void socket.catch(() => {});
+  await milestone('v2_workflow_trigger', async () => {
+    const trigger = page.waitForResponse(response =>
+      new URL(response.url()).origin === origin && new URL(response.url()).pathname === '/api/workflows/trigger'
+      && response.request().method() === 'POST', {timeout: 9000});
+    const [response] = await Promise.all([trigger, launch.click({timeout: 8000})]);
+    console.log(JSON.stringify({phase: 'v2_workflow_trigger', httpStatus: response.status()}));
+    assert(response.ok());
+    const body = response.request().postDataJSON();
+    assert.equal(body?.context_variables?.book_id, books[index]);
+    const result = await response.json();
+    assert.equal(result?.workflow_id, 'ReadingPlan');
+    assert(typeof result?.chat_id === 'string' && result.chat_id.length > 0);
+  });
+  await milestone('v2_workflow_socket', () => socket);
   const title = page.getByText('Save your reading plan?', {exact: true}).filter({visible: true});
   const proposal = 'Read one chapter from ' + marker + '.';
-  await title.waitFor({state: 'visible', timeout: 15000});
-  await page.getByText(proposal, {exact: true}).filter({visible: true}).first()
-    .waitFor({state: 'visible', timeout: 5000});
+  await milestone("v2_approval_heading", () => title.waitFor({state: "visible", timeout: 15000}));
+  await milestone('v2_approval_proposal', () => page.getByText(proposal, {exact: true})
+    .filter({visible: true}).first().waitFor({state: 'visible', timeout: 5000}));
   assert.equal(await page.getByText('Read one chapter from ' + peer + '.', {exact: true}).filter({visible: true}).count(), 0);
   const decision = page.getByTestId(accepted ? 'approval-action-approve' : 'approval-action-request_changes');
-  if (accepted) await decision.dblclick({timeout: 6000});
-  else await decision.click({timeout: 6000});
+  await milestone('v2_decision_click', () => accepted
+    ? decision.dblclick({timeout: 6000}) : decision.click({timeout: 6000}));
   // The original response action must be gone or disabled after settlement.
-  await page.waitForFunction(testId => {
+  await milestone("v2_decision_settled", () => page.waitForFunction(testId => {
     const button = document.querySelector('[data-testid="' + testId + '"]');
     return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
-  }, accepted ? 'approval-action-approve' : 'approval-action-request_changes', {timeout: 10000});
+  }, accepted ? 'approval-action-approve' : 'approval-action-request_changes', {timeout: 10000}));
   if (accepted) {
     let result;
     for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -72,10 +106,12 @@ async function approve(page, origin, index, accepted) {
     }
     assert.deepEqual(result, {status: 200, data: {plan: proposal}});
   }
-  await page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
-  await page.reload({timeout: 8000, waitUntil: 'domcontentloaded'});
-  assert.deepEqual(await action(page, 'get_plan', {book_id: books[index]}), {
-    status: 200, data: {plan: accepted ? proposal : null},
+  await milestone('v2_reload_readback', async () => {
+    await page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
+    await page.reload({timeout: 8000, waitUntil: 'domcontentloaded'});
+    const stored = await action(page, 'get_plan', {book_id: books[index]});
+    console.log(JSON.stringify({phase: 'v2_reload_readback', httpStatus: stored.status}));
+    assert.deepEqual(stored, {status: 200, data: {plan: accepted ? proposal : null}});
   });
 }
 
@@ -95,7 +131,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
       assert.equal(result.data.book_id, books[index]);
     }
   } else if (mode === 'cancel') {
-    const {page} = await signIn(browser, origin, issuer, readers[0]);
+    const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
     await approve(page, origin, 0, false);
   } else if (mode === 'confirm') {
     const [a, b] = await Promise.all(readers.map(reader => signIn(browser, origin, issuer, reader)));

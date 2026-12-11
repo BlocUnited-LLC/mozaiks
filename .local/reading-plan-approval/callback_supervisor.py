@@ -36,7 +36,9 @@ def callback_input(*, receipt, active_preview, actor, issuer):
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
-    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_cancel", "v2_confirm",
+    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_cancel", "v2_confirm", "v2_reader_sign_in",
+    "v2_owned_row", "v2_select_radio", "v2_workflow_button", "v2_workflow_trigger", "v2_workflow_socket",
+    "v2_approval_heading", "v2_approval_proposal", "v2_decision_click", "v2_decision_settled", "v2_reload_readback",
 })
 
 
@@ -52,8 +54,12 @@ def browser_receipt(output, *, expected_phase=None):
         if isinstance(value, dict) and value.get("phase") in BROWSER_PHASES:
             phase = value["phase"]
             status = value.get("httpStatus")
-            if phase == "preview_navigation" and type(status) is int and 100 <= status <= 599:
-                print(f"reading_plan_preview_navigation_http={status}", flush=True)
+            if phase in {"preview_navigation", "v2_workflow_trigger", "v2_workflow_socket", "v2_reload_readback"} and type(status) is int and 100 <= status <= 599:
+                receipt = "preview_navigation" if phase == "preview_navigation" else phase
+                print(f"reading_plan_{receipt}_http={status}", flush=True)
+            category = value.get("category")
+            if phase.startswith("v2_") and value.get("status") == "failed" and category in ("timeout", "assertion", "error"):
+                print(f"reading_plan_browser_error={phase} category={category}", flush=True)
             if value.get("status") in ("failed", "passed"):
                 print(f"reading_plan_browser_phase={phase} result={value['status']}", flush=True)
             if expected_phase is None and value == {"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True}:

@@ -60,9 +60,20 @@ def reply_v2(body, index):
 
 class ModelV2(Model):
     request_limit = MODEL_REQUEST_LIMIT
-    reply = staticmethod(reply_v2)
+    def reply(self, body, index):
+        response = reply_v2(body, index)
+        self.server.admitted += 1
+        return response
 
     def do_GET(self):
+        if self.path == "/receipt":
+            data = json.dumps({"requests": self.server.requests, "admitted": self.server.admitted}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path not in {"/count/0", "/count/3", "/count/9"}:
             super().do_GET()
             return
@@ -74,4 +85,5 @@ class ModelV2(Model):
 if __name__ == "__main__":
     with HTTPServer(("127.0.0.1", 18763), ModelV2) as server:
         server.requests = 0
+        server.admitted = 0
         server.serve_forever()

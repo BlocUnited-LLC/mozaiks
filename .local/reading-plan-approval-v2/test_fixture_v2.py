@@ -178,3 +178,27 @@ def test_public_browser_receipt_requires_exact_v2_phase(monkeypatch):
     assert not browser_receipt(old, expected_phase="v2_confirm")
     assert not browser_receipt('{"phase":"v2_seed","status":"passed"}', expected_phase="v2_confirm")
     assert browser_receipt('{"phase":"v2_confirm","status":"passed"}', expected_phase="v2_confirm")
+
+
+def test_v2_diagnostics_allow_only_fixed_milestones_and_bounded_http(monkeypatch, capsys):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    from callback_supervisor import browser_receipt
+    from ubuntu_job import safe_callback_receipts
+
+    evidence = [
+        {"phase": "v2_workflow_trigger", "httpStatus": 403, "detail": "redacted"},
+        {"phase": "v2_workflow_trigger", "status": "failed", "category": "assertion"},
+        {"phase": "v2_reload_readback", "httpStatus": 770},
+        {"phase": "v2_approval_heading", "status": "failed", "category": "raw output"},
+    ]
+    assert not browser_receipt("\n".join(map(json.dumps, evidence)), expected_phase="v2_cancel")
+    receipts = list(safe_callback_receipts(capsys.readouterr().out + "reading_plan_v2_model_requests=3 admitted=2\n"))
+    assert receipts == [
+        "reading_plan_v2_workflow_trigger_http=403",
+        "reading_plan_browser_error=v2_workflow_trigger category=assertion",
+        "reading_plan_browser_phase=v2_workflow_trigger result=failed",
+        "reading_plan_browser_phase=v2_approval_heading result=failed",
+        "reading_plan_v2_model_requests=3 admitted=2",
+    ]
