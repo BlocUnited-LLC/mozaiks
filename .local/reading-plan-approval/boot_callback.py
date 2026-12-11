@@ -1,0 +1,89 @@
+"""Fixture-only orchestration for the Ubuntu Reading Plan callback trial."""
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import launch_callback
+from isolated_preview import IsolatedPreviewAdapter
+
+ISSUER = "http://identity:8080/realms/native-fixture"
+
+
+def private_write(root, name, payload):
+    path = root / name
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as stream:
+        json.dump(payload, stream)
+
+
+async def allocate_and_launch(root, *, receipt, inventory, actor, manager, resolve_files, launch, store):
+    if actor["subject"] != receipt["ownerSubject"] or not actor["username"].startswith("fixture-"):
+        raise ValueError("synthetic actor does not own the registered draft")
+    app, files = await resolve_files()
+    if app != receipt["appId"]:
+        raise ValueError("resolved artifact belongs to another app")
+    state = await manager.create_or_reuse(receipt["artifactId"], app_id="mozaiks-factory",
+        user_id=receipt["ownerSubject"], target_app_id=app, build_registry_id=receipt["buildRegistryId"])
+    handoffs = []
+    try:
+        await manager.sync(state.sandbox_id, [{"path": path, "content": body} for path, body in files.items()], [])
+        started = await manager.start(state.sandbox_id)
+        if started.status != "running" or started.preview_url != "http://127.0.0.1:3000":
+            raise RuntimeError("isolated preview failed to start")
+        private_write(root, "reading-callback-job.json",
+                      {key: inventory[key] for key in ("job", "networkId", "identityId", "browserImage")})
+        handoffs.append("reading-callback-job.json")
+        private_write(root, "reading-callback-actor.json",
+                      {key: actor[key] for key in ("username", "password", "subject")})
+        handoffs.append("reading-callback-actor.json")
+        await launch(root)
+    finally:
+        try:
+            if await store.get(state.sandbox_id) is not None:
+                await manager.stop(state.sandbox_id)
+        finally:
+            for name in handoffs:
+                (root / name).unlink(missing_ok=True)
+
+
+def check_registrar(registrar):
+    if registrar is None or registrar.issuer != ISSUER:
+        raise ValueError("managed_registrar_issuer_must_match_browser_fixture")
+
+
+async def main(root):
+    from mozaiksai.core.auth.dependencies import UserPrincipal
+    from mozaiksai.core.sandbox.keycloak_registration import resolve_keycloak_preview_registrar
+    from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager, MongoPreviewStore
+    from mozaiksai.hosts import studio
+
+    check_registrar(resolve_keycloak_preview_registrar())
+    receipt = launch_callback.private_json(root, "reading-list-workbench.json")
+    inventory = launch_callback.private_json(root, "reading-owned-inventory.json")
+    actor = launch_callback.private_json(root, "reading-synthetic-owner.json")
+    adapter = IsolatedPreviewAdapter(network_id=inventory["networkId"], job=inventory["job"],
+        image=inventory["previewImage"], peer_ids={"identity": inventory["identityId"], "db": inventory["dbId"]})
+    store = MongoPreviewStore()
+    manager = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", adapter), store=store)
+    principal = UserPrincipal(user_id=receipt["ownerSubject"], app_id="mozaiks-factory",
+        provider="fixture", roles=[], scopes=["access_as_user"], raw_claims={}, email=None, name="Fixture Owner")
+
+    async def resolve_files():
+        return await studio._resolve_preview_artifact(principal, receipt["artifactId"], receipt["buildRegistryId"])
+
+    await allocate_and_launch(root, receipt=receipt, inventory=inventory, actor=actor,
+                              manager=manager, resolve_files=resolve_files, launch=launch_callback.main,
+                              store=store)
+
+
+if __name__ == "__main__":
+    try:
+        launch_callback.require_public_job(os.environ, sys.platform)
+        scratch = Path(sys.argv[1]).resolve(strict=True)
+        if not scratch.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)):
+            raise ValueError("fixture root must be runner-owned scratch")
+        asyncio.run(main(scratch))
+    except Exception as error:
+        print(f"reading_plan_fixture_boot=failed category={type(error).__name__}", file=sys.stderr)
+        raise SystemExit(1) from None
