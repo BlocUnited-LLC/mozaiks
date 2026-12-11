@@ -7,18 +7,18 @@
   local image, named by MOZAIKS_APP_RUNTIME_IMAGE_ID. Without it a build ends
   unverified and cannot be exported.
 
-  An ID set in the shell or in .env is the operator's choice and is used as is.
-  Otherwise Resolve-ValidatorImage builds infra/docker/Dockerfile.preview from
-  this checkout as mozaiks-sandbox:local, the tag Docker previews also use, so
-  the image carries the code this backend runs. Docker reuses cached layers: a
-  start without code changes takes seconds, while the first build, or the first
-  after an update, takes several minutes. Superseded images are not removed,
-  because a backend started from another checkout may still be pinned to one.
+  An ID set in the shell or in .env is the operator's choice. The backend reads
+  it as before (inherited from the shell, or parsed from .env by uvicorn), so
+  nothing is built and nothing is overridden. Otherwise Resolve-ValidatorImage
+  builds infra/docker/Dockerfile.preview from this checkout as
+  mozaiks-sandbox:local, the tag Docker previews also use, and returns that
+  image's ID for the backend. Docker reuses cached layers: a start without code
+  changes takes seconds, while the first build, or the first after an update,
+  takes several minutes. Superseded images are not removed, because a backend
+  started from another checkout may still be pinned to one.
 
   Dot-source this file; it defines functions only.
 #>
-
-. "$PSScriptRoot/dev-path-selection.ps1"
 
 function Get-LocalImageId {
   param([string]$Reference)
@@ -31,14 +31,51 @@ function Get-LocalImageId {
   return ([string]($output | Select-Object -First 1)).Trim()
 }
 
+function Get-DotEnvAssignment {
+  <#
+  .SYNOPSIS
+    The raw text of the last assignment of a key in a .env file, or $null.
+
+  .DESCRIPTION
+    Matches keys the way python-dotenv does (an optional "export " prefix; the
+    last assignment wins) without interpreting the value, which stays the
+    backend's job.
+  #>
+  param([string]$Path, [string]$Name)
+
+  if (-not (Test-Path -LiteralPath $Path)) {
+    return $null
+  }
+  $value = $null
+  foreach ($line in Get-Content -LiteralPath $Path) {
+    if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$' -and $matches[1] -eq $Name) {
+      $value = $matches[2].Trim()
+    }
+  }
+  return $value
+}
+
+function ConvertFrom-DotEnvValue {
+  # Best-effort reading for warnings only: a quoted value, or an unquoted value
+  # without its inline comment.
+  param([string]$Raw)
+
+  if ($Raw -match '^"([^"]*)"' -or $Raw -match "^'([^']*)'") {
+    return $matches[1]
+  }
+  return ($Raw -replace '\s+#.*$', '').Trim()
+}
+
 function Resolve-ValidatorImage {
   <#
   .SYNOPSIS
-    Return the app test image ID for the backend, building one when none is configured.
+    Build the app test image when none is configured, and return its ID.
 
   .DESCRIPTION
-    Returns $null when no image is available. App builds then end unverified,
-    and a run that selects Docker validation stops before its build tasks.
+    Returns the ID of the image this call built. Returns $null when a configured
+    ID applies (the backend reads it itself) or when no image could be built.
+    App builds then use the configured image, or end unverified, and a run that
+    selects Docker validation stops before its build tasks.
   #>
   param(
     [Parameter(Mandatory = $true)]
@@ -52,7 +89,16 @@ function Resolve-ValidatorImage {
   $tag = "mozaiks-sandbox:local"
   $dockerInstalled = [bool](Get-Command docker -ErrorAction SilentlyContinue)
 
-  $configured = Get-ConfigValue -RepoRoot $RepoRoot -Name $name
+  $configured = [Environment]::GetEnvironmentVariable($name)
+  if (-not $configured) {
+    $assigned = Get-DotEnvAssignment -Path (Join-Path $RepoRoot ".env") -Name $name
+    if ($assigned) {
+      $configured = ConvertFrom-DotEnvValue -Raw $assigned
+      if (-not $configured) {
+        $configured = $assigned
+      }
+    }
+  }
   if ($configured) {
     if ($configured -notmatch '^sha256:[0-9a-f]{64}$') {
       Write-Host "$LogPrefix $name must be an image ID (sha256:...), not a tag. App builds will end unverified. Clear it to have this script build one." -ForegroundColor Yellow
@@ -61,7 +107,7 @@ function Resolve-ValidatorImage {
     } else {
       Write-Host "$LogPrefix App test image (configured): $configured" -ForegroundColor DarkCyan
     }
-    return $configured
+    return $null
   }
 
   if (-not $dockerInstalled) {

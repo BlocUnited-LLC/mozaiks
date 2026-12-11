@@ -598,7 +598,8 @@ def _preflight_generated_image() -> str:
     if image_id is None:
         raise RuntimeError(
             f"{APP_RUNTIME_IMAGE_ENV} does not name a local app test image ID (sha256:...); "
-            "scripts/run-studio.ps1 builds and sets one"
+            "build infra/docker/Dockerfile.preview and set it, as scripts/run-studio.ps1 "
+            "does in a Mozaiks source checkout"
         )
 
     # The local-only CLI owner is being integrated separately. Its absence must

@@ -1338,26 +1338,70 @@ def test_invalid_plan_clears_prior_work_and_repairs_within_declared_budget():
     assert context.get("app_plan_attempts") == 2
 
 
-def test_docker_validation_without_a_test_image_stops_before_tasks_are_dispatched(monkeypatch):
+def _without_test_image(monkeypatch):
     monkeypatch.setenv("MOZAIKS_APP_VALIDATION_STRATEGY", "docker")
     monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+
+
+def test_plan_review_stays_a_pure_validator_without_a_test_image(monkeypatch):
+    # Retry re-admission and planning-only callers use review directly.
+    _without_test_image(monkeypatch)
     context = _context()
-    context.set("app_plan_ready", True)
-    context.set("app_task_batch_items", [{"task_id": "stale"}])
 
-    result = review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    assert context.get("app_task_batch_items")
+    assert context.get("app_build_failure_message") is None
 
-    assert (result["ok"], result["outcome"]) == (False, "blocked")
+
+def test_setup_gate_withdraws_a_reviewed_plan_when_docker_validation_lacks_a_test_image(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools.validation_setup_gate import (
+        require_app_validation_setup,
+    )
+
+    _without_test_image(monkeypatch)
+    context = _context()
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    assert context.get("app_task_batch_items")
+
+    result = require_app_validation_setup(context_variables=context)
+
+    assert (result["ok"], result["status"]) == (False, "blocked")
     assert context.get("app_plan_outcome") == "blocked"
     assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in context.get("app_build_failure_message")
     assert context.get("app_plan_ready") is False
+    assert context.get("app_build_plan") is None
     assert not context.get("app_task_batch_items")
-    assert context.get("app_plan_attempts") == 0
 
-    monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", "sha256:" + "c" * 64)
+
+@pytest.mark.parametrize(("strategy", "image_id"), [
+    ("docker", "sha256:" + "c" * 64),
+    ("e2b", None),
+    (None, None),
+])
+def test_setup_gate_leaves_a_verifiable_plan_to_dispatch(monkeypatch, strategy, image_id):
+    from factory_app.workflows.AppGenerator.tools.validation_setup_gate import (
+        require_app_validation_setup,
+    )
+
+    for name, value in (("MOZAIKS_APP_VALIDATION_STRATEGY", strategy), ("MOZAIKS_APP_RUNTIME_IMAGE_ID", image_id)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    context = _context()
     assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    items = detach(context.get("app_task_batch_items"))
+
+    assert require_app_validation_setup(context_variables=context) == {"status": "ready"}
+    assert context.get("app_plan_outcome") == "ready"
+    assert detach(context.get("app_task_batch_items")) == items
     assert context.get("app_build_failure_message") is None
-    assert context.get("app_plan_attempts") == 1
+
+
+def test_setup_gate_runs_after_plan_review_in_the_same_turn():
+    tools = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/tools.yaml").read_text(encoding="utf-8"))["tools"]
+    auto_tools = [tool["function"] for tool in tools if tool.get("agent") == "AppPlanAgent" and tool.get("auto_tool_call")]
+    assert auto_tools == ["review_app_build_plan", "require_app_validation_setup"]
 
 
 def test_repair_budget_is_finite():

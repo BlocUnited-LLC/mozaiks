@@ -116,7 +116,7 @@ def _resolve_validator_image(tmp_path, *, dotenv=None, shell_image=None, info_ex
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
         shim.chmod(0o755)
     if dotenv is not None:
-        (repo / ".env").write_text(dotenv, encoding="utf-8")
+        (repo / ".env").write_text(dotenv, encoding="utf-8", newline="")
     env = {key: value for key, value in os.environ.items() if key != "MOZAIKS_APP_RUNTIME_IMAGE_ID"}
     env.update(
         PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", FAKE_DOCKER_STATE=str(state),
@@ -155,27 +155,53 @@ def test_validator_image_builds_from_the_checkout_and_returns_only_its_id(tmp_pa
     assert "sha256:" + "e" * 64 in output  # the build output stayed on screen
 
 
-@pytest.mark.parametrize("source", ["dotenv", "shell"])
-def test_validator_image_uses_a_configured_id_without_building(tmp_path, source) -> None:
-    configured = "sha256:" + "a" * 64
-    if source == "dotenv":
-        result, calls, _ = _resolve_validator_image(
-            tmp_path, dotenv=f"MOZAIKS_APP_RUNTIME_IMAGE_ID={configured}\n", existing=configured,
-        )
-    else:
-        result, calls, _ = _resolve_validator_image(tmp_path, shell_image=configured, existing=configured)
+_CONFIGURED_IMAGE_ID = "sha256:" + "a" * 64
 
-    assert result == f"RESULT={configured};COUNT=1"
+
+@pytest.mark.parametrize(
+    ("dotenv", "shell_image"),
+    [
+        (f"MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n", None),
+        # python-dotenv drops this comment; overriding it with the raw text
+        # would hand the backend an invalid ID.
+        (f"MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID} # pinned\r\n", None),
+        (f'export MOZAIKS_APP_RUNTIME_IMAGE_ID="{_CONFIGURED_IMAGE_ID}"\n', None),
+        (f"MOZAIKS_APP_RUNTIME_IMAGE_ID=\nMOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n", None),
+        (None, _CONFIGURED_IMAGE_ID),
+    ],
+)
+def test_validator_image_leaves_a_configured_id_to_the_backend(tmp_path, dotenv, shell_image) -> None:
+    result, calls, output = _resolve_validator_image(
+        tmp_path, dotenv=dotenv, shell_image=shell_image, existing=_CONFIGURED_IMAGE_ID,
+    )
+
+    # Nothing is returned, so nothing overrides what the backend reads itself.
+    assert result == "RESULT=<null>"
     assert not [call for call in calls if call[:1] == ["build"]]
+    assert f"App test image (configured): {_CONFIGURED_IMAGE_ID}" in output
 
 
-def test_validator_image_keeps_a_configured_id_docker_cannot_find_and_says_so(tmp_path) -> None:
-    configured = "sha256:" + "a" * 64
-    result, calls, output = _resolve_validator_image(tmp_path, shell_image=configured)
+def test_validator_image_builds_when_dotenv_leaves_the_id_empty(tmp_path) -> None:
+    dotenv = f"MOZAIKS_APP_RUNTIME_IMAGE_ID=\n# MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n"
+    result, calls, _ = _resolve_validator_image(tmp_path, dotenv=dotenv)
 
-    assert result == f"RESULT={configured};COUNT=1"
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    assert len([call for call in calls if call[:1] == ["build"]]) == 1
+
+
+@pytest.mark.parametrize(
+    ("shell_image", "message"),
+    [
+        (_CONFIGURED_IMAGE_ID, "Docker cannot find that image"),
+        ("mozaiks-sandbox:local", "must be an image ID"),
+    ],
+)
+def test_validator_image_warns_about_a_configured_id_it_cannot_use(tmp_path, shell_image, message) -> None:
+    result, calls, output = _resolve_validator_image(tmp_path, shell_image=shell_image)
+
+    assert result == "RESULT=<null>"
     assert not [call for call in calls if call[:1] == ["build"]]
-    assert "Docker cannot find that image" in output
+    assert message in output
 
 
 @pytest.mark.parametrize(("info_exit", "build_exit"), [(1, 0), (0, 1)])

@@ -34,9 +34,9 @@
     Do not build or check the local image generated apps are tested in.
     Without one, app builds end unverified and cannot be exported. A
     MOZAIKS_APP_RUNTIME_IMAGE_ID already set in the shell or .env still applies.
-    By default the image is built from this checkout before the backend starts
-    (see validator-image.ps1): seconds when nothing changed, several minutes the
-    first time or after an update.
+    By default, when no ID is set there, the image is built from this checkout
+    before the backend starts (see validator-image.ps1): seconds when nothing
+    changed, several minutes the first time or after an update.
 
 .EXAMPLE
     .\scripts\run-studio.ps1

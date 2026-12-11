@@ -65,8 +65,8 @@ def app_validation_setup_error(env: Mapping[str, str] | None = None) -> str | No
         "The app build cannot continue: Docker validation is selected, but no app test "
         "image is configured, so this app could not be verified or exported. Build "
         "infra/docker/Dockerfile.preview from the Mozaiks source and set "
-        f"{APP_RUNTIME_IMAGE_ENV} to its image ID (sha256:...). On Windows, "
-        "scripts/run-studio.ps1 does both when it starts Studio."
+        f"{APP_RUNTIME_IMAGE_ENV} to its image ID (sha256:...). In a Mozaiks source "
+        "checkout on Windows, scripts/run-studio.ps1 does both when it starts Studio."
     )
 
 
