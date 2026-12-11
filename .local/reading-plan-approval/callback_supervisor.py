@@ -45,7 +45,7 @@ BROWSER_PHASES = frozenset({
     "preview_navigation", "preview_login_action", "issuer_redirect",
     "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_seed_books_inserted", "v2_cancel", "v2_confirm", "v2_reader_sign_in",
     "v2_owned_row", "v2_select_radio", "v2_workflow_button", "v2_workflow_trigger", "v2_workflow_socket",
-    "v2_approval_heading", "v2_approval_proposal", "v2_decision_click", "v2_decision_settled", "v2_reload_readback", "v2_decline_terminal", "v2_reload_books_ready", "v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy", "v2_persist_reader_a", "v2_persist_reader_b", "v2_reload_goto", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
+    "v2_approval_heading", "v2_approval_proposal", "v2_decision_click", "v2_decision_settled", "v2_approve_card_closed", "v2_approve_own_session", "v2_approve_own_readback", "v2_reload_readback", "v2_decline_terminal", "v2_reload_books_ready", "v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy", "v2_persist_reader_a", "v2_persist_reader_b", "v2_reload_goto", "v2_reload_document", "v2_reload_auth", "v2_reload_fetch",
 })
 
 
@@ -63,7 +63,7 @@ def browser_receipt(output, *, expected_phase=None):
         if value["phase"] in BROWSER_PHASES or re.fullmatch(SEED_PHASE_PATTERN, value["phase"]) or re.fullmatch(PRIVACY_PHASE_PATTERN, value["phase"]):
             phase = value["phase"]
             status = value.get("httpStatus")
-            if (phase in {"preview_navigation", "v2_workflow_trigger", "v2_reload_readback", "v2_reload_document"} or re.fullmatch(SEED_HTTP_PATTERN, phase) or re.fullmatch(PRIVACY_PHASE_PATTERN, phase)) and type(status) is int and 100 <= status <= 599:
+            if (phase in {"preview_navigation", "v2_workflow_trigger", "v2_reload_readback", "v2_reload_document", "v2_approve_own_readback"} or re.fullmatch(SEED_HTTP_PATTERN, phase) or re.fullmatch(PRIVACY_PHASE_PATTERN, phase)) and type(status) is int and 100 <= status <= 599:
                 receipt = "preview_navigation" if phase == "preview_navigation" else phase
                 print(f"reading_plan_{receipt}_http={status}", flush=True)
             category = value.get("category")

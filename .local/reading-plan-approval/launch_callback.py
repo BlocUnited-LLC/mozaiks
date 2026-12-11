@@ -93,7 +93,7 @@ def verify_namespace(*, receipt, preview_id, job, network_id, identity_id, image
     return inventory, active
 
 
-def v2_mongo_snapshot(root, *, docker, preview_id, app_id, readers, settled):
+def v2_mongo_snapshot(root, *, docker, preview_id, app_id, readers, settled, diagnose=False):
     import sys
 
     sys.path.insert(0, str(Path(__file__).parent.with_name("reading-plan-approval-v2")))
@@ -126,7 +126,21 @@ with MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000) as 
         for reader in readers
     }
     result = docker(["exec", "-i", preview_id, "python", "-IB", "-c", query], timeout=8, input=app_id + "\n")
-    verify_book_snapshots(json.loads(result.stdout), expected)
+    rows = json.loads(result.stdout)
+    if diagnose:
+        empty = {book: (subject, None, 0) for book, (subject, _, _) in expected.items()}
+        for role, book in zip(("reader_a", "reader_b"), expected, strict=True):
+            matching = [row for row in rows if row.get("book_id") == book]
+            state = "unexpected"
+            for label, want in (("one", expected[book]), ("zero", empty[book])):
+                try:
+                    verify_book_snapshots(matching, {book: want})
+                except ValueError:
+                    continue
+                state = label
+                break
+            print(f"reading_plan_v2_mongo_{role}_writes={state}", flush=True)
+    verify_book_snapshots(rows, expected)
     # Persist only the checked phase. Mongo row values stay in memory.
     name = "reading-v2-settled.json" if settled else "reading-v2-empty.json"
     with (root / name).open("x", encoding="utf-8") as stream:
@@ -164,18 +178,17 @@ def capture_failed_decline(root, *, error, docker, preview_id, app_id, readers):
 
 
 def capture_failed_persistence(root, *, error, docker, preview_id, app_id, readers, mode="confirm"):
-    required = {
-        "seed": ("v2_seed_books_inserted",),
-        "confirm": ("v2_confirm_reader_a", "v2_confirm_reader_b"),
-    }[mode]
-    if not all(browser_phase_passed(error, phase) for phase in required):
+    if mode == "seed" and not browser_phase_passed(error, "v2_seed_books_inserted"):
+        return
+    # Confirm is reached only after the strict seed snapshot passes in main.
+    if mode == "confirm" and not (root / "v2-seed" / "reading-v2-empty.json").is_file():
         return
     status = "failed"
     try:
         phase_root = root / f"v2-{mode}-after-error"
         phase_root.mkdir(mode=0o700)
         v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
-                          app_id=app_id, readers=readers, settled=(mode == "confirm"))
+                          app_id=app_id, readers=readers, settled=(mode == "confirm"), diagnose=(mode == "confirm"))
         status = "passed"
     except Exception:
         # The browser reload evidence remains independent and primary.
@@ -271,7 +284,7 @@ else:
                 phase_root = root / ("v2-" + mode)
                 phase_root.mkdir(mode=0o700)
                 v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
-                                  app_id=receipt["appId"], readers=readers, settled=(mode == "confirm"))
+                                  app_id=receipt["appId"], readers=readers, settled=(mode == "confirm"), diagnose=(mode == "confirm"))
                 print(f"reading_plan_browser_phase=v2_mongo_{mode} result=passed", flush=True)
         else:
             run_callback(docker, receipt=receipt, active_preview=active, actor=actor,

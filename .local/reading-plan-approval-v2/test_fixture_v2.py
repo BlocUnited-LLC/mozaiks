@@ -459,29 +459,48 @@ assert.deepEqual(calls, ['a','b']);
     ]
 
 
-def test_positive_mongo_fallback_requires_both_confirmations_even_when_privacy_fails(monkeypatch, tmp_path, capsys):
+def test_positive_mongo_witness_after_reader_b_fails(monkeypatch, tmp_path, capsys):
     from pathlib import Path
     import subprocess
+    from types import SimpleNamespace
     from unittest.mock import Mock
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
     import launch_callback
     from ubuntu_job import safe_callback_receipts
 
-    snapshot = Mock()
-    monkeypatch.setattr(launch_callback, "v2_mongo_snapshot", snapshot)
-    params = dict(docker=object(), preview_id="preview", app_id="app", readers=[])
-    phases = ["v2_confirm_reader_a", "v2_confirm_reader_b", "v2_confirm_privacy"]
-    def failure(receipts):
-        output = "\n".join(json.dumps({"phase": phase, "status": "passed"}) for phase in receipts)
-        return subprocess.CalledProcessError(1, "browser", output=output)
+    readers = [{"book_id": book, "subject": f"reader-{index}"}
+               for index, book in enumerate(BOOKS)]
+    rows = [{"book_id": reader["book_id"], "user_id": reader["subject"],
+             "marker": BOOKS[reader["book_id"]],
+             "reading_plan": f"Read one chapter from {BOOKS[reader['book_id']]}." if index == 0 else None,
+             "committed_plan_writes": int(index == 0)}
+            for index, reader in enumerate(readers)]
+    docker = Mock(return_value=SimpleNamespace(stdout=json.dumps(rows)))
+    params = dict(docker=docker, preview_id="a" * 64, app_id="reading-fixture-" + "a" * 12, readers=readers)
+    primary = subprocess.CalledProcessError(1, "browser", output='\n'.join([
+        '{"phase":"v2_confirm_reader_a","status":"passed"}',
+        '{"phase":"v2_confirm_reader_b","status":"failed","category":"assertion"}',
+    ]))
 
-    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:1]), **params)
-    snapshot.assert_not_called()
-    launch_callback.capture_failed_persistence(tmp_path, error=failure(phases[:2]), **params)
-    snapshot.assert_called_once_with(tmp_path / "v2-confirm-after-error", settled=True, **params)
+    launch_callback.capture_failed_persistence(tmp_path, error=primary, **params)
+    docker.assert_not_called()
+    seed = tmp_path / "v2-seed"
+    seed.mkdir()
+    (seed / "reading-v2-empty.json").write_text('{"verified": true, "committedWrites": 0}')
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        try:
+            raise primary
+        except subprocess.CalledProcessError as error:
+            launch_callback.capture_failed_persistence(tmp_path, error=error, **params)
+            raise
+
+    assert caught.value is primary
+    docker.assert_called_once()
     assert list(safe_callback_receipts(capsys.readouterr().out)) == [
-        "reading_plan_browser_phase=v2_mongo_confirm_after_error result=passed",
+        "reading_plan_v2_mongo_reader_a_writes=one",
+        "reading_plan_v2_mongo_reader_b_writes=zero",
+        "reading_plan_browser_phase=v2_mongo_confirm_after_error result=failed",
     ]
 
 

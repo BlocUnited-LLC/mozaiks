@@ -100,7 +100,7 @@ export async function readPlanAfterReload(page, origin, subject, bookId) {
   return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
 }
 
-async function approve(page, origin, index, accepted) {
+async function approve(page, origin, index, accepted, subject) {
   const marker = markers[index];
   const peer = markers[1 - index];
   await milestone('v2_owned_row', () =>
@@ -137,11 +137,15 @@ async function approve(page, origin, index, accepted) {
   const decision = page.getByTestId(accepted ? 'approval-action-approve' : 'approval-action-request_changes');
   await milestone('v2_decision_click', () => accepted
     ? decision.dblclick({timeout: 6000}) : decision.click({timeout: 6000}));
-  // The original response action must be gone or disabled after settlement.
-  await milestone("v2_decision_settled", () => page.waitForFunction(testId => {
-    const button = document.querySelector('[data-testid="' + testId + '"]');
-    return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
-  }, accepted ? 'approval-action-approve' : 'approval-action-request_changes', {timeout: 10000}));
+  if (accepted) {
+    // A disabled action can mean submission is still in flight.
+    await milestone('v2_approve_card_closed', () => decision.waitFor({state: 'hidden', timeout: 10000}));
+  } else {
+    await milestone('v2_decision_settled', () => page.waitForFunction(testId => {
+      const button = document.querySelector('[data-testid="' + testId + '"]');
+      return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
+    }, 'approval-action-request_changes', {timeout: 10000}));
+  }
   if (!accepted) {
     await milestone('v2_decline_terminal', async () => {
       // Keep the real socket alive until the final scripted turn reaches the
@@ -159,13 +163,20 @@ async function approve(page, origin, index, accepted) {
     });
     return;
   }
-  let result;
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    result = await action(page, 'get_plan', {book_id: books[index]});
-    if (result.status === 200 && result.data.plan === proposal) break;
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-  assert.deepEqual(result, {status: 200, data: {plan: proposal}});
+  await milestone('v2_approve_own_session', () => page.waitForFunction(async expected => {
+    const auth = window.mozaiksAuth;
+    return (await auth?.getCurrentUser())?.id === expected && Boolean(await auth.getAccessToken());
+  }, subject, {timeout: 6000}));
+  await milestone('v2_approve_own_readback', async () => {
+    let result;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      result = await action(page, 'get_plan', {book_id: books[index]});
+      if (result.status === 200 && result.data?.plan === proposal) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    seedHttp('v2_approve_own_readback', result.status);
+    assert.deepEqual(result, {status: 200, data: {plan: proposal}});
+  });
   return proposal;
 }
 
@@ -249,8 +260,8 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     const b = await signIn(browser, origin, issuer, readers[1]);
     assert.notEqual(a.context, b.context);
     const proposals = [
-      await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true)),
-      await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true)),
+      await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true, readers[0].subject)),
+      await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true, readers[1].subject)),
     ];
     await milestone('v2_confirm_privacy', () => checkReaderPrivacy([a, b], proposals));
     await verifyReaderPersistence([a, b], async ({page}, index) => {
