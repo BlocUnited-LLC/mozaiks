@@ -74,6 +74,13 @@ async def main(root):
     actor = launch_callback.private_json(root, "reading-synthetic-owner.json")
     adapter = IsolatedPreviewAdapter(network_id=inventory["networkId"], job=inventory["job"],
         image=inventory["previewImage"], peer_ids={"identity": inventory["identityId"], "db": inventory["dbId"]})
+    profile = {
+        "MOZAIKS_LLM_CONFIG_SKIP_MONGO": "1", "LLM_PRIMARY_API_TYPE": "openai",
+        "LLM_PRIMARY_MODEL": "gpt-6-luna", "LLM_PRIMARY_API_KEY": "reading-approval-synthetic",
+        "LLM_PRIMARY_BASE_URL": "http://127.0.0.1:18763/v1", "LLM_USE_RESPONSES_API": "false",
+        "LLM_FALLBACK_ENABLED": "false",
+    }
+    os.environ.update({"MOZAIKS_PREVIEW_ENV_" + key: value for key, value in profile.items()})
     store = MongoPreviewStore()
     manager = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", adapter), store=store)
     principal = UserPrincipal(user_id=receipt["ownerSubject"], app_id="mozaiks-factory",
@@ -114,6 +121,20 @@ async def main(root):
                 command="python -IB -c " + shlex.quote(exact), timeout_seconds=8)
             if not ready.success:
                 raise RuntimeError("preview discovery issuer mismatch")
+            model_source = Path(__file__).with_name("scripted_model.py").read_text(encoding="utf-8")
+            docker(["exec", "-i", state.session_id, "python", "-IB", "-c",
+                    "from pathlib import Path; import sys; Path('/tmp/scripted_model.py').write_text(sys.stdin.read())"],
+                   input=model_source, timeout=10)
+            model = await adapter.run_command(session_id=state.session_id,
+                command="python -IB /tmp/scripted_model.py", background=True, timeout_seconds=8)
+            if not model.success:
+                raise RuntimeError("scripted loopback model failed to start")
+            health = ("import urllib.request; assert urllib.request.urlopen("
+                      "'http://127.0.0.1:18763/ready', timeout=3).status == 204")
+            model_ready = await adapter.run_command(session_id=state.session_id,
+                command="python -IB -c " + shlex.quote(health), timeout_seconds=8)
+            if not model_ready.success:
+                raise RuntimeError("scripted loopback model failed readiness")
             yield
 
     await allocate_and_launch(root, receipt=receipt, inventory=inventory, actor=actor,

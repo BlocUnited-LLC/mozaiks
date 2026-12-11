@@ -23,10 +23,15 @@ def browser_command(*, job, network, preview, identity, image, browser_image):
     if preview_id == identity_id:
         raise ValueError("preview and identity must be separate containers")
     for container in (preview, identity):
+        mounts = container.get("Mounts") or []
+        realm_only = container is identity and len(mounts) == 1 and (
+            mounts[0].get("Type") == "bind" and mounts[0].get("RW") is False
+            and mounts[0].get("Destination") == "/opt/keycloak/data/import/realm.json"
+        )
         if (container["Config"]["Labels"].get(LABEL) != job or not container["State"]["Running"]
                 or set(container["NetworkSettings"]["Networks"]) != {job}
                 or container["NetworkSettings"]["Networks"][job]["NetworkID"] != network_id
-                or container.get("Mounts") or container["HostConfig"].get("Privileged")
+                or (mounts and not realm_only) or container["HostConfig"].get("Privileged")
                 or container["HostConfig"].get("PortBindings")):
             raise ValueError("browser peer does not satisfy the isolated fixture contract")
     address = IPv4Interface(identity["NetworkSettings"]["Networks"][job]["IPAddress"]).ip
