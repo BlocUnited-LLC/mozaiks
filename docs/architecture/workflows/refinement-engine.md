@@ -2462,5 +2462,11 @@ compares the generated workspace with the expected file contents.
 
 The former direct, single-agent model-quality benchmark is retired. For live
 Factory build or revision acceptance, use the isolated Studio journey with its
-approved model, explicit spending limits and usage-ledger reconciliation.
-[Measuring an isolated Studio journey](../app/usage-and-token-display.md#measuring-an-isolated-studio-journey)
+approved model, explicit spending limits and receipt reconciliation. Both replay
+commands print the operator guide's path with `--help`. To inspect the gateway
+and driver options, run
+
+```bash
+python scripts/journey_provider_meter.py serve --help
+python scripts/live_journey_driver.py --help
+```
