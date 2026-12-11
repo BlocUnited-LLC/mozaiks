@@ -94,8 +94,10 @@ function action(page, name, fields, timeout = 4000, observeLimit = false) {
 }
 
 export async function readPlanAfterReload(page, origin, subject, bookId) {
-  await milestone('v2_reload_goto', () =>
-    page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'}));
+  await milestone('v2_reload_goto', () => {
+    if (page.url?.() === origin + '/books') return;
+    return page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
+  });
   const booksReady = () => page.waitForFunction(async ({expectedOrigin, expectedSubject}) => {
     if (location.origin !== expectedOrigin || location.pathname !== '/books') return false;
     const auth = window.mozaiksAuth;
@@ -145,7 +147,7 @@ export async function readApprovedPlan(read, proposal, report, {
     if (status === 200 && data?.plan === proposal) {
       report(attempt, status, limits, 'matched');
       assert.deepEqual(data, {plan: proposal});
-      return;
+      return limits;
     }
     let delay;
     let outcome = 'unexpected';
@@ -263,8 +265,7 @@ async function approve(page, origin, index, accepted, subject) {
   assert.equal(await page.getByText('Read one chapter from ' + peer + '.', {exact: true}).filter({visible: true}).count(), 0);
   const decision = page.getByTestId(accepted ? 'approval-action-approve' : 'approval-action-request_changes');
   const decide = async () => {
-    await milestone('v2_decision_click', () => accepted
-      ? decision.dblclick({timeout: 6000}) : decision.click({timeout: 6000}));
+    await milestone('v2_decision_click', () => decision.click({timeout: 6000}));
     if (accepted) {
       // A disabled action can mean submission is still in flight.
       await milestone('v2_approve_card_closed', () => decision.waitFor({state: 'hidden', timeout: 10000}));
@@ -305,7 +306,7 @@ async function approve(page, origin, index, accepted, subject) {
       }
       throw new Error('approval terminal reply not observed');
     });
-    await milestone('v2_approve_own_readback', () => readApprovedPlan(
+    const limits = await milestone('v2_approve_own_readback', () => readApprovedPlan(
       timeout => action(page, 'get_plan', {book_id: books[index]}, timeout, true),
       proposal,
       (attempt, httpStatus, limits, outcome) => console.log(JSON.stringify({
@@ -313,7 +314,7 @@ async function approve(page, origin, index, accepted, subject) {
         attempt, httpStatus, limits, outcome,
       })),
     ));
-    return proposal;
+    return {proposal, limits};
   };
   if (!accepted) return decide();
   return observeApproval(page, workflowSocket, origin, evidence => console.log(JSON.stringify({
@@ -368,6 +369,23 @@ export async function checkReaderPrivacy(sessions, proposals, invoke = action) {
   if (primary) throw primary;
 }
 
+export async function waitForReaderWindow(limits, deadline, {
+  now = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
+  const {limit, remaining, reset} = limits;
+  assert(limit === 60 && Number.isInteger(remaining) && remaining >= 0 && remaining < limit
+    && Number.isInteger(reset) && reset >= 0 && reset <= 60, 'shared rate-window receipt missing');
+  // Reset is the oldest hit's expiry in the rolling window, rounded down.
+  // Wait for all hits through A's read to age out, not just that first hit.
+  const resumeAt = now() + 61000;
+  if (resumeAt + 30000 > deadline) throw new Error('reader B rate window exceeds fixture deadline');
+  await sleep(resumeAt - now());
+  if (now() < resumeAt || now() + 30000 > deadline) {
+    throw new Error('reader B rate window did not complete within fixture deadline');
+  }
+}
+
 export async function exerciseReaderV2({browser, origin, issuer, actor, readers, mode}) {
   assert.equal(readers.length, 2);
   assert.equal(new Set([actor.subject, ...readers.map(reader => reader.subject)]).size, 3);
@@ -397,13 +415,14 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
     await approve(page, origin, 0, false);
   } else if (mode === 'confirm') {
+    const deadline = performance.now() + 150000;
     const a = await signIn(browser, origin, issuer, readers[0]);
+    const first = await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true, readers[0].subject));
+    await milestone('v2_reader_window', () => waitForReaderWindow(first.limits, deadline));
     const b = await signIn(browser, origin, issuer, readers[1]);
     assert.notEqual(a.context, b.context);
-    const proposals = [
-      await milestone('v2_confirm_reader_a', () => approve(a.page, origin, 0, true, readers[0].subject)),
-      await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true, readers[1].subject)),
-    ];
+    const second = await milestone('v2_confirm_reader_b', () => approve(b.page, origin, 1, true, readers[1].subject));
+    const proposals = [first.proposal, second.proposal];
     await milestone('v2_confirm_privacy', () => checkReaderPrivacy([a, b], proposals));
     await verifyReaderPersistence([a, b], async ({page}, index) => {
       const stored = await readPlanAfterReload(page, origin, readers[index].subject, books[index]);

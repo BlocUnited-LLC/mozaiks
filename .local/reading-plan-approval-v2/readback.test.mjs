@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {observeApproval, readApprovedPlan} from './reader-v2.mjs';
+import {observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -97,4 +97,29 @@ test('approval observer distinguishes rejected POST, matching dismissal, and no 
     assert.equal(page.listenerCount('response'), 0);
     assert.equal(socket.listenerCount('framereceived'), 0);
   }
+});
+
+test('reader B is held for a full rolling window, beyond first reported reset', async () => {
+  let time = 20000;
+  const sample = {limit: 60, remaining: 6, reset: 49};
+  const calls = [];
+  await waitForReaderWindow(sample, 150000, {
+    now: () => time, sleep: async ms => { calls.push(ms); time += ms; },
+  });
+  assert.deepEqual(calls, [61000]);
+  assert.equal(time, 81000);
+});
+
+test('reader B fails closed on missing rate evidence or insufficient deadline', async () => {
+  const hooks = {now: () => 60000, sleep: async () => assert.fail('must not sleep')};
+  await assert.rejects(waitForReaderWindow({}, 150000, hooks), /receipt missing/);
+  await assert.rejects(waitForReaderWindow({limit: 60, remaining: 0, reset: 47}, 150000, hooks),
+    /exceeds fixture deadline/);
+});
+
+test('reader B fails closed if the scheduled window wait overruns the deadline', async () => {
+  let time = 20000;
+  await assert.rejects(waitForReaderWindow({limit: 60, remaining: 0, reset: 47}, 150000, {
+    now: () => time, sleep: async () => { time = 130000; },
+  }), /did not complete within fixture deadline/);
 });
