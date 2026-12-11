@@ -35,6 +35,10 @@ def test_job_provisions_handoffs_runs_boot_and_cleans_after_setup_failure(tmp_pa
             value = json.dumps([{"Id": network, "Internal": True, "EnableIPv6": False,
                                  "Labels": {LABEL: labels[0]}, "Options": {GATEWAY: "isolated"}}])
         elif args[0] == "create":
+            if args[args.index("--name") + 1].endswith("-db"):
+                assert args[args.index("--user") + 1] == "999:999"
+                assert "--cap-drop=ALL" in args and "--publish" not in args
+                assert {item.split(":")[0] for item in args if "uid=999,gid=999,mode=0700" in item} == {"/data/db", "/data/configdb"}
             cid = str(len(containers) + 1) * 64
             containers[cid] = labels[0]
             value = cid
@@ -42,9 +46,13 @@ def test_job_provisions_handoffs_runs_boot_and_cleans_after_setup_failure(tmp_pa
             value = args[1]
         elif args[:2] == ["container", "inspect"]:
             item = args[-1]
-            value = json.dumps([{"Id": item, "Config": {"Labels": {LABEL: containers[item]}}}])
+            value = json.dumps([{"Id": item, "Config": {"Labels": {LABEL: containers[item]}},
+                                 "State": {"Running": False, "ExitCode": 73}}])
         elif args[0] == "exec":
             assert args[1] in containers
+            if "mongosh" in args:
+                assert args[args.index("--host") + 1] == "127.0.0.1"
+                assert args[args.index("--port") + 1] == "27017"
             failed_peer = {"keycloak_readiness": "1", "peer_mongo_readiness": "2", "host_mongo_readiness": "3"}.get(fail)
             if failed_peer and args[1] == failed_peer * 64:
                 raise subprocess.CalledProcessError(73, ["never-print-this-command"])
@@ -85,6 +93,8 @@ def test_job_provisions_handoffs_runs_boot_and_cleans_after_setup_failure(tmp_pa
         log = capsys.readouterr().out
         assert f"phase={fail} result=failed class=command_exit exit=73" in log
         assert "never-print-this-command" not in log
+        if fail == "peer_mongo_readiness":
+            assert "peer_mongo_running=false exit=73" in log
         if cleanup_error:
             assert "phase=owned_cleanup result=failed class=command_exit exit=81" in log
         else:

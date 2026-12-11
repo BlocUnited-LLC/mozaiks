@@ -1,4 +1,5 @@
 """Own the disposable Ubuntu issuer, stores, and callback run."""
+import contextlib
 import json
 import os
 import re
@@ -105,7 +106,9 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
         phase = "peer_mongo_allocate"
         peer = create(["create", "--name", job + "-db", "--label", label, "--pull=never",
                        "--network", network, "--dns", "127.0.0.1", "--cap-drop=ALL",
-                       "--tmpfs", "/data/db:rw,nosuid,nodev,size=512m", mongo_image,
+                       "--user", "999:999", "--security-opt", "no-new-privileges",
+                       "--tmpfs", "/data/db:rw,nosuid,nodev,size=512m,uid=999,gid=999,mode=0700",
+                       "--tmpfs", "/data/configdb:rw,nosuid,nodev,size=16m,uid=999,gid=999,mode=0700", mongo_image,
                        "mongod", "--bind_ip_all", "--quiet"])
         phase = "host_mongo_allocate"
         host_db = create(["create", "--name", job + "-store", "--label", label, "--pull=never",
@@ -113,8 +116,8 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
                           "/data/db:rw,nosuid,nodev,size=512m", mongo_image, "mongod", "--bind_ip_all", "--quiet"])
         for phase, identity, probe in (
             ("keycloak_readiness", keycloak, ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]),
-            ("peer_mongo_readiness", peer, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
-            ("host_mongo_readiness", host_db, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
+            ("peer_mongo_readiness", peer, ["mongosh", "--host", "127.0.0.1", "--port", "27017", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
+            ("host_mongo_readiness", host_db, ["mongosh", "--host", "127.0.0.1", "--port", "27017", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
         ):
             deadline = monotonic() + 30
             while True:
@@ -123,6 +126,15 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
                     break
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                     if monotonic() >= deadline:
+                        if phase == "peer_mongo_readiness":
+                            with contextlib.suppress(Exception):
+                                row, = json.loads(command("container", "inspect", identity))
+                                if row["Id"] == identity and row["Config"]["Labels"].get(LABEL) == job:
+                                    state = row["State"]
+                                    running, exit_code = state["Running"], state["ExitCode"]
+                                    if type(running) is bool and type(exit_code) is int and 0 <= exit_code <= 255:
+                                        print(f"reading_plan_peer_mongo_running={str(running).lower()} exit={exit_code}",
+                                              flush=True)
                         raise
                     sleep(0.5)
         phase = "private_handoff"
