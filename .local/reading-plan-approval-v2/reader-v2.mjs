@@ -65,8 +65,8 @@ async function assertIdentity(page, subject) {
     subject, {timeout: 6000});
 }
 
-function action(page, name, fields) {
-  return page.evaluate(async ({name, fields}) => {
+function action(page, name, fields, timeout = 4000, observeLimit = false) {
+  return page.evaluate(async ({name, fields, timeout, observeLimit}) => {
     const token = await window.mozaiksAuth.getAccessToken();
     if (!token) throw new Error('missing reader session');
     const url = new URL('/api/modules/books/' + name, location.origin);
@@ -75,9 +75,22 @@ function action(page, name, fields) {
     if (method === 'GET') url.searchParams.set('book_id', fields.book_id);
     else headers['Content-Type'] = 'application/json';
     const response = await fetch(url, {method, headers, redirect: 'error',
-      body: method === 'POST' ? JSON.stringify(fields) : undefined, signal: AbortSignal.timeout(4000)});
-    return {status: response.status, data: await response.json()};
-  }, {name, fields});
+      body: method === 'POST' ? JSON.stringify(fields) : undefined, signal: AbortSignal.timeout(timeout)});
+    const result = {status: response.status};
+    if (observeLimit && response.status !== 200) await response.body?.cancel();
+    else result.data = await response.json();
+    if (observeLimit) {
+      result.limits = {};
+      for (const [key, header] of Object.entries({
+        retry_after: 'Retry-After', limit: 'X-RateLimit-Limit',
+        remaining: 'X-RateLimit-Remaining', reset: 'X-RateLimit-Reset',
+      })) {
+        const raw = response.headers.get(header);
+        if (raw && /^[0-9]{1,9}$/.test(raw)) result.limits[key] = Number(raw);
+      }
+    }
+    return result;
+  }, {name, fields, timeout, observeLimit});
 }
 
 export async function readPlanAfterReload(page, origin, subject, bookId) {
@@ -100,7 +113,67 @@ export async function readPlanAfterReload(page, origin, subject, bookId) {
   return milestone('v2_reload_fetch', () => action(page, 'get_plan', {book_id: bookId}));
 }
 
+async function admittedTurns() {
+  const response = await fetch('http://127.0.0.1:18763/receipt', {
+    redirect: 'error', signal: AbortSignal.timeout(1000),
+  });
+  assert.equal(response.status, 200);
+  const {admitted} = await response.json();
+  assert(Number.isInteger(admitted) && admitted >= 0 && admitted <= 9);
+  return admitted;
+}
+
+export async function readApprovedPlan(read, proposal, report, {
+  now = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
+  const deadline = now() + 7000;
+  for (let attempt = 1; attempt <= 12 && now() < deadline; attempt += 1) {
+    let result;
+    try {
+      result = await read(Math.min(4000, Math.ceil(deadline - now())));
+    } catch (error) {
+      report(attempt, undefined, {}, /TimeoutError/.test(error?.name || '') ||
+        /TimeoutError/.test(error?.message || '') ? 'timeout' : 'request_error');
+      throw error;
+    }
+    const {status, data, limits = {}} = result;
+    if (now() >= deadline) {
+      report(attempt, status, limits, 'deadline');
+      break;
+    }
+    if (status === 200 && data?.plan === proposal) {
+      report(attempt, status, limits, 'matched');
+      assert.deepEqual(data, {plan: proposal});
+      return;
+    }
+    let delay;
+    let outcome = 'unexpected';
+    if (status === 429) {
+      const seconds = limits.retry_after;
+      if (!Number.isInteger(seconds) || seconds < 0) outcome = 'retry_after_unavailable';
+      else {
+        // A zero-second hint must still not recreate the fast polling loop.
+        delay = Math.max(1000, seconds * 1000);
+        outcome = 'rate_backoff';
+      }
+    } else if (status === 200 && data?.plan === null) {
+      delay = 250;
+      outcome = 'not_ready';
+    }
+    if (delay !== undefined && (attempt === 12 || delay >= deadline - now())) {
+      report(attempt, status, limits, 'deadline');
+      break;
+    }
+    report(attempt, status, limits, outcome);
+    if (delay === undefined) throw new Error('approved-plan readback rejected: ' + outcome);
+    await sleep(delay);
+  }
+  throw new Error('approved-plan readback deadline or attempt limit reached');
+}
+
 async function approve(page, origin, index, accepted, subject) {
+  const startingTurns = accepted ? await admittedTurns() : null;
   const marker = markers[index];
   const peer = markers[1 - index];
   await milestone('v2_owned_row', () =>
@@ -167,16 +240,24 @@ async function approve(page, origin, index, accepted, subject) {
     const auth = window.mozaiksAuth;
     return (await auth?.getCurrentUser())?.id === expected && Boolean(await auth.getAccessToken());
   }, subject, {timeout: 6000}));
-  await milestone('v2_approve_own_readback', async () => {
-    let result;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      result = await action(page, 'get_plan', {book_id: books[index]});
-      if (result.status === 200 && result.data?.plan === proposal) break;
-      await new Promise(resolve => setTimeout(resolve, 250));
+  await milestone('v2_approve_terminal_reply', async () => {
+    // This is the admitted terminal reply after the approval-tool result.
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const turns = await admittedTurns();
+      if (turns === startingTurns + 3) return;
+      assert(turns < startingTurns + 3);
+      await new Promise(resolve => setTimeout(resolve, 200));
     }
-    seedHttp('v2_approve_own_readback', result.status);
-    assert.deepEqual(result, {status: 200, data: {plan: proposal}});
+    throw new Error('approval terminal reply not observed');
   });
+  await milestone('v2_approve_own_readback', () => readApprovedPlan(
+    timeout => action(page, 'get_plan', {book_id: books[index]}, timeout, true),
+    proposal,
+    (attempt, httpStatus, limits, outcome) => console.log(JSON.stringify({
+      phase: 'v2_approve_own_readback', reader: index === 0 ? 'a' : 'b',
+      attempt, httpStatus, limits, outcome,
+    })),
+  ));
   return proposal;
 }
 
