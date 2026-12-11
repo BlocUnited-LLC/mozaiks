@@ -10,6 +10,12 @@
   After startup, the current run writes fresh logs and artifacts normally.
   Use -KeepLogsBetweenRuns and/or -KeepRuntimeArtifactsBetweenRuns to preserve
   previous-run files when starting the next run.
+
+  Generated apps are tested in a local Docker image named by
+  MOZAIKS_APP_RUNTIME_IMAGE_ID. Unless that is already set, the backend is
+  started with one built from this checkout (see validator-image.ps1).
+  -ValidatorImageId passes an ID resolved by the caller; -SkipValidatorImage
+  builds nothing, and a value already set in the shell or .env still applies.
 #>
 
 param(
@@ -24,6 +30,8 @@ param(
   [string]$PlatformPath = "",
   [string]$AppWorkspacePath = "",
   [switch]$ForceStop,
+  [string]$ValidatorImageId = "",
+  [switch]$SkipValidatorImage,
   [switch]$CleanRuntimeArtifactsOnStart,
   [switch]$CleanRuntimeArtifactsOnExit,
   [switch]$KeepLogsBetweenRuns,
@@ -36,6 +44,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 . "$PSScriptRoot/dev-path-selection.ps1"
+. "$PSScriptRoot/validator-image.ps1"
 
 $appSelection = Set-DevAppSelection -RepoRoot $RepoRoot -SurfaceName "backend" -PlatformPath $PlatformPath -AppWorkspacePath $AppWorkspacePath
 Write-Host $appSelection.Message -ForegroundColor DarkCyan
@@ -155,8 +164,19 @@ if (Test-Path -LiteralPath $repoEnvFile) {
   $uvicornArgs += @("--env-file", $repoEnvFile)
 }
 
+if (-not $ValidatorImageId -and -not $SkipValidatorImage) {
+  $ValidatorImageId = Resolve-ValidatorImage -RepoRoot $RepoRoot -PythonCommand $pythonCmd -LogPrefix "[backend]"
+}
+
 Write-Host "[backend] Starting uvicorn on $BindHost`:$Port..." -ForegroundColor Cyan
 Write-Host "[backend] Command: $pythonCmd $($uvicornArgs -join ' ')" -ForegroundColor DarkGray
+
+# Set for the backend process only, and restored afterwards. uvicorn's
+# --env-file never overrides a variable that is already set.
+$previousValidatorImageId = $env:MOZAIKS_APP_RUNTIME_IMAGE_ID
+if ($ValidatorImageId) {
+  $env:MOZAIKS_APP_RUNTIME_IMAGE_ID = $ValidatorImageId
+}
 
 $backendExitCode = 0
 try {
@@ -164,6 +184,7 @@ try {
   $backendExitCode = $LASTEXITCODE
 }
 finally {
+  $env:MOZAIKS_APP_RUNTIME_IMAGE_ID = $previousValidatorImageId
   if ($CleanRuntimeArtifactsOnExit) {
     Write-Host "[backend] Cleaning runtime artifacts after shutdown..." -ForegroundColor Cyan
     & "$PSScriptRoot/clean-runtime-artifacts.ps1" -Quiet

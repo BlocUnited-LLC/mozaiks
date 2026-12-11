@@ -278,6 +278,49 @@ def test_operator_strategy_cannot_be_overridden_by_build_inputs(requested, conte
     assert (strategy, reason) == ("e2b", "resolved from environment")
 
 
+_IMAGE_ID = "sha256:" + "b" * 64
+
+
+@pytest.mark.parametrize(
+    ("env", "blocked"),
+    [
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "docker"}, True),
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": " Docker ", "MOZAIKS_APP_RUNTIME_IMAGE_ID": ""}, True),
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "docker", "MOZAIKS_APP_RUNTIME_IMAGE_ID": "mozaiks-sandbox:local"}, True),
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "docker", "MOZAIKS_APP_RUNTIME_IMAGE_ID": f" {_IMAGE_ID} "}, False),
+        # E2B hosts may have no local Docker, and automatic or skipped
+        # validation has no operator requirement to enforce early.
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "e2b"}, False),
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "skip"}, False),
+        ({}, False),
+        ({"MOZAIKS_APP_VALIDATION_STRATEGY": "invalid"}, False),
+    ],
+)
+def test_explicit_docker_validation_requires_a_pinned_test_image(env, blocked):
+    from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+        app_validation_setup_error,
+    )
+
+    error = app_validation_setup_error(env)
+
+    assert (error is not None) is blocked
+    if blocked:
+        assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in error
+        assert "infra/docker/Dockerfile.preview" in error
+        assert "scripts/run-studio.ps1" in error
+
+
+def test_configured_test_image_id_must_be_immutable():
+    from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+        configured_app_runtime_image_id,
+    )
+
+    assert configured_app_runtime_image_id({"MOZAIKS_APP_RUNTIME_IMAGE_ID": f" {_IMAGE_ID}\n"}) == _IMAGE_ID
+    for value in ("", "mozaiks-sandbox:local", _IMAGE_ID.upper(), _IMAGE_ID[:-1], f"{_IMAGE_ID}0"):
+        assert configured_app_runtime_image_id({"MOZAIKS_APP_RUNTIME_IMAGE_ID": value}) is None
+    assert configured_app_runtime_image_id({}) is None
+
+
 def test_invalid_operator_strategy_fails_before_a_build_can_override_it():
     from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
         resolve_app_validation_strategy,
