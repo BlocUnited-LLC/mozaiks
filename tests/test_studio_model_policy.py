@@ -44,6 +44,23 @@ async def test_picker_lists_only_configured_providers(monkeypatch, configured):
         assert await policy.select_studio_model(_principal(), "openai") == "openai"
 
 
+@pytest.mark.parametrize("saved", [False, True], ids=["operator-default", "saved-policy"])
+@pytest.mark.asyncio
+async def test_unavailable_configured_gemini_requires_explicit_choice(monkeypatch, saved):
+    document = {"default": "gemini", "allowed": ["gemini", "openai"]} if saved else None
+    monkeypatch.setattr(policy, "_collection", lambda: AsyncMock(find_one=AsyncMock(return_value=document)))
+    monkeypatch.setattr(policy, "load_control_plane_config", lambda: AsyncMock(model_override="gemini"))
+    monkeypatch.setattr(policy, "_configured_models", lambda: {"openai"})
+    principal = _principal()
+    catalog = await policy.studio_model_options(principal)
+    assert catalog["default"] is None
+    assert [model["id"] for model in catalog["models"]] == ["openai"]
+    with pytest.raises(HTTPException, match="Gemini is unavailable") as error:
+        await policy.select_studio_model(principal, None)
+    assert error.value.status_code == 422
+    assert await policy.select_studio_model(principal, "openai") == "openai"
+
+
 @pytest.mark.parametrize("saved", [False, True])
 @pytest.mark.asyncio
 async def test_explicit_openai_default_remains_available(monkeypatch, saved):
