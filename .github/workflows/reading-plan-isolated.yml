@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 395e72f3b82de3f3f594a13cbcf86359f057f5e3
+          ref: 08d05134fb7b7bbb29d080d4e39df5531b1d8dd8
           path: joined-product
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,7 +31,7 @@ jobs:
       - name: Verify and compose exact fixture sources
         run: |
           set -euo pipefail
-          test "$(git -C joined-product rev-parse HEAD)" = 395e72f3b82de3f3f594a13cbcf86359f057f5e3
+          test "$(git -C joined-product rev-parse HEAD)" = 08d05134fb7b7bbb29d080d4e39df5531b1d8dd8
           test "$(git -C fixture-source rev-parse HEAD)" = 59ae81c08d3578cf25345156ea77fb6629a64084
           grep -qx 'MIT License' joined-product/LICENSE
           mkdir -p joined-product/.local/reading-plan-approval joined-product/.local/reading-list-mongo joined-product/.local/reading-pair-portable
