@@ -1,4 +1,4 @@
-name: Reading Plan isolated callback control
+name: Reading Plan callback boot diagnostics
 on:
   push:
     branches: [test/factory-launcher-boundary]

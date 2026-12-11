@@ -100,6 +100,7 @@ async def main(root):
     receipt = private_json(root, "reading-list-workbench.json")
     settings = private_json(root, "reading-callback-job.json")
     actor = private_json(root, "reading-callback-actor.json")
+    print("reading_plan_callback_stage=draft_readback", flush=True)
     record = await get_artifact_store().get_build_record(app_id=receipt["appId"], build_record_id=receipt["artifactId"])
     if record is None or record.build_family != "app_bundle" or record.lifecycle_status != "draft":
         raise ValueError("registered fixture draft missing")
@@ -113,11 +114,14 @@ async def main(root):
     preview = verify_draft(receipt, record, await store.list(), digest,
                            record.canonical_inputs_version.get("workflow_bundle"))
     try:
+        print("reading_plan_callback_stage=preview_egress", flush=True)
         inventory, active = verify_namespace(receipt=receipt, preview_id=preview["session_id"], job=settings["job"],
             network_id=settings["networkId"], identity_id=settings["identityId"], image_id=settings["browserImage"])
+        print("reading_plan_callback_stage=browser_callback", flush=True)
         run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                      issuer="http://127.0.0.1:18182/realms/native-fixture", **inventory)
     finally:
+        print("reading_plan_callback_stage=preview_teardown", flush=True)
         await get_artifact_preview_sessions().stop(preview["sandbox_id"])
         if any(row.get("sandbox_id") == preview["sandbox_id"] for row in await store.list()):
             raise RuntimeError("exact preview teardown unconfirmed")

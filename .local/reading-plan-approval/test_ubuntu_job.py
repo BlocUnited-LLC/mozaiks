@@ -109,3 +109,20 @@ def test_job_provisions_handoffs_runs_boot_and_cleans_after_setup_failure(tmp_pa
         assert calls[0][0][:2] == ["-m", "pytest"]
         assert calls[1][0][0].endswith("boot_callback.py")
     assert not containers and not network_live
+
+def test_stage_receipts_allowlist_drops_paths_and_arbitrary_child_logs():
+    from ubuntu_job import safe_callback_receipts
+
+    source = "\n".join([
+        "reading_plan_callback_stage=entry_imports",
+        "reading_plan_callback_stage=issuer_stage",
+        "reading_plan_callback_stage=private/path",
+        "reading_plan_fixture_boot=failed category=ModuleNotFoundError",
+        "reading_plan_fixture_boot=failed category=CalledProcessError private-output",
+        "full raw child output",
+    ])
+    assert list(safe_callback_receipts(source)) == [
+        "reading_plan_callback_stage=entry_imports",
+        "reading_plan_callback_stage=issuer_stage",
+        "reading_plan_fixture_boot=failed category=ModuleNotFoundError",
+    ]

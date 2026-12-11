@@ -47,6 +47,22 @@ def realm_payload(owner, secret):
     }
 
 
+CALLBACK_STAGES = frozenset(
+    "entry_imports|job_config|product_imports|registrar_config|handoff|artifact_resolve|preview_allocate|preview_sync|identity_inspect|issuer_stage|issuer_start|issuer_host_discovery|issuer_preview_discovery|model_stage|model_start|model_readiness|preview_start|launch_handoff|draft_readback|preview_egress|browser_callback|preview_teardown".split("|")
+)
+
+
+def safe_callback_receipts(output):
+    for line in output.splitlines():
+        if line.removeprefix("reading_plan_callback_stage=") in CALLBACK_STAGES and line.startswith(
+            "reading_plan_callback_stage="
+        ):
+            yield line
+        elif re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
+                          r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired"
+                          r"|ImportError|ModuleNotFoundError|IndexError|FileNotFoundError)", line):
+            yield line
+
 def report_failure(phase, error):
     if isinstance(error, subprocess.CalledProcessError):
         category = "command_exit"
@@ -166,10 +182,8 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
             result = subprocess.run([sys.executable, "-B", *args], env=environment,
                                     text=True, capture_output=True, timeout=timeout)
             if result.returncode:
-                for row in (result.stdout + result.stderr).splitlines():
-                    if re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
-                                    r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired)", row):
-                        print(row, flush=True)
+                for row in safe_callback_receipts(result.stdout + result.stderr):
+                    print(row, flush=True)
                 raise subprocess.CalledProcessError(result.returncode, "fixture_python")
         call = python or invoke
         phase = "draft_seed"
