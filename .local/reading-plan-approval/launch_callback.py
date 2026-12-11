@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -92,6 +93,46 @@ def verify_namespace(*, receipt, preview_id, job, network_id, identity_id, image
     return inventory, active
 
 
+def v2_mongo_snapshot(root, *, docker, preview_id, app_id, readers, settled):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).parent.with_name("reading-plan-approval-v2")))
+    from durable_receipt import verify_book_snapshots
+    from fixture_v2 import BOOKS
+
+    if not ID.fullmatch(preview_id) or not re.fullmatch(r"reading-fixture-[a-f0-9]{12}", app_id):
+        raise ValueError("unexpected v2 snapshot target")
+    query = """
+import hashlib, json, sys
+from pymongo import MongoClient
+app = sys.stdin.read().strip()
+prefix = hashlib.sha256(app.encode()).hexdigest()[:8] + '__books__'
+with MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000) as client:
+    database = client['mozaiks_preview']
+    names = [name for name in database.list_collection_names()
+             if name.rsplit('_' + prefix, 1)[-1] == 'books' and '_' + prefix in name]
+    if len(names) != 1:
+        raise RuntimeError('exact disposable Books store missing')
+    rows = list(database[names[0]].find({'app_id': app}, {
+        '_id': 0, 'book_id': 1, 'user_id': 1, 'marker': 1, 'reading_plan': 1, 'committed_plan_writes': 1
+    }).limit(3))
+    print(json.dumps(rows))
+"""
+    expected = {
+        reader["book_id"]: (
+            reader["subject"], f"Read one chapter from {BOOKS[reader['book_id']]}." if settled else None,
+            int(settled),
+        )
+        for reader in readers
+    }
+    result = docker(["exec", "-i", preview_id, "python", "-IB", "-c", query], timeout=8, input=app_id + "\n")
+    verify_book_snapshots(json.loads(result.stdout), expected)
+    # Persist only the checked phase. Mongo row values stay in memory.
+    name = "reading-v2-settled.json" if settled else "reading-v2-empty.json"
+    with (root / name).open("x", encoding="utf-8") as stream:
+        json.dump({"verified": True, "committedWrites": 2 if settled else 0}, stream)
+
+
 async def main(root):
     from mozaiksai.core.artifacts import get_artifact_store
     from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
@@ -120,8 +161,46 @@ async def main(root):
         inventory, active = verify_namespace(receipt=receipt, preview_id=preview["session_id"], job=settings["job"],
             network_id=settings["networkId"], identity_id=settings["identityId"], image_id=settings["browserImage"])
         print("reading_plan_callback_stage=browser_callback", flush=True)
-        run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
-                     issuer=issuer, **inventory)
+        if receipt.get("fixtureVersion") == "reader-v2":
+            import sys
+
+            sys.path.insert(0, str(Path(__file__).parent.with_name("reading-plan-approval-v2")))
+            from fixture_v2 import BOOKS, PRODUCT_COMMIT, SOURCE_ARCHIVE_SHA256
+
+            readers = private_json(root, "reading-synthetic-readers.json")
+            if (receipt["productCommit"], receipt["sourceArchiveSha256"]) != (PRODUCT_COMMIT, SOURCE_ARCHIVE_SHA256):
+                raise ValueError("v2 provenance mismatch")
+            if ([reader["book_id"] for reader in readers] != list(BOOKS)
+                    or len({actor["subject"], *(reader["subject"] for reader in readers)}) != 3
+                    or any(not reader["username"].startswith("fixture-reader-") for reader in readers)):
+                raise ValueError("independent v2 fixture readers required")
+            for mode in ("seed", "cancel", "confirm"):
+                run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
+                             issuer=issuer, readers=readers, mode=mode, **inventory)
+                preview_id = preview["session_id"]
+                count = {"seed": 0, "cancel": 3, "confirm": 9}[mode]
+                check = f"""
+import time, urllib.error, urllib.request
+for _ in range(15):
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:18763/count/{count}', timeout=1) as receipt:
+            assert receipt.status == 204
+        break
+    except urllib.error.HTTPError:
+        time.sleep(0.2)
+else:
+    raise RuntimeError('synthetic physical request count mismatch')
+"""
+                docker(["exec", preview_id, "python", "-IB", "-c", check], timeout=8)
+                # Keep the zero-write checks independently attributable.
+                phase_root = root / ("v2-" + mode)
+                phase_root.mkdir(mode=0o700)
+                v2_mongo_snapshot(phase_root, docker=docker, preview_id=preview_id,
+                                  app_id=receipt["appId"], readers=readers, settled=(mode == "confirm"))
+                print(f"reading_plan_browser_phase=v2_mongo_{mode} result=passed", flush=True)
+        else:
+            run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
+                         issuer=issuer, **inventory)
     except BaseException as error:
         failure = error
         raise

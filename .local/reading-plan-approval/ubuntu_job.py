@@ -60,7 +60,7 @@ def safe_callback_receipts(output):
             yield line
         elif re.fullmatch(r"reading_plan_browser_phase=(browser_import|fixture_handoff|preview_http_preflight|credentialless_browser_start"
                           r"|preview_login|preview_navigation|preview_login_action|issuer_redirect|token_exchange|signed_callback|authorized_preview_read|browser_close|container_create"
-                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup) result=(failed|passed)", line):
+                          r"|container_attach|container_cleanup|client_deregistration|preview_cleanup|v2_seed|v2_cancel|v2_confirm|v2_mongo_seed|v2_mongo_cancel|v2_mongo_confirm) result=(failed|passed)", line):
             yield line
         elif re.fullmatch(r"reading_plan_preview_navigation_http=[1-5][0-9]{2}", line):
             yield line
@@ -84,7 +84,7 @@ def report_failure(phase, error):
     status = f" exit={code}" if type(code) is int and -255 <= code <= 255 else ""
     print(f"reading_plan_fixture_phase={phase} result=failed class={category}{status}", flush=True)
 
-def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None):
+def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None, reader_v2=False):
     images = (preview_image, browser_image, keycloak_image, mongo_image)
     if any(not image.startswith("sha256:") or not ID.fullmatch(image[7:]) for image in images):
         raise ValueError("fixture job only accepts immutable local images")
@@ -119,7 +119,15 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
         if (not info["Internal"] or info["EnableIPv6"] or info["Options"].get(GATEWAY) != "isolated"
                 or info["Labels"].get(LABEL) != job or info["Id"] != network):
             raise RuntimeError("fixture network boundary rejected")
-        private_write(root, "realm.json", realm_payload(owner, registrar_secret))
+        realm = realm_payload(owner, registrar_secret)
+        if reader_v2:
+            sys.path.insert(0, str(ROOT.with_name("reading-plan-approval-v2")))
+            from fixture_v2 import reader_identities, realm_with_readers
+
+            readers = reader_identities()
+            realm = realm_with_readers(realm, readers)
+            private_write(root, "reading-synthetic-readers.json", readers)
+        private_write(root, "realm.json", realm)
         # The image user can read only this synthetic import through its read-only mount.
         (root / "realm.json").chmod(0o644)
         phase = "keycloak_allocate"
@@ -194,9 +202,9 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
         call = python or invoke
         phase = "draft_seed"
         call(["-m", "pytest", "-q", "-s", "-o", "addopts=", "-p", "no:cacheprovider",
-              "--basetemp", str(root / "seed"), SEED], 95)
+              "--basetemp", str(root / "seed"), SEED.replace("[True]", "[reader-v2]") if reader_v2 else SEED], 95)
         phase = "callback_boot"
-        call([str(ROOT / "boot_callback.py"), str(root)], 210)
+        call([str(ROOT / "boot_callback.py"), str(root)], 270 if reader_v2 else 210)
         print("reading_plan_fixture_callback=passed", flush=True)
     except BaseException as error:
         failure = error
@@ -243,11 +251,13 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
         require_public_job(os.environ, sys.platform)
+        if sys.argv[1:] not in ([], ["--reader-v2"]):
+            raise ValueError("unknown fixture mode")
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="reading-approval-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             run_owned(Path(temporary), preview_image=os.environ["READING_PREVIEW_IMAGE"],
                       browser_image=os.environ["READING_BROWSER_IMAGE"],
-                      keycloak_image=os.environ["READING_KEYCLOAK_IMAGE"], mongo_image=os.environ["READING_MONGO_IMAGE"])
+                      keycloak_image=os.environ["READING_KEYCLOAK_IMAGE"], mongo_image=os.environ["READING_MONGO_IMAGE"], reader_v2=(sys.argv[1:] == ["--reader-v2"]))
     except Exception as error:
         print(f"reading_plan_fixture_job=failed category={type(error).__name__}", file=sys.stderr)
         raise SystemExit(1) from None

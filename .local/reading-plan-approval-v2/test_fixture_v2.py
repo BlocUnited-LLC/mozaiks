@@ -165,3 +165,16 @@ def test_independent_receipt_checks_cancel_save_and_replay():
     foreign = {**rows[0], "user_id": "synthetic-b"}
     with pytest.raises(ValueError, match="state mismatch"):
         verify_book_snapshots([foreign, rows[1]], expected)
+
+
+def test_public_browser_receipt_requires_exact_v2_phase(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    from callback_supervisor import browser_receipt
+
+    old = json.dumps({"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True})
+    assert browser_receipt(old)
+    assert not browser_receipt(old, expected_phase="v2_confirm")
+    assert not browser_receipt('{"phase":"v2_seed","status":"passed"}', expected_phase="v2_confirm")
+    assert browser_receipt('{"phase":"v2_confirm","status":"passed"}', expected_phase="v2_confirm")

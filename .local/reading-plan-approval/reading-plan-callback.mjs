@@ -19,7 +19,7 @@ try {
     assert(input.length <= 12000);
     if (input.endsWith("\n")) break;
   }
-  const {receipt, activePreview, actor, issuer} = JSON.parse(input);
+  const {receipt, activePreview, actor, issuer, mode, readers} = JSON.parse(input);
   assert.equal(new URL(issuer).host, '127.0.0.1:18182');
   assert.equal(new URL(issuer).pathname, '/realms/native-fixture');
   assert.equal(new URL(issuer).protocol, 'http:');
@@ -38,6 +38,12 @@ try {
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'credentialless_browser_start';
   browser = await chromium.launch({headless: true, args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server']});
+  if (mode) {
+    phase = 'v2_' + mode;
+    const {exerciseReaderV2} = await import('./reader-v2.mjs');
+    await exerciseReaderV2({browser, origin, issuer, actor, readers, mode});
+    console.log(JSON.stringify({phase, status: 'passed'}));
+  } else {
   const page = await browser.newPage();
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'preview_navigation';
@@ -78,6 +84,7 @@ try {
   });
   assert.equal(status, 200);
   console.log(JSON.stringify({phase, signedCallback: true, ownerRead: true}));
+  }
 } catch {
   console.error(JSON.stringify({phase, status: 'failed'}));
   process.exitCode = 1;

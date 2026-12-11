@@ -62,6 +62,14 @@ class ModelV2(Model):
     request_limit = MODEL_REQUEST_LIMIT
     reply = staticmethod(reply_v2)
 
+    def do_GET(self):
+        if self.path not in {"/count/0", "/count/3", "/count/9"}:
+            super().do_GET()
+            return
+        expected = int(self.path.rsplit("/", 1)[1])
+        self.send_response(204 if self.server.requests == expected else 409)
+        self.end_headers()
+
 
 if __name__ == "__main__":
     with HTTPServer(("127.0.0.1", 18763), ModelV2) as server:

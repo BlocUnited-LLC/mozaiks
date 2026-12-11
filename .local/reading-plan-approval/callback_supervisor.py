@@ -36,11 +36,11 @@ def callback_input(*, receipt, active_preview, actor, issuer):
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
-    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close",
+    "signed_callback", "token_exchange", "authorized_preview_read", "browser_close", "v2_seed", "v2_cancel", "v2_confirm",
 })
 
 
-def browser_receipt(output):
+def browser_receipt(output, *, expected_phase=None):
     if not isinstance(output, str):
         return False
     complete = False
@@ -56,15 +56,23 @@ def browser_receipt(output):
                 print(f"reading_plan_preview_navigation_http={status}", flush=True)
             if value.get("status") in ("failed", "passed"):
                 print(f"reading_plan_browser_phase={phase} result={value['status']}", flush=True)
-            if value == {"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True}:
+            if expected_phase is None and value == {"phase": "authorized_preview_read", "signedCallback": True, "ownerRead": True}:
                 print("reading_plan_browser_phase=authorized_preview_read result=passed", flush=True)
+                complete = True
+            if expected_phase is not None and value == {"phase": expected_phase, "status": "passed"}:
                 complete = True
     return complete
 
 
-def run_callback(docker, *, receipt, active_preview, actor, issuer, **inventory):
+def run_callback(docker, *, receipt, active_preview, actor, issuer, readers=None, mode=None, **inventory):
     """Use the host owner's bounded Docker command runner, never a mounted socket."""
     data = callback_input(receipt=receipt, active_preview=active_preview, actor=actor, issuer=issuer)
+    if mode is not None:
+        if receipt.get("fixtureVersion") != "reader-v2" or mode not in {"seed", "cancel", "confirm"}:
+            raise ValueError("unexpected reader fixture mode")
+        data = json.loads(data)
+        data.update(mode=mode, readers=readers)
+        data = json.dumps(data)
     command = browser_command(**inventory)
     name = inventory["job"] + "-browser"
     phase = "container_create"
@@ -77,7 +85,7 @@ def run_callback(docker, *, receipt, active_preview, actor, issuer, **inventory)
         print("reading_plan_browser_phase=container_create result=passed", flush=True)
         phase = "container_attach"
         outcome = docker(["start", "-ai", container_id], input=data + "\n", timeout=90)
-        if not browser_receipt(outcome.stdout):
+        if not browser_receipt(outcome.stdout, expected_phase=f"v2_{mode}" if mode else None):
             raise RuntimeError("missing exact signed callback receipt")
     except BaseException as error:
         failure = error

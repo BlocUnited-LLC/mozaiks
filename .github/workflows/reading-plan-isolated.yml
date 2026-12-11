@@ -36,6 +36,8 @@ jobs:
           grep -qx 'MIT License' joined-product/LICENSE
           mkdir -p joined-product/.local/reading-plan-approval joined-product/.local/reading-list-mongo joined-product/.local/reading-pair-portable
           cp .local/reading-plan-approval/* joined-product/.local/reading-plan-approval/
+          cp -R .local/reading-plan-approval-v2 joined-product/.local/reading-plan-approval-v2
+          cp .local/reading-plan-approval-v2/reader-v2.mjs joined-product/.local/reading-plan-approval/
           cp fixture-source/.local/reading-list-mongo/{luna_chat_capture,test_luna_reading_design_save}.py joined-product/.local/reading-list-mongo/
           cp fixture-source/.local/reading-pair-portable/{seed_runner,portable_pair}.py joined-product/.local/reading-pair-portable/
           echo "aaecf7e5c26a5ec9838f522285cb6f034bd86c17044a91a7d850312dc361d5a1  joined-product/.local/reading-plan-approval/approval-overlay.zip" | sha256sum --check
@@ -66,4 +68,4 @@ jobs:
         working-directory: joined-product
         env:
           MONGO_URI: mongodb://127.0.0.1:27028/mozaiksai
-        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py
+        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py --reader-v2

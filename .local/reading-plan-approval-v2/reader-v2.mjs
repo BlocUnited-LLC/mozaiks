@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+
+const books = ['fixture-reader-a-book', 'fixture-reader-b-book'];
+const markers = ['SYNTHETIC_BOOK_MARKER_A', 'SYNTHETIC_BOOK_MARKER_B'];
+
+async function signIn(browser, origin, issuer, identity) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(origin + '/login', {timeout: 9000, waitUntil: 'domcontentloaded'});
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click({timeout: 8000});
+  const authorization = new URL(issuer + '/protocol/openid-connect/auth');
+  await page.waitForURL(url => url.origin === authorization.origin && url.pathname === authorization.pathname,
+    {timeout: 8000, waitUntil: 'domcontentloaded'});
+  await page.locator('#username').fill(identity.username, {timeout: 5000});
+  await page.locator('#password').fill(identity.password, {timeout: 5000});
+  const exchange = page.waitForResponse(response => response.url() === issuer + '/protocol/openid-connect/token'
+    && response.request().method() === 'POST', {timeout: 10000});
+  const [tokenResponse] = await Promise.all([exchange, page.locator('#kc-login').click({timeout: 5000})]);
+  assert.equal(tokenResponse.status(), 200);
+  await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 10000});
+  await assertIdentity(page, identity.subject);
+  return {context, page};
+}
+
+async function assertIdentity(page, subject) {
+  await page.waitForFunction(async expected => (await window.mozaiksAuth?.getCurrentUser?.())?.id === expected,
+    subject, {timeout: 6000});
+}
+
+function action(page, name, fields) {
+  return page.evaluate(async ({name, fields}) => {
+    const token = await window.mozaiksAuth.getAccessToken();
+    if (!token) throw new Error('missing reader session');
+    const url = new URL('/api/modules/books/' + name, location.origin);
+    const headers = {Authorization: 'Bearer ' + token};
+    const method = name === 'get_plan' ? 'GET' : 'POST';
+    if (method === 'GET') url.searchParams.set('book_id', fields.book_id);
+    else headers['Content-Type'] = 'application/json';
+    const response = await fetch(url, {method, headers, redirect: 'error',
+      body: method === 'POST' ? JSON.stringify(fields) : undefined, signal: AbortSignal.timeout(4000)});
+    return {status: response.status, data: await response.json()};
+  }, {name, fields});
+}
+
+async function approve(page, origin, index, accepted) {
+  const marker = markers[index];
+  const peer = markers[1 - index];
+  await page.getByText(marker, {exact: true}).filter({visible: true}).waitFor({state: 'visible', timeout: 7000});
+  assert.equal(await page.getByText(peer, {exact: true}).filter({visible: true}).count(), 0);
+  await page.getByRole('radio').filter({visible: true}).check({timeout: 6000});
+  await page.getByRole('button', {name: 'Make a reading plan', exact: true}).click({timeout: 8000});
+  const title = page.getByText('Save your reading plan?', {exact: true}).filter({visible: true});
+  const proposal = 'Read one chapter from ' + marker + '.';
+  await title.waitFor({state: 'visible', timeout: 15000});
+  await page.getByText(proposal, {exact: true}).filter({visible: true}).first()
+    .waitFor({state: 'visible', timeout: 5000});
+  assert.equal(await page.getByText('Read one chapter from ' + peer + '.', {exact: true}).filter({visible: true}).count(), 0);
+  const decision = page.getByTestId(accepted ? 'approval-action-approve' : 'approval-action-request_changes');
+  if (accepted) await decision.dblclick({timeout: 6000});
+  else await decision.click({timeout: 6000});
+  // The original response action must be gone or disabled after settlement.
+  await page.waitForFunction(testId => {
+    const button = document.querySelector('[data-testid="' + testId + '"]');
+    return !button || button.disabled || button.getClientRects().length === 0 || button.getAttribute('aria-disabled') === 'true';
+  }, accepted ? 'approval-action-approve' : 'approval-action-request_changes', {timeout: 10000});
+  if (accepted) {
+    let result;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      result = await action(page, 'get_plan', {book_id: books[index]});
+      if (result.status === 200 && result.data.plan === proposal) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    assert.deepEqual(result, {status: 200, data: {plan: proposal}});
+  }
+  await page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
+  await page.reload({timeout: 8000, waitUntil: 'domcontentloaded'});
+  assert.deepEqual(await action(page, 'get_plan', {book_id: books[index]}), {
+    status: 200, data: {plan: accepted ? proposal : null},
+  });
+}
+
+export async function exerciseReaderV2({browser, origin, issuer, actor, readers, mode}) {
+  assert.equal(readers.length, 2);
+  assert.equal(new Set([actor.subject, ...readers.map(reader => reader.subject)]).size, 3);
+  for (const [index, reader] of readers.entries()) {
+    assert.equal(reader.book_id, books[index]);
+    assert(reader.username.startsWith('fixture-reader-'));
+  }
+  if (mode === 'seed') {
+    const [owner, ...sessions] = await Promise.all([actor, ...readers].map(identity => signIn(browser, origin, issuer, identity)));
+    assert.equal(new Set([owner, ...sessions].map(session => session.context)).size, 3);
+    for (const [index, {page}] of sessions.entries()) {
+      const result = await action(page, 'add_book', {book_id: books[index]});
+      assert.equal(result.status, 200);
+      assert.equal(result.data.book_id, books[index]);
+    }
+  } else if (mode === 'cancel') {
+    const {page} = await signIn(browser, origin, issuer, readers[0]);
+    await approve(page, origin, 0, false);
+  } else if (mode === 'confirm') {
+    const [a, b] = await Promise.all(readers.map(reader => signIn(browser, origin, issuer, reader)));
+    assert.notEqual(a.context, b.context);
+    await approve(a.page, origin, 0, true);
+    assert.deepEqual(await action(b.page, 'get_plan', {book_id: books[0]}),
+      {status: 200, data: {plan: null}});
+    const denied = await action(b.page, 'save_plan', {book_id: books[0], reading_plan: 'Synthetic denied write'});
+    assert(denied.status === 403 || (denied.status === 200 && denied.data.saved === false));
+    await approve(b.page, origin, 1, true);
+    assert.deepEqual(await action(a.page, 'get_plan', {book_id: books[1]}),
+      {status: 200, data: {plan: null}});
+  } else {
+    throw new Error('unsupported fixture mode');
+  }
+}

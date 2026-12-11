@@ -145,9 +145,21 @@ async def main(root):
             docker(["exec", "-i", state.session_id, "python", "-IB", "-c",
                     "from pathlib import Path; import sys; Path('/tmp/scripted_model.py').write_text(sys.stdin.read())"],
                    input=model_source, timeout=10)
+            model_command = "python -IB /tmp/scripted_model.py"
+            if receipt.get("fixtureVersion") == "reader-v2":
+                v2_root = Path(__file__).parent.with_name("reading-plan-approval-v2")
+                for name in ("fixture_v2.py", "scripted_model_v2.py"):
+                    docker(["exec", "-i", state.session_id, "python", "-IB", "-c",
+                            "from pathlib import Path; import sys; Path('/tmp', sys.argv[1]).write_text(sys.stdin.read())",
+                            name], input=(v2_root / name).read_text(encoding="utf-8-sig"), timeout=10)
+                # -I omits the script directory, so add only this fixture staging directory.
+                model_command = "python -IB -c " + shlex.quote(
+                    "import runpy,sys;sys.path.insert(0,'/tmp');"
+                    "runpy.run_path('/tmp/scripted_model_v2.py',run_name='__main__')"
+                )
             mark("model_start")
             model = await adapter.run_command(session_id=state.session_id,
-                command="python -IB /tmp/scripted_model.py", background=True, timeout_seconds=8)
+                command=model_command, background=True, timeout_seconds=8)
             if not model.success:
                 raise RuntimeError("scripted loopback model failed to start")
             mark("model_readiness")
