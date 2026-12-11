@@ -70,8 +70,8 @@ jobs:
       - name: Install pinned product tooling
         working-directory: joined-product
         run: timeout 120s python3 -m pip install --timeout 12 --retries 1 -e '.[dev]'
-      - name: Run isolated pre-approval privacy and reader persistence checks
+      - name: Run isolated seeded reader persistence display check
         working-directory: joined-product
         env:
           MONGO_URI: mongodb://127.0.0.1:27028/mozaiksai
-        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py --reader-v2-positive
+        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py --reader-v2-persistence
