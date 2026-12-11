@@ -653,6 +653,13 @@ const AppWorkbench = ({
               </div>
             </div>
 
+            {artifactReview.artifact_version_id === reviewArtifactVersionId && artifactReview.raw_user_request && (
+              <div className="mt-3 text-sm">
+                <h3 className="font-semibold text-white">Requested change</h3>
+                <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{artifactReview.raw_user_request}</p>
+              </div>
+            )}
+
             <details className="mt-3 text-xs text-[var(--color-text-muted)]">
               <summary className="cursor-pointer">Version and check details</summary>
               <div className="mt-2 break-words [overflow-wrap:anywhere]">Version {reviewArtifactVersionId}</div>

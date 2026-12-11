@@ -839,7 +839,7 @@ async def _build_artifact_review_payload(
     sessions = await artifact_store.list_refinement_sessions(
         app_id=app_id,
         result_build_record_id=version.id,
-        limit=5,
+        limit=1,
     )
     latest_session = sessions[0] if sessions else None
     change_request = None
@@ -848,13 +848,6 @@ async def _build_artifact_review_payload(
             app_id=app_id,
             change_request_id=latest_session.change_request_id,
         )
-    if change_request is None and version.parent_build_record_id:
-        requests = await artifact_store.list_change_requests(
-            app_id=app_id,
-            build_record_id=version.parent_build_record_id,
-            limit=1,
-        )
-        change_request = requests[0] if requests else None
 
     refinement_metadata = _refinement_metadata_from_version(version)
     changed_files = _build_bundle_diff_summary(current_files=current_files, parent_files=parent_files)
