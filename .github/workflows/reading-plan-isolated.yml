@@ -1,0 +1,67 @@
+name: Reading Plan isolated callback rehearsal
+on:
+  push:
+    branches: [test/factory-launcher-boundary]
+    paths: ['.github/workflows/reading-plan-isolated.yml']
+permissions:
+  contents: read
+concurrency:
+  group: factory-launcher-boundary
+  cancel-in-progress: false
+jobs:
+  callback:
+    if: github.repository == 'BlocUnited-LLC/mozaiks' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 395e72f3b82de3f3f594a13cbcf86359f057f5e3
+          path: joined-product
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 59ae81c08d3578cf25345156ea77fb6629a64084
+          path: fixture-source
+          persist-credentials: false
+      - name: Verify and compose exact fixture sources
+        run: |
+          set -euo pipefail
+          test "$(git -C joined-product rev-parse HEAD)" = 395e72f3b82de3f3f594a13cbcf86359f057f5e3
+          test "$(git -C fixture-source rev-parse HEAD)" = 59ae81c08d3578cf25345156ea77fb6629a64084
+          grep -qx 'MIT License' joined-product/LICENSE
+          mkdir -p joined-product/.local/reading-plan-approval joined-product/.local/reading-list-mongo joined-product/.local/reading-pair-portable
+          cp .local/reading-plan-approval/* joined-product/.local/reading-plan-approval/
+          cp fixture-source/.local/reading-list-mongo/{luna_chat_capture,test_luna_reading_design_save}.py joined-product/.local/reading-list-mongo/
+          cp fixture-source/.local/reading-pair-portable/{seed_runner,portable_pair}.py joined-product/.local/reading-pair-portable/
+          echo "aaecf7e5c26a5ec9838f522285cb6f034bd86c17044a91a7d850312dc361d5a1  joined-product/.local/reading-plan-approval/approval-overlay.zip" | sha256sum --check
+          echo "e483d9166065474506580520b875dcc80c2835129d25bf5106ae45280e88fea4  joined-product/.local/reading-plan-approval/variant.zip" | sha256sum --check
+      - name: Resolve local immutable fixture images
+        working-directory: joined-product
+        run: |
+          set -euo pipefail
+          context="$(mktemp -d)"
+          trap 'git -C "$context" status --porcelain >/dev/null 2>&1 || true; find "$context" -depth -delete' EXIT
+          git archive HEAD | tar -x -C "$context"
+          preview="reading-plan-preview:$GITHUB_RUN_ID"
+          browser="reading-plan-browser:$GITHUB_RUN_ID"
+          timeout --kill-after=15 360 docker build --tag "$preview" -f "$context/infra/docker/Dockerfile.preview" "$context"
+          timeout --kill-after=15 360 docker build --tag "$browser" --build-arg "BASE_IMAGE=$preview" -f .local/reading-plan-approval/Dockerfile.browser .local/reading-plan-approval
+          timeout 45 docker pull quay.io/keycloak/keycloak:26.0
+          timeout 45 docker pull mongo:7
+          for pair in "PREVIEW=$preview" "BROWSER=$browser" "KEYCLOAK=quay.io/keycloak/keycloak:26.0" "MONGO=mongo:7"; do
+            id="$(docker image inspect "${pair#*=}" --format '{{.Id}}')"
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf 'READING_%s_IMAGE=%s\n' "${pair%%=*}" "$id" >> "$GITHUB_ENV"
+          done
+      - name: Install pinned product tooling
+        working-directory: joined-product
+        run: timeout 120s python3 -m pip install --timeout 12 --retries 1 -e '.[dev]'
+      - name: Run isolated callback fixture
+        working-directory: joined-product
+        env:
+          MONGO_URI: mongodb://127.0.0.1:27028/mozaiksai
+        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py
