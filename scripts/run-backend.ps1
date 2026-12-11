@@ -165,7 +165,7 @@ if (Test-Path -LiteralPath $repoEnvFile) {
 }
 
 if (-not $ValidatorImageId -and -not $SkipValidatorImage) {
-  $ValidatorImageId = Resolve-ValidatorImage -RepoRoot $RepoRoot -LogPrefix "[backend]"
+  $ValidatorImageId = Resolve-ValidatorImage -RepoRoot $RepoRoot -PythonCommand $pythonCmd -LogPrefix "[backend]"
 }
 
 Write-Host "[backend] Starting uvicorn on $BindHost`:$Port..." -ForegroundColor Cyan

@@ -9,13 +9,14 @@
 
   An ID set in the shell or in .env is the operator's choice. The backend reads
   it as before (inherited from the shell, or parsed from .env by uvicorn), so
-  nothing is built and nothing is overridden. Otherwise Resolve-ValidatorImage
-  builds infra/docker/Dockerfile.preview from this checkout as
-  mozaiks-sandbox:local, the tag Docker previews also use, and returns that
-  image's ID for the backend. Docker reuses cached layers: a start without code
-  changes takes seconds, while the first build, or the first after an update,
-  takes several minutes. Superseded images are not removed, because a backend
-  started from another checkout may still be pinned to one.
+  nothing is built and nothing is overridden. .env is read with python-dotenv,
+  the parser uvicorn's --env-file uses, so the two cannot disagree. Otherwise
+  Resolve-ValidatorImage builds infra/docker/Dockerfile.preview from this
+  checkout as mozaiks-sandbox:local, the tag Docker previews also use, and
+  returns that image's ID for the backend. Docker reuses cached layers: a start
+  without code changes takes seconds, while the first build, or the first after
+  an update, takes several minutes. Superseded images are not removed, because
+  a backend started from another checkout may still be pinned to one.
 
   Dot-source this file; it defines functions only.
 #>
@@ -31,39 +32,41 @@ function Get-LocalImageId {
   return ([string]($output | Select-Object -First 1)).Trim()
 }
 
-function Get-DotEnvAssignment {
-  <#
-  .SYNOPSIS
-    The raw text of the last assignment of a key in a .env file, or $null.
+function Get-RepoPython {
+  # The interpreter run-backend.ps1 starts uvicorn with.
+  param([string]$RepoRoot)
 
-  .DESCRIPTION
-    Matches keys the way python-dotenv does (an optional "export " prefix; the
-    last assignment wins) without interpreting the value, which stays the
-    backend's job.
-  #>
-  param([string]$Path, [string]$Name)
-
-  if (-not (Test-Path -LiteralPath $Path)) {
-    return $null
+  $venvPython = Join-Path $RepoRoot ".venv/Scripts/python.exe"
+  if (Test-Path -LiteralPath $venvPython) {
+    return $venvPython
   }
-  $value = $null
-  foreach ($line in Get-Content -LiteralPath $Path) {
-    if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$' -and $matches[1] -eq $Name) {
-      $value = $matches[2].Trim()
-    }
-  }
-  return $value
+  return "python"
 }
 
-function ConvertFrom-DotEnvValue {
-  # Best-effort reading for warnings only: a quoted value, or an unquoted value
-  # without its inline comment.
-  param([string]$Raw)
+function Get-DotEnvValue {
+  <#
+  .SYNOPSIS
+    The value python-dotenv reads for a key from a .env file.
 
-  if ($Raw -match '^"([^"]*)"' -or $Raw -match "^'([^']*)'") {
-    return $matches[1]
+  .DESCRIPTION
+    Returns "" when the file is missing or does not assign the key, and $null
+    when the file cannot be read with python-dotenv through this interpreter.
+  #>
+  param([string]$Python, [string]$Path, [string]$Name)
+
+  if (-not (Test-Path -LiteralPath $Path)) {
+    return ""
   }
-  return ($Raw -replace '\s+#.*$', '').Trim()
+  $ErrorActionPreference = "Continue"
+  if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
+    return $null
+  }
+  $program = "import sys; from dotenv import dotenv_values; sys.stdout.write(dotenv_values(sys.argv[1]).get(sys.argv[2]) or '')"
+  $output = & $Python -c $program $Path $Name 2> $null
+  if ($LASTEXITCODE -ne 0) {
+    return $null
+  }
+  return ([string]($output -join "")).Trim()
 }
 
 function Resolve-ValidatorImage {
@@ -73,13 +76,15 @@ function Resolve-ValidatorImage {
 
   .DESCRIPTION
     Returns the ID of the image this call built. Returns $null when a configured
-    ID applies (the backend reads it itself) or when no image could be built.
-    App builds then use the configured image, or end unverified, and a run that
-    selects Docker validation stops before its build tasks.
+    ID applies (the backend reads it itself), when .env cannot be read the way
+    the backend reads it, or when no image could be built. App builds then use
+    the configured image, or end unverified, and a run that selects Docker
+    validation stops before its build tasks.
   #>
   param(
     [Parameter(Mandatory = $true)]
     [string]$RepoRoot,
+    [string]$PythonCommand = "",
     [string]$LogPrefix = "[validator]"
   )
 
@@ -91,12 +96,12 @@ function Resolve-ValidatorImage {
 
   $configured = [Environment]::GetEnvironmentVariable($name)
   if (-not $configured) {
-    $assigned = Get-DotEnvAssignment -Path (Join-Path $RepoRoot ".env") -Name $name
-    if ($assigned) {
-      $configured = ConvertFrom-DotEnvValue -Raw $assigned
-      if (-not $configured) {
-        $configured = $assigned
-      }
+    $python = if ($PythonCommand) { $PythonCommand } else { Get-RepoPython -RepoRoot $RepoRoot }
+    $configured = Get-DotEnvValue -Python $python -Path (Join-Path $RepoRoot ".env") -Name $name
+    if ($null -eq $configured) {
+      # Never build over an ID that .env may set but this script cannot see.
+      Write-Host "$LogPrefix Could not read .env with python-dotenv ($python), so no app test image was built. App builds use whatever $name the backend reads, or end unverified." -ForegroundColor Yellow
+      return $null
     }
   }
   if ($configured) {

@@ -99,8 +99,14 @@ sys.exit(2)
 '''
 
 
-def _resolve_validator_image(tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing=""):
-    """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output)."""
+def _resolve_validator_image(
+    tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing="", python_command=None,
+):
+    """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output).
+
+    .env is read with python-dotenv through this test's interpreter, which has
+    the same dotenv the backend's uvicorn uses.
+    """
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("PowerShell 7 (pwsh) is not installed")
@@ -127,7 +133,7 @@ def _resolve_validator_image(tmp_path, *, dotenv=None, shell_image=None, info_ex
         env["MOZAIKS_APP_RUNTIME_IMAGE_ID"] = shell_image
     script = REPO_ROOT / "scripts" / "validator-image.ps1"
     command = (
-        f". '{script}'; $id = Resolve-ValidatorImage -RepoRoot '{repo}'; "
+        f". '{script}'; $id = Resolve-ValidatorImage -RepoRoot '{repo}' -PythonCommand '{python_command or sys.executable}'; "
         "if ($null -eq $id) { 'RESULT=<null>' } else { 'RESULT=' + ($id -join '|') + ';COUNT=' + @($id).Count }"
     )
     completed = subprocess.run(
@@ -167,6 +173,9 @@ _CONFIGURED_IMAGE_ID = "sha256:" + "a" * 64
         (f"MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID} # pinned\r\n", None),
         (f'export MOZAIKS_APP_RUNTIME_IMAGE_ID="{_CONFIGURED_IMAGE_ID}"\n', None),
         (f"MOZAIKS_APP_RUNTIME_IMAGE_ID=\nMOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n", None),
+        # A single-quoted key is a valid python-dotenv assignment too.
+        (f"'MOZAIKS_APP_RUNTIME_IMAGE_ID'={_CONFIGURED_IMAGE_ID}\n", None),
+        (f'MOZAIKS_APP_RUNTIME_IMAGE_ID="{_CONFIGURED_IMAGE_ID}" # pinned\n', None),
         (None, _CONFIGURED_IMAGE_ID),
     ],
 )
@@ -181,8 +190,24 @@ def test_validator_image_leaves_a_configured_id_to_the_backend(tmp_path, dotenv,
     assert f"App test image (configured): {_CONFIGURED_IMAGE_ID}" in output
 
 
-def test_validator_image_builds_when_dotenv_leaves_the_id_empty(tmp_path) -> None:
-    dotenv = f"MOZAIKS_APP_RUNTIME_IMAGE_ID=\n# MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n"
+def test_validator_image_builds_nothing_when_dotenv_cannot_be_read_like_the_backend(tmp_path) -> None:
+    result, calls, output = _resolve_validator_image(
+        tmp_path, dotenv=f"MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n",
+        python_command=str(tmp_path / "missing" / "python.exe"),
+    )
+
+    assert result == "RESULT=<null>"
+    assert not [call for call in calls if call[:1] == ["build"]]
+    assert "Could not read .env with python-dotenv" in output
+
+
+@pytest.mark.parametrize("dotenv", [
+    f"MOZAIKS_APP_RUNTIME_IMAGE_ID=\n# MOZAIKS_APP_RUNTIME_IMAGE_ID={_CONFIGURED_IMAGE_ID}\n",
+    # python-dotenv reads a double-quoted key as a different name, so the
+    # backend would not see this value either.
+    f'"MOZAIKS_APP_RUNTIME_IMAGE_ID"="{_CONFIGURED_IMAGE_ID}"\n',
+])
+def test_validator_image_builds_when_dotenv_leaves_the_id_empty(tmp_path, dotenv) -> None:
     result, calls, _ = _resolve_validator_image(tmp_path, dotenv=dotenv)
 
     assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
