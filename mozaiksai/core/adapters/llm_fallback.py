@@ -411,12 +411,19 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "streaming": streaming,
             **_model_call_limits(llm_config, entry, ("max_output_tokens",)),
         }
+        api_version = entry.get("api_version", llm_config.get("api_version"))
+        if api_version is None and model == DEFAULT_MODELS_BY_API_TYPE["google"]:
+            api_version = "v1beta"
+        if api_version is not None:
+            if api_version not in ("v1", "v1beta"):
+                raise ValueError("Gemini api_version must be v1 or v1beta")
+            kwargs["api_version"] = api_version
         thinking_level = entry["thinking_level"] if "thinking_level" in entry else llm_config.get("thinking_level")
         if thinking_level is not None:
             if not isinstance(thinking_level, str) or thinking_level not in {"low", "medium", "high"}:
                 raise ValueError("thinking_level must be low, medium, or high")
             kwargs["thinking_level"] = thinking_level
-        # AG2 1.3 exposes an httpx client for Gemini rather than a timeout
+        # AG2 exposes an HTTP client for Gemini rather than a timeout
         # field. Caller-supplied clients remain caller-owned; workflow configs
         # get a client using the shared AG2 timeout's seconds unit.
         http_client = llm_config.get("http_client")
@@ -487,6 +494,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             response_kwargs["timeout"] = timeout
         if temperature is not None:
             response_kwargs["temperature"] = temperature
+        response_kwargs["store"] = False
         for key in ("max_tool_calls", "parallel_tool_calls", "store", "reasoning"):
             if key in llm_config:
                 response_kwargs[key] = llm_config[key]
