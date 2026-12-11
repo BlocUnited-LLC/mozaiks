@@ -1,6 +1,7 @@
 """Own the disposable Ubuntu issuer, stores, and callback run."""
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -45,6 +46,21 @@ def realm_payload(owner, secret):
     }
 
 
+def report_failure(phase, error):
+    if isinstance(error, subprocess.CalledProcessError):
+        category = "command_exit"
+        code = error.returncode
+    elif isinstance(error, subprocess.TimeoutExpired):
+        category, code = "command_timeout", None
+    elif isinstance(error, SystemExit):
+        category, code = "interrupted", None
+    elif isinstance(error, ValueError):
+        category, code = "contract_refused", None
+    else:
+        category, code = "runtime_failure", None
+    status = f" exit={code}" if type(code) is int and -255 <= code <= 255 else ""
+    print(f"reading_plan_fixture_phase={phase} result=failed class={category}{status}", flush=True)
+
 def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image, runner=docker, python=None):
     images = (preview_image, browser_image, keycloak_image, mongo_image)
     if any(not image.startswith("sha256:") or not ID.fullmatch(image[7:]) for image in images):
@@ -57,6 +73,8 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
     registrar_secret = secrets.token_urlsafe(32)
     owned = []
     network = None
+    phase = "network_allocate"
+    failure = None
 
     def command(*args, timeout=15):
         return runner(list(args), timeout=timeout).stdout.strip()
@@ -81,19 +99,22 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
         private_write(root, "realm.json", realm_payload(owner, registrar_secret))
         # The image user can read only this synthetic import through its read-only mount.
         (root / "realm.json").chmod(0o644)
+        phase = "keycloak_allocate"
         keycloak = create(keycloak_command(job=job, network_id=network, image_id=keycloak_image,
             private_realm_path=str(root / "realm.json"))[1:])
+        phase = "peer_mongo_allocate"
         peer = create(["create", "--name", job + "-db", "--label", label, "--pull=never",
                        "--network", network, "--dns", "127.0.0.1", "--cap-drop=ALL",
                        "--tmpfs", "/data/db:rw,nosuid,nodev,size=512m", mongo_image,
                        "mongod", "--bind_ip_all", "--quiet"])
+        phase = "host_mongo_allocate"
         host_db = create(["create", "--name", job + "-store", "--label", label, "--pull=never",
                           "--publish", "127.0.0.1:27028:27017", "--tmpfs",
                           "/data/db:rw,nosuid,nodev,size=512m", mongo_image, "mongod", "--bind_ip_all", "--quiet"])
-        for identity, probe in (
-            (keycloak, ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]),
-            (peer, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
-            (host_db, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
+        for phase, identity, probe in (
+            ("keycloak_readiness", keycloak, ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]),
+            ("peer_mongo_readiness", peer, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
+            ("host_mongo_readiness", host_db, ["mongosh", "--quiet", "--eval", "if (db.adminCommand({ping:1}).ok !== 1) quit(1)"]),
         ):
             deadline = monotonic() + 30
             while True:
@@ -102,8 +123,9 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
                     break
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                     if monotonic() >= deadline:
-                        raise RuntimeError("fixture service readiness failed") from None
+                        raise
                     sleep(0.5)
+        phase = "private_handoff"
         if host_db == peer:
             raise RuntimeError("fixture stores must be separate")
         private_write(root, "reading-owned-inventory.json", {"job": job, "networkId": network,
@@ -132,45 +154,55 @@ def run_owned(root, *, preview_image, browser_image, keycloak_image, mongo_image
             result = subprocess.run([sys.executable, "-B", *args], env=environment,
                                     text=True, capture_output=True, timeout=timeout)
             if result.returncode:
-                safe = [row for row in (result.stdout + result.stderr).splitlines()
-                        if row.startswith(("reading_plan_fixture_boot=", "reading_plan_callback_launch="))]
-                print("\n".join(safe), flush=True)
-                raise RuntimeError("fixture subprocess failed")
-
+                for row in (result.stdout + result.stderr).splitlines():
+                    if re.fullmatch(r"reading_plan_(fixture_boot|callback_launch)=failed category="
+                                    r"(ValueError|RuntimeError|KeyError|TimeoutError|CalledProcessError|TimeoutExpired)", row):
+                        print(row, flush=True)
+                raise subprocess.CalledProcessError(result.returncode, "fixture_python")
         call = python or invoke
+        phase = "draft_seed"
         call(["-m", "pytest", "-q", "-s", "-o", "addopts=", "-p", "no:cacheprovider",
               "--basetemp", str(root / "seed"), SEED], 95)
+        phase = "callback_boot"
         call([str(ROOT / "boot_callback.py"), str(root)], 210)
         print("reading_plan_fixture_callback=passed", flush=True)
+    except BaseException as error:
+        failure = error
+        report_failure(phase, error)
+        raise
     finally:
-        # Inspect every name recovered under the exact job label before removing it.
-        failures = []
-        found = command("ps", "-aq", "--no-trunc", "--filter", f"label={label}").splitlines()
-        for item in dict.fromkeys(reversed([*owned, *found])):
-            if item not in found:
-                continue
-            try:
-                if not ID.fullmatch(item):
-                    raise ValueError("invalid cleanup ID")
-                row, = json.loads(command("container", "inspect", item))
-                if row["Id"] != item or row["Config"]["Labels"].get(LABEL) != job:
-                    raise ValueError("cleanup identity mismatch")
-                command("rm", "-fv", item)
-            except Exception:
-                failures.append("container")
-        if network and ID.fullmatch(network):
-            try:
-                row, = json.loads(command("network", "inspect", network))
-                if row["Id"] != network or row["Labels"].get(LABEL) != job:
-                    raise ValueError("network cleanup identity mismatch")
-                command("network", "rm", network)
-            except Exception:
-                failures.append("network")
-        if failures or command("ps", "-aq", "--filter", f"label={label}") or command(
-                "network", "ls", "-q", "--filter", f"label={label}"):
-            raise RuntimeError("fixture resource teardown unconfirmed")
-        print("reading_plan_fixture_owned_cleanup=passed", flush=True)
-
+        try:
+            # Inspect every name recovered under the exact job label before removing it.
+            failures = []
+            found = command("ps", "-aq", "--no-trunc", "--filter", f"label={label}").splitlines()
+            for item in dict.fromkeys(reversed([*owned, *found])):
+                if item not in found:
+                    continue
+                try:
+                    if not ID.fullmatch(item):
+                        raise ValueError("invalid cleanup ID")
+                    row, = json.loads(command("container", "inspect", item))
+                    if row["Id"] != item or row["Config"]["Labels"].get(LABEL) != job:
+                        raise ValueError("cleanup identity mismatch")
+                    command("rm", "-fv", item)
+                except Exception:
+                    failures.append("container")
+            if network and ID.fullmatch(network):
+                try:
+                    row, = json.loads(command("network", "inspect", network))
+                    if row["Id"] != network or row["Labels"].get(LABEL) != job:
+                        raise ValueError("network cleanup identity mismatch")
+                    command("network", "rm", network)
+                except Exception:
+                    failures.append("network")
+            if failures or command("ps", "-aq", "--filter", f"label={label}") or command(
+                    "network", "ls", "-q", "--filter", f"label={label}"):
+                raise RuntimeError("fixture resource teardown unconfirmed")
+            print("reading_plan_fixture_owned_cleanup=passed", flush=True)
+        except Exception as error:
+            report_failure("owned_cleanup", error)
+            if failure is None:
+                raise
 
 if __name__ == "__main__":
     def terminate(*_):
