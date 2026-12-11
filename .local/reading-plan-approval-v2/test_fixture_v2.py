@@ -102,3 +102,66 @@ async def test_read_tool_uses_selected_book_and_live_dispatch(monkeypatch):
     dispatch.return_value = SimpleNamespace(success=True, data={"book_id": book, "marker": None})
     with pytest.raises(PermissionError, match="unavailable"):
         await read_owned_book(book, {"book_id": book})
+
+
+def test_sequential_v2_model_uses_both_readers_and_rejects_tenth(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.with_name("reading-plan-approval")))
+    from scripted_model import MODEL, Model
+    from scripted_model_v2 import JOURNEYS, ModelV2, reply_v2
+
+    assert Model.request_limit == 8 and ModelV2.request_limit == MODEL_REQUEST_LIMIT == 9
+    tools = [{"function": {"name": name}} for name in ("read_owned_book", "approve_plan")]
+
+    def request(messages, index):
+        return reply_v2({"model": MODEL, "tools": tools, "messages": messages}, index)["choices"][0]["message"]
+
+    for journey, book in enumerate(JOURNEYS):
+        index = journey * 3 + 1
+        messages = [{"role": "user", "content": "Make a short reading plan."}]
+        read = request(messages, index)
+        result = {
+            "role": "tool", "tool_call_id": read["tool_calls"][0]["id"],
+            "content": json.dumps({"book_id": book, "marker": BOOKS[book]}),
+        }
+        messages.extend([read, result])
+        approval = request(messages, index + 1)
+        assert BOOKS[book] in approval["tool_calls"][0]["function"]["arguments"]
+        peer = next(key for key in BOOKS if key != book)
+        wrong = {**result, "content": json.dumps({"book_id": book, "marker": BOOKS[peer]})}
+        with pytest.raises(ValueError, match="foreign"):
+            request([*messages[:-1], wrong], index + 1)
+        terminal = {
+            "role": "tool", "tool_call_id": approval["tool_calls"][0]["id"], "content": "null",
+        }
+        messages.extend([approval, terminal])
+        assert BOOKS[book] in request(messages, index + 2)["content"]
+    with pytest.raises(ValueError, match="ceiling"):
+        request(messages, 10)
+
+
+def test_independent_receipt_checks_cancel_save_and_replay():
+    from durable_receipt import verify_book_snapshots
+
+    book_a, book_b = BOOKS
+    initial = {
+        book_a: ("synthetic-a", None, 0),
+        book_b: ("synthetic-b", None, 0),
+    }
+    rows = [
+        {"book_id": key, "user_id": subject, "marker": BOOKS[key],
+         "reading_plan": plan, "committed_plan_writes": writes}
+        for key, (subject, plan, writes) in initial.items()
+    ]
+    verify_book_snapshots(rows, initial)
+    expected = {book_a: ("synthetic-a", "Plan A", 1), book_b: ("synthetic-b", "Plan B", 1)}
+    rows[0].update(reading_plan="Plan A", committed_plan_writes=1)
+    rows[1].update(reading_plan="Plan B", committed_plan_writes=1)
+    verify_book_snapshots(rows, expected)
+    duplicate = {**rows[0], "committed_plan_writes": 2}
+    with pytest.raises(ValueError, match="state mismatch"):
+        verify_book_snapshots([duplicate, rows[1]], expected)
+    foreign = {**rows[0], "user_id": "synthetic-b"}
+    with pytest.raises(ValueError, match="state mismatch"):
+        verify_book_snapshots([foreign, rows[1]], expected)

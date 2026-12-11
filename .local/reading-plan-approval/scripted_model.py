@@ -33,6 +33,9 @@ def reply(body, index):
 
 
 class Model(BaseHTTPRequestHandler):
+    request_limit = 8
+    reply = staticmethod(reply)
+
     def setup(self):
         self.request.settimeout(4)
         super().setup()
@@ -48,7 +51,7 @@ class Model(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + TOKEN:
             self.send_error(403)
             return
-        if self.server.requests >= 8:
+        if self.server.requests >= self.request_limit:
             self.send_error(429)
             return
         self.server.requests += 1
@@ -56,7 +59,7 @@ class Model(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= MAX_BODY or self.headers.get("Transfer-Encoding"):
                 raise ValueError("invalid fixture body")
-            data = json.dumps(reply(json.loads(self.rfile.read(size)), self.server.requests)).encode()
+            data = json.dumps(self.reply(json.loads(self.rfile.read(size)), self.server.requests)).encode()
         except (AttributeError, TypeError, ValueError):
             self.send_error(400)
             return

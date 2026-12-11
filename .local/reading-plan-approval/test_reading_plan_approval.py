@@ -178,7 +178,7 @@ def book_bundle():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_plan", [False, True])
+@pytest.mark.parametrize("with_plan", [False, True, "reader-v2"])
 async def test_reading_list_reaches_reviewed_design(
     monkeypatch, persistence, tmp_path, with_plan, request, *, seeded_parent=None,
 ):
@@ -394,6 +394,25 @@ async def test_reading_list_reaches_reviewed_design(
                                             "content": approval.read(path).decode("utf-8").replace("ReviewAgent", "ResultAgent")}
                 for path in approval.namelist() if path.startswith(prefix)
             })
+        if with_plan == "reader-v2":
+            v2_root = Path(__file__).parent.with_name("reading-plan-approval-v2")
+            read_tools = design.yaml.safe_load(by_path["tools.yaml"]["content"])
+            read_tools["tools"].append({
+                "agent": "ResultAgent", "auto_tool_call": False, "bind_to_agent": True,
+                "description": "Read the selected book using the authenticated reader session.",
+                "file": "read_owned_book.py", "function": "read_owned_book", "tool_type": "Agent_Tool",
+            })
+            by_path["tools.yaml"]["content"] = design.yaml.safe_dump(read_tools)
+            by_path["tools/read_owned_book.py"] = {
+                "filename": "tools/read_owned_book.py",
+                "content": (v2_root / "read_owned_book.py").read_text(encoding="utf-8-sig"),
+            }
+            definition = design.yaml.safe_load(by_path["agents.yaml"]["content"])
+            definition["agents"][0]["system_message"] = (
+                "Call read_owned_book for the selected book before proposing a plan. "
+                "Use only that tool result, then request approve_plan, then finish."
+            )
+            by_path["agents.yaml"]["content"] = design.yaml.safe_dump(definition)
         files = list(by_path.values())
     entries = bundles._make_bundle_results([{"workflow_name": name, "files": files}])
     writer = bundles.generate_and_download_module
@@ -467,6 +486,13 @@ async def test_reading_list_reaches_reviewed_design(
             app_files = {path.removeprefix("ReadingList/"): archive.read(path).decode("utf-8")
                          for path in archive.namelist()
                          if not path.startswith("ReadingList/workflows/")}
+        if with_plan == "reader-v2":
+            monkeypatch.syspath_prepend(str(v2_root))
+            from selected_book_surface import materialize_selected_book_surface
+
+            app_files.update(materialize_selected_book_surface(
+                (Path(__file__).parent / "variant.zip").read_bytes()
+            ))
         manifest = json.loads(app_files["app.json"])
         manifest["appId"] = studio.TARGET
         manifest["admins"] = [owner_email]
@@ -482,7 +508,7 @@ async def test_reading_list_reaches_reviewed_design(
             {"id": "books.list_books", "description": "Read your own books"},
         ]
         for action in module["actions"]:
-            action["permissions"] = ["books.list_books" if action["id"] == "get_plan" else "books.create_book"]
+            action["permissions"] = ["books.list_books" if action["id"] in {"get_plan", "read_owned_book", "list_owned_books"} else "books.create_book"]
         workflow, = workflows
         module["capabilities"] = [{"capability_id": workflow["capability_id"], "kind": "workflow",
             "target": workflow["workflow_name"], "title": "Make a reading plan", "permissions": ["books.create_book"]}]
@@ -537,6 +563,9 @@ async def test_reading_list_reaches_reviewed_design(
             roles=[], scopes=["access_as_user"], raw_claims={}, email=None, name="Fixture Owner")
         _, files = await studio_host._resolve_preview_artifact(principal, record.id, BINDING["build_registry_id"])
         assert "workflows/ReadingPlan/tools/approve_plan.py" in files
+        if with_plan == "reader-v2":
+            assert "workflows/ReadingPlan/tools/read_owned_book.py" in files
+            assert "{selected_row.book_id}" in files["ui/pages/books.yaml"]
         assert "domain.books.book_created" not in files[reaction_path]
         foreign = studio.UserPrincipal(user_id="other-reader", app_id=studio.HOST, provider="test",
             roles=[], scopes=["access_as_user"], raw_claims={}, email=None, name="Other Reader")
@@ -550,6 +579,11 @@ async def test_reading_list_reaches_reviewed_design(
                 "appId": studio.TARGET, "buildRegistryId": BINDING["build_registry_id"],
                 "ownerSubject": studio.USER, "chatId": app_chat,
             }
+            if with_plan == "reader-v2":
+                from fixture_v2 import PRODUCT_COMMIT, SOURCE_ARCHIVE_SHA256
+
+                receipt.update(fixtureVersion="reader-v2", productCommit=PRODUCT_COMMIT,
+                               sourceArchiveSha256=SOURCE_ARCHIVE_SHA256)
             with (run_root / "reading-list-workbench.json").open("x", encoding="utf-8") as output:
                 json.dump(receipt, output, sort_keys=True)
             print("reading_plan_variant=registered")

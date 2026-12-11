@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 import yaml
 
-from fixture_v2 import SOURCE_ARCHIVE_SHA256
+from fixture_v2 import BOOKS, SOURCE_ARCHIVE_SHA256
 
 PREFIX = "ReadingList/"
 BOOK_ID_SCHEMA = {"type": "string", "minLength": 1}
@@ -33,6 +33,20 @@ def materialize_selected_book_surface(archive_bytes):
         page = yaml.safe_load(archive.read(PREFIX + "ui/pages/books.yaml"))
         module = yaml.safe_load(archive.read(PREFIX + "modules/books/module.yaml"))
         handler = archive.read(PREFIX + "modules/books/backend/handler.py").decode()
+
+    require_insert = 'await ctx.persistence.collection("books", "books").insert_one({"book_id": book_id})'
+    require_update = '{"$set": {"reading_plan": reading_plan}}'
+    if handler.count(require_insert) != 1 or handler.count(require_update) != 1:
+        raise ValueError("Reading Plan control save contract changed")
+    handler = handler.replace(require_insert, (
+        f"marker = {BOOKS!r}.get(book_id)\n"
+        "        if marker is None:\n"
+        '            raise ValueError("unknown synthetic book")\n'
+        '        await ctx.persistence.collection("books", "books").insert_one('
+        '{"book_id": book_id, "marker": marker, "committed_plan_writes": 0})'
+    )).replace(require_update, (
+        '{"$set": {"reading_plan": reading_plan}, "$inc": {"committed_plan_writes": 1}}'
+    ))
 
     header, = page["sections"]
     del header["config"]["actions"]
