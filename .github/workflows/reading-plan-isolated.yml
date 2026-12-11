@@ -2,7 +2,13 @@ name: Reading Plan browser callback and teardown control
 on:
   push:
     branches: [test/factory-launcher-boundary]
-    paths: ['.github/workflows/reading-plan-isolated.yml']
+    paths:
+      - '.github/workflows/reading-plan-isolated.yml'
+      - '.local/reading-plan-approval-v2/reader-v2.mjs'
+      - '.local/reading-plan-approval-v2/test_fixture_v2.py'
+      - '.local/reading-plan-approval/callback_supervisor.py'
+      - '.local/reading-plan-approval/launch_callback.py'
+      - '.local/reading-plan-approval/ubuntu_job.py'
 permissions:
   contents: read
 concurrency:
