@@ -45,7 +45,7 @@ async def test_allocates_and_stops_exact_owned_preview(monkeypatch):
     assert args[args.index("--dns") + 1] == "127.0.0.1"
     assert "db:172.28.0.3" in args and "identity:172.28.0.2" in args
     assert "-p" not in args
-    assert await adapter.get_preview_url(session_id=SESSION, port=3000) == "http://reading-preview:3000"
+    assert await adapter.get_preview_url(session_id=SESSION, port=3000) == "http://127.0.0.1:3000"
     assert await adapter.terminate_session(session_id=NET) is False
     assert await adapter.terminate_session(session_id=SESSION)
     assert backend.await_args_list[-2].args[0] == ["docker", "stop", SESSION]
@@ -59,6 +59,6 @@ async def test_private_preview_origin_requires_browser_namespace_handoff():
     adapter.owned_sessions.add(SESSION)
     origin = await adapter.get_preview_url(session_id=SESSION, port=3000)
     with pytest.raises(KeycloakPreviewRegistrationError):
-        _callback(origin, "/auth/callback")
-    loopback, _ = _callback("http://127.0.0.1:3000", "/auth/callback")
+        _callback("http://reading-preview:3000", "/auth/callback")
+    loopback, _ = _callback(origin, "/auth/callback")
     assert loopback == "http://127.0.0.1:3000"

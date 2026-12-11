@@ -84,7 +84,7 @@ class IsolatedPreviewAdapter(DockerSandboxAdapter):
     async def get_preview_url(self, *, session_id: str, port: int):
         if session_id not in self.owned_sessions or port != 3000:
             return None
-        return "http://reading-preview:3000"
+        return "http://127.0.0.1:3000"
 
     async def terminate_session(self, *, session_id: str):
         if session_id not in self.owned_sessions:
