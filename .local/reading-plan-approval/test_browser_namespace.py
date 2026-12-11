@@ -48,3 +48,20 @@ def test_untrusted_browser_namespace_refuses(change):
         options["browser_image"] = "unreviewed"
     with pytest.raises(ValueError):
         browser_command(**options)
+
+def test_callback_handoff_only_contains_disposable_identity_and_registered_draft():
+    import json
+    from callback_supervisor import callback_input
+
+    receipt = {"appId": "app", "artifactId": "draft", "buildRegistryId": "build", "version": 1,
+               "archiveSha256": "f" * 64, "ownerSubject": "owner", "privateExtra": "drop"}
+    draft = {**receipt}
+    actor = {"username": "fixture-owner", "password": "synthetic", "subject": "owner",
+             "access_token": "drop"}
+    issuer = "http://identity:8080/realms/native-fixture"
+    payload = json.loads(callback_input(receipt=receipt, active_preview=draft, actor=actor, issuer=issuer))
+    assert "drop" not in str(payload)
+    assert payload["receipt"]["artifactId"] == "draft"
+    assert payload["actor"] == {"username": "fixture-owner", "password": "synthetic", "subject": "owner"}
+    with pytest.raises(ValueError, match="differs"):
+        callback_input(receipt=receipt, active_preview={**draft, "version": 2}, actor=actor, issuer=issuer)

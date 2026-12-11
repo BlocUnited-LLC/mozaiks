@@ -1,0 +1,12 @@
+# Build only from the host-verified local preview image.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG PLAYWRIGHT_VERSION=1.63.0
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/mozaiks-fixture-browsers
+WORKDIR /opt/mozaiks/web_shell
+RUN test "$(node -p "require('playwright/package.json').version")" = "${PLAYWRIGHT_VERSION}" \
+  && npx --no-install playwright install --with-deps chromium \
+  && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}"
+COPY reading-plan-callback.mjs /opt/mozaiks-fixture/reading-plan-callback.mjs
+USER 65534:65534
