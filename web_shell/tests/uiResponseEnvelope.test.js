@@ -877,7 +877,8 @@ test('Request changes keeps the revised inline approval actionable without reloa
         ${transcriptMerge}
         window.deliverReview=event=>setMessages(previous=>sanitizeVisibleWorkflowMessages(
           upsertInlineToolCallMessage(previous,buildInlineToolCallMessageFromEvent(event,'DesignDocs'))));
-        return <main>{messages.map(message=><section key={message.id} data-event={message.toolCall.tool_call_id}>
+        return <main>{messages.map(message=><section key={message.id} data-event={message.toolCall.tool_call_id}
+          data-display={message.toolCall.display} data-component={message.toolCall.component_type}>
           <ToolCallRenderer ToolRenderer={UIToolRenderer} toolCall={message.toolCall} isCompleted={message.tool_call_completed}
             onViewPermissionsBreakdown={setArtifact}
             onResponse={async response=>{
@@ -921,6 +922,14 @@ test('Request changes keeps the revised inline approval actionable without reloa
   await expect(revised.getByTestId('approval-action-approve')).toBeVisible();
   await page.evaluate(event=>window.deliverReview(event),event('revised'));
   await expect(revised).toHaveCount(1);
+  await expect(revised).toHaveAttribute('data-display','inline');
+  await expect(revised).toHaveAttribute('data-component','ApprovalCard');
+  await expect(revised.getByText('Check this revision.',{exact:true})).toHaveCount(1);
+  const screenshots = process.env.FACTORY_INLINE_FIXTURE_SCREENSHOTS;
+  if (screenshots) {
+    await fs.mkdir(screenshots, {recursive:true});
+    await revised.screenshot({path:path.join(screenshots,'factory-inline-fixture.png')});
+  }
   await expect(page.locator('[data-event="original"]').getByLabel('Completed',{exact:true})).toBeVisible();
   await revised.getByTestId('approval-action-approve').click();
   await expect(revised.getByLabel('Completed',{exact:true})).toBeVisible();
