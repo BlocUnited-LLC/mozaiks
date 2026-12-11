@@ -46,13 +46,14 @@ jobs:
           context="$(mktemp -d)"
           trap 'git -C "$context" status --porcelain >/dev/null 2>&1 || true; find "$context" -depth -delete' EXIT
           git archive HEAD | tar -x -C "$context"
+          sed -i 's|^FROM node:24-bookworm-slim$|FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530|' "$context/infra/docker/Dockerfile.preview"
           preview="reading-plan-preview:$GITHUB_RUN_ID"
           browser="reading-plan-browser:$GITHUB_RUN_ID"
           timeout --kill-after=15 360 docker build --tag "$preview" -f "$context/infra/docker/Dockerfile.preview" "$context"
           timeout --kill-after=15 360 docker build --tag "$browser" --build-arg "BASE_IMAGE=$preview" -f .local/reading-plan-approval/Dockerfile.browser .local/reading-plan-approval
-          timeout 45 docker pull quay.io/keycloak/keycloak:26.0
-          timeout 45 docker pull mongo:7
-          for pair in "PREVIEW=$preview" "BROWSER=$browser" "KEYCLOAK=quay.io/keycloak/keycloak:26.0" "MONGO=mongo:7"; do
+          timeout 45 docker pull quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858
+          timeout 45 docker pull mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+          for pair in "PREVIEW=$preview" "BROWSER=$browser" "KEYCLOAK=quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858" "MONGO=mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1"; do
             id="$(docker image inspect "${pair#*=}" --format '{{.Id}}')"
             [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf 'READING_%s_IMAGE=%s\n' "${pair%%=*}" "$id" >> "$GITHUB_ENV"
