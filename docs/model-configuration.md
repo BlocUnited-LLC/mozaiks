@@ -31,8 +31,9 @@ the tokens each request uses. Google sets request limits per project, model and 
 them in AI Studio. A **Free Tier** key runs out partway through a build: on
 December 12, 2026, the Free Tier allowed 20 `gemini-3.8-flash` requests per
 project per day, and every validated build recorded from December 7 to 9, 2026
-made at least 26. The build then fails with a quota error, and the key can send
-no more requests until the daily limit resets. See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
+made at least 26. The build then fails with a quota error, and Google rejects
+further `gemini-3.8-flash` requests from that project until its daily quota
+resets. See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
 [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash),
 [lifecycle](https://ai.google.dev/gemini-api/docs/deprecations), and
 [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
