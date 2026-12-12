@@ -252,6 +252,69 @@ def test_validator_image_is_absent_when_docker_cannot_provide_one(tmp_path, info
     assert bool([call for call in calls if call[:1] == ["build"]]) is (info_exit == 0)
 
 
+def test_launchers_share_one_port_check_that_needs_no_netstat_on_path() -> None:
+    helper = _read("scripts/listening-ports.ps1")
+    assert "-ErrorVariable queryErrors" in helper
+    assert "CmdletizationQuery_NotFound" in helper
+    assert 'Join-Path $env:SystemRoot "System32\\netstat.exe"' in helper
+    for path, source in (
+        ("scripts/run-backend.ps1", '. "$PSScriptRoot/listening-ports.ps1"'),
+        ("scripts/run-frontend.ps1", '. "$PSScriptRoot/listening-ports.ps1"'),
+        ("scripts/run-studio.ps1", '. "$ScriptDir/listening-ports.ps1"'),
+    ):
+        script = _read(path)
+        assert source in script, path
+        assert "netstat" not in script, path
+        assert "function Get-ListeningProcessIds" not in script, path
+
+
+@pytest.mark.skipif(os.name != "nt" or shutil.which("pwsh") is None, reason="Windows PowerShell 7 port check")
+@pytest.mark.parametrize("query", ["real", "refused"])
+def test_port_check_reports_free_and_busy_ports_without_system32_on_path(tmp_path, query) -> None:
+    import socket
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    free_port = probe.getsockname()[1]
+    probe.close()
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    # A refused connection query (for example, CIM access denied) must fall
+    # back to netstat, never report a busy port as free.
+    refused = (
+        "function Get-NetTCPConnection { [CmdletBinding()] param($State, $LocalPort)\n"
+        "  Write-Error -Message 'Access denied' -ErrorId 'HRESULT 0x80041003' }\n"
+        if query == "refused" else ""
+    )
+    try:
+        script = tmp_path / "probe.ps1"
+        script.write_text(
+            "param([string]$Helper, [int]$FreePort, [int]$BusyPort)\n"
+            '$ErrorActionPreference = "Stop"\n'
+            "$system32 = Join-Path $env:SystemRoot 'System32'\n"
+            "$env:PATH = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\\') -ne $system32 }) -join ';'\n"
+            "if (Get-Command netstat -ErrorAction SilentlyContinue) { throw 'netstat is still on PATH' }\n"
+            + refused
+            + ". $Helper\n"
+            "'FREE=' + ((Get-ListeningProcessIds -LocalPort $FreePort) -join ',')\n"
+            "'BUSY=' + ((Get-ListeningProcessIds -LocalPort $BusyPort) -join ',')\n",
+            encoding="utf-8",
+        )
+        completed = subprocess.run(
+            [shutil.which("pwsh"), "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script),
+             "-Helper", str(REPO_ROOT / "scripts" / "listening-ports.ps1"),
+             "-FreePort", str(free_port), "-BusyPort", str(busy.getsockname()[1])],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+    finally:
+        busy.close()
+
+    assert completed.returncode == 0, completed.stderr
+    assert "FREE=\n" in completed.stdout + "\n"
+    assert f"BUSY={os.getpid()}" in completed.stdout
+
+
 def test_run_infra_fails_early_when_docker_is_unavailable() -> None:
     script = _read("scripts/run-infra.ps1")
 
