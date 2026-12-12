@@ -29,10 +29,12 @@ text:
   delay of 16 hours.
 
 Rate limits that reset within seconds, overload and server errors are not
-refusals: they recover. The provider SDKs back off and retry them inside one
-AG2 attempt (google-genai through ``RetryingGeminiConfig``), and AG2's
-``RetryMiddleware`` repeats the attempt. AG2 records nothing per attempt
-(``AG2-WP-019``), so every failed call that is not a refusal is logged here as
+refusals: they recover. The OpenAI and Anthropic SDKs back off and retry them
+inside one AG2 attempt. google-genai, through ``RetryingGeminiConfig``, does so
+for overload and server errors but never for a 429, so a short Gemini rate
+limit gets only AG2's ``RetryMiddleware``, which repeats the attempt at once.
+AG2 records nothing per attempt (``AG2-WP-019``), so every failed call through
+this middleware that is not a refusal is logged here as
 ``MODEL_PROVIDER_CALL_FAILED``, with its HTTP status and error class only.
 """
 
@@ -68,8 +70,8 @@ _QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota"})
 _INVALID_KEY_REASONS = frozenset({"API_KEY_INVALID"})
 
 # A Google 429 asking the caller to wait at least this long is a spent quota, not
-# a rate limit: a workflow channel fails after 300 s without progress, so no run
-# can wait it out.
+# a rate limit: nothing in a run waits for it. AG2 re-sends at once and
+# google-genai never re-sends a 429, so every attempt meets the same refusal.
 _SPENT_QUOTA_RETRY_SECONDS = 3600.0
 
 # A spent quota is named to the operator and logged, but its fields come from the

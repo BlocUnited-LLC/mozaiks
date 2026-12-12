@@ -15,6 +15,11 @@ field and passes the SDK's policy through the per-request config AG2 already
 spreads into ``GenerateContentConfig`` (``AG2-PRI-004``). The waits, jitter and
 status filter are google-genai's own; Mozaiks adds no retry loop. Delete this
 module when AG2's ``GeminiConfig`` accepts retry options.
+
+AG2's media-acceptance table (``ag2.config.input_acceptance``) matches configs
+by exact type and has no entry for this subclass. Do not serve a Gemini agent
+over AG-UI, A2UI or as an A2A server while it exists: AG2 would advertise and
+pass media for it as for an unknown config.
 """
 
 from __future__ import annotations

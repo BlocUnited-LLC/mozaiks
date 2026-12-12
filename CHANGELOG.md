@@ -62,9 +62,10 @@ This project follows a practical pre-1.0 changelog format:
   and its reset, and task batches stop retrying it. Structured checkpoint
   calls classify refusals too.
 
-- Every failed model provider call that is not a refusal is now logged as
-  `MODEL_PROVIDER_CALL_FAILED` with its status and error class, so overload
-  and rate limits show up in the server log.
+- Every failed model call from a workflow agent or a structured checkpoint
+  that is not a refusal is now logged as `MODEL_PROVIDER_CALL_FAILED` with its
+  status and error class, so overload and rate limits show up in the server
+  log.
 
 - A build left open on its last screen no longer stops later builds from
   starting. Each build step holds one of `MOZAIKS_MAX_PARALLEL_WORKFLOWS`
