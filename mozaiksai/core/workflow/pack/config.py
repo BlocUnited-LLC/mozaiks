@@ -87,18 +87,25 @@ def load_global_pack_graph(workflows_root: Path | None = None) -> GlobalPackGrap
         if isinstance(payload, GlobalPackGraph):
             return payload
 
+    graph = compose_global_pack_graph(raw, source_path=path)
+    _GLOBAL_CACHE = _CacheEntry(source=signature, payload=graph)
+    return graph
+
+
+def compose_global_pack_graph(raw: dict[str, Any], *, source_path: Path | None = None) -> GlobalPackGraph:
+    """Compose an in-memory registry with the same trusted default and overlay rules as the loader."""
+    if not isinstance(raw, dict):
+        raise ValueError("Workflow registry must be a JSON object")
+    base_path = _resolve_default_registry_path(source_path, raw)
     if base_path is not None:
         base_raw = _load_json_file(base_path)
         if base_raw is None:
             raise ValueError(f"Default workflow registry could not be loaded: {base_path}")
         raw = _merge_registry_overlay(base_raw, raw)
-
-    graph = parse_global_pack_graph(raw)
-    _GLOBAL_CACHE = _CacheEntry(source=signature, payload=graph)
-    return graph
+    return parse_global_pack_graph(raw)
 
 
-def _resolve_default_registry_path(path: Path, raw: dict[str, Any]) -> Path | None:
+def _resolve_default_registry_path(path: Path | None, raw: dict[str, Any]) -> Path | None:
     extends = str(raw.get("extends") or "").strip()
     if not extends:
         return None
@@ -110,7 +117,7 @@ def _resolve_default_registry_path(path: Path, raw: dict[str, Any]) -> Path | No
     if factory_root is None:
         raise ValueError("Default workflow registry was not found in the installed mozaiks package")
     base_path = get_global_pack_graph_path(factory_root)
-    if base_path.resolve() == path.resolve():
+    if path is not None and base_path.resolve() == path.resolve():
         raise ValueError("Default workflow registry cannot extend itself")
     return base_path
 
@@ -224,10 +231,6 @@ def get_workflow_entry(pack: GlobalPackGraph, workflow_id: str) -> WorkflowEntry
     return None
 
 
-def list_workflow_sequences(pack: GlobalPackGraph) -> list[GlobalJourney]:
-    return list(pack.journeys)
-
-
 def get_workflow_sequence(pack: GlobalPackGraph, sequence_id: str) -> GlobalJourney | None:
     sid = str(sequence_id or "").strip()
     if not sid:
@@ -238,14 +241,21 @@ def get_workflow_sequence(pack: GlobalPackGraph, sequence_id: str) -> GlobalJour
     return None
 
 
+def require_workflow_sequence_member(
+    pack: GlobalPackGraph | None, sequence_id: str, workflow_id: str,
+) -> GlobalJourney:
+    """Resolve an explicit sequence and its requested workflow before launch."""
+    sequence = get_workflow_sequence(pack, sequence_id) if pack is not None else None
+    if sequence is None:
+        raise ValueError(f"Unknown journey_id '{sequence_id}'")
+    if not any(workflow_id in group for group in normalize_step_groups(sequence.steps, pack=pack)):
+        raise ValueError(f"Workflow '{workflow_id}' is not part of journey '{sequence_id}'")
+    return sequence
+
+
 def list_entrypoints(pack: GlobalPackGraph) -> list[WorkflowEntrypoint]:
     """Return workflow-owned shell entrypoints."""
     return list(pack.entrypoints)
-
-
-def list_transitions(pack: GlobalPackGraph) -> list[WorkflowTransition]:
-    """Return all transitions registered in the global pack graph."""
-    return list(pack.transitions)
 
 
 def get_transition(pack: GlobalPackGraph, transition_id: str) -> WorkflowTransition | None:
@@ -267,7 +277,7 @@ def infer_auto_workflow_sequence_for_start(
     if not wf:
         return None
     for sequence in pack.journeys:
-        groups = normalize_step_groups(sequence.steps)
+        groups = normalize_step_groups(sequence.steps, pack=pack)
         for group in groups:
             if not group:
                 continue
@@ -332,40 +342,21 @@ def compute_required_dependencies(pack: GlobalPackGraph, workflow_name: str) -> 
     return deduped
 
 
-def journey_next_step(journey: GlobalJourney, current_workflow: str) -> str | None:
-    groups = normalize_step_groups(journey.steps)
-    current = str(current_workflow or "").strip()
-    if not current or not groups:
-        return None
-
-    current_idx: int | None = None
-    for idx, group in enumerate(groups):
-        if current in group:
-            current_idx = idx
-            break
-    if current_idx is None or current_idx >= len(groups) - 1:
-        return None
-
-    next_group = groups[current_idx + 1]
-    return next_group[0] if next_group else None
-
-
 __all__ = [
     "get_global_pack_graph_path",
     "load_global_pack_graph",
+    "compose_global_pack_graph",
     "DEFAULT_WORKFLOW_REGISTRY_EXTENDS",
     "list_workflow_ids",
     "get_workflow_entry",
-    "list_workflow_sequences",
     "get_workflow_sequence",
+    "require_workflow_sequence_member",
     "list_entrypoints",
     # Routing transitions
-    "list_transitions",
     "get_transition",
     # Journey helpers
     "infer_auto_workflow_sequence_for_start",
     "compute_required_dependencies",
-    "journey_next_step",
     "normalize_step_groups",
     "JourneyStepGroup",
 ]

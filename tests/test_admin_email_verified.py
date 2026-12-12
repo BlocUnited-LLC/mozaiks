@@ -32,7 +32,6 @@ from mozaiksai.core.auth import UserPrincipal, WebSocketUser
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.base import UserClaims
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 
 _ISSUER = "https://idp.example.invalid/realms/app"
 _AUDIENCE = "app-api"
@@ -78,7 +77,6 @@ def admin_client(monkeypatch, tmp_path: Path) -> TestClient:
         return _StaticJWKSClient()
 
     monkeypatch.setattr(GenericJWTAdapter, "_get_jwks_client_async", _offline_jwks)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     from mozaiksai.core.admin.router import router
@@ -86,7 +84,6 @@ def admin_client(monkeypatch, tmp_path: Path) -> TestClient:
     app = FastAPI()
     app.include_router(router)
     yield TestClient(app)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -181,7 +178,6 @@ def test_refusing_an_unverified_allowlisted_email_is_logged(
 def test_a_configured_verified_email_claim_is_honoured(admin_client: TestClient, monkeypatch) -> None:
     """AUTH_EMAIL_VERIFIED_CLAIM names an issuer-specific verified-email claim."""
     monkeypatch.setenv("AUTH_EMAIL_VERIFIED_CLAIM", "xms_edov")
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     assert _health(admin_client, _token(xms_edov=True)).status_code == 200
@@ -192,7 +188,6 @@ def test_a_configured_verified_email_claim_is_honoured(admin_client: TestClient,
 def _configure(monkeypatch, **values: str) -> None:
     for name, value in values.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -245,7 +240,6 @@ def _authentication_off(monkeypatch, **values: str) -> None:
     monkeypatch.setenv("AUTH_ENABLED", "false")
     for name, value in values.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
 
@@ -401,7 +395,6 @@ def test_keycloak_promotes_only_a_verified_email(
     signing_key = SimpleNamespace(key=_SIGNING_KEY.public_key())
     jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _token: signing_key)
     monkeypatch.setattr(KeycloakAuthAdapter, "_get_jwks_client", lambda self: jwks)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     claims = {} if email_verified is _ABSENT else {"email_verified": email_verified}
@@ -429,7 +422,6 @@ def test_supabase_ignores_the_user_writable_metadata_copy(admin_client: TestClie
     monkeypatch.setenv("AUTH_PROVIDER", "supabase")
     monkeypatch.setenv("SUPABASE_URL", "https://project.supabase.invalid")
     monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     # Supabase's default token: email verified only inside user_metadata,

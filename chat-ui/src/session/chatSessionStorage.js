@@ -143,16 +143,12 @@ export const setStoredActiveChatId = (chatId) => {
   return writeValue(CURRENT_CHAT_ID_KEY, String(chatId));
 };
 
-export const clearStoredActiveChatId = () => removeValue(CURRENT_CHAT_ID_KEY);
-
 export const getStoredActiveGeneralChatId = () => readValue(ACTIVE_GENERAL_CHAT_ID_KEY);
 
 export const setStoredActiveGeneralChatId = (generalChatId) => {
   if (!generalChatId) return removeValue(ACTIVE_GENERAL_CHAT_ID_KEY);
   return writeValue(ACTIVE_GENERAL_CHAT_ID_KEY, String(generalChatId));
 };
-
-export const clearStoredActiveGeneralChatId = () => removeValue(ACTIVE_GENERAL_CHAT_ID_KEY);
 
 export const getStoredActiveWorkflowName = () => readValue(CURRENT_WORKFLOW_NAME_KEY);
 
@@ -173,7 +169,7 @@ const scopePart = (value) => {
   return normalized ? encodeURIComponent(normalized) : null;
 };
 
-export const getStoredWorkflowChatIdKey = ({ appId, userId, workflowName } = {}) => {
+const getStoredWorkflowChatIdKey = ({ appId, userId, workflowName } = {}) => {
   const app = scopePart(appId);
   const user = scopePart(userId);
   const workflow = scopePart(workflowName);
@@ -198,7 +194,7 @@ export const clearStoredWorkflowChatId = (scope) => {
   return key ? removeValue(key) : false;
 };
 
-export const getChatCacheSeedKey = (chatId) => `${CURRENT_CHAT_ID_KEY}.cache_seed.${chatId}`;
+const getChatCacheSeedKey = (chatId) => `${CURRENT_CHAT_ID_KEY}.cache_seed.${chatId}`;
 
 export const getStoredChatCacheSeed = (chatId) => {
   if (!chatId) return null;
@@ -218,11 +214,11 @@ export const clearStoredChatCacheSeed = (chatId) => {
   return removeValue(getChatCacheSeedKey(chatId));
 };
 
-export const getCurrentArtifactKey = (chatId) => `mozaiks.current_artifact.${chatId}`;
-export const getLastArtifactKey = (chatId) => `mozaiks.last_artifact.${chatId}`;
-export const getArtifactPanelKey = (chatId) => `mozaiks.artifact_panel_open.${chatId}`;
-export const getArtifactWorkspaceSnapshotKey = (chatId) => `mozaiks.artifact_workspace_snapshot.${chatId}`;
-export const getWorkflowTranscriptSnapshotKey = (chatId) => `mozaiks.workflow_transcript_snapshot.${chatId}`;
+const getCurrentArtifactKey = (chatId) => `mozaiks.current_artifact.${chatId}`;
+const getLastArtifactKey = (chatId) => `mozaiks.last_artifact.${chatId}`;
+const getArtifactPanelKey = (chatId) => `mozaiks.artifact_panel_open.${chatId}`;
+const getArtifactWorkspaceSnapshotKey = (chatId) => `mozaiks.artifact_workspace_snapshot.${chatId}`;
+const getWorkflowTranscriptSnapshotKey = (chatId) => `mozaiks.workflow_transcript_snapshot.${chatId}`;
 
 export const readStoredCurrentArtifact = (chatId) => {
   if (!chatId) return null;
@@ -256,7 +252,7 @@ export const setStoredArtifactPanelOpen = (chatId, open) => {
   return writeValue(getArtifactPanelKey(chatId), open ? 'true' : 'false');
 };
 
-export const clearStoredArtifactPanelOpen = (chatId) => {
+const clearStoredArtifactPanelOpen = (chatId) => {
   if (!chatId) return false;
   return removeValue(getArtifactPanelKey(chatId));
 };
@@ -283,7 +279,7 @@ export const writeStoredArtifactWorkspaceSnapshot = (chatId, snapshot) => {
   return written;
 };
 
-export const clearStoredArtifactWorkspaceSnapshot = (chatId) => {
+const clearStoredArtifactWorkspaceSnapshot = (chatId) => {
   if (!chatId) return false;
   const cleared = removeValue(getArtifactWorkspaceSnapshotKey(chatId));
   logChatPersistence('clear_artifact_workspace_snapshot', {
@@ -315,7 +311,7 @@ export const writeStoredWorkflowTranscriptSnapshot = (chatId, snapshot) => {
   return written;
 };
 
-export const clearStoredWorkflowTranscriptSnapshot = (chatId) => {
+const clearStoredWorkflowTranscriptSnapshot = (chatId) => {
   if (!chatId) return false;
   const cleared = removeValue(getWorkflowTranscriptSnapshotKey(chatId));
   logChatPersistence('clear_workflow_transcript_snapshot', {
@@ -334,10 +330,3 @@ export const clearStoredArtifactState = (chatId) => {
   clearStoredWorkflowTranscriptSnapshot(chatId);
   return true;
 };
-
-export const getStoredChatSessionSnapshot = () => ({
-  activeChatId: getStoredActiveChatId(),
-  activeGeneralChatId: getStoredActiveGeneralChatId(),
-  activeWorkflowName: getStoredActiveWorkflowName(),
-  conversationMode: getStoredConversationMode(),
-});

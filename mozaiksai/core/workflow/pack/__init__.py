@@ -1,19 +1,15 @@
 from .config import (
+    compose_global_pack_graph,
     compute_required_dependencies,
     get_global_pack_graph_path,
     get_transition,
     get_workflow_entry,
     get_workflow_sequence,
     infer_auto_workflow_sequence_for_start,
-    journey_next_step,
     list_entrypoints,
-    list_transitions,
     list_workflow_ids,
-    list_workflow_sequences,
     load_global_pack_graph,
 )
-from .gating import list_workflow_availability, validate_pack_prereqs
-from .graph import workflow_declares_task_batches
 from .schema import (
     ConditionRoute,
     GlobalJourney,
@@ -30,20 +26,15 @@ from .schema import (
 
 __all__ = [
     "compute_required_dependencies",
+    "compose_global_pack_graph",
     "get_global_pack_graph_path",
     "get_workflow_sequence",
     "get_transition",
     "get_workflow_entry",
     "infer_auto_workflow_sequence_for_start",
-    "journey_next_step",
     "list_entrypoints",
-    "list_workflow_sequences",
-    "list_transitions",
-    "list_workflow_availability",
     "list_workflow_ids",
     "load_global_pack_graph",
-    "validate_pack_prereqs",
-    "workflow_declares_task_batches",
     "ConditionRoute",
     "GlobalJourney",
     "GlobalPackGraph",

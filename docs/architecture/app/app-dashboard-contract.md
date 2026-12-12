@@ -157,15 +157,13 @@ The OSS runtime provides:
 - `mozaiksai.core.dashboard.DashboardManifest`
 - `load_dashboard_manifest(app_root)`
 - `build_default_dashboard_manifest()`
-- `build_dashboard_shell_routes(manifest)`
 - `validate_dashboard_manifest_routes(manifest, route_pages)`
 - `GET /api/studio/dashboard`
 - `DashboardPortalPage`, the generic factory UI renderer for
   manifest-declared portal panels
 
-`build_dashboard_shell_routes()` is a migration bridge for clients that still
-consume route-manifest-shaped entries. Existing `ui/route_manifest.json` pages
-remain valid while the Dashboard Portal renderer is adopted.
+Existing `ui/route_manifest.json` pages remain valid while the Dashboard Portal
+renderer is adopted.
 
 `DashboardPortalPage` reads the active `mozaiks.dashboard.v1` manifest through
 `/api/studio/dashboard`, matches the current route to an enabled portal, then
@@ -178,8 +176,7 @@ default portal.
 
 ### The Project Panel
 
-`build_project` renders an app's Project from records the server already keeps,
-read-only:
+`build_project` renders an app's Project from records the server already keeps:
 
 - the saved build documents, read from `GET /api/studio/build/history` in one
   unfiltered request of 100 rows. History sorts by version number across
@@ -209,6 +206,60 @@ My Apps lists up to five in-build apps under "Builds in progress" with the same
 sentence and button, using one history request per listed app, plus one for the
 app version only when a full first page left it out. A next step whose document
 family a full page left out is not guessed ("First build in progress.").
+
+### Saved Document Work
+
+For a first build with completed generation and an untouched DesignDocs step,
+the Project panel checks whether the owner can **Validate saved build**.
+The owner can validate the generated files against their original approved
+inputs. After successful registration, **Open saved app in chat** reopens the
+original AppGenerator conversation with its saved workbench.
+
+The Project version list can open a specific saved document using the
+`document` query selector. The version shown remains selected when a newer
+version is saved. Studio resolves the exact record through
+`GET /api/studio/apps/{appId}/documents/{artifactVersionId}` and returns its
+recorded input versions, available revision routes, and eligible saved session.
+The descriptor is owner-scoped and does not grant collaborators access to
+private build records.
+
+View is an observation. Continue uses the document resume endpoint to recheck
+the unfinished owned chat and attach the server-derived return origin; it does
+not allocate a new run. Revise submits a change against the selected record
+through the existing refinement trigger. Completed conversations are never
+reopened as unfinished work. Unsupported document revision types have an
+explicit unavailable reason rather than silently starting a different workflow.
+Selecting a historical conversation does not move the active journey cursor.
+An explicit initial workflow entry or initial choice starts a new instance after
+completion; an old completion event cannot advance that new instance.
+
+Selected DesignDocs revisions capture their document and exact canonical input
+records before invalidation. The persisted, exclusively router-owned
+`document_revision_baseline` uses the existing context `source.snapshot`
+contract to supply concept and theme inputs before model prompts are assembled.
+Missing selected snapshots fail rather than reading current input records. The
+saved revision records the selected document as its parent and retains those
+input references. Historical branching also checks the registered current build
+at proposal, confirmation, and allocation; it stages a draft for normal review.
+
+The admitted snapshot establishes the selected summary's owned-session binding.
+Continuation rechecks its immutable record against that snapshot, allowing only
+later lifecycle invalidation. It does not require app-archive binding metadata
+on summary records or relax the separate accepted app-archive checks.
+
+`scripts/smoke_project_documents.py --change-class design --prove-continuation`
+checks the browser entry, canonical revision save and next-step allocation with
+an isolated Mongo instance supplied through `--mongo-uri`. Its classifier,
+document output and completion are controlled fixtures; it does not run models
+or demonstrate completion of every downstream generator.
+
+The UI renders registry-derived sequence effects and saved version lineage.
+`workflow_sequences` owns the work run now, `artifact_dependency_graph` owns
+potential downstream invalidation, and saved records own actual input versions
+and progress. The graph projection and UI actions do not redefine those owners.
+
+Dashboard return URLs are derived on the server from the saved document origin
+and authorized app binding. Caller-supplied return URLs are not accepted.
 
 The status follows the app's lifecycle state where it says more than the
 documents: Needs Revision, Review, Deploying ("Being deployed."), Archived
@@ -242,7 +293,8 @@ that offers those renders them in its own registered component.
 
 ### App-owned Management Composition
 
-`@mozaiks/factory-app-ui` exports `AppsDirectory` and `DashboardPortalPage` for
+`@mozaiks/factory-app-ui` exports `AppsDirectory`, `DashboardPortalPage`, and
+`HarnessDecisionCard` for
 app-owned composition around the shared Studio presentation. `AppsDirectory`
 accepts `apps`, `loading`, `error`, an optional `deleteApp` callback, and an
 optional `navigationForApp(app)` callback returning `primaryAction` and

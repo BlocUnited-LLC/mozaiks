@@ -2,11 +2,68 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Annotated, Any
 
-from factory_app.workflows._shared.workflow_integration import validate_pricing_workflow_features
+from factory_app.workflows._shared.workflow_integration import (
+    validate_pricing_workflow_features,
+    workflow_result_write_plans,
+)
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    CANONICAL_WRITE_OPERATIONS,
+    DataContractFieldError,
+    canonical_write_action_id,
+    entity_identifier,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
+
+
+def selection_fingerprint(selection: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def _reject_taken_result_actions(workflows: list[dict[str, Any]], surfaces: list[dict[str, Any]]) -> None:
+    """A workflow result is committed through its own internal action.
+
+    Live run 58 (mozaiks#1198): the triage workflow saved its result through
+    manager_dispatch_board.update_maintenance_request, the name the module's
+    generated update action already owns. That action takes the client's whole
+    edit request with its grants; the receiver takes exactly the result fields
+    with none. No module contract is both, so every AppGenerator attempt at the
+    module was refused and the build failed.
+    """
+    modules = {surface["surface_id"]: surface for surface in surfaces if surface.get("surface_kind") == "module"}
+    for item in workflows:
+        for plan in item.get("result_write_plans") or []:
+            write = plan["result_write"]
+            action = write["action"]
+            generated: set[str] = set()
+            for entity in (modules.get(plan["module_id"]) or {}).get("primary_entities") or []:
+                try:
+                    generated.update(canonical_write_action_id(entity, op) for op in CANONICAL_WRITE_OPERATIONS)
+                except DataContractFieldError:
+                    continue
+            if action == write["source_action"]:
+                reason = "it is the source action that inserts the record"
+            elif action in generated:
+                reason = (
+                    "that name belongs to the module's generated create, update or delete action, "
+                    "which takes the client's request with its grants"
+                )
+            else:
+                continue
+            try:
+                stem = entity_identifier(plan["agent"]).removesuffix("_agent") or "workflow"
+            except DataContractFieldError:
+                stem = "workflow"
+            raise ValueError(
+                f"{plan['module_id']}.{action} cannot receive the {plan['agent']} result: {reason}. "
+                "Set result_write.action to a new internal action name on the same module that names this "
+                f"result, for example apply_{stem}_result."
+            )
 
 
 def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, Any]:
@@ -21,10 +78,16 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
     if len(set(names)) != len(names):
         raise ValueError("Workflow names must be unique")
     for item in workflows:
+        workflow_result_write_plans(item)
         if item["initial_agent"] != "WorkflowBundleBuilderAgent" or item["pattern_id"] not in range(1, 10):
             raise ValueError("Workflow dispatch must use the supported builder and pattern")
         if set(item.get("depends_on") or []) - (set(names) - {item["name"]}):
             raise ValueError("Workflow dependencies must reference other declared workflows")
+        bindings = [WorkflowInputBinding.model_validate(value) for value in item["inputs"]]
+        if len(bindings) > 16 or len({value.name for value in bindings}) != len(bindings):
+            raise ValueError("Workflow input names must be unique and bounded to 16")
+        if any(value.workflow not in (item.get("depends_on") or []) for value in bindings):
+            raise ValueError("Workflow input producers must be explicit required depends_on workflows")
     surface_map = detach(context_variables.get("design_surface_map"))
     if surface_map is not None:
         design_models, _ = load_workflow_structured_outputs("DesignDocs")
@@ -33,6 +96,7 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
         if bool(workflows) != has_workflows:
             expected = "at least one declared AI workflow" if has_workflows else "workflows: [] (no AI workflows)"
             raise ValueError(f"The canonical design surface map requires {expected}")
+        _reject_taken_result_actions(workflows, surfaces)
     validate_pricing_workflow_features(context_variables)
     return selection
 
@@ -59,7 +123,70 @@ def pattern_selection(
     context_variables.set("PatternSelection", selection)
     for key in ("is_multi_workflow", "pack_name", "pack_partition_reason"):
         context_variables.set(key, selection[key])
-    context_variables.set("workflows_spec", selection["workflows"])
+    specs = []
+    for item in selection["workflows"]:
+        producer_outputs = [
+            {"consumer_workflow": consumer["name"], "input_name": binding["name"], **binding["source"]}
+            for consumer in selection["workflows"] for binding in consumer["inputs"]
+            if binding["workflow"] == item["name"]
+        ]
+        if producer_outputs:
+            brief = ("[DECLARED DOWNSTREAM OUTPUT OBLIGATIONS]\n" + json.dumps(producer_outputs, sort_keys=True)
+                     + "\nEvery listed context_key is an exact declared producer output consumed by another workflow. "
+                       "Declare it with persisted: true and an explicit supported value type. For kind context, "
+                       "produce the approved informational value as state/computed, model_visible: true; do not "
+                       "substitute config, runtime, secret, authorization, routing or quality state. For kind artifact, "
+                       "declare a persisted string record-id output and use existing artifact APIs to save the approved "
+                       "JSON summary with the exact artifact_family/artifact_key, then persist its real BuildRecord id "
+                       "under context_key. Never invent an artifact id or select latest. The consuming full-value "
+                       "projection must match the producer's declared type; generation validates both contracts.")
+            item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
+        if item["inputs"]:
+            brief = ("[DECLARED JOURNEY INPUTS]\n" + json.dumps(item["inputs"], sort_keys=True)
+                     + "\nDeclare workflow_inputs as persisted object state, model_visible: false, "
+                       "authority_class: closed_writer_routing_state, writer_ids: [transition_router]. "
+                       "For each binding declare a required data_reference source.snapshot with "
+                       "context_key: workflow_inputs and path: inputs.<name>.value. Expose only the typed "
+                       "informational projections to consuming agents. Producer context sources must be "
+                       "explicitly persisted informational state/computed outputs. No runtime/config/secrets/"
+                       "authorization/routing/quality values. Artifact sources use exact saved summary record ids.")
+            item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
+        plans = item.get("result_write_plans")
+        if plans:
+            instructions = []
+            for plan in plans:
+                write = plan["result_write"]
+                instructions.append(
+                    f"For {plan['event_type']}, the generated prompt and structured output for {plan['agent']} "
+                    f"must request exactly these required fields: {', '.join(write['fields'])}. "
+                    f"The host supplies the record key {write['record_key']}. "
+                    f"{plan['module_id']}.{write['action']} is the receiving app module action. "
+                    "Factory installs the workflow adapter that calls it."
+                )
+            instructions.append(
+                "Factory installs event_payload as object state with model_visible: true and "
+                "writer_ids: [transition_router] in context_variables.yaml. Factory also installs the "
+                "reviewed event trigger on the BackendOnly orchestrator. The agent roster in agents.yaml "
+                "contains the actor's name, prompt and structured_outputs_required: true. Omit the "
+                "variables key from every agents.yaml roster entry, including empty lists. The exposure "
+                "belongs at context_variables.yaml -> agents -> actor name -> variables. The actor's prompt "
+                "reads the needed fields at event_payload.<field> using the triggering event's declared payload. "
+                "Leave the result agent out of generated tool bindings, tool implementations and outcome_plans. "
+                "Use tools: [] when no other agent needs a tool and outcome_plans: [] when "
+                "no other operation needs an outcome. "
+                "Give the result agent one after_turn success continuation. Factory adds the failure routing."
+            )
+            actor = plans[0]["agent"]
+            fields = ", ".join(plans[0]["result_write"]["fields"])
+            roster = {"name": actor, "structured_outputs_required": True,
+                      "system_message": f"{item['description']} Read the triggering content from event_payload. "
+                                        f"Return only the required fields: {fields}."}
+            instructions.append("Valid agents.yaml roster entry for this task; tailor the prompt to the approved design:\n"
+                                + json.dumps(roster, ensure_ascii=True))
+            brief = "\n".join(["[WORKFLOW RESULT PLAN]", *instructions, json.dumps(plans, sort_keys=True)])
+            item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
+        specs.append(item)
+    context_variables.set("workflows_spec", specs)
     context_variables.set("workflow_plan_review", None)
     return {"outcome": "selected", "workflow_count": len(selection["workflows"])}
 

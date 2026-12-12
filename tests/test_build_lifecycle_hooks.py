@@ -128,7 +128,7 @@ async def test_completion_references_real_bundle_without_writing_summary(state, 
     state.record["current_build_run"].update(artifact_version_id="av_1", bundle_path="generated/apps/tracker/build_1/app")
     store = AsyncMock()
     store.get_build_record.return_value = SimpleNamespace(
-        id="av_1", commit_metadata=SimpleNamespace(metadata=BINDING),
+        id="av_1", app_id="tracker", commit_metadata=SimpleNamespace(metadata=BINDING),
     )
     monkeypatch.setattr(artifacts, "get_artifact_store", lambda: store)
     await hooks.emit_build_completed(**CALL, workflow_name="AppGenerator")

@@ -24,11 +24,6 @@ Covers:
     - no artifact in doc → None
     - last_artifact is not dict → None
     - last_artifact dict returned
-
-  extract_pending_input_request:
-    - no pending in doc → None
-    - pending_input_request not dict → None
-    - pending_input_request dict returned
 """
 from __future__ import annotations
 
@@ -40,7 +35,6 @@ from mozaiksai.core.data.persistence.persistence_manager import (
     AG2PersistenceManager,
     _has_index_with_keys,
     extract_last_artifact,
-    extract_pending_input_request,
     extract_workflow_ui_state,
 )
 
@@ -196,29 +190,3 @@ class TestExtractLastArtifact:
     def test_none_artifact_returns_none(self):
         doc = {"workflow_ui_state": {"last_artifact": None}}
         assert extract_last_artifact(doc) is None
-
-
-# ---------------------------------------------------------------------------
-# 4. extract_pending_input_request
-# ---------------------------------------------------------------------------
-
-class TestExtractPendingInputRequest:
-    def test_empty_doc_returns_none(self):
-        assert extract_pending_input_request({}) is None
-
-    def test_none_doc_returns_none(self):
-        assert extract_pending_input_request(None) is None
-
-    def test_pending_not_dict_returns_none(self):
-        doc = {"workflow_ui_state": {"pending_input_request": "bad"}}
-        assert extract_pending_input_request(doc) is None
-
-    def test_pending_dict_returned(self):
-        pending = {"prompt": "Enter your name", "type": "text"}
-        doc = {"workflow_ui_state": {"pending_input_request": pending}}
-        result = extract_pending_input_request(doc)
-        assert result == pending
-
-    def test_none_pending_returns_none(self):
-        doc = {"workflow_ui_state": {"pending_input_request": None}}
-        assert extract_pending_input_request(doc) is None

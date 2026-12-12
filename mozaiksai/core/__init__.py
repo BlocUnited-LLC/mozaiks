@@ -18,7 +18,6 @@ from typing import Any
 _LAZY_EXPORTS: dict[str, str] = {
     # Workflow
     "run_workflow_orchestration": ".workflow",
-    "create_ag2_pattern": ".workflow",
     "register_workflow": ".workflow",
     "get_workflow_handler": ".workflow",
     "get_workflow_transport": ".workflow",
@@ -44,7 +43,7 @@ _LAZY_MODULE_EXPORTS: dict[str, str] = {
 }
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN001
+def __getattr__(name: str) -> Any:
     module_rel = _LAZY_MODULE_EXPORTS.get(name)
     if module_rel is not None:
         mod = importlib.import_module(module_rel, package=__name__)

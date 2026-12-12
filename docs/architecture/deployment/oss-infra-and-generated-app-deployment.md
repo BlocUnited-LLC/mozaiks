@@ -106,7 +106,6 @@ Generated apps do **not** automatically inherit the repo-local:
 
 - Helm chart under `infra/helm/mozaiks/`
 - Keycloak realm export flow under `infra/keycloak/`
-- Grafana dashboard under `infra/grafana/`
 - repo-local compose stack under `infra/compose/`
 
 That separation is intentional.

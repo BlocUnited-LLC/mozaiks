@@ -13,22 +13,6 @@ export function sumBy(items, selector) {
   return toArray(items).reduce((total, item) => total + Number(selector(item) || 0), 0)
 }
 
-export function groupBy(items, getKey, buildInitialValue, mergeValue) {
-  const groups = new Map()
-
-  for (const item of toArray(items)) {
-    const key = getKey(item)
-    if (!key) continue
-    if (!groups.has(key)) {
-      groups.set(key, buildInitialValue(item))
-      continue
-    }
-    groups.set(key, mergeValue(groups.get(key), item))
-  }
-
-  return Array.from(groups.values())
-}
-
 export function getAppStudioSnapshot(appId, data, dataMode = 'live') {
   const summary = data?.summary || {}
   const app = summary.app || {}
@@ -63,15 +47,4 @@ export function getAppStudioSnapshot(appId, data, dataMode = 'live') {
     billingRecord: demoEnabled ? getStudioDemoBillingRecord(appId) : null,
     deploymentRecord: demoEnabled ? getStudioDemoDeploymentRecord(appId) : null,
   }
-}
-
-export function buildSubscriptionMix(usersRecord) {
-  const counts = new Map()
-  for (const user of toArray(usersRecord?.users)) {
-    const subscription = String(user.subscription || 'Unassigned').trim() || 'Unassigned'
-    counts.set(subscription, (counts.get(subscription) || 0) + 1)
-  }
-  return Array.from(counts.entries())
-    .map(([label, count]) => ({ label, count }))
-    .sort((left, right) => right.count - left.count)
 }

@@ -5,7 +5,6 @@
 .DESCRIPTION
   Clears:
     - logs/agent_outputs/*
-    - logs/workflow_converter/*
   Optionally also clears:
     - logs/logs/*
 #>
@@ -42,7 +41,6 @@ function Remove-DirectoryFiles {
 }
 
 $agentOutputsRemoved = Remove-DirectoryFiles -RelativePath "logs/agent_outputs"
-$workflowConverterRemoved = Remove-DirectoryFiles -RelativePath "logs/workflow_converter"
 $mainLogsRemoved = 0
 if ($IncludeMainLogs) {
   $mainLogsRemoved = Remove-DirectoryFiles -RelativePath "logs/logs"
@@ -50,7 +48,6 @@ if ($IncludeMainLogs) {
 
 if (-not $Quiet) {
   Write-Host "[clean-runtime-artifacts] Removed logs/agent_outputs/*: $agentOutputsRemoved file(s)" -ForegroundColor Green
-  Write-Host "[clean-runtime-artifacts] Removed logs/workflow_converter/*: $workflowConverterRemoved file(s)" -ForegroundColor Green
   if ($IncludeMainLogs) {
     Write-Host "[clean-runtime-artifacts] Removed logs/logs/*: $mainLogsRemoved file(s)" -ForegroundColor Green
   }

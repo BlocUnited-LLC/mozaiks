@@ -10,7 +10,13 @@ Keycloak JWTs have the following structure:
 - preferred_username: Username
 - realm_access.roles: Realm-level roles
 - resource_access.{client}.roles: Client-level roles
-- azp: Authorized party (client_id)
+- azp: Authorized party (the OAuth client that requested the token)
+
+App and tenant identity come from explicit claims (``app_id`` and
+``tenant_id`` by default), which a realm adds with a hardcoded-claim mapper on
+the app's client, as Studio's preview registrar does. ``azp`` names the browser
+client, not the app: Studio's own client is ``mozaiks-studio`` while it serves
+app ``mozaiks-factory``, so binding tokens to ``azp`` refused Studio's operator.
 """
 
 from collections.abc import Mapping
@@ -84,8 +90,8 @@ class KeycloakAuthAdapter(BaseAuthAdapter):
         self._keycloak_url = (keycloak_url or self._setting("KEYCLOAK_URL")).rstrip("/")
         self._realm = realm or self._setting("KEYCLOAK_REALM")
         self._client_id = client_id or self._setting("KEYCLOAK_CLIENT_ID")
-        self._app_id_claim = self._setting("KEYCLOAK_APP_ID_CLAIM", "azp")
-        self._tenant_id_claim = self._setting("KEYCLOAK_TENANT_ID_CLAIM", "azp")
+        self._app_id_claim = self._setting("KEYCLOAK_APP_ID_CLAIM", "app_id")
+        self._tenant_id_claim = self._setting("KEYCLOAK_TENANT_ID_CLAIM", "tenant_id")
         self._workspace_id_claim = self._setting("KEYCLOAK_WORKSPACE_ID_CLAIM", "workspace_id")
         self._jwks_client: PyJWKClient | None = None
 

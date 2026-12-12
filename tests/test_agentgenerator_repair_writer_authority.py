@@ -1,7 +1,9 @@
 """Repair merges use the declared tool lane and retain the full exported pack."""
 
 import sys
+from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,6 +29,7 @@ from mozaiksai.core.workflow.workflow_manager import UnifiedWorkflowManager
 from tests.test_agentgenerator_generate_and_download_collection import (
     _make_bundle_results,
     _minimal_workflow_files,
+    _registry_context,
 )
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
@@ -65,6 +68,8 @@ def _bridge(*, active=True, **state):
         "workflow_bundle_repair_active": active,
         "workflow_bundle_repair_count": 1,
         "workflow_bundle_repair_status": "needs_revision",
+        "workflow_registry_attempts": 0,
+        "workflow_registry_outcome": "blocked",
         "workflow_bundle_repair_base_results": _make_bundle_results([
             {"workflow_name": "GoodWorkflow", "files": _minimal_workflow_files("GoodWorkflow")},
             {"workflow_name": "BrokenWorkflow", "files": _minimal_workflow_files("BrokenWorkflow")[:2]},
@@ -94,7 +99,8 @@ def runtime_tools(monkeypatch):
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(UnifiedWorkflowManager, "_instance", None)
     manager = UnifiedWorkflowManager(workflows_base_path=str(WORKFLOWS))
-    for module in (auto_tool_handler, tool_loader, structured):
+    manager_module = import_module("mozaiksai.core.workflow.workflow_manager")
+    for module in (auto_tool_handler, tool_loader, manager_module):
         monkeypatch.setattr(module, "workflow_manager", manager)
     for cache in ("_workflow_models", "_workflow_registries", "_workflow_structured_agents", "_provider_response_model_cache"):
         monkeypatch.setattr(structured, cache, {})
@@ -166,14 +172,31 @@ async def test_real_auto_tool_merge_preserves_passing_workflows_through_export(r
     graph = _graph(policy)
     assert resolve_next_agent(graph, current_agent_name=MERGE_AGENT, context_variables=context.snapshot()) == "PackMetadataAgent"
 
+    registry = _registry_context(merged, "RepairPack")["workflow_registry"]
+    metadata = {"workflow_graph": {
+        **registry, "description": None, "artifact_dependency_graph": None,
+        "workflows": [{**item, "description": None} for item in registry["workflows"]],
+    }}
+    await runtime_tools.handle_tool_dispatch({
+        "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
+        "structured_data": {"PackMetadata": metadata},
+        "context": {"workflow_name": WORKFLOW, "app_id": RUN[1], "chat_id": RUN[2]},
+        "turn_idempotency_key": "repair-metadata-1", "_pattern_context_ref": context,
+    })
+    assert context.get("workflow_registry_outcome") == "ready"
+
     monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
-    for method in ("record_workflow_export", "record_workflow_artifacts", "_register_workflow_bundle_artifact_version"):
+    for method in ("record_workflow_export", "record_workflow_artifacts"):
         monkeypatch.setattr(download, method, AsyncMock())
+    monkeypatch.setattr(download, "_register_workflow_bundle_artifact_version", AsyncMock(
+        return_value=SimpleNamespace(id="av_repaired_workflows"),
+    ))
     monkeypatch.setattr(download, "use_ui_tool", AsyncMock(return_value={"status": "completed", "data": {}, "agentContext": {}}))
     result = await _wrap_tool_with_context(download.generate_and_download, context)(
         DownloadRequest={"confirmation_only": False, "storage_backend": "none"}, agent_message="Pack ready.",
     )
     assert result["status"] == "success"
+    assert context.get("workflow_integration_metadata")["source_artifact_version_id"] == "av_repaired_workflows"
     with zipfile.ZipFile(result["ui_files"][0]["path"]) as archive:
         names = archive.namelist()
     for workflow_name in ("GoodWorkflow", "BrokenWorkflow"):

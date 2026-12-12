@@ -1,4 +1,44 @@
 definitions:
+  app_contract_concept:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Selected concept projections carried from Studio's verified app-contract revision. The source record and concept values stay fixed across its downstream stages.
+    source: {type: state, default: null}
+  workflow_registry:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
+    persisted: true
+    model_visible: false
+    description: Validated cross-workflow registry read from the exact workflow bundle archive. Prompt middleware projects bounded topology; app workers reference it without redefining routing.
+    source: {type: computed, default: null}
+  workflow_registry_source_artifact_version_id:
+    type: string
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
+    persisted: true
+    model_visible: false
+    description: Exact workflow BuildRecord whose archive supplied workflow_registry.
+    source: {type: computed, default: null}
+  subscription_revision_baseline:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact server-admitted selected app catalog and reviewed inputs, relayed only through its bounded subscription revision.
+    source: {type: state, default: null}
+  design_docs_artifact_version_id:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact DesignDocs summary saved for this build and relayed to its downstream workflows.
+    source: {type: state, default: null}
   app_bundle_acceptance_status:
     type: string
     authority_class: closed_writer_quality_state
@@ -119,6 +159,11 @@ definitions:
     source:
       type: state
       default: false
+  retry_plan_source:
+    type: object
+    model_visible: false
+    description: Server-owned reference to the admitted plan and dispatch selected for this retry.
+    source: {type: runtime, required: false}
   run_build_binding:
     type: object
     description: Server-verified target and build lineage. Execution app_id remains the host identity.
@@ -235,6 +280,76 @@ definitions:
     source:
       type: state
       default: null
+  revision_journey_catalog_source:
+    type: object
+    description: Journey catalog from the verified immutable app bundle, before the run overlays edits. A null document records verified absence.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: null
+  retained_feature_login:
+    type: object
+    description: Prior sign-in policy verified against the accepted compilation and auth manifest for a scoped feature revision.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: {}
+  revision_changed_page_routes:
+    type: array
+    description: Declarative page routes with section changes between the accepted app's design and its reviewed child.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: []
+  revision_added_module_actions:
+    type: object
+    description: Reviewed action IDs absent from the accepted app's authored module manifests.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: {}
+  revision_result_module_coverage:
+    type: object
+    description: Required module work derived from the accepted source and the reviewed result workflow.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: null
+  retained_workflow_page_bindings:
+    type: object
+    description: Accepted controls and approved Ask reads retained on additive workflow or record-sharing page revisions.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: {}
+  revision_optional_updated_at_reads:
+    type: object
+    description: Existing canonical record reads on the verified revision source that permit a missing updated_at.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool, deterministic_tool]
+    model_visible: false
+    persisted: true
+    source:
+      type: state
+      default: {}
   revision_first_generation:
     type: boolean
     description: >
@@ -283,10 +398,13 @@ definitions:
       default: null
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
     description: >
       Full typed RefinementRequest payload persisted by the control plane.
-      Useful when downstream agents need artifact ids, source surface, or other
-      request metadata beyond the raw refinement text.
+      Identifies the selected artifact and source surface. When an owner has
+      approved supporting evidence, build_evidence contains their exact
+      observations and acceptance checks for the scoped revision.
     source:
       type: state
       default: null
@@ -569,6 +687,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: overview}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -582,6 +701,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: api_endpoints}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -595,6 +715,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: blueprint}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -604,6 +725,7 @@ definitions:
     type: string
     description: Latest frontend design document generated by DesignDocs (if available).
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.frontend_design_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -620,6 +742,7 @@ definitions:
       Latest backend design document generated by DesignDocs (if available).
       Human-readable reference for backend rationale, API intent, and event architecture.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.backend_design_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -634,6 +757,7 @@ definitions:
     type: string
     description: Latest database design document generated by DesignDocs (if available).
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.database_design_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -669,6 +793,7 @@ definitions:
       AppSchemaAgent and AgentGenerator as a readable reference for persistent UI
       ownership and workflow touchpoints.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.experience_spec_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -689,6 +814,7 @@ definitions:
       mapping designed sections directly to sections_hint[] rather than inferring
       page structure from capability packs.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.experience_spec}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -706,6 +832,7 @@ definitions:
     model_visible: false
     description: Persisted DesignDocs summary for this app. Role grants require its explicit owner review receipt, not merely CURRENT lifecycle status.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_docs_artifact}
       type: data_reference
       database_name: mozaiksai
       collection: ArtifactVersions
@@ -725,6 +852,7 @@ definitions:
     model_visible: false
     description: Reviewed design summary for this exact build, including a refinement draft awaiting overall build acceptance. Takes precedence over the previously accepted design.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_docs_build_artifact}
       type: data_reference
       database_name: mozaiksai
       collection: ArtifactVersions
@@ -752,6 +880,7 @@ definitions:
       This is the primary machine-readable source for deciding which capability
       packs become modules, workflows, refinement surfaces, integrations, or UI-only surfaces.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_surface_map}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -769,6 +898,7 @@ definitions:
       AppGenerator uses this as the source of truth for staged `data/contract.json`
       and for deterministic backend collection ownership.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.data_contract}
       type: data_reference
       database_name: mozaiksai
       collection: DataContracts
@@ -823,8 +953,9 @@ definitions:
       default: null
   subscription_contract_artifact_version_id:
     type: string
-    authority_class: tool_only_information
-    writer_ids: [lifecycle_tool, transition_router]
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
     model_visible: false
     description: Exact saved subscription input carried from its owning workflow; never reconstructed from candidate files.
     source: {type: state, default: null}
@@ -892,37 +1023,9 @@ definitions:
       fields:
       - repo_url
       default: null
-  agent_names:
-    type: array
-    description: Agent names extracted from the most recent AgentGenerator bundle export
-      (if available).
-    source:
-      type: data_reference
-      database_name: mozaiksai
-      collection: WorkflowExports
-      query_template:
-        app_id: '{{run_build_binding.target_app_id}}'
-        workflow_type: agent-generator
-      fields:
-      - agent_names
-      default: []
-  tool_names:
-    type: array
-    description: Tool names extracted from the most recent AgentGenerator bundle export
-      (if available).
-    source:
-      type: data_reference
-      database_name: mozaiksai
-      collection: WorkflowExports
-      query_template:
-        app_id: '{{run_build_binding.target_app_id}}'
-        workflow_type: agent-generator
-      fields:
-      - tool_names
-      default: []
   available_agents:
     type: array
-    description: Alias for agent_names (preferred downstream name).
+    description: Agent names extracted from the most recent AgentGenerator bundle export (if available).
     source:
       type: data_reference
       database_name: mozaiksai
@@ -935,7 +1038,7 @@ definitions:
       default: []
   available_tools:
     type: array
-    description: Alias for tool_names (preferred downstream name).
+    description: Tool names extracted from the most recent AgentGenerator bundle export (if available).
     source:
       type: data_reference
       database_name: mozaiksai
@@ -948,6 +1051,8 @@ definitions:
       default: []
   workflow_integration_metadata:
     type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
     description: >
       Canonical normalized AgentGenerator-to-AppGenerator handoff metadata for the
       latest workflow_bundle artifact. Contains contract_version, bundle_name,
@@ -966,8 +1071,39 @@ definitions:
     source:
       type: computed
       default: []
+  upstream_workflow_bundle_artifact_version_id:
+    type: string
+    authority_class: immutable_runtime_authority
+    authorization: true
+    model_visible: false
+    description: AgentGenerator workflow bundle written by this build run.
+    source:
+      type: data_reference
+      database_name: mozaiksai
+      collection: ArtifactVersions
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+        build_family: workflow_bundle
+        source_workflow: AgentGenerator
+        commit_metadata.metadata.build_id: '{{run_build_binding.build_id}}'
+        commit_metadata.metadata.build_registry_id: '{{run_build_binding.build_registry_id}}'
+        lifecycle_status: {$in: [current, draft]}
+      sort: [{field: created_at, direction: desc}, {field: version_number, direction: desc}]
+      fields: [_id]
+      default: null
+  workflow_integration_source_app:
+    type: object
+    description: Verified source app build_record_id and its nullable workflow_bundle_id from canonical_inputs_version.
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
+    persisted: true
+    source:
+      type: state
+      default: null
   workflow_bundle_artifact_version_id:
     type: string
+    authority_class: closed_writer_quality_state
+    writer_ids: [lifecycle_tool]
     description: >
       Source artifact version id for the workflow_bundle artifact that hydrated
       workflow_integration_metadata. Null when AppGenerator is running without an
@@ -1375,14 +1511,6 @@ definitions:
     source:
       type: build_context
       default: []
-  operator_policies:
-    type: object
-    description: >
-      Build-time operator policies such as entitlement mode, billing mode,
-      adapter boundaries, review requirements, or generation constraints.
-    source:
-      type: build_context
-      default: {}
   app_manifest:
     type: object
     description: App manifest metadata used by AppSchemaAgent to persist app.json startup and validate page routes.
@@ -1890,13 +2018,7 @@ agents:
     - agent_api_url
     - available_agents
     - available_tools
-    - workflow_integration_metadata
-    - generated_workflow_integrations
     - workflow_bundle_artifact_version_id
-    - generated_workflow_name
-    - generated_workflow_capability_id
-    - generated_workflow_startup_mode
-    - generated_workflow_trigger_events
     - app_build_plan
     - app_plan_ready
     - connector_inventory
@@ -2014,8 +2136,6 @@ agents:
     - agent_websocket_url
     - agent_api_url
     - agent_repo_url
-    - agent_names
-    - tool_names
     - available_agents
     - available_tools
     - bundle_repair_result
@@ -2039,10 +2159,6 @@ agents:
     - integration_needs
     - agent_api_url
     - agent_websocket_url
-    - workflow_integration_metadata
-    - generated_workflow_integrations
-    - generated_workflow_capability_id
-    - generated_workflow_trigger_events
     - generated_files
     - bundle_repair_status
     - bundle_repair_target

@@ -26,9 +26,9 @@ from __future__ import annotations
 from types import MappingProxyType
 
 from mozaiksai.core.workflow.context.structured_output_overlay import (
-    STRUCTURED_OUTPUT_KEY,
     StructuredOutputOverlay,
 )
+from mozaiksai.core.workflow.reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 
 # Shaped like a real DesignDocsBundle: nested mappings AND nested lists.
 BUNDLE = {
@@ -71,7 +71,7 @@ def _assert_exact_shape(value: object) -> None:
 
 def test_projection_preserves_the_validated_payload_shape():
     overlay = StructuredOutputOverlay(_Base(), BUNDLE)
-    received = overlay.get(STRUCTURED_OUTPUT_KEY)
+    received = overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)
 
     assert received == BUNDLE
     assert isinstance(received, dict)
@@ -83,7 +83,7 @@ def test_projection_preserves_the_validated_payload_shape():
 def test_isinstance_dict_guard_accepts_the_projection():
     """The exact guard that silently dropped the live DesignDocs bundle."""
     overlay = StructuredOutputOverlay(_Base(), BUNDLE)
-    raw = overlay.get(STRUCTURED_OUTPUT_KEY)
+    raw = overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)
 
     # Before the fix this branch returned None and the tool early-returned.
     assert isinstance(raw, dict), "auto tools guard extraction with isinstance(dict)"
@@ -100,7 +100,7 @@ def test_projection_round_trips_through_bson_unchanged():
     the persisted artifact identical to the validated result.
     """
     bson = __import__("bson")
-    delivered = StructuredOutputOverlay(_Base(), BUNDLE).get(STRUCTURED_OUTPUT_KEY)
+    delivered = StructuredOutputOverlay(_Base(), BUNDLE).get(STRUCTURED_OUTPUT_CONTEXT_KEY)
     decoded = bson.BSON(bson.BSON.encode({"bundle": delivered})).decode()["bundle"]
     assert decoded == BUNDLE
     _assert_exact_shape(decoded)
@@ -110,12 +110,12 @@ def test_each_read_is_an_isolated_copy():
     """Mutability is safe because no read shares state with another."""
     overlay = StructuredOutputOverlay(_Base(), BUNDLE)
 
-    first = overlay.get(STRUCTURED_OUTPUT_KEY)
+    first = overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY)
     first["frontend_markdown"] = "MUTATED"
     first["pages"].append({"page_id": "injected"})
     first["surface_map"]["surfaces"].clear()
 
-    assert overlay.get(STRUCTURED_OUTPUT_KEY) == BUNDLE
+    assert overlay.get(STRUCTURED_OUTPUT_CONTEXT_KEY) == BUNDLE
     assert BUNDLE["pages"] == [{"page_id": "home", "sections": [{"kind": "list"}]}]
 
 
@@ -129,8 +129,8 @@ def test_projection_still_fails_writes_and_stays_out_of_snapshots():
     overlay.set("declared_key", "value")
 
     for mutate in (
-        lambda: overlay.set(STRUCTURED_OUTPUT_KEY, {"forged": True}),
-        lambda: overlay.remove(STRUCTURED_OUTPUT_KEY),
+        lambda: overlay.set(STRUCTURED_OUTPUT_CONTEXT_KEY, {"forged": True}),
+        lambda: overlay.remove(STRUCTURED_OUTPUT_CONTEXT_KEY),
     ):
         try:
             mutate()
@@ -138,8 +138,8 @@ def test_projection_still_fails_writes_and_stays_out_of_snapshots():
             continue
         raise AssertionError("projection mutation must fail closed")
 
-    assert STRUCTURED_OUTPUT_KEY not in overlay.snapshot()
-    assert STRUCTURED_OUTPUT_KEY not in list(overlay.keys())
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in overlay.snapshot()
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in list(overlay.keys())
     assert overlay.snapshot()["declared_key"] == "value"
 
 

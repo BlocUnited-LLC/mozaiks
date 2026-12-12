@@ -80,6 +80,10 @@ class _SDKScenario:
     tool_names: tuple[str, ...] = ("complete_intake",)
     source: str = "AgentA"
     final_text: str = "Intake finished."
+    # The source agent's reply to its nth model request, when replies differ per request.
+    source_replies: tuple[str, ...] = ()
+    # Which of the source agent's model requests call ``tool_names``.
+    tool_call_requests: tuple[int, ...] = (1,)
     mutate_context: bool = False
     requests: Counter[str] = field(default_factory=Counter)
     calls: list[str] = field(default_factory=list)
@@ -92,8 +96,10 @@ class _SDKScenario:
         self.request_bodies.append(payload)
         agent = payload["model"]
         self.requests[agent] += 1
-        call_tools = agent == self.source and self.requests[agent] == 1 and self.tool_names
+        call_tools = agent == self.source and self.requests[agent] in self.tool_call_requests and self.tool_names
         message: dict[str, Any] = {"role": "assistant", "content": self.final_text}
+        if agent == self.source and self.source_replies:
+            message["content"] = self.source_replies[min(self.requests[agent], len(self.source_replies)) - 1]
         if call_tools:
             available = {item["function"]["name"] for item in payload["tools"]}
             assert set(self.tool_names) <= available
@@ -467,18 +473,90 @@ async def test_channel_turn_sends_the_agents_construction_time_response_schema(
 
 
 @pytest.mark.asyncio
-async def test_channel_turn_reply_off_schema_gets_no_ag2_correction_and_fails_the_run_closed(
+async def test_channel_turn_reply_off_schema_is_corrected_by_the_agents_tool_less_twin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AG2-WP-007 trigger: AG2 packs the raw reply body, so no schema-correction turn runs.
+    """AG2-WP-007: one malformed reply no longer ends the run (mozaiks#1198 runs 30 and 37).
 
-    When AG2 starts correcting channel turns, AgentA is asked a second time and
-    this test fails; that is the signal to revisit the watchpoint.
+    The correction goes to the agent's twin: same system prompt and response schema,
+    no tools. It is shown the rejected reply and the validation error, and AG2 packs
+    only the corrected reply.
+    """
+    scenario = _SDKScenario(tool_names=(), source_replies=("Intake finished.", '{"intake_complete": true}'))
+    result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
+
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert scenario.requests == {"AgentA": 2}
+    assert [packet["body"] for packet in _packets(result, "AgentA")] == ['{"intake_complete": true}']
+    assert result.structured_outputs == [
+        {"agent": "AgentA", "model_name": "_IntakeSummary", "structured_data": {"intake_complete": True}},
+    ]
+    turn, correction = scenario.request_bodies
+    assert turn["tools"]  # the turn offers AgentA's tools
+    assert not correction.get("tools")  # the correction is offered none
+    assert correction["messages"][0] == turn["messages"][0]  # the same system prompt
+    ask = correction["messages"][-1]
+    assert ask["role"] == "user"
+    assert "could not be validated as _IntakeSummary" in ask["content"]
+    assert "== Your Response ==\nIntake finished." in ask["content"]
+    assert "structured output was not a JSON object" in ask["content"]
+    assert correction["response_format"]["json_schema"]["name"] == "_IntakeSummary"
+
+
+@pytest.mark.asyncio
+async def test_a_correction_keeps_the_turns_tool_effects_and_routing_and_adds_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A correction only rewrites the reply (#1204 review).
+
+    AgentA's turn runs ``complete_intake`` once, whose ToolCalled edge hands off to
+    AgentB, and then replies off schema. The twin corrects the reply without being
+    offered any tool: the tool ran exactly once, and the turn's own handoff stands.
+    """
+    scenario = _SDKScenario(
+        tool_names=("complete_intake",),
+        source_replies=("", "Intake finished.", '{"intake_complete": true}'),
+    )
+    result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
+
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert scenario.calls == ["complete_intake"]
+    assert scenario.requests == {"AgentA": 3, "AgentB": 1}
+    [packet] = _packets(result, "AgentA")
+    assert packet["body"] == '{"intake_complete": true}'
+    assert packet["routing"]["kind"] == "handoff"
+    correction = scenario.request_bodies[2]
+    assert correction["model"] == "AgentA" and not correction.get("tools")
+    assert all(message["role"] in {"system", "user"} for message in correction["messages"])
+
+
+@pytest.mark.asyncio
+async def test_a_registry_key_matched_by_normalized_name_is_corrected_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The correction resolves the agent's model with the packet check's own lookup rule."""
+    scenario = _SDKScenario(tool_names=(), source_replies=("Intake finished.", '{"intake_complete": true}'))
+    result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"agent_a": _IntakeSummary})
+
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert scenario.requests == {"AgentA": 2}
+    assert result.structured_outputs == [
+        {"agent": "AgentA", "model_name": "_IntakeSummary", "structured_data": {"intake_complete": True}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_channel_turn_reply_still_off_schema_after_bounded_corrections_fails_the_run_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AG2-WP-007 trigger: Mozaiks corrects channel turns because AG2 packs the raw reply body.
+
+    AgentA is asked once and corrected twice, then the packet check fails the run
+    closed. If AG2 starts correcting channel turns itself, the request count here
+    changes; that is the signal to revisit the watchpoint and drop the Mozaiks hook.
     """
     scenario = _SDKScenario(tool_names=(), final_text="Intake finished.")
     result = await _run(monkeypatch, scenario, _rules(), structured_outputs={"AgentA": _IntakeSummary})
 
-    assert scenario.requests == {"AgentA": 1}
+    assert scenario.requests == {"AgentA": 3}
     assert [packet["body"] for packet in _packets(result, "AgentA")] == ["Intake finished."]
     assert result.status is RunStatus.FAILED
     assert result.error == "structured output validation failed for AgentA: structured output was not a JSON object"

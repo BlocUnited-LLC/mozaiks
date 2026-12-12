@@ -268,7 +268,7 @@ def test_a_batch_without_owned_paths_compiles_every_file_the_worker_ships():
 
 def _recovery_config():
     return task_batches.parse_task_batches_config({"batches": [{
-        "id": "build", "trigger_agent": "Plan",
+        "id": "app_build_tasks", "trigger_agent": "Plan",
         "source": {"kind": "context_variable", "path": "tasks", "task_model": "BuildTask"},
         "execution": {"failure_policy": "continue_with_available", "retry_limit": 3},
         "result": {"context_key": "results", "status_key": "status"},
@@ -277,13 +277,25 @@ def _recovery_config():
     }]})
 
 
-def test_batch_recovery_gives_the_syntax_error_its_one_bounded_correction(monkeypatch):
+@pytest.mark.parametrize("double_escaped", [False, True])
+def test_batch_recovery_gives_the_syntax_error_its_one_bounded_correction(monkeypatch, double_escaped):
+    from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_task_recovery
+
     broken = 'async def summarize(ctx):\n    return {"open": 1 "done": 2}\n'
     fixed = 'async def summarize(ctx):\n    return {"open": 1, "done": 2}\n'
+    if double_escaped:
+        fixed = 'async def summarize(ctx):\n    return {"separator": "\\n"}\n'
+        broken = fixed.replace("\n", r"\n")
     path = "modules/tasks/backend/service.py"
+    expected_error = (
+        f"{path}:1: unexpected character after line continuation character; escaped source newline"
+        if double_escaped else f"{path}:2: invalid syntax. Perhaps you forgot a comma?"
+    )
     prompts: list[str] = []
 
     async def run(_runner, request):
+        assert request.agent_name == "ServiceAgent"
+        assert request.task_id == "services"
         prompts.append(request.prompt)
         content = broken if len(prompts) == 1 else fixed
         return AG2TaskBatchRunnerResult(
@@ -311,19 +323,18 @@ def test_batch_recovery_gives_the_syntax_error_its_one_bounded_correction(monkey
 
     failure = context["results"]["_failed"]["services"]
     assert failure["failure_kind"] == "output_rejected" and failure["recoverable"] is True
-    assert failure["error"].startswith(f"{path}:2: invalid syntax. Perhaps you forgot a comma?")
+    assert failure["error"].startswith(expected_error)
     assert failure["rejected_output"]["code_files"][0]["content"] == broken
 
-    context["recovery_request"] = {
-        "batch_id": "build", "request_id": "repair-1", "root_task_ids": ["services"],
-        "input_fingerprint": context["results"]["_meta"]["input_fingerprint"],
-    }
+    recovery = prepare_task_recovery({"app_task_batch_results": context["results"]})
+    assert recovery["root_task_ids"] == ["services"]
+    context["recovery_request"] = recovery
     asyncio.run(execute(context, "Validate"))
 
     assert context["recovery_result"]["status"] == "completed"
     assert context["results"]["services"]["code_files"][0]["content"] == fixed
     assert len(prompts) == 2
-    assert f"{path}:2: invalid syntax. Perhaps you forgot a comma?" in prompts[1]
+    assert expected_error in prompts[1]
     assert json.dumps(failure["rejected_output"], separators=(",", ":")) in prompts[1]
 
 

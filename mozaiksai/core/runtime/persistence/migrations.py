@@ -386,9 +386,9 @@ async def _apply_operation(
     operation_index: int,
 ) -> None:
     op = _require_object(operation, path)
-    op_type = str(op.get("type") or op.get("operation") or "").strip()
+    op_type = str(op.get("type") or "").strip()
     module_id = str(op.get("module_id") or "").strip()
-    entity_name = str(op.get("entity_name") or op.get("name") or "").strip()
+    entity_name = str(op.get("entity_name") or "").strip()
     summary = _operation_summary(op)
 
     try:
@@ -464,16 +464,16 @@ def _validate_migration(migration: DatabaseMigration, path: str) -> None:
     operations = _require_operations(migration.get("operations"), f"{path}.operations")
     for index, operation in enumerate(operations):
         op = _require_object(operation, f"{path}.operations[{index}]")
-        op_type = str(op.get("type") or op.get("operation") or "").strip()
+        op_type = str(op.get("type") or "").strip()
         if op_type in DESTRUCTIVE_MIGRATION_OPERATIONS:
             raise DatabaseMigrationError(f"{path}.operations[{index}].type {op_type!r} is destructive and unsupported")
 
 
 def _operation_summary(operation: dict[str, Any]) -> dict[str, str]:
     return {
-        "type": str(operation.get("type") or operation.get("operation") or ""),
+        "type": str(operation.get("type") or ""),
         "module_id": str(operation.get("module_id") or ""),
-        "entity_name": str(operation.get("entity_name") or operation.get("name") or ""),
+        "entity_name": str(operation.get("entity_name") or ""),
     }
 
 

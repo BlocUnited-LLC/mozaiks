@@ -682,3 +682,275 @@ test('an account change during app role hydration cannot overwrite the new sessi
   assert.equal(await pending, null);
   assert.deepEqual(JSON.parse(storage.get(key)), replacement);
 });
+
+
+test('app admin entry is projected only from a matching server profile and clears on reload', async () => {
+  const originalFetch = globalThis.fetch;
+  let entry = '/admin/support';
+  globalThis.fetch = async (url, options) => url === '/api/me'
+    ? {ok:true,json:async()=>({user_id:'user-1',roles:['user'],admin_entry:entry})}
+    : originalFetch(url, options);
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  await begin(adapter);
+  await adapter.handleCallback();
+  assert.equal((await adapter.getCurrentUser()).admin_entry, '/admin/support');
+  for (const invalid of ['https://other.example/admin','//other.example/admin','/admin/../settings','/admin/%2e%2e/settings','/apps/private','/admin?x=1',null]) {
+    entry = invalid;
+    const reloaded = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+    assert.equal((await reloaded.getCurrentUser()).admin_entry, null);
+  }
+});
+
+test('another subject cannot retain or supply an app admin entry', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => url === '/api/me'
+    ? {ok:true,json:async()=>({user_id:'someone-else',roles:['admin'],admin_entry:'/admin/support'})}
+    : originalFetch(url, options);
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  await begin(adapter);
+  await adapter.handleCallback();
+  assert.equal((await adapter.getCurrentUser()).admin_entry, null);
+  const key = [...storage.keys()].find(key => key.endsWith(':session'));
+  const saved = JSON.parse(storage.get(key));
+  storage.set(key, JSON.stringify({...saved,user:{...saved.user,admin_entry:'/admin/support'}}));
+  assert.equal((await adapter.getCurrentUser()).admin_entry, null);
+  assert.deepEqual((await adapter.getCurrentUser()).roles, ['user']);
+});
+
+
+test('failed profile hydration clears a previously admitted app admin entry', async () => {
+  const originalFetch = globalThis.fetch;
+  let available = true;
+  globalThis.fetch = async (url, options) => url === '/api/me'
+    ? available ? {ok:true,json:async()=>({user_id:'user-1',roles:['user'],admin_entry:'/admin/support'})} : {ok:false,status:403}
+    : originalFetch(url, options);
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  await begin(adapter);
+  await adapter.handleCallback();
+  assert.equal((await adapter.getCurrentUser()).admin_entry, '/admin/support');
+  available = false;
+  assert.equal((await adapter.getCurrentUser()).admin_entry, null);
+});
+
+
+test('real adapter exchanges retain verified scope changes for the same subject and roles', async () => {
+  const originalFetch = globalThis.fetch;
+  const profiles = {
+    'scope-token-a': {app_id:'app-a',tenant_id:'tenant-a',workspace_id:'workspace-a',scopes:['records.read']},
+    'scope-token-b': {app_id:'app-b',tenant_id:'tenant-b',workspace_id:'workspace-b',scopes:['support.submit']},
+  };
+  const hydrated = [];
+  globalThis.fetch = async (url, options) => {
+    if (url !== '/api/me') return originalFetch(url, options);
+    const bearer = options.headers.Authorization.replace(/^Bearer /, '');
+    assert.ok(profiles[bearer]);
+    hydrated.push(bearer);
+    return {ok:true,json:async()=>({user_id:'user-1',roles:['user'],...profiles[bearer]})};
+  };
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  const users = [];
+  const unsubscribe = adapter.onAuthStateChange(user=>user && users.push(user));
+  const scopeOf = user=>Object.fromEntries(['app_id','tenant_id','workspace_id','scopes'].map(key=>[key,user[key]]));
+  for (const bearer of ['scope-token-a','scope-token-b']) {
+    const {claims} = await begin(adapter);
+    // Scope-looking ID-token fields do not supply app authority.
+    tokenResponse = {...tokenResponse,access_token:bearer,id_token:jwt({...claims,
+      app_id:'untrusted-app',tenant_id:'untrusted-tenant',workspace_id:'untrusted-workspace',scopes:['unearned']})};
+    await adapter.handleCallback();
+    const user = await adapter.getCurrentUser();
+    assert.equal(user.id,'user-1');
+    assert.deepEqual(user.roles,['user']);
+    assert.deepEqual(scopeOf(user),profiles[bearer]);
+    assert.deepEqual(scopeOf(users.at(-1)),profiles[bearer]);
+    assert.ok(!Object.keys(user).some(key=>/token/i.test(key)));
+  }
+  unsubscribe();
+  assert.ok(hydrated.includes('scope-token-a') && hydrated.includes('scope-token-b'));
+  assert.notDeepEqual(scopeOf(users[0]),scopeOf(users.at(-1)));
+});
+
+test('failed or mismatched profile hydration clears prior trusted scope as well as admin entry', async () => {
+  const originalFetch = globalThis.fetch;
+  let mode = 'valid';
+  globalThis.fetch = async (url, options) => url === '/api/me'
+    ? mode === 'failed' ? {ok:false,status:403}
+      : {ok:true,json:async()=>({user_id:mode === 'wrong-subject' ? 'someone-else' : 'user-1',roles:['user'],
+        app_id:'app-a',tenant_id:'tenant-a',workspace_id:'workspace-a',scopes:['records.read'],admin_entry:'/admin/support'})}
+    : originalFetch(url,options);
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  await begin(adapter);await adapter.handleCallback();
+  assert.equal((await adapter.getCurrentUser()).app_id,'app-a');
+  for (const failure of ['failed','wrong-subject']) {
+    mode = failure;
+    const user = await adapter.getCurrentUser();
+    assert.equal(user.app_id,null);assert.equal(user.tenant_id,null);assert.equal(user.workspace_id,null);
+    assert.deepEqual(user.scopes,[]);assert.equal(user.admin_entry,null);
+  }
+});
+
+// Keycloak issues five-minute access tokens by default. Without renewal the
+// session ended mid-task and sent the person to sign in again (live run S1,
+// 2026-12-05: Studio signed its operator out five minutes into a build).
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+const refreshCalls = () => requests.filter(request => request.method === 'POST'
+  && new URLSearchParams(request.body).get('grant_type') === 'refresh_token');
+
+async function signedInWithRefresh(t, { expiresIn = 120 } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const login = await begin();
+  Object.assign(tokenResponse, { expires_in: expiresIn, refresh_token: 'refresh-one' });
+  await login.adapter.handleCallback();
+  const users = [];
+  login.adapter.onAuthStateChange(user => users.push(user));
+  const now = Math.floor(Date.now() / 1000);
+  const renewedClaims = { iss: issuer, aud: 'browser-client', sub: 'user-1', exp: now + 3600, iat: now };
+  tokenResponse = { access_token: 'renewed-access-token', id_token: jwt(renewedClaims), token_type: 'Bearer', expires_in: expiresIn, refresh_token: 'refresh-two' };
+  return { ...login, users, renewedClaims };
+}
+
+const sessionOf = () => JSON.parse(storage.get([...storage.keys()].find(key => key.endsWith(':session'))) ?? 'null');
+
+test('a refresh token renews the session before expiry without signing the person out', async (t) => {
+  const { adapter, users } = await signedInWithRefresh(t);
+  assert.equal(sessionOf().refreshToken, 'refresh-one');
+  t.mock.timers.tick(59 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 0);
+  t.mock.timers.tick(2 * 1000);
+  await settle();
+  const [call] = refreshCalls();
+  const form = new URLSearchParams(call.body);
+  assert.equal(form.get('client_id'), 'browser-client');
+  assert.equal(form.get('refresh_token'), 'refresh-one');
+  assert.equal(adapter.getAccessToken(), 'renewed-access-token');
+  assert.equal(sessionOf().refreshToken, 'refresh-two');
+  // Well past the first token's expiry the person is still signed in.
+  t.mock.timers.tick(70 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 2);
+  assert.ok(users.length > 0 && users.every(user => user?.id === 'user-1'));
+  assert.equal((await adapter.getCurrentUser()).id, 'user-1');
+});
+
+const refusedRenewals = {
+  another_subject: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, sub: 'user-2' }); },
+  wrong_issuer: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, iss: 'https://other.example' }); },
+  missing_access_token: () => { tokenResponse.access_token = undefined; },
+  http_error: () => {
+    const passThrough = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => (url === discovery.token_endpoint
+      ? (requests.push({ url, ...options }), { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) })
+      : passThrough(url, options));
+  },
+};
+for (const [name, refuse] of Object.entries(refusedRenewals)) {
+  test(`a refused renewal (${name}) keeps the old token and ends the session at its expiry`, async (t) => {
+    const login = await signedInWithRefresh(t);
+    refuse(login);
+    t.mock.timers.tick(61 * 1000);
+    await settle();
+    assert.equal(refreshCalls().length, 1);
+    assert.equal(login.adapter.getAccessToken(), 'opaque-access-token');
+    assert.equal(sessionOf().refreshToken, undefined);
+    t.mock.timers.tick(60 * 1000);
+    await settle();
+    assert.equal(login.users.at(-1), null);
+    assert.equal(login.adapter.getAccessToken(), null);
+    assert.equal(refreshCalls().length, 1);
+  });
+}
+
+test('a reload after expiry renews from the stored refresh token before reporting the person', async (t) => {
+  await signedInWithRefresh(t);
+  t.mock.timers.reset();
+  const key = [...storage.keys()].find(key => key.endsWith(':session'));
+  storage.set(key, JSON.stringify({ ...sessionOf(), expiresAt: Date.now() - 1 }));
+  requests.length = 0;
+  const reloaded = createAuthAdapter({ authConfig: config(), appId: 'app-one' });
+  assert.equal(reloaded.getAccessToken(), null);
+  assert.equal((await reloaded.getCurrentUser()).id, 'user-1');
+  assert.equal(refreshCalls().length, 1);
+  assert.equal(reloaded.getAccessToken(), 'renewed-access-token');
+});
+
+test('without a refresh token an expired session still ends', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { adapter } = await begin();
+  tokenResponse.expires_in = 120;
+  await adapter.handleCallback();
+  const users = [];
+  adapter.onAuthStateChange(user => users.push(user));
+  t.mock.timers.tick(121 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 0);
+  assert.equal(users.at(-1), null);
+  assert.equal(adapter.getAccessToken(), null);
+});
+
+test('signing out during a renewal cannot restore the session', async (t) => {
+  const { adapter } = await signedInWithRefresh(t);
+  let release;
+  const passThrough = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, json: async () => tokenResponse };
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  await adapter.logout();
+  release();
+  await settle();
+  assert.equal(adapter.getAccessToken(), null);
+  assert.equal(await adapter.getCurrentUser(), null);
+  assert.ok(![...storage.keys()].some(key => key.endsWith(':session')));
+});
+
+test('a renewal keeps a profile hydrated while its request was in flight', async (t) => {
+  const { adapter } = await signedInWithRefresh(t);
+  let release;
+  const passThrough = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, json: async () => tokenResponse };
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  // Profile hydration lands while the renewal waits: a downgraded role and a cleared admin entry.
+  const key = [...storage.keys()].find(key => key.endsWith(':session'));
+  const hydrated = { ...sessionOf().user, roles: ['viewer'], admin_entry: null, scopes: ['notes.read'] };
+  storage.set(key, JSON.stringify({ ...sessionOf(), user: hydrated }));
+  release();
+  await settle();
+  assert.equal(adapter.getAccessToken(), 'renewed-access-token');
+  assert.deepEqual(sessionOf().user, hydrated);
+});
+
+test('a renewal that never answers fails in time and the session still ends at expiry', async (t) => {
+  const { adapter, users } = await signedInWithRefresh(t);
+  const passThrough = globalThis.fetch;
+  let aborted = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url !== discovery.token_endpoint) return passThrough(url, options);
+    requests.push({ url, ...options });
+    return new Promise((_, reject) => options.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); }));
+  };
+  t.mock.timers.tick(61 * 1000);
+  await settle();
+  assert.equal(refreshCalls().length, 1);
+  t.mock.timers.tick(15 * 1000);
+  await settle();
+  assert.equal(aborted, true);
+  assert.equal(sessionOf().refreshToken, undefined);
+  assert.equal(adapter.getAccessToken(), 'opaque-access-token');
+  t.mock.timers.tick(45 * 1000);
+  await settle();
+  assert.equal(users.at(-1), null);
+  assert.equal(adapter.getAccessToken(), null);
+  assert.equal(await adapter.getCurrentUser(), null);
+});

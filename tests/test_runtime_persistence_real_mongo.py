@@ -21,13 +21,12 @@ from mozaiksai.core.runtime.persistence.mongo import DEFAULT_APP_DATABASE_NAME
 from tests.module_authority_test_helpers import trusted_framework_authority
 
 RUN_ENV = "MOZAIKS_RUN_REAL_MONGO_TESTS"
-LEGACY_RUN_ENV = "MOZAIKS_RUN_MONGO_INTEGRATION"
 TEST_DB_ENV = "MOZAIKS_TEST_APP_DATABASE_NAME"
 APP_DB_ENV = "MOZAIKS_APP_DATABASE_NAME"
 
 
 pytestmark = pytest.mark.skipif(
-    os.getenv(RUN_ENV) != "1" and os.getenv(LEGACY_RUN_ENV) != "1",
+    os.getenv(RUN_ENV) != "1",
     reason=f"set {RUN_ENV}=1 to run the optional real-Mongo generated-app persistence smoke test",
 )
 
@@ -78,7 +77,6 @@ def _data_contract(app_id: str) -> dict:
                     {
                         "module_id": "projects",
                         "name": "projects",
-                        "entity_name": "projects",
                         "indexes": [
                             {
                                 "name": "project_owner_idx",

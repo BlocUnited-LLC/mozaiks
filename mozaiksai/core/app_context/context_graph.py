@@ -21,6 +21,11 @@ from typing import Any
 
 import yaml
 
+from mozaiksai.core.runtime.app.page_schema import (
+    PageSchemaValidationError,
+    iter_page_module_endpoints,
+    validate_page_schema,
+)
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from ._source_syntax import (
@@ -62,6 +67,8 @@ _RELATIVE_IMPORT_EXTENSIONS = (
 )
 _NOISE_CALL_TARGETS = {"bool", "dict", "float", "int", "len", "list", "print", "set", "str", "tuple", "super"}
 _SEMANTIC_ANNOTATION_SCHEMA_VERSION = "mozaiks.context_graph.semantic_annotations.v1"
+_WORKFLOW_REGISTRY_PATH = "workflows/extended_orchestration/extension_registry.json"
+_FACTORY_WORKFLOW_REGISTRY_PATH = f"factory_app/{_WORKFLOW_REGISTRY_PATH}"
 
 
 
@@ -188,6 +195,10 @@ def build_context_graph_from_file_map(
             file_node_id=file_node_id,
             owner_node_by_key=owner_node_by_key,
         )
+
+    _add_workflow_registry_projection(graph, safe_file_map, file_node_by_path, owner_node_by_key)
+    _add_workflow_reaction_references(graph, extracted_by_path, file_node_by_path)
+    _add_page_module_calls(graph, extracted_by_path, file_node_by_path)
 
     for path, file_context in extracted_by_path.items():
         file_node_id = file_node_by_path[path]
@@ -475,42 +486,6 @@ def build_semantic_annotation_request(
     }
 
 
-def apply_semantic_annotations(
-    *,
-    graph: AppContextGraph,
-    annotations: list[dict[str, Any]],
-    annotated_at: datetime | None = None,
-) -> AppContextGraph:
-    """Return a graph copy with advisory semantic annotations merged into nodes."""
-    by_node_id = {_annotation_node_id(item): item for item in annotations if _annotation_node_id(item)}
-    if not by_node_id:
-        return graph
-    timestamp = (annotated_at or datetime.now(UTC)).isoformat()
-    nodes: list[AppContextGraphNode] = []
-    for node in graph.nodes:
-        raw_annotation = by_node_id.get(node.node_id)
-        if not raw_annotation or node.node_type != GraphNodeType.SYMBOL:
-            nodes.append(node)
-            continue
-        metadata = dict(node.metadata or {})
-        metadata["semantic_annotation"] = _normalize_semantic_annotation(
-            raw_annotation,
-            annotated_at=timestamp,
-        )
-        nodes.append(node.model_copy(update={"metadata": metadata}))
-    payload = {
-        "nodes": [node.model_dump(mode="json") for node in nodes],
-        "edges": [edge.model_dump(mode="json") for edge in graph.edges],
-    }
-    return graph.model_copy(
-        update={
-            "nodes": nodes,
-            "indexed_at": annotated_at or graph.indexed_at,
-            "graph_hash": f"sha256:{_sha256_json(payload)}",
-        }
-    )
-
-
 def context_graph_parser_status() -> dict[str, Any]:
     """Report deterministic parser availability and fallback behavior."""
     return parser_status()
@@ -631,6 +606,8 @@ def _add_structural_nodes(
 ) -> None:
     contract_path = _contract_path(path)
     parts = contract_path.split("/")
+    if path in {_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH}:
+        return  # The registry describes workflows; it is not a workflow folder.
     if contract_path.startswith("modules/") and len(parts) >= 2:
         module_id = parts[1]
         if contract_path.endswith("module.yaml"):
@@ -763,7 +740,7 @@ def _add_structural_nodes(
 
     if contract_path.startswith("workflows/") and len(parts) >= 2:
         workflow_id = parts[1]
-        node_id = owner_node_by_key.setdefault(f"workflow:{workflow_id}", f"workflow:{_stable_token(workflow_id)}")
+        node_id = owner_node_by_key.setdefault(f"workflow:{workflow_id}", _dependency_id("workflow", workflow_id))
         graph.add_node(
             node_id,
             GraphNodeType.WORKFLOW,
@@ -1003,9 +980,118 @@ def _add_structural_nodes(
             )
 
 
+def _add_workflow_registry_projection(
+    graph: _GraphDraft,
+    files: dict[str, str],
+    file_nodes: dict[str, str],
+    owners: dict[str, str],
+) -> None:
+    """Project validated snapshot topology without consulting live runtime state."""
+    path = next((candidate for candidate in (_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH) if candidate in files), None)
+    if path is None:
+        return
+
+    from mozaiksai.core.workflow.pack.config import (
+        DEFAULT_WORKFLOW_REGISTRY_EXTENDS,
+        _merge_registry_overlay,
+    )
+    from mozaiksai.core.workflow.pack.schema import WorkflowDependency, parse_global_pack_graph
+
+    file_node_id = file_nodes[path]
+    provenance: dict[str, Any] = {"source_path": path, "registry_checksum": graph.nodes[file_node_id].checksum}
+    status, reason = "ready", None
+    try:
+        raw = json.loads(files[path])
+        if not isinstance(raw, dict):
+            raise ValueError("registry must be an object")
+        if raw.get("extends"):
+            if raw["extends"] != DEFAULT_WORKFLOW_REGISTRY_EXTENDS:
+                raise ValueError("unknown registry extension")
+            if path == _FACTORY_WORKFLOW_REGISTRY_PATH or _FACTORY_WORKFLOW_REGISTRY_PATH not in files:
+                status, reason = "unresolved", "default_registry_not_in_snapshot"
+                raise ValueError(reason)
+            base = json.loads(files[_FACTORY_WORKFLOW_REGISTRY_PATH])
+            if not isinstance(base, dict) or base.get("extends"):
+                raise ValueError("invalid default registry")
+            raw = _merge_registry_overlay(base, raw)
+            provenance.update({
+                "default_registry_source_path": _FACTORY_WORKFLOW_REGISTRY_PATH,
+                "default_registry_checksum": graph.nodes[file_nodes[_FACTORY_WORKFLOW_REGISTRY_PATH]].checksum,
+            })
+        pack = parse_global_pack_graph(raw)
+    except (TypeError, ValueError):
+        if status != "unresolved":
+            status, reason = "invalid", "invalid_workflow_registry"
+        pack = None
+    graph.add_node(file_node_id, GraphNodeType.FILE, metadata={
+        "registry_projection_status": status,
+        "registry_projection_reason": reason,
+        "parser": "mozaiks_workflow_registry",
+        "parse_status": "parsed" if pack is not None else "partial" if status == "unresolved" else "failed",
+        "parse_error_count": int(pack is None),
+    })
+    if pack is None:
+        return
+
+    def declare(node_id: str, node_type: GraphNodeType, label: str, **metadata: Any) -> str:
+        graph.add_node(node_id, node_type, label=label, metadata={**provenance, **metadata})
+        graph.add_edge(file_node_id, node_id, GraphEdgeType.DECLARES, metadata=provenance)
+        return node_id
+
+    workflow_nodes = {
+        entry.id: declare(
+            owners.setdefault(f"workflow:{entry.id}", _dependency_id("workflow", entry.id)),
+            GraphNodeType.WORKFLOW, entry.id, workflow_id=entry.id, path=f"workflows/{entry.id}",
+        )
+        for entry in pack.workflows
+    }
+    for entry in pack.workflows:
+        input_bindings: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for binding in entry.inputs:
+            input_bindings[binding.workflow].append({
+                "name": binding.name, **binding.source.model_dump(exclude_none=True),
+            })
+        for dependency in entry.dependencies:
+            dependency = dependency if isinstance(dependency, WorkflowDependency) else WorkflowDependency(id=dependency)
+            graph.add_edge(workflow_nodes[entry.id], workflow_nodes[dependency.id], GraphEdgeType.DEPENDS_ON,
+                           metadata={**provenance, "relationship": "workflow_dependency", "gating": dependency.gating,
+                                     "scope": dependency.scope,
+                                     "input_bindings": sorted(input_bindings[dependency.id], key=lambda item: item["name"])})
+
+    family_nodes = {
+        family: declare(_dependency_id("artifact_family", family), GraphNodeType.ARTIFACT, family,
+                        contract_role="artifact_family", build_family=family)
+        for family in sorted(pack.artifact_dependency_graph)
+    }
+    for family, dependencies in sorted(pack.artifact_dependency_graph.items()):
+        for dependency in sorted(dependencies):
+            graph.add_edge(family_nodes[family], family_nodes[dependency], GraphEdgeType.DEPENDS_ON,
+                           metadata={**provenance, "relationship": "artifact_family_dependency"})
+
+    transition_nodes = {
+        transition.id: declare(_dependency_id("workflow_transition", transition.id), GraphNodeType.CONFIG, transition.id,
+                               contract_role="workflow_transition", transition_id=transition.id)
+        for transition in pack.transitions
+    }
+    for sequence in pack.journeys:
+        sequence_node = declare(_dependency_id("workflow_sequence", sequence.id), GraphNodeType.CONFIG, sequence.id,
+                                contract_role="workflow_sequence", sequence_id=sequence.id, step_count=len(sequence.steps))
+        members: dict[str, list[int]] = defaultdict(list)
+        for step_index, step in enumerate(sequence.steps):
+            for workflow_id in step.workflows:
+                members[workflow_nodes[workflow_id]].append(step_index)
+            if step.transition:
+                members[transition_nodes[step.transition]].append(step_index)
+        for member_node, indices in members.items():
+            graph.add_edge(sequence_node, member_node, GraphEdgeType.CONTAINS,
+                           metadata={**provenance, "relationship": "workflow_sequence_member", "step_indices": indices})
+
+
 def _file_contract_metadata(*, path: str, file_context: ExtractedFileContext) -> dict[str, Any]:
     contract_path = _contract_path(path)
     parts = contract_path.split("/")
+    if path in {_WORKFLOW_REGISTRY_PATH, _FACTORY_WORKFLOW_REGISTRY_PATH}:
+        return {"contract_role": "workflow_registry", "contract_layer": "workflow"}
     if contract_path.startswith("modules/") and len(parts) >= 2:
         module_id = parts[1]
         role = _module_file_contract_role(contract_path)
@@ -1154,6 +1240,58 @@ def _module_action_ids_by_module(extracted_by_path: dict[str, ExtractedFileConte
     return out
 
 
+def _add_page_module_calls(
+    graph: _GraphDraft, files: dict[str, ExtractedFileContext], file_nodes: dict[str, str],
+) -> None:
+    """Connect a runtime page to the unique manifest declaring its actual endpoint."""
+    manifests: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for path, context in files.items():
+        module = context.structured_metadata.get("declared_module_id")
+        if module:
+            root = path.removesuffix(_contract_path(path))
+            manifests[(root, module)].append(path)
+
+    for path, context in files.items():
+        calls: dict[str, set[str]] = defaultdict(set)
+        for module, action in context.structured_metadata.get("page_module_endpoints", []):
+            root = path.removesuffix(_contract_path(path))
+            target = f"{root}modules/{module}/module.yaml"
+            if manifests[(root, module)] != [target]:
+                continue
+            if files[target].structured_metadata.get("declared_action_ids", ()).count(action) == 1:
+                calls[target].add(action)
+        for target, actions in calls.items():
+            graph.add_edge(file_nodes[path], file_nodes[target], GraphEdgeType.CALLS,
+                           metadata={"source_path": path, "resolved": True, "action_ids": sorted(actions)})
+
+
+def _add_workflow_reaction_references(
+    graph: _GraphDraft, files: dict[str, ExtractedFileContext], file_nodes: dict[str, str],
+) -> None:
+    """Link named reaction references to the declarations present in this snapshot."""
+    capabilities: dict[str, set[str]] = defaultdict(set)
+    triggers: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for path, context in files.items():
+        for capability_id in context.structured_metadata.get("workflow_capabilities", []):
+            capabilities[capability_id].add(path)
+        for pair in context.structured_metadata.get("workflow_event_triggers", []):
+            triggers[pair].append(path)
+
+    for path, context in files.items():
+        for reaction in context.structured_metadata.get("reactions", []):
+            capability_id = reaction.get("capability_id")
+            if not capability_id:
+                continue
+            event_type = reaction["event_type"]
+            declarations = capabilities.get(capability_id, set())
+            matching_triggers = triggers.get((event_type, capability_id), [])
+            for candidates in (declarations, matching_triggers):
+                if len(candidates) == 1:
+                    target = next(iter(candidates))
+                    graph.add_edge(file_nodes[path], file_nodes[target], GraphEdgeType.REFERENCES,
+                                   metadata={"source_path": path, "resolved": True})
+
+
 def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
     try:
         data = json.loads(content) if path.endswith(".json") else yaml.safe_load(content)
@@ -1164,6 +1302,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
 
     metadata: dict[str, Any] = {}
     contract_path = _contract_path(path)
+    parts = contract_path.split("/")
     if path.endswith("module.yaml"):
         _raw_module = data.get("module")
         module_block: dict[str, Any] = _raw_module if isinstance(_raw_module, dict) else {}
@@ -1175,10 +1314,33 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         )
         metadata["action_ids"] = _extract_action_ids(data)
         metadata["event_producers"] = _extract_action_event_producers(data)
+        if len(parts) == 3 and parts[0] == "modules" and parts[-1] == "module.yaml" and isinstance(module_block.get("id"), str):
+            metadata["declared_module_id"] = module_block["id"]
+            actions = data.get("actions")
+            metadata["declared_action_ids"] = [
+                action["id"] for action in actions if isinstance(action, dict) and isinstance(action.get("id"), str)
+            ] if isinstance(actions, list) else []
+        if parts == ["modules", module_block.get("id"), "module.yaml"]:
+            capabilities = data.get("capabilities")
+            if isinstance(capabilities, list):
+                metadata["workflow_capabilities"] = [
+                    cap_id for item in capabilities
+                    if isinstance(item, dict) and item.get("kind") == "workflow"
+                    and (cap_id := _first_text(item, "capability_id")) and _first_text(item, "target")
+                ]
     elif contract_path.startswith("modules/") and contract_path.endswith("contracts/events.yaml"):
         metadata["event_types"] = _extract_event_types(data)
-    elif contract_path.startswith("modules/") and contract_path.endswith("contracts/reactions.yaml"):
+    elif len(parts) == 4 and parts[0] == "modules" and parts[2:] == ["contracts", "reactions.yaml"]:
         metadata["reactions"] = _extract_reactions(data)
+    elif path.split("/") == ["workflows", data.get("workflow_name"), "orchestrator.yaml"]:
+        triggers = data.get("triggers")
+        if isinstance(triggers, list):
+            metadata["workflow_event_triggers"] = [
+                (event, cap_id) for item in triggers
+                if isinstance(item, dict) and item.get("type") in (None, "event")
+                and (event := _first_text(item, "event")) and (cap_id := _first_text(item, "capability_id"))
+            ]
+        metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
     elif path.endswith("agents.yaml"):
         metadata["agent_names"] = _extract_named_items(data.get("agents"))
     elif path.endswith("tools.yaml"):
@@ -1193,6 +1355,15 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         metadata["module_ids"] = _extract_module_refs(data)
         metadata["action_refs"] = _extract_action_refs(data)
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
+        flat = len(parts) == 3 and path.lower().endswith((".yaml", ".yml"))
+        nested = len(parts) == 4 and parts[-1] in {"page.yaml", "page.yml"}
+        if flat or nested:
+            try:
+                page = validate_page_schema(data, expected_name=PurePosixPath(parts[2]).stem if flat else parts[2])
+            except PageSchemaValidationError:
+                pass  # Generic graph inspection can also encounter incomplete page documents.
+            else:
+                metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
     else:
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
     return {key: value for key, value in metadata.items() if value not in (None, "", [])}
@@ -1244,7 +1415,8 @@ def _extract_event_types(data: dict[str, Any]) -> list[str]:
 
 
 def _extract_reactions(data: dict[str, Any]) -> list[dict[str, str]]:
-    reactions = data.get("reactions") or data.get("handlers") or data.get("consumers")
+    declared_reactions = data.get("reactions")
+    reactions = declared_reactions or data.get("handlers") or data.get("consumers")
     if not isinstance(reactions, list):
         return []
     out: list[dict[str, str]] = []
@@ -1258,6 +1430,12 @@ def _extract_reactions(data: dict[str, Any]) -> list[dict[str, str]]:
             target_action = target_action or _first_text(target, "action", "action_id", "target_action_id")
         if event_type:
             candidate = {"event_type": event_type}
+            if (
+                reactions is declared_reactions and item.get("event_type") == event_type
+                and isinstance(target, dict) and target.get("kind") == "capability"
+                and (capability_id := _first_text(target, "capability_id"))
+            ):
+                candidate["capability_id"] = capability_id
             if target_action:
                 candidate["target_action_id"] = target_action
             if candidate not in out:
@@ -1747,63 +1925,10 @@ def _symbol_path(node: AppContextGraphNode) -> str | None:
     return str(path) if path else None
 
 
-def _annotation_node_id(item: dict[str, Any]) -> str | None:
-    node_id = item.get("node_id") if isinstance(item, dict) else None
-    return str(node_id).strip() if node_id else None
-
-
-def _normalize_semantic_annotation(item: dict[str, Any], *, annotated_at: str) -> dict[str, Any]:
-    risk = str(item.get("risk_level") or "unknown").lower()
-    if risk not in {"low", "medium", "high", "unknown"}:
-        risk = "unknown"
-    confidence = item.get("confidence", 0.0)
-    try:
-        confidence_value = max(0.0, min(1.0, float(confidence)))
-    except (TypeError, ValueError):
-        confidence_value = 0.0
-    return _clean_metadata(
-        {
-            "schema_version": _SEMANTIC_ANNOTATION_SCHEMA_VERSION,
-            "source": "llm_advisory",
-            "annotated_at": annotated_at,
-            "purpose": _short_text(item.get("purpose"), max_length=240),
-            "domain_concepts": _string_list(item.get("domain_concepts"), max_items=8),
-            "side_effects": _string_list(item.get("side_effects"), max_items=8),
-            "invariants": _string_list(item.get("invariants"), max_items=8),
-            "risk_level": risk,
-            "test_targets": _string_list(item.get("test_targets"), max_items=8),
-            "confidence": confidence_value,
-        }
-    )
-
-
-def _short_text(value: Any, *, max_length: int) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).split())
-    if not text:
-        return None
-    return text[:max_length]
-
-
-def _string_list(value: Any, *, max_items: int) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        text = _short_text(item, max_length=120)
-        if text and text not in out:
-            out.append(text)
-        if len(out) >= max_items:
-            break
-    return out
-
-
 __all__ = [
     "ExtractedFileContext",
     "ExtractedReference",
     "ExtractedSymbol",
-    "apply_semantic_annotations",
     "build_context_graph_from_file_map",
     "build_semantic_annotation_request",
     "context_graph_file_node_id",

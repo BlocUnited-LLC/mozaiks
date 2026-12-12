@@ -18,7 +18,7 @@ Covers:
     - capability_id in output
     - startup_mode in output
     - AgentDriven startup_mode → "agent speaks first" in launch_expectation
-    - UserDriven startup_mode → "user speaks first" in launch_expectation
+    - UserDriven startup_mode describes a user-facing entrypoint
     - trigger_events rendered when present
     - each event_type from dict events listed
     - string event items in trigger_events rendered
@@ -121,13 +121,14 @@ class TestBuildAppPlanBlock:
         result = _build_app_plan_block("wf", "cap", "UserDriven", [])
         assert "UserDriven" in result
 
-    def test_agent_driven_says_agent_speaks_first(self):
+    def test_agent_driven_describes_upstream_entry(self):
         result = _build_app_plan_block("wf", "cap", "AgentDriven", [])
-        assert "agent speaks first" in result
+        assert "entered through an upstream workflow or sequence" in result
 
-    def test_user_driven_says_user_speaks_first(self):
+    def test_user_driven_describes_entry_and_runtime_launch_contract(self):
         result = _build_app_plan_block("wf", "cap", "UserDriven", [])
-        assert "user speaks first" in result
+        assert "entered through a user-facing workflow launch" in result
+        assert "resolves first-turn behavior from the runtime launch contract" in result
 
     def test_trigger_events_rendered(self):
         events = [{"event_type": "domain.orders.created"}]
@@ -168,38 +169,48 @@ class TestBuildAppPlanBlock:
 # 3. _build_config_middleware_block
 # ---------------------------------------------------------------------------
 
+def _unassigned_block(capability_id, trigger_events):
+    """The block when the plan assigns the binding to no single module."""
+    return _build_config_middleware_block(
+        capability_id, trigger_events, workflow_name="OrdersWorkflow", assigned=None, task_modules=set(),
+    )
+
+
 class TestBuildConfigMiddlewareBlock:
+    def test_workflow_target_in_output(self):
+        assert "module.yaml workflow target: OrdersWorkflow" in _unassigned_block("cap", [])
+
     def test_capability_id_in_output(self):
-        result = _build_config_middleware_block("orders-cap", [])
+        result = _unassigned_block("orders-cap", [])
         assert "orders-cap" in result
 
     def test_empty_trigger_events_shows_none_declared(self):
-        result = _build_config_middleware_block("cap", [])
+        result = _unassigned_block("cap", [])
         assert "none declared" in result.lower()
 
     def test_trigger_event_renders_event_type(self):
         events = [{"event_type": "domain.orders.created"}]
-        result = _build_config_middleware_block("cap", events)
+        result = _unassigned_block("cap", events)
         assert "domain.orders.created" in result
 
     def test_target_kind_capability_in_output(self):
         events = [{"event_type": "domain.orders.submitted"}]
-        result = _build_config_middleware_block("cap", events)
+        result = _unassigned_block("cap", events)
         assert "kind: capability" in result
 
     def test_target_capability_id_in_output(self):
         events = [{"event_type": "domain.orders.submitted"}]
-        result = _build_config_middleware_block("my-cap", events)
+        result = _unassigned_block("my-cap", events)
         assert "capability_id: my-cap" in result
 
     def test_reaction_id_present_in_output(self):
         events = [{"event_type": "domain.orders.created"}]
-        result = _build_config_middleware_block("orders-workflow", events)
+        result = _unassigned_block("orders-workflow", events)
         # _reaction_id_for_event should produce a token
         assert "- id:" in result
 
     def test_hard_constraint_section_present(self):
-        result = _build_config_middleware_block("cap", [])
+        result = _unassigned_block("cap", [])
         assert "HARD CONSTRAINT" in result
 
     def test_multiple_events_all_rendered(self):
@@ -207,16 +218,16 @@ class TestBuildConfigMiddlewareBlock:
             {"event_type": "domain.orders.created"},
             {"event_type": "domain.orders.deleted"},
         ]
-        result = _build_config_middleware_block("cap", events)
+        result = _unassigned_block("cap", events)
         assert "domain.orders.created" in result
         assert "domain.orders.deleted" in result
 
     def test_string_event_items_rendered(self):
-        result = _build_config_middleware_block("cap", ["domain.items.created"])
+        result = _unassigned_block("cap", ["domain.items.created"])
         assert "domain.items.created" in result
 
     def test_returns_string(self):
-        assert isinstance(_build_config_middleware_block("cap", []), str)
+        assert isinstance(_unassigned_block("cap", []), str)
 
 
 # ---------------------------------------------------------------------------

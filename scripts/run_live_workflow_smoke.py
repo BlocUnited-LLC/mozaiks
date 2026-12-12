@@ -11,7 +11,6 @@ import socket
 import sys
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -567,31 +566,14 @@ def _pop_assistant_reply(events: list[dict[str, Any]], reply_rules: list[dict[st
     return None
 
 
-def _pop_reply_for_assistant_message(
-    assistant_message: str | None,
-    reply_rules: list[dict[str, str]],
-) -> str | None:
-    candidate = str(assistant_message or "").strip()
-    if not candidate or not reply_rules:
-        return None
-    for index, rule in enumerate(reply_rules):
-        if _assistant_reply_matches(rule, candidate):
-            matched = reply_rules.pop(index)
-            return matched["reply"]
-    return None
-
-
 def _peek_input_reply(
     *,
     events: list[dict[str, Any]],
     reply_rules: list[dict[str, str]],
     reply_queue: deque[str],
     default_input_reply: str | None,
-    assistant_message: str | None = None,
 ) -> tuple[str | None, bool]:
-    reply_text = _pop_reply_for_assistant_message(assistant_message, reply_rules)
-    if reply_text is None:
-        reply_text = _pop_assistant_reply(events, reply_rules)
+    reply_text = _pop_assistant_reply(events, reply_rules)
     if reply_text is not None:
         return reply_text, False
     if reply_queue:
@@ -629,21 +611,12 @@ async def _collect_events(
     tool_response_payloads: dict[str, Any] | None = None,
     default_input_reply: str | None = None,
     assistant_reply_rules: list[dict[str, str]] | None = None,
-    pending_input_provider: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
-    reply_state: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     responded_tool_calls: set[str] = set()
-    responded_pending_requests: set[str] = set()
     reply_queue = deque(str(reply).strip() for reply in (user_replies or []) if str(reply).strip())
     response_queues = _build_tool_response_queues(tool_response_payloads)
     contextual_reply_rules = [dict(rule) for rule in (assistant_reply_rules or []) if isinstance(rule, dict)]
-    if reply_state is not None:
-        responded_tool_calls = reply_state.setdefault("responded_tool_calls", set())
-        responded_pending_requests = reply_state.setdefault("responded_pending_requests", set())
-        reply_state["reply_queue"] = reply_queue
-        reply_state["response_queues"] = response_queues
-        reply_state["assistant_reply_rules"] = contextual_reply_rules
 
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     completion_grace_deadline: float | None = None
@@ -662,43 +635,10 @@ async def _collect_events(
             if grace_remaining <= 0:
                 return events
             remaining = min(remaining, grace_remaining)
-        if pending_input_provider is not None and events:
-            remaining = min(remaining, 1.0)
 
         try:
             raw = await asyncio.wait_for(websocket.recv(), timeout=remaining)
         except TimeoutError:
-            if pending_input_provider is not None and events:
-                pending_input = await pending_input_provider()
-                if isinstance(pending_input, dict):
-                    request_id = str(pending_input.get("request_id") or "").strip()
-                    if request_id and request_id not in responded_pending_requests:
-                        response_payload: dict[str, Any] | None = None
-                        reply_text, used_queue = _peek_input_reply(
-                            events=events,
-                            reply_rules=contextual_reply_rules,
-                            reply_queue=reply_queue,
-                            default_input_reply=default_input_reply,
-                            assistant_message=str(pending_input.get("assistant_message") or ""),
-                        )
-                        if reply_text is not None:
-                            response_payload = _build_tool_call_response_payload(reply_text)
-                        if response_payload is not None:
-                            responded_pending_requests.add(request_id)
-                            responded_tool_calls.add(request_id)
-                            if used_queue and reply_queue:
-                                reply_queue.popleft()
-                            await websocket.send(
-                                json.dumps(
-                                    {
-                                        "type": "tool_call_response",
-                                        "tool_call_id": request_id,
-                                        "response": response_payload,
-                                    }
-                                )
-                            )
-                            completion_grace_deadline = None
-                            continue
             if events:
                 continue
             raise
@@ -815,62 +755,6 @@ async def _collect_events(
                 completion_grace_deadline or 0.0,
                 now + 60.0,
             )
-
-
-async def _await_workflow_with_pending_input_fallback(
-    *,
-    workflow_wait_task: asyncio.Task[dict[str, Any]],
-    transport: Any,
-    pending_input_provider: Callable[[], Awaitable[dict[str, Any] | None]] | None,
-    events: list[dict[str, Any]],
-    reply_state: dict[str, Any],
-    default_input_reply: str | None,
-) -> dict[str, Any]:
-    responded_pending_requests = reply_state.setdefault("responded_pending_requests", set())
-    responded_tool_calls = reply_state.setdefault("responded_tool_calls", set())
-
-    while True:
-        try:
-            return await asyncio.wait_for(asyncio.shield(workflow_wait_task), timeout=1.0)
-        except TimeoutError:
-            if pending_input_provider is None:
-                continue
-            pending_input = await pending_input_provider()
-            if not isinstance(pending_input, dict):
-                continue
-
-            request_id = str(pending_input.get("request_id") or "").strip()
-            if not request_id or request_id in responded_pending_requests or request_id in responded_tool_calls:
-                continue
-
-            reply_queue = reply_state.get("reply_queue")
-            if not isinstance(reply_queue, deque):
-                reply_queue = deque()
-                reply_state["reply_queue"] = reply_queue
-            reply_rules = reply_state.get("assistant_reply_rules")
-            if not isinstance(reply_rules, list):
-                reply_rules = []
-                reply_state["assistant_reply_rules"] = reply_rules
-
-            reply_text, used_queue = _peek_input_reply(
-                events=events,
-                reply_rules=reply_rules,
-                reply_queue=reply_queue,
-                default_input_reply=default_input_reply,
-                assistant_message=str(pending_input.get("assistant_message") or ""),
-            )
-            if reply_text is None:
-                continue
-
-            submitted = await transport.submit_tool_call_response(
-                request_id,
-                _build_tool_call_response_payload(reply_text),
-            )
-            if submitted:
-                responded_pending_requests.add(request_id)
-                responded_tool_calls.add(request_id)
-                if used_queue and reply_queue:
-                    reply_queue.popleft()
 
 
 async def run_live_workflow_smoke(
@@ -1006,36 +890,6 @@ async def run_live_workflow_smoke(
                 f"that the token is valid and issued to user_id {user_id!r}"
             ) from refused
         async with websocket:
-            reply_state: dict[str, Any] = {}
-
-            async def _pending_input_provider() -> dict[str, Any] | None:
-                coll = await pm._coll()
-                doc = await coll.find_one(
-                    {"_id": chat_id, "app_id": app_id},
-                    {"pending_input_request": 1},
-                )
-                pending_input = (doc or {}).get("pending_input_request")
-                if not isinstance(pending_input, dict):
-                    return None
-
-                assistant_message = None
-                history = await pm.load_run_history(chat_id=chat_id, app_id=app_id)
-                for message in reversed(history):
-                    if not isinstance(message, dict):
-                        continue
-                    role = str(message.get("role") or "").strip().lower()
-                    if role == "user":
-                        continue
-                    content = message.get("content")
-                    if isinstance(content, str) and content.strip():
-                        assistant_message = content.strip()
-                        break
-
-                enriched = dict(pending_input)
-                if assistant_message:
-                    enriched["assistant_message"] = assistant_message
-                return enriched
-
             collect_task = asyncio.create_task(
                 _collect_events(
                     websocket,
@@ -1046,8 +900,6 @@ async def run_live_workflow_smoke(
                     tool_response_payloads=tool_response_payloads,
                     default_input_reply=default_input_reply,
                     assistant_reply_rules=assistant_reply_rules,
-                    pending_input_provider=_pending_input_provider,
-                    reply_state=reply_state,
                 )
             )
             workflow_wait_task = asyncio.create_task(asyncio.wait_for(run_task, timeout=timeout_seconds))
@@ -1070,14 +922,7 @@ async def run_live_workflow_smoke(
                     events = await collect_task
             else:
                 events = collect_task.result()
-                workflow_result = await _await_workflow_with_pending_input_fallback(
-                    workflow_wait_task=workflow_wait_task,
-                    transport=transport,
-                    pending_input_provider=_pending_input_provider,
-                    events=events,
-                    reply_state=reply_state,
-                    default_input_reply=default_input_reply,
-                )
+                workflow_result = await workflow_wait_task
 
         final_doc: dict[str, Any] | None = None
         structured_output: dict[str, Any] = {}

@@ -65,9 +65,32 @@ def deterministic_topological_order(
 
     if len(ordered) != len(by_id):
         remaining = sorted(set(by_id) - set(ordered))
-        raise ValueError(f"dependency cycle detected among items: {remaining}")
+        cycle = " -> ".join(_one_cycle(remaining, dependency_ids))
+        raise ValueError(
+            f"dependency cycle detected among items: {remaining}. One cycle is {cycle}, where each item "
+            "depends on the next; remove one of those dependencies. A listed item outside every cycle "
+            "is only waiting on one."
+        )
 
     return DependencyOrder(ordered_ids=tuple(ordered))
+
+
+def _one_cycle(remaining: list[str], dependency_ids: dict[str, tuple[str, ...]]) -> list[str]:
+    """Follow unresolved dependencies from the first unordered item until one repeats.
+
+    Every unordered item has at least one unordered dependency, so the walk
+    always closes a cycle; the path is returned with its first item repeated
+    at the end.
+    """
+    unresolved = set(remaining)
+    position: dict[str, int] = {}
+    path: list[str] = []
+    current = remaining[0]
+    while current not in position:
+        position[current] = len(path)
+        path.append(current)
+        current = next(dep for dep in dependency_ids[current] if dep in unresolved)
+    return [*path[position[current]:], current]
 
 
 __all__ = ["DependencyOrder", "deterministic_topological_order"]

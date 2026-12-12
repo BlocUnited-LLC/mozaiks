@@ -1,7 +1,7 @@
 """
 Tests for get_carry_forward_candidates control-plane tool (Phase 2).
 
-All tests use synthetic data or mocks — no real ArtifactStore, no real
+All tests use synthetic data or mocks — no real BuildRecordStore, no real
 filesystem, no real LLM calls.
 
 Coverage:

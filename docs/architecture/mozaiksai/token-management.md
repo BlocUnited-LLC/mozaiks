@@ -87,7 +87,7 @@ not new fields in generated workflow or subscription YAML.
 | OpenAI Chat Completions | `max_completion_tokens` or `max_tokens`, never both | `max_retries` |
 | OpenAI Responses | `max_output_tokens` | `max_retries` |
 | Anthropic | `max_tokens` | `max_retries` |
-| Gemini | `max_output_tokens` | Not exposed by the AG2 config |
+| Gemini | `max_output_tokens` | `max_retries`: google-genai re-sends on 408, 5xx and timeouts, never on 429; two by default |
 | Ollama | `max_tokens` | Not exposed by the AG2 config |
 
 The selected `config_list` entry overrides the same option at the shared
@@ -105,8 +105,13 @@ and [Responses API](https://developers.openai.com/api/reference/python/resources
 **These controls are not a hard spending cap.** They bound configured request
 output or SDK retry behavior, not cumulative input, workflow turns, AG2 retry
 middleware, parallel calls, provider tool charges, or USD spending. The current
-wallet preflight is a balance check, not an atomic reservation. Post-response
-debit rejection cannot undo a provider call. Sponsored builds must not be opened
+wallet preflight is a balance check, not an atomic reservation. It runs before
+every AG2 attempt: the usage middleware sits inside AG2's `RetryMiddleware`,
+so an AG2 retry is checked again and, once the wallet is empty, never reaches
+the provider. An SDK's own retries (`max_retries` above, Gemini included) happen
+inside one checked attempt; set it to 0 to have every provider request checked. A post-response
+debit can take only what the balance still holds, so calls already running when
+it runs out are not fully charged. Sponsored builds must not be opened
 to unsupervised public use on the assumption that the existing balance check or
 watchdog prevents overspend. Durable pre-call reservation and settlement remain
 required for that guarantee; measurement stays in `TokenManager`, not billing
@@ -187,6 +192,17 @@ Wallet entries are idempotent by key and persisted under:
 Balances are scoped by `app_id`, `wallet_id`, and either user, tenant, or app
 scope. Debits reject by default when the balance is insufficient; wallets can
 explicitly allow negative balances for overage-style products.
+
+Usage debits run after the model call, so rejecting one would leave the balance
+to admit another call for free. A usage debit larger than the balance takes the
+whole balance instead: the entry keeps the usage as `amount`, reports what was
+taken as `settled_amount`, and further calls are denied. The shortfall is not
+carried as debt. Usage with no balance left to take is rejected.
+
+LLM usage is checked against and charged to auto-debit wallets on the `ai_tokens`
+meter, which is also the default `usage_meter_id`. A v1 config without one uses
+every auto-debit wallet, so calls are denied once any of them is empty; declare
+the AI wallet on the `ai_tokens` meter.
 
 Workspace context participates in active-plan resolution and usage event
 metadata. It does not create a separate wallet balance scope: token balances
@@ -348,10 +364,6 @@ Example:
 ```yaml
 schema_version: mozaiks.usage_pricing.v1
 models:
-  gpt-5-nano:
-    input_per_1m_usd: 0.05
-    cached_input_per_1m_usd: 0.005
-    output_per_1m_usd: 0.40
   claude-sonnet-4.6:
     input_per_1k_usd: 0.003
     cached_input_per_1k_usd: 0.0003
@@ -366,7 +378,7 @@ Precedence:
 
 1. Provider/runtime-supplied explicit cost, if present in the usage event
 2. Model-specific env vars, such as
-   `MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD`
+   `MOZAIKS_USAGE_GPT_6_LUNA_INPUT_PER_1K_USD`
 3. Global env vars, `MOZAIKS_USAGE_INPUT_PER_1K_USD` and
    `MOZAIKS_USAGE_OUTPUT_PER_1K_USD`
 4. `MOZAIKS_USAGE_PRICING_OVERRIDE_PATH` for negotiated/custom provider rates
@@ -538,6 +550,21 @@ materializes the active plan allowance and debits the wallet from factual
 If the app declares `assignment_store.workspace_id_field`, the active plan is
 resolved with app/user/tenant/workspace scope before allowances are
 materialized.
+
+A plan's allowance is granted at most once per period (the calendar month of
+the grant for `monthly`, once ever for `one_time`), per product and wallet. A
+plan change inside a period tops the wallet up to the new plan's allowance:
+moving from a 500-token plan to a 2,000-token plan credits 1,500 more, and
+moving down, or back up to a level already reached, credits nothing. Nothing is
+taken back on a downgrade. The highest level granted is kept on the balance and
+checked in the same update that credits it, so concurrent grants for one period
+end at the largest allowance, never the sum. Products that share a wallet keep
+separate levels. A period first granted before levels existed is counted once
+from its applied allowance entries, so it is not granted again. Such an entry
+recorded without a product, in a wallet several products now grant, counts for
+the product whose catalog alone holds its plan; if no single product does, the
+grant is refused with `TokenWalletAllowanceAttributionError` until the entry's
+`metadata.product_id` is set.
 
 For a depleted auto-debit wallet, the guard uses the active plan in the one
 product that declares monthly allowances for that wallet. If no plan in that

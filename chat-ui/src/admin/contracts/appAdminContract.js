@@ -5,14 +5,14 @@ export const APP_BACKEND_ADMIN_SCHEMA_VERSION = 'mozaiks.admin.app_backend.v1';
 // An app-backend panel names the standard admin page it appears on.
 export const APP_ADMIN_SECTION_IDS = STANDARD_ADMIN_PAGE_IDS;
 
-export const APP_ADMIN_LAYOUTS = Object.freeze([
+const APP_ADMIN_LAYOUTS = Object.freeze([
   'grid',
   'sidebar',
   'full-width',
   'split',
 ]);
 
-export const APP_ADMIN_BUILTIN_PANELS = Object.freeze([
+const APP_ADMIN_BUILTIN_PANELS = Object.freeze([
   'stats',
   'users',
   'subscriptions',

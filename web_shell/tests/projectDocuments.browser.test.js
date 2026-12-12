@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium, expect } from '@playwright/test';
+import postcss from 'postcss';
+import tailwindcss from '@tailwindcss/postcss';
+
+const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.dirname(shell);
+const pages = path.join(root, 'factory_app/app/admin/pages');
+const design = (id, version, lifecycle, text) => ({
+  id, app_id: 'notes', build_family: 'design_docs', build_key: 'design_docs', version_number: version,
+  lifecycle_status: lifecycle, validation_status: 'skipped', created_at: '2026-11-30T10:00:00Z',
+  canonical_inputs_version: { concept: 'concept-pinned' },
+  commit_metadata: { metadata: { summary_payload: { frontend_markdown: text } } },
+});
+const old = design('design-old', 1, 'superseded', 'The selected historical design');
+const current = design('design-current', 2, 'current', 'The current design');
+const origin = { build_registry_id: 'registry', target_app_id: 'notes', artifact_version_id: 'design-old', build_family: 'design_docs' };
+
+test('Project opens exact historical versions, revises or resumes, and preserves saved context on desktop and mobile', async t => {
+  const bundle = await build({
+    stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{BrowserRouter,Routes,Route,useParams}from'react-router-dom';
+      import Project from ${JSON.stringify(path.join(pages, 'AppProjectPanel.jsx'))};
+      function Selected(){const{appId}=useParams();return <Project appId={appId} buildRegistryId="registry" dataMode="live" app={{build_registry_id:'registry',app_id:'notes',status:'active'}}/>;}
+      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps/:appId/building" element={<Selected/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
+    define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
+    bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
+    nodePaths: [path.join(shell, 'node_modules')], alias: {
+      react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom'),
+      'react-router-dom': path.join(shell, 'node_modules/react-router-dom'), 'react-icons': path.join(shell, 'node_modules/react-icons'),
+      '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
+      '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
+    },
+    plugins: [{ name: 'host-context', setup(builder) {
+      builder.onResolve({ filter: /ChatUIContext$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `import {useSyncExternalStore} from 'react';
+        let context={user:{id:'owner',app_id:'studio-host'},config:{appId:'studio-host'},auth:{getAccessToken:()=> 'fixture-token'}};
+        const listeners=new Set();window.mozaiksAuth=context.auth;
+        window.switchDocumentActor=()=>{context={...context,user:{id:'foreign',app_id:'studio-host'},auth:{getAccessToken:()=> 'foreign-token'}};window.mozaiksAuth=context.auth;listeners.forEach(listener=>listener());};
+        export const useChatUI=()=>useSyncExternalStore(listener=>{listeners.add(listener);return()=>listeners.delete(listener);},()=>context);` }));
+    } }],
+  });
+  const stylesheet = path.join(shell, 'styles.css');
+  const styles = await postcss([tailwindcss()]).process((await fs.readFile(stylesheet, 'utf8'))
+    + '\n@source "' + pages.replaceAll('\\', '/') + '";\n@source "' + path.join(root, 'chat-ui/src/ui').replaceAll('\\', '/') + '";', { from: stylesheet });
+  let mode = 'complete';
+  let pending = null;
+  const posts = [];
+  const reads = [];
+  const auth = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.startsWith('/api/')) {
+      auth.push(req.headers.authorization);res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'POST') {
+        let raw = '';for await (const part of req) raw += part;
+        const body = raw ? JSON.parse(raw) : null;posts.push({ path: url.pathname, body });
+        if (url.pathname.endsWith('/resume')) {
+          if (mode === 'resume-race') { res.statusCode = 409;res.end(JSON.stringify({ detail: 'Workflow finished' }));return; }
+          res.end(JSON.stringify({ chat_id: 'unfinished-chat', workflow_id: 'DesignDocs', app_id: 'studio-host' }));return;
+        }
+        if (url.pathname.endsWith('/decisions/resolve')) { pending = null;res.end(JSON.stringify({ session_state: {} }));return; }
+        if (body.trigger_payload.harness_action) { pending = null;res.end(JSON.stringify({ execution_mode: 'workflow', chat_id: 'new-revision-chat', workflow_id: 'DesignDocs' }));return; }
+        pending = { decision_id: 'decision-one', change_request_id: 'change-one', revision_id: 'revision-one',
+          decision_type: 'workflow_reentry', message: 'Review this exact design revision', rationale: 'Only the selected baseline and declared dependents are used.',
+          metadata: { document_origin: origin }, trigger_payload: body.trigger_payload,
+          actions: [{ action_id: 'confirm_recommended_workflow', label: 'Continue revision', action_type: 'run_workflow' }] };
+        res.end(JSON.stringify({ execution_mode: 'harness_decision', harness_decision: pending }));return;
+      }
+      if (url.pathname === '/api/studio/build/history') { res.end(JSON.stringify({ artifact_versions: [current, old] }));return; }
+      if (url.pathname === '/api/session/state') { res.end(JSON.stringify({ session_state: { pending_harness_decision: pending } }));return; }
+      if (url.pathname.includes('/documents/')) {
+        const id = url.pathname.split('/').at(-1);reads.push(id);
+        if (mode === 'denied' || req.headers.authorization === 'Bearer foreign-token') { res.statusCode = 404;res.end('{}');return; }
+        const artifact = id === current.id ? current : old;
+        const unfinished = mode === 'unfinished' || mode === 'resume-race';
+        res.end(JSON.stringify({ dashboard_app_id: 'selected', artifact_version: artifact,
+          dependencies: [{ build_family: 'concept', artifact_version_id: 'concept-pinned', available: true, version_number: 3, lifecycle_status: 'superseded' }],
+          routes: [{ change_class: 'patch', workflow_sequence: 'design_patch', workflows: ['DesignDocs'], affected_declarative_families: ['design_docs'] }],
+          resume: unfinished ? { chat_id: 'unfinished-chat', workflow_id: 'DesignDocs', app_id: 'studio-host' } : null,
+          refinement: unfinished ? null : { app_id: 'studio-host', build_registry_id: 'registry', artifact_kind: 'design_docs', artifact_key: 'design_docs', artifact_version_id: artifact.id },
+        }));return;
+      }
+      res.statusCode = 404;res.end('{}');return;
+    }
+    res.setHeader('Content-Type', url.pathname === '/fixture.js' ? 'text/javascript' : 'text/html');
+    res.end(url.pathname === '/fixture.js' ? bundle.outputFiles[0].text : '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>' + styles.css + '</style><div id="root" class="p-4"></div><script type="module" src="/fixture.js"></script>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections();server.close(resolve); }));
+  const browser = await chromium.launch();t.after(() => browser.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  for (const width of [390, 1280]) await t.test(width + 'px', async () => {
+    mode = 'complete';pending = null;posts.length = 0;reads.length = 0;
+    const page = await browser.newPage({ viewport: { width, height: 844 } });page.setDefaultTimeout(5000);
+    const errors = [];page.on('pageerror', err => errors.push(err.message));
+    try {
+      await page.goto(base + '/apps/selected/building');
+      await page.getByText('All versions (2)', { exact: true }).click();
+      await page.getByRole('button', { name: /Design · Version 1/ }).click();
+      await expect(page).toHaveURL(/document=design-old/);
+      await expect(page.getByText('The selected historical design', { exact: true })).toBeVisible();
+      assert.deepEqual(reads, ['design-old']);
+      await page.getByText('Inputs and connected workflows', { exact: true }).click();
+      await expect(page.getByRole('link', { name: /Idea & value · Version 3/ })).toHaveAttribute('href', '/apps/selected/building?document=concept-pinned');
+      await expect(page.getByText('Affected: Design', { exact: true })).toBeVisible();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Document workspace must fit its viewport');
+      await page.getByRole('button', { name: 'Revise this version', exact: true }).click();
+      await page.locator('textarea').fill('Keep this design and adjust the spacing');
+      await page.getByRole('button', { name: 'Prepare revision', exact: true }).click();
+      await expect(page.getByText('Review this exact design revision', { exact: true })).toBeVisible();
+      assert.equal(posts[0].body.trigger_payload.refinement_request.artifact_version_id, 'design-old');
+      assert.equal(posts[0].body.trigger_payload.refinement_request.source_surface, 'project_document');
+      assert.equal(posts[0].body.build_registry_id, 'registry');
+      assert.equal(posts[0].body.app_id, 'studio-host');
+      await page.getByRole('button', { name: 'Continue revision', exact: true }).click();
+      await expect(page).toHaveURL(/chat_id=new-revision-chat/);
+      mode = 'unfinished';
+      await page.goto(base + '/apps/selected/building?document=design-old');
+      await expect(page.getByRole('button', { name: 'Resume workflow', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Revise this version', exact: true })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Resume workflow', exact: true }).click();
+      await expect(page).toHaveURL(/chat_id=unfinished-chat/);
+      assert.ok(posts.some(entry => entry.path.endsWith('/documents/design-old/resume')));
+      mode = 'resume-race';
+      await page.goto(base + '/apps/selected/building?document=design-old');
+      await page.getByRole('button', { name: 'Resume workflow', exact: true }).click();
+      await expect(page.getByRole('alert')).toHaveText(/could not be confirmed/);
+      await expect(page).toHaveURL(/document=design-old/);
+      mode = 'denied';
+      await page.goto(base + '/apps/selected/building?document=design-old');
+      await expect(page.getByRole('alert')).toHaveText('This saved document is unavailable to this account.');
+      await expect(page.getByText('The selected historical design', { exact: true })).toHaveCount(0);
+      mode = 'complete';
+      await page.goto(base + '/apps/selected/building?document=design-old');
+      await expect(page.getByText('The selected historical design', { exact: true })).toBeVisible();
+      await page.evaluate(() => window.switchDocumentActor());
+      await expect(page.getByText('The selected historical design', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('alert')).toHaveText('This saved document is unavailable to this account.');
+      await expect(page.getByRole('button', { name: 'Revise this version', exact: true })).toHaveCount(0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+  assert.ok(auth.every(value => ['Bearer fixture-token', 'Bearer foreign-token'].includes(value)));
+  assert.ok(auth.includes('Bearer foreign-token'));
+});

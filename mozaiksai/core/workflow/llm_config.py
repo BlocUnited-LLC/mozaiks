@@ -13,7 +13,6 @@ Environment (optional)
 ----------------------
 LLM_CONFIG_CACHE_TTL   Seconds to keep raw provider list (default 300)
 DEFAULT_LLM_MODEL      Override fallback model name (default gemini-3.8-flash)
-OPENAI_MODEL_FALLBACK  OpenAI model order when LLM_PRIMARY_MODEL is absent
 LLM_PRIMARY_API_TYPE  Selected provider: google (default), openai, anthropic, ollama
 LLM_PRIMARY_MODEL     Explicit model for the selected provider
 LLM_MAX_TOKENS        Optional positive output limit, mapped to the selected API
@@ -40,9 +39,11 @@ from pydantic import BaseModel
 
 from mozaiksai.core.adapters.llm_fallback import (
     DEFAULT_LLM_API_TYPE,
+    DEFAULT_MODEL_CALL_TIMEOUT_SECONDS,
     DEFAULT_MODELS_BY_API_TYPE,
     MODEL_API_KEY_ENV_NAMES,
     build_fallback_config_list,
+    configured_default_model,
     resolve_configured_provider_key,
     resolve_structured_output_mode,
 )
@@ -87,7 +88,7 @@ logger.info("LLM_CONFIG_DEFAULT_CACHE_SEED_SELECTED seed=%s randomized=%s env_ov
 PRICE_MAP: dict[str, list[float]] = {
     "o3-mini": [0.0011, 0.0044],
     "gpt-4.1-nano": [0.0001, 0.0004],
-    "gpt-5-nano": [0.00015, 0.0006],
+    "gpt-6-luna": [0.0001, 0.0005],
 }
 
 
@@ -174,7 +175,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                     raise ValueError("Stored LLM provider must be an object")
                 api_type = str(provider.get("api_type") or "openai").strip().lower()
                 model = provider.get("model") or provider.get("Model") or provider.get("name")
-                model = model or os.getenv("DEFAULT_LLM_MODEL") or ("gpt-5-nano" if api_type == "openai" else None)
+                model = model or configured_default_model(api_type)
                 if not model:
                     raise ValueError("Stored LLM provider requires an explicit model")
                 key = provider.get("api_key") or provider.get("ApiKey")
@@ -200,7 +201,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                 for name in (
                     "max_tokens", "max_completion_tokens", "max_output_tokens", "max_retries",
                     "use_responses_api", "responses_api", "reasoning", "reasoning_effort",
-                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level",
+                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level", "api_version",
                 ):
                     if name in provider:
                         entry[name] = provider[name]
@@ -208,20 +209,15 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
 
         if not config_list:
             api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
-            legacy_models = [model.strip() for model in os.getenv("OPENAI_MODEL_FALLBACK", "").split(",") if model.strip()] if api_type == "openai" else []
-            primary_model = os.getenv("LLM_PRIMARY_MODEL", "").strip()
-            if not primary_model:
-                primary_model = (legacy_models[0] if legacy_models else os.getenv("DEFAULT_LLM_MODEL", "").strip())
-            if not primary_model:
-                primary_model = DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+            primary_model = (
+                os.getenv("LLM_PRIMARY_MODEL", "").strip()
+                or configured_default_model(api_type)
+                or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+            )
             if not primary_model:
                 raise ValueError("LLM_PRIMARY_MODEL is required for the selected provider")
-            fallback_models = None
-            if legacy_models and not os.getenv("LLM_FALLBACK_MODELS"):
-                fallback_models = [model for model in legacy_models if model != primary_model]
             config_list = build_fallback_config_list(
                 primary_model=primary_model, primary_api_type=api_type,
-                fallback_models=fallback_models,
             )
             if api_type == "openai":
                 raw_responses = os.getenv("LLM_USE_RESPONSES_API", "").strip().lower()
@@ -346,7 +342,10 @@ async def get_llm_config(
             "use_responses_api", extra_config.get("responses_api", selected.get("use_responses_api", selected.get("responses_api", False))),
         )
         if not {"max_tokens", "max_output_tokens", "max_completion_tokens"}.intersection(selected):
-            limit_name = "max_output_tokens" if api_type == "google" or (api_type == "openai" and responses) else "max_tokens"
+            if api_type == "google" or (api_type == "openai" and responses):
+                limit_name = "max_output_tokens"
+            else:
+                limit_name = "max_tokens"
             extra_config[limit_name] = limit
     cache_key = _build_llm_cache_key(
         response_format=response_format, extra_config=extra_config
@@ -382,7 +381,10 @@ async def get_llm_config(
     # Agent(response_schema=...) in factory.py, which resolves the schema
     # independently through get_structured_outputs_for_workflow().
     llm_config: dict[str, Any] = {
-        "timeout": extra_config.get("timeout") if extra_config and "timeout" in extra_config else 600,
+        "timeout": (
+            extra_config.get("timeout") if extra_config and "timeout" in extra_config
+            else DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
+        ),
         "cache_seed": selected_seed,
         "config_list": config_list,
         "tools": [],  # Required by AG2 for tool registration

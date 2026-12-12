@@ -350,6 +350,26 @@ def _plan(**changes) -> ContractSurfacePlan:
     return ContractSurfacePlan.model_validate(payload)
 
 
+def test_app_only_surface_plan_cannot_admit_a_workflow_revision():
+    decision = _planner_routing_decision()
+    decision.change_intent.requires_workflow_revision = True
+    with pytest.raises(ValueError, match="requires both workflow and app generation"):
+        validate_contract_surface_plan(
+            plan=_plan(), refinement_request=_planner_request(), routing_decision=decision,
+            workspace_files=_saved_bundle(), allowed_paths=None,
+        )
+
+
+def test_new_app_contract_cannot_use_saved_target_regeneration():
+    decision = _planner_routing_decision()
+    decision.change_intent.requires_app_contract_revision = True
+    with pytest.raises(ValueError, match="requires DesignDocs review"):
+        validate_contract_surface_plan(
+            plan=_plan(), refinement_request=_planner_request(), routing_decision=decision,
+            workspace_files=_saved_bundle(), allowed_paths=None,
+        )
+
+
 def _admit(plan=None, *, files=None, allowed_paths=None):
     validate_contract_surface_plan(
         plan=plan or _plan(), refinement_request=_planner_request(), routing_decision=_planner_routing_decision(),
@@ -732,7 +752,7 @@ def test_for_contract_surface_plan_targeted_regeneration():
         ],
         summary="Add export_projects action and expose on projects page.",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         confidence=0.88,
         fallback_to_workflow=False,
     )
@@ -758,7 +778,7 @@ def test_for_contract_surface_plan_fallback_to_workflow_reentry():
     plan = ContractSurfacePlan(
         summary="Change too broad.",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         fallback_to_workflow=True,
         fallback_reason="confidence below threshold",
         confidence=0.45,
@@ -782,7 +802,7 @@ def test_for_contract_surface_plan_empty_surfaces_falls_back():
         surfaces=[],
         summary="no surfaces resolved",
         change_class="feature",
-        artifact_kind="app_bundle",
+        build_family="app_bundle",
         fallback_to_workflow=False,  # planner didn't set fallback but surfaces are empty
         confidence=0.8,
     )

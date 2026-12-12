@@ -21,7 +21,6 @@
 #   LLM_FALLBACK_API_KEYS        comma-separated api keys, parallel to models
 #   LLM_FALLBACK_BASE_URLS       comma-separated base URLs, parallel to models
 #   LLM_TEMPERATURE              optional shared temperature (provider default)
-#   LLM_TIMEOUT_SECONDS          shared request timeout (120)
 #   LLM_FALLBACK_ENABLED         set to "false" to omit additional entries (true)
 #
 # Provider-specific API key env vars (resolved when LLM_PRIMARY_API_KEY is unset):
@@ -163,7 +162,30 @@ def _env_list(key: str) -> list[str]:
 
 DEFAULT_LLM_API_TYPE = "google"
 DEFAULT_LLM_MODEL = "gemini-3.8-flash"
-DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL, "openai": "gpt-5-nano"}
+# A call that does not stream receives nothing until its reply is complete, so
+# the read timeout bounds that wait. Live builds' longest model calls took about
+# 200 s; this leaves room above that.
+DEFAULT_MODEL_CALL_TIMEOUT_SECONDS = 600
+DEFAULT_MODELS_BY_API_TYPE = {"google": DEFAULT_LLM_MODEL}
+
+
+def configured_default_model(api_type: str) -> str | None:
+    """Keep the generic model override from crossing into an OpenAI route."""
+    model = _env("DEFAULT_LLM_MODEL").strip()
+    if api_type == "openai" and model.lower().removeprefix("models/").startswith("gemini-"):
+        return None
+    return model or None
+
+
+def require_active_model(model: str) -> None:
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("A nonempty model is required for the selected provider")
+    model_id = model.strip().lower()
+    if model_id == "gpt-5-nano" or model_id.startswith("gpt-5-nano-"):
+        raise ValueError(
+            "GPT-5 Nano has been retired. Configure an explicit supported model and "
+            "verify its API protocol and request limits before retrying."
+        )
 
 MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
     "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "LLM_PRIMARY_API_KEY"),
@@ -171,6 +193,21 @@ MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
     "openai": ("LLM_PRIMARY_API_KEY", "OPENAI_API_KEY"),
     "ollama": (),
 }
+
+
+def _supported_provider(value: Any) -> str:
+    api_type = value.strip().lower() if isinstance(value, str) else ""
+    if api_type not in MODEL_API_KEY_ENV_NAMES:
+        raise ValueError("Unsupported LLM provider api_type")
+    return api_type
+
+
+def resolve_response_storage(value: Any) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError("OpenAI Responses store must be a boolean")
+    return value
 
 
 def _optional_secret(env_name: str) -> str:
@@ -198,9 +235,9 @@ def resolve_model_api_key(
     provider calls exclude the primary provider's generic key handle. Ollama
     needs no key.
     """
+    names = MODEL_API_KEY_ENV_NAMES[_supported_provider(api_type)]
     if explicit_key:
         return explicit_key
-    names = MODEL_API_KEY_ENV_NAMES.get(api_type, MODEL_API_KEY_ENV_NAMES["openai"])
     for env_name in names:
         if env_name == "LLM_PRIMARY_API_KEY" and not include_primary_key:
             continue
@@ -225,8 +262,6 @@ def build_fallback_config_list(
     fallback_models: list[str] | None = None,
     fallback_api_keys: list[str] | None = None,
     fallback_base_urls: list[str] | None = None,
-    temperature: float | None = None,
-    timeout: int | None = None,
     include_primary_key: bool = True,
 ) -> list[dict[str, Any]]:
     """Build an AG2-compatible ``config_list`` with a primary model and fallbacks.
@@ -252,15 +287,16 @@ def build_fallback_config_list(
     fallback_enabled = _env("LLM_FALLBACK_ENABLED", "true").lower() != "false"
 
     # ---- Primary ----
-    resolved_api_type = (primary_api_type or _env("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE)).lower()
-    if resolved_api_type not in MODEL_API_KEY_ENV_NAMES:
-        raise ValueError("Unsupported LLM provider api_type")
+    resolved_api_type = _supported_provider(
+        primary_api_type or _env("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE)
+    )
     resolved_primary = (
-        primary_model or _env("LLM_PRIMARY_MODEL") or _env("DEFAULT_LLM_MODEL")
+        primary_model or _env("LLM_PRIMARY_MODEL") or configured_default_model(resolved_api_type)
         or DEFAULT_MODELS_BY_API_TYPE.get(resolved_api_type)
     )
     if not resolved_primary:
         raise ValueError("LLM_PRIMARY_MODEL is required for the selected provider")
+    require_active_model(resolved_primary)
     resolved_api_key = resolve_model_api_key(
         resolved_api_type,
         primary_api_key or None,
@@ -290,6 +326,7 @@ def build_fallback_config_list(
     resolved_fallback_urls = fallback_base_urls if fallback_base_urls is not None else _env_list("LLM_FALLBACK_BASE_URLS")
 
     for idx, model in enumerate(resolved_fallback_models):
+        require_active_model(model)
         entry: dict[str, Any] = {"model": model, "api_type": resolved_api_type}
         if idx < len(resolved_fallback_keys) and resolved_fallback_keys[idx]:
             entry["api_key"] = resolved_fallback_keys[idx]
@@ -309,59 +346,6 @@ def build_fallback_config_list(
         )
 
     return config_list
-
-
-def build_fallback_llm_config(
-    *,
-    primary_model: str | None = None,
-    primary_api_key: str | None = None,
-    primary_api_type: str | None = None,
-    primary_base_url: str | None = None,
-    fallback_models: list[str] | None = None,
-    fallback_api_keys: list[str] | None = None,
-    fallback_base_urls: list[str] | None = None,
-    temperature: float | None = None,
-    timeout: int | None = None,
-    seed: int | None = None,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build a complete AG2 ``llm_config`` dict with fallback config_list.
-
-    Build an AG2 ``llm_config`` with ordered provider entries via env-driven
-    config_list construction.
-
-    Usage in workflow tool code::
-
-        from mozaiksai.core.adapters.llm_fallback import build_fallback_llm_config
-
-        llm_config = build_fallback_llm_config(
-            primary_model="gpt-4o",
-            primary_api_type="openai",
-            fallback_models=["gpt-4o-mini"],
-        )
-    """
-    raw_temperature = _env("LLM_TEMPERATURE")
-    resolved_temp = temperature if temperature is not None else (float(raw_temperature) if raw_temperature else None)
-    resolved_timeout = timeout if timeout is not None else int(_env("LLM_TIMEOUT_SECONDS", "120"))
-
-    config: dict[str, Any] = {
-        "config_list": build_fallback_config_list(
-            primary_model=primary_model,
-            primary_api_key=primary_api_key,
-            primary_api_type=primary_api_type,
-            primary_base_url=primary_base_url,
-            fallback_models=fallback_models,
-            fallback_api_keys=fallback_api_keys,
-            fallback_base_urls=fallback_base_urls,
-        ),
-        "temperature": resolved_temp,
-        "timeout": resolved_timeout,
-    }
-    if seed is not None:
-        config["seed"] = seed
-    if extra:
-        config.update(extra)
-    return config
 
 
 # ---------------------------------------------------------------------------
@@ -397,47 +381,81 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     in the first ``config_list`` entry.  Supported api_type values:
 
     - ``"openai"`` (default) → ``OpenAICompletionsConfig``
-    - ``"google"``           → ``GeminiConfig``  (Google AI Studio free tier or Vertex AI)
+    - ``"google"``           → ``RetryingGeminiConfig``  (Google AI Studio)
     - ``"anthropic"``        → ``AnthropicConfig``
     - ``"ollama"``           → ``OllamaConfig``  (local inference)
 
-    Any unrecognised api_type falls through to ``OpenAICompletionsConfig``.
+    An omitted provider selects OpenAI. An unsupported provider raises before client creation.
 
     Explicit output/retry limits use the provider's native AG2 field names.
     Provider-entry values override shared defaults. Unsupported, ambiguous,
     or invalid limit declarations fail before constructing a provider client.
+
+    Every provider SDK backs off and retries a busy or failing provider inside
+    one AG2 attempt: OpenAI and Anthropic through AG2's own ``max_retries``,
+    Gemini through google-genai's retry policy, which AG2 1.4.1 cannot set
+    (``RetryingGeminiConfig``, ``AG2-WP-018``). For Gemini, ``max_retries`` is
+    the number of SDK re-sends; omitted, it is two, as for OpenAI and Anthropic.
+
+    Provider calls do not stream unless ``streaming`` is set: no Mozaiks
+    consumer reads provider chunks, and AG2's ``RetryMiddleware`` cannot repeat
+    a call that already published one.
     """
     config_list = llm_config.get("config_list") or []
     if not config_list:
         raise ValueError("llm_config has no config_list entries")
     entry = config_list[0]
-    api_type = (entry.get("api_type") or "openai").lower()
-    model = entry.get("model") or "gpt-4o-mini"
+    api_type = _supported_provider(entry.get("api_type", "openai"))
+    model = entry.get("model")
+    require_active_model(model)
     api_key = entry.get("api_key") or None
     base_url = entry.get("base_url") or None
     temperature = llm_config.get("temperature")
     streaming_raw = llm_config.get("streaming")
-    streaming = True if streaming_raw is None else bool(streaming_raw)
+    streaming = False if streaming_raw is None else bool(streaming_raw)
     timeout = llm_config.get("timeout")
+    # Only the Gemini branch uses a caller-supplied http_client, which then
+    # carries its own timeout; every other provider ignores it.
+    uses_supplied_client = api_type == "google" and llm_config.get("http_client") is not None
+    if timeout is None and not streaming and not uses_supplied_client:
+        timeout = DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 
     if api_type != "google" and (entry.get("thinking_level") is not None or llm_config.get("thinking_level") is not None):
         raise ValueError("thinking_level is only supported by the Gemini model configuration")
 
     if api_type == "google":
-        from ag2.config import GeminiConfig  # type: ignore[attr-defined]
+        from mozaiksai.core.adapters.gemini_retry import RetryingGeminiConfig, gemini_retry_options
+
+        limits = _model_call_limits(llm_config, entry, ("max_output_tokens", "max_retries"))
+        retry_options = gemini_retry_options(limits.pop("max_retries", None))
         kwargs: dict[str, Any] = {
             "model": model,
             "api_key": api_key,
             "temperature": temperature,
             "streaming": streaming,
-            **_model_call_limits(llm_config, entry, ("max_output_tokens",)),
+            **limits,
         }
+        if "max_output_tokens" in kwargs:
+            # The SDK otherwise follows a continuation token with another billable request.
+            kwargs["automatic_continuation"] = False
+        api_version = entry.get("api_version", llm_config.get("api_version"))
+        if api_version is None and not _env("GOOGLE_GENAI_API_VERSION"):
+            model_id = model.removeprefix("models/")
+            beta_alias = model_id.startswith("gemini-") and (
+                model_id.endswith("-latest") or "preview" in model_id.split("-")
+            )
+            if model_id == DEFAULT_LLM_MODEL or beta_alias:
+                api_version = "v1beta"
+        if api_version is not None:
+            if api_version not in ("v1", "v1beta"):
+                raise ValueError("Gemini api_version must be v1 or v1beta")
+            kwargs["api_version"] = api_version
         thinking_level = entry["thinking_level"] if "thinking_level" in entry else llm_config.get("thinking_level")
         if thinking_level is not None:
             if not isinstance(thinking_level, str) or thinking_level not in {"low", "medium", "high"}:
                 raise ValueError("thinking_level must be low, medium, or high")
             kwargs["thinking_level"] = thinking_level
-        # AG2 1.3 exposes an httpx client for Gemini rather than a timeout
+        # AG2 exposes an HTTP client for Gemini rather than a timeout
         # field. Caller-supplied clients remain caller-owned; workflow configs
         # get a client using the shared AG2 timeout's seconds unit.
         http_client = llm_config.get("http_client")
@@ -465,7 +483,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             kwargs["response_modalities"] = llm_config["response_modalities"]
         if llm_config.get("image_config") is not None:
             kwargs["image_config"] = llm_config["image_config"]
-        return GeminiConfig(**kwargs)
+        return RetryingGeminiConfig(**kwargs, retry_options=retry_options)
     if api_type == "anthropic":
         from ag2.config import AnthropicConfig  # type: ignore[attr-defined]
         kwargs = {
@@ -473,6 +491,9 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "api_key": api_key,
             "base_url": base_url,
             "streaming": streaming,
+            # The Anthropic SDK refuses a non-streaming call whose output budget
+            # could outlast its default timeout unless a timeout is given.
+            "timeout": timeout,
             **_model_call_limits(llm_config, entry, ("max_tokens", "max_retries")),
         }
         return AnthropicConfig(**kwargs)
@@ -485,13 +506,12 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "streaming": streaming,
             **_model_call_limits(llm_config, entry, ("max_tokens",)),
         }
-        # AG2 1.2.2 inherits the Files API rejection stub, which mypy treats as abstract.
-        return OllamaConfig(**kwargs)  # type: ignore[abstract]
-    # openai / azure / default
+        return OllamaConfig(**kwargs)
+
     use_responses = llm_config.get(
         "use_responses_api", llm_config.get("responses_api", entry.get("use_responses_api", entry.get("responses_api", False))),
     )
-    if api_type == "openai" and use_responses:
+    if use_responses:
         from ag2.config import OpenAIResponsesConfig
 
         response_kwargs: dict[str, Any] = {
@@ -505,7 +525,8 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             response_kwargs["timeout"] = timeout
         if temperature is not None:
             response_kwargs["temperature"] = temperature
-        for key in ("max_tool_calls", "parallel_tool_calls", "store", "reasoning"):
+        response_kwargs["store"] = resolve_response_storage(llm_config.get("store", entry.get("store")))
+        for key in ("max_tool_calls", "parallel_tool_calls", "reasoning"):
             if key in llm_config:
                 response_kwargs[key] = llm_config[key]
             elif key in entry:
@@ -528,52 +549,14 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     return OpenAICompletionsConfig(**kwargs)
 
 
-# ---------------------------------------------------------------------------
-# Provider health helpers (circuit-breaker aware)
-# ---------------------------------------------------------------------------
-
-def get_healthy_config_list(
-    config_list: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Filter config_list to entries whose provider circuit breaker is CLOSED.
-
-    Entries for providers with an OPEN circuit breaker are moved to the end so
-    AG2 deprioritises them. If all are open, the original list is returned
-    unchanged (caller must still handle failure).
-
-    Uses the model name as the circuit breaker key (``llm::{model}``).
-    """
-    try:
-        from mozaiksai.core.adapters.circuit_breaker import CircuitState, get_circuit_breaker_sync
-
-        healthy: list[dict[str, Any]] = []
-        degraded: list[dict[str, Any]] = []
-
-        for entry in config_list:
-            model = entry.get("model", "unknown")
-            breaker = get_circuit_breaker_sync(f"llm::{model}")
-            if breaker._state == CircuitState.OPEN:
-                degraded.append(entry)
-                logger.warning("LLM_CIRCUIT_OPEN model=%s — deprioritising in config_list", model)
-            else:
-                healthy.append(entry)
-
-        return healthy + degraded if healthy else config_list
-
-    except Exception:
-        # Circuit breaker unavailable — return unfiltered list
-        return config_list
-
-
 __all__ = [
     "DEFAULT_LLM_API_TYPE",
     "DEFAULT_LLM_MODEL",
     "DEFAULT_MODELS_BY_API_TYPE",
     "MODEL_API_KEY_ENV_NAMES",
     "resolve_model_api_key",
+    "resolve_response_storage",
     "build_fallback_config_list",
-    "build_fallback_llm_config",
-    "get_healthy_config_list",
     "llm_config_to_ag2_config",
     "resolve_structured_output_mode",
     "response_schema_to_ag2",

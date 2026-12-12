@@ -159,6 +159,8 @@ definitions:
 
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router, deterministic_tool]
     description: >
       Canonical refinement_request payload emitted from AppReview, including
       artifact_kind, artifact_key, artifact_version_id, source_surface, and

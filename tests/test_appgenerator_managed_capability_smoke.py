@@ -81,7 +81,7 @@ def _load_hook():
     # Force reload for test isolation
     if "hook_managed_capabilities_context" in sys.modules:
         del sys.modules["hook_managed_capabilities_context"]
-    import hook_managed_capabilities_context as m  # noqa: PLC0415
+    import hook_managed_capabilities_context as m
     return m
 
 

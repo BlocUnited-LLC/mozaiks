@@ -1,3 +1,4 @@
+import { designPermissionsBreakdownMessage } from './inlineSurfaces';
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import ChatMessage from "./ChatMessage";
 import ChatStatusBar from "./ChatStatusBar";
@@ -20,7 +21,7 @@ const PENDING_HARNESS_DECISION_TITLES = {
 
 // Tool-call renderer for workflow-agnostic UI surfaces
 // NOTE: Hooks must run unconditionally; define state first, then early-return.
-const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, actionStatusMap, ToolRenderer }) => {
+const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArtifactAction, onViewPermissionsBreakdown, actionStatusMap, ToolRenderer }) => {
   const [completed, setCompleted] = React.useState(isCompleted || false);
   const [hasInteracted, setHasInteracted] = React.useState(false);
   const rootRef = React.useRef(null);
@@ -94,6 +95,12 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
     return null;
   }
 
+  const breakdownMessage = onViewPermissionsBreakdown && designPermissionsBreakdownMessage(toolCall);
+  const renderEvent = breakdownMessage ? {
+    ...toolCall,
+    payload: {...toolCall.payload, openPermissionsBreakdown: () => onViewPermissionsBreakdown(breakdownMessage)},
+  } : toolCall;
+
   const handleResponse = async (resp) => {
     if (!onResponse) throw new Error('This review cannot receive a decision.');
     if (await onResponse(resp) === false) {
@@ -132,7 +139,7 @@ const ToolCallRenderer = React.memo(({ toolCall, onResponse, isCompleted, onArti
               onKeyDown={handleUserInteraction}
             >
               <ToolRenderer
-                event={toolCall}
+                event={renderEvent}
                 onResponse={handleResponse}
                 onArtifactAction={onArtifactAction}
                 actionStatusMap={actionStatusMap}
@@ -192,6 +199,7 @@ const ModernChatInterface = ({
   overlayMode = false,
   onOverlayClose = null,
   onArtifactAction = null,
+  onViewPermissionsBreakdown = null,
   actionStatusMap = null,
   pendingComposerInputToolCall = null,
   pendingComposerReply = null,
@@ -202,6 +210,7 @@ const ModernChatInterface = ({
   onPendingHarnessDecisionAction = null,
   failedWorkflowRetry = null,
   composerDisabled = false,
+  sendDisabled = false,
   composerLabel,
   composerValue,
   rejectedDraft,
@@ -212,11 +221,10 @@ const ModernChatInterface = ({
   const message = composerValue ?? localMessage;
   const setMessage = onComposerChange || setLocalMessage;
   useEffect(() => {
-    if (rejectedDraft) setLocalMessage(current => current || rejectedDraft.text);
-  }, [rejectedDraft]);
+    if (rejectedDraft && composerValue === undefined) setLocalMessage(current => current || rejectedDraft.text);
+  }, [rejectedDraft, composerValue]);
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
-  const chatEndRef = useRef(null);
   const chatContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
@@ -303,13 +311,14 @@ const ModernChatInterface = ({
   const scrollToBottom = useCallback((behavior = 'smooth') => {
     const resolvedBehavior = typeof behavior === 'string' ? behavior : 'smooth';
     followingRef.current = true;
-    if (transcriptLabel && chatContainerRef.current) {
-      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
-    } else chatEndRef.current?.scrollIntoView({
-      behavior: resolvedBehavior,
-      block: 'end',
-      inline: 'nearest',
-    });
+    const container = chatContainerRef.current;
+    if (!container) return;
+    if (transcriptLabel) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      // Scroll only the log; scrollIntoView can move the browser's next Tab target.
+      container.scrollTo({ top: container.scrollHeight, behavior: resolvedBehavior });
+    }
     setIsScrolledUp(false);
   }, [transcriptLabel]);
 
@@ -359,7 +368,8 @@ const ModernChatInterface = ({
        pendingComposerInputToolCall.tool_name !== 'UserInputRequest')
     )
   );
-  const composerPlaceholder = onStartWorkflow ? 'Choose a model and start the workflow' : hasPendingHarnessDecision
+  const composerPlaceholder = onStartWorkflow
+    ? (modelPicker ? 'Choose a model and start the workflow' : 'Start the workflow') : hasPendingHarnessDecision
     ? 'Choose an action to continue...'
     : (pendingComposerInputToolCall || pendingComposerReply)
       ? 'Reply to continue the workflow...'
@@ -382,7 +392,7 @@ const ModernChatInterface = ({
       if (!startWorkflowDisabled) onStartWorkflow();
       return;
     }
-    if (composerDisabled || modelSaving) return;
+    if (composerDisabled || modelSaving || (sendDisabled && buttonText !== 'NEXT')) return;
     if (buttonText === 'NEXT') {
       const envDefaultAppId =
         (typeof process !== 'undefined' && process.env && (process.env.REACT_APP_DEFAULT_APP_ID || process.env.REACT_APP_DEFAULT_app_id))
@@ -398,8 +408,8 @@ const ModernChatInterface = ({
 
     const newMessage = { "sender": "user", "content": message, "artifactContext": artifactContext || null };
     followingRef.current = true;
-    onSendMessage(newMessage);
     setMessage('');
+    onSendMessage(newMessage);
     setTimeout(focusComposer, 60);
   };
 
@@ -532,10 +542,14 @@ const ModernChatInterface = ({
   const renderedMessages = (() => {
     // Determine the last chat index with a primary content message
     let lastContentIndex = -1;
+    let latestPermissionsReviewIndex = -1;
     if (Array.isArray(messages)) {
       messages.forEach((m, i) => {
         if (m && m.content && !m.isTokenMessage && !m.isWarningMessage) {
           lastContentIndex = i;
+        }
+        if (!m?.metadata?.hideInTranscript && designPermissionsBreakdownMessage(m?.toolCall)) {
+          latestPermissionsReviewIndex = i;
         }
       });
     }
@@ -548,6 +562,8 @@ const ModernChatInterface = ({
       const isEmptyContent = !(chat.content && String(chat.content).trim().length);
       const hasStructured = !!(chat.structuredOutput && typeof chat.structuredOutput === 'object');
       const hasToolCall = !!chat.toolCall;
+      const supersededPermissionsReview = index < latestPermissionsReviewIndex
+        && Boolean(designPermissionsBreakdownMessage(chat.toolCall));
       const hasAttachment = !!chat.attachment;
       const hasTrace = Array.isArray(chat.trace) && chat.trace.length > 0;
       const isSystem = chat.isTokenMessage || chat.isWarningMessage;
@@ -582,12 +598,16 @@ const ModernChatInterface = ({
             metadata={chat.metadata}
           />
 
-          {chat.toolCall && (
+          {supersededPermissionsReview && (
+            <p>Superseded by a newer permissions review.</p>
+          )}
+          {chat.toolCall && !supersededPermissionsReview && (
             <ToolCallRenderer
               ToolRenderer={ToolRenderer}
               toolCall={chat.toolCall}
               isCompleted={chat.tool_call_completed || false}
               onArtifactAction={onArtifactAction}
+              onViewPermissionsBreakdown={onViewPermissionsBreakdown}
               actionStatusMap={actionStatusMap}
               onResponse={(response) => {
                 return handleAgentAction({
@@ -642,7 +662,8 @@ const ModernChatInterface = ({
           </div>
         </div>
       )}
-      <div ref={chatEndRef} />
+      {/* Preserve the trailing gap after the final message. */}
+      <div aria-hidden="true" />
     </div>
   );
 
@@ -960,6 +981,11 @@ const ModernChatInterface = ({
             )}
           </div>
         )}
+        {rejectedDraft && <aside role="status" className="mb-2 text-sm text-muted-foreground">
+          Your message wasn’t sent.
+          {message !== rejectedDraft.text && <details><summary>View unsent message</summary>
+            <p className="whitespace-pre-wrap break-words">{rejectedDraft.text}</p></details>}
+        </aside>}
         <form
           onSubmit={onSubmitClick}
           className={modelPicker
@@ -1034,7 +1060,7 @@ const ModernChatInterface = ({
             <button
               type="submit"
               aria-label={onStartWorkflow ? 'Start' : buttonText === 'NEXT' ? 'Continue' : 'Send message'}
-              disabled={onStartWorkflow ? startWorkflowDisabled : !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || (waitingForConnection && buttonText !== 'NEXT')}
+              disabled={onStartWorkflow ? startWorkflowDisabled : !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || ((sendDisabled || waitingForConnection) && buttonText !== 'NEXT')}
               className={`
                 px-2 py-1.5 rounded-md transition-all duration-300 min-w-[36px] sm:min-w-[40px] w-auto h-8 sm:h-9 oxanium font-bold text-[13px] flex items-center justify-center letter-spacing-wide border-2 flex-shrink-0
                 ${(onStartWorkflow ? startWorkflowDisabled : !message.trim())

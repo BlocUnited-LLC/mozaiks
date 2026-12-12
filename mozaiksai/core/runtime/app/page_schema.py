@@ -110,6 +110,7 @@ class AppPageAction(PageContractModel):
     href: str | None = None
     event_type: str | None = None
     workflow_id: str | None = None
+    journey_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     context_variables: list[AppPrimitiveKeyValue] | PrimitiveMap | None = None
     payload: list[AppPrimitiveKeyValue] | PrimitiveMap | None = None
     requires_selection: bool = False
@@ -134,6 +135,8 @@ class AppPageAction(PageContractModel):
             raise PageContractRule("event actions require event_type")
         if self.action_type == "workflow" and not self.workflow_id:
             raise PageContractRule("workflow actions require workflow_id")
+        if self.journey_id is not None and self.action_type != "workflow":
+            raise PageContractRule("journey_id belongs only to workflow actions")
         if self.href is not None:
             _validate_href(self.href, self.action_type)
         return self
@@ -388,7 +391,6 @@ class AppInlineEmptyStateConfig(PageContractModel):
 
 class AppLoadingStateConfig(PageContractModel):
     label: str | None = None
-    message: str | None = None
 
 
 class AppErrorStateConfig(PageContractModel):
@@ -1012,17 +1014,8 @@ def _validate_action_closure(
         diagnostics.extend(validate_ask_context_references(
             page.meta.ask_context or [], action_index=action_index, ask_context_index=ask_context_index,
         ))
-    for location, endpoint in _walk_api_endpoints(page.model_dump(mode="json", exclude_none=True)):
-        match = _MODULE_API_RE.fullmatch(endpoint)
-        if match:
-            diagnostics.extend(
-                _validate_module_action(
-                    match.group("module"),
-                    match.group("action"),
-                    location,
-                    action_index,
-                )
-            )
+    for location, module, action in iter_page_module_endpoints(page):
+        diagnostics.extend(_validate_module_action(module, action, location, action_index))
     return diagnostics
 
 
@@ -1081,9 +1074,19 @@ def _validate_module_action(
     return []
 
 
+def iter_page_module_endpoints(page: AppPageSchema) -> Iterable[tuple[str, str, str]]:
+    """Canonical module calls from the endpoint slots of a validated page."""
+    for location, endpoint in _walk_api_endpoints(page.model_dump(mode="json", exclude_none=True)):
+        match = _MODULE_API_RE.fullmatch(endpoint)
+        if match:
+            yield location, match.group("module"), match.group("action")
+
+
 def _walk_api_endpoints(value: Any, location: str = "$") -> Iterable[tuple[str, str]]:
     if isinstance(value, Mapping):
         for key, item in value.items():
+            if key in {"payload", "context_variables", "params"}:
+                continue  # Data sent to an action can include literal URL strings.
             child_location = f"{location}.{key}"
             if key in {"api_endpoint", "href"} and isinstance(item, str) and item.startswith("/api/"):
                 yield child_location, item
@@ -1252,6 +1255,7 @@ __all__ = [
     "build_page_action_index_from_module_contracts",
     "validate_ask_context_references",
     "discover_page_schema_paths",
+    "iter_page_module_endpoints",
     "load_and_validate_page_schema",
     "load_app_page_schemas",
     "safe_page_schema_error_detail",

@@ -36,7 +36,6 @@ from mozaiksai.core.semantics.payloads import (
 from mozaiksai.core.semantics.refs import ExecutionAccessScopeRef
 from mozaiksai.core.workflow.assignment_artifacts import build_assignment_artifact_result
 from mozaiksai.core.workflow.assignment_kinds import (
-    APP_BUILD_ASSIGNMENT_KINDS,
     ASSIGNMENT_CONTRACT_DESCRIPTORS,
     COMPILER_ASSIGNMENT_KINDS,
     AssignmentKind,
@@ -121,7 +120,6 @@ def _module_declaration_graph(
 
 def test_compiler_assignment_vocabulary_and_locator_are_exhaustive() -> None:
     assert set(ASSIGNMENT_CONTRACT_DESCRIPTORS) == set(COMPILER_ASSIGNMENT_KINDS)
-    assert not COMPILER_ASSIGNMENT_KINDS & APP_BUILD_ASSIGNMENT_KINDS
     assert "integration" not in AssignmentKind._value2member_map_
     assert "validation" not in AssignmentKind._value2member_map_
     for kind, descriptor in ASSIGNMENT_CONTRACT_DESCRIPTORS.items():

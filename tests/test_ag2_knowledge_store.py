@@ -369,3 +369,188 @@ async def test_read_range_matches_native_ag2_boundary_semantics(inline: bool, st
     else:
         await store.write('/wal', 'abcdef')
     assert await store.read_range('/wal', start, end) == await native.read_range('/wal', start, end)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "args"), [
+    ("write", ("/wal", "value")),
+    ("write", ("/wal", "")),
+    ("append", ("/wal", "value")),
+    ("append", ("/wal", "")),
+    ("delete", ("/wal",)),
+    ("purge_namespace", ()),
+])
+async def test_read_only_content_mutators_refuse_before_storage_or_lease_access(
+    monkeypatch: Any, operation: str, args: tuple[Any, ...],
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    store = MongoAG2KnowledgeStore(app_id="app-1", chat_id="chat-1", read_only=True)
+    heads = AsyncMock(side_effect=AssertionError("read-only mutation reached heads"))
+    chunks = AsyncMock(side_effect=AssertionError("read-only mutation reached chunks"))
+    lease = Mock(side_effect=AssertionError("read-only purge acquired a lease"))
+    mutable = Mock(side_effect=AssertionError("read-only mutation reached the execution guard"))
+    monkeypatch.setattr(store, "_coll", heads)
+    monkeypatch.setattr(store, "_chunks", chunks)
+    monkeypatch.setattr(module, "chat_execution_lease", lease)
+    monkeypatch.setattr(module, "assert_chat_mutable", mutable)
+
+    with pytest.raises(PermissionError, match="cannot mutate content"):
+        await getattr(store, operation)(*args)
+
+    heads.assert_not_awaited()
+    chunks.assert_not_awaited()
+    lease.assert_not_called()
+    mutable.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("append", [False, True])
+async def test_read_only_publication_refuses_before_head_reads(monkeypatch: Any, append: bool) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    store = MongoAG2KnowledgeStore(app_id="app-1", chat_id="chat-1", read_only=True)
+    heads = AsyncMock(side_effect=AssertionError("read-only publication read heads"))
+    mutable = Mock(side_effect=AssertionError("read-only publication reached the execution guard"))
+    monkeypatch.setattr(store, "_coll", heads)
+    monkeypatch.setattr(module, "assert_chat_mutable", mutable)
+
+    with pytest.raises(PermissionError, match="cannot mutate content"):
+        await store._publish("/wal", b"payload", append=append)
+
+    heads.assert_not_awaited()
+    mutable.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["stage", "discard"])
+async def test_read_only_chunk_helpers_allow_indexes_but_never_mutate_content(
+    monkeypatch: Any, operation: str,
+) -> None:
+    from unittest.mock import Mock
+
+    heads, chunks = _Collection(heads=True), _Collection()
+    chunks.docs["existing"] = {
+        "_id": "existing", "app_id": "app-1", "chat_id": "chat-1", "path": "/wal",
+        "operation_id": "own-operation", "start": 0, "end": 4, "previous": None, "data": b"base",
+    }
+    before = copy.deepcopy(chunks.docs)
+    store = MongoAG2KnowledgeStore(
+        app_id="app-1", chat_id="chat-1", collection=heads, chunks_collection=chunks, read_only=True,
+    )
+    mutable = Mock(side_effect=AssertionError("read-only helper reached the execution guard"))
+    monkeypatch.setattr(module, "assert_chat_mutable", mutable)
+
+    with pytest.raises(PermissionError, match="cannot mutate content"):
+        if operation == "stage":
+            await store._stage("/wal", "own-operation", b"new", 4, "existing")
+        else:
+            await store._discard_unpublished("/wal", "own-operation")
+
+    assert chunks.docs == before
+    assert heads.mutations == chunks.mutations == []
+    assert heads.index_calls == []
+    assert len(chunks.index_calls) == 1
+    mutable.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inline", [False, True])
+async def test_read_only_view_keeps_inline_and_chunked_read_semantics(inline: bool) -> None:
+    heads, chunks = _Collection(heads=True), _Collection()
+    if inline:
+        for path, content in (("/hub/wal", "caf\u00e9\nnext"), ("/hub/metadata", "state")):
+            heads.docs[path] = {
+                "_id": path, "app_id": "app-1", "chat_id": "chat-1", "path": path, "content": content,
+            }
+    else:
+        writer = _store(heads, chunks)
+        await writer.write("/hub/wal", "caf\u00e9")
+        await writer.append("/hub/wal", "\nnext")
+        await writer.write("/hub/metadata", "state")
+    heads.mutations.clear()
+    chunks.mutations.clear()
+    before = copy.deepcopy((heads.docs, chunks.docs))
+    view = MongoAG2KnowledgeStore(
+        app_id="app-1", chat_id="chat-1", collection=heads, chunks_collection=chunks, read_only=True,
+    )
+
+    assert await view.read("/hub/wal") == "caf\u00e9\nnext"
+    assert await view.read_range("/hub/wal", 3) == "\u00e9\nnext"
+    assert await view.exists("/hub/wal") is True
+    assert await view.exists("/missing") is False
+    assert await view.list("/hub") == ["metadata", "wal"]
+    subscription = await view.on_change("/hub/wal", lambda _path: None)
+    await subscription.close()
+
+    assert (heads.docs, chunks.docs) == before
+    assert heads.mutations == chunks.mutations == []
+    assert heads.index_calls
+
+
+def _native_passport_head(*, legacy_claim: bool) -> tuple[str, dict[str, Any]]:
+    import json
+
+    from ag2.network.hub.layout import passport_path
+    from ag2.network.identity import Passport
+
+    path = passport_path("human-reader")
+    passport = Passport(name="Read-only owner", kind="human", agent_id="human-reader").to_dict()
+    if legacy_claim:
+        passport["auth"]["claim"] = {"obsolete_test_claim": True}
+    return path, {
+        "_id": "passport", "app_id": "app-1", "chat_id": "chat-1", "path": path,
+        "content": json.dumps(passport),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_claim", [False, True])
+async def test_native_hydration_reads_modern_passports_and_refuses_legacy_content_migration(
+    legacy_claim: bool,
+) -> None:
+    from mozaiksai.core.adapters.ag2_network_runner import model_change_checkpoint
+
+    heads, chunks = _Collection(heads=True), _Collection()
+    path, passport = _native_passport_head(legacy_claim=legacy_claim)
+    heads.docs["passport"] = passport
+    before = copy.deepcopy((heads.docs, chunks.docs))
+    view = MongoAG2KnowledgeStore(
+        app_id="app-1", chat_id="chat-1", collection=heads, chunks_collection=chunks, read_only=True,
+    )
+
+    if legacy_claim:
+        with pytest.raises(PermissionError, match="cannot mutate content"):
+            await model_change_checkpoint(view, "ThemeCapture")
+    else:
+        # An identity-only namespace has no ACTIVE workflow channel; hydration
+        # must still succeed without silently publishing a migration or snapshot.
+        assert await model_change_checkpoint(view, "ThemeCapture") == "busy"
+
+    assert (heads.docs, chunks.docs) == before
+    assert heads.mutations == chunks.mutations == []
+    assert any(query.get("path") == path for query in heads.find_one_calls)
+    assert heads.index_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_false", [False, True])
+async def test_default_writer_preserves_native_legacy_claim_migration(explicit_false: bool) -> None:
+    import json
+
+    from mozaiksai.core.adapters.ag2_network_runner import model_change_checkpoint
+
+    heads, chunks = _Collection(heads=True), _Collection()
+    path, passport = _native_passport_head(legacy_claim=True)
+    heads.docs["passport"] = passport
+    expected = json.loads(passport["content"])
+    expected["auth"]["claim"] = {}
+    kwargs = {"read_only": False} if explicit_false else {}
+    writer = MongoAG2KnowledgeStore(
+        app_id="app-1", chat_id="chat-1", collection=heads, chunks_collection=chunks, **kwargs,
+    )
+
+    assert await model_change_checkpoint(writer, "ThemeCapture") == "busy"
+    assert json.loads(await writer.read(path)) == expected
+    assert heads.mutations == ["update"]
+    assert chunks.mutations == ["insert"]

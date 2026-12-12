@@ -19,11 +19,10 @@ Covers:
 
   intent_loader.index_data_contract_by_entity:
     - returns empty dict for None contract
-    - indexes entities by (module_id, entity_name)
-    - raises DataContractLoadError for entity missing module_id
-    - raises DataContractLoadError for entity missing entity_name
-    - indexes surface collections when module_id and entity_name present
-    - skips surface collections without module_id or entity_name
+    - raises DataContractLoadError for a top-level entities list
+    - indexes surface collections by (owner surface_id, entity or name)
+    - raises DataContractLoadError for a module surface missing surface_id
+    - raises DataContractLoadError for duplicate entity mappings
 """
 from __future__ import annotations
 
@@ -158,13 +157,13 @@ class TestLoadDataContract:
             load_data_contract(tmp_path)
 
     def test_raises_for_missing_version(self, tmp_path):
-        contract = {"surfaces": [], "entities": []}
+        contract = {"surfaces": []}
         _write_contract(tmp_path, contract)
         with pytest.raises(DataContractLoadError, match="version"):
             load_data_contract(tmp_path)
 
     def test_raises_for_empty_version(self, tmp_path):
-        contract = {"version": "", "surfaces": [], "entities": []}
+        contract = {"version": "", "surfaces": []}
         _write_contract(tmp_path, contract)
         with pytest.raises(DataContractLoadError, match="version"):
             load_data_contract(tmp_path)
@@ -230,6 +229,11 @@ class TestLoadDataContract:
 class TestIndexDataContractByEntity:
     def test_returns_empty_for_none_contract(self):
         assert index_data_contract_by_entity(None) == {}
+
+    def test_raises_for_top_level_entities(self):
+        contract = {"version": "1.0", "surfaces": [], "entities": [{"module_id": "wallet", "entity_name": "tx"}]}
+        with pytest.raises(DataContractLoadError, match="data_contract.entities is not supported"):
+            index_data_contract_by_entity(contract)
 
     def test_indexes_declared_entity_independently_of_collection_name(self):
         contract = {

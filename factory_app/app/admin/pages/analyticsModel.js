@@ -24,9 +24,6 @@ export const DEFAULT_ANALYTICS_PERIOD = '30d';
 export const WORLD_REVENUE_HEADLINES = ['mrr', 'mrr_growth', 'net_new_mrr', 'nrr'];
 export const WORLD_USERS_HEADLINES = ['active_users', 'paying_users', 'user_growth', 'paid_conversion'];
 
-export const APP_REVENUE_HEADLINES = WORLD_REVENUE_HEADLINES;
-export const APP_USERS_HEADLINES = WORLD_USERS_HEADLINES;
-
 // Four per row: the strip is a 4-column grid, so a fifth metric orphans onto
 // a second row by itself. ARPPU and retention stay reachable in the metric
 // drawer rather than unbalancing the headline.

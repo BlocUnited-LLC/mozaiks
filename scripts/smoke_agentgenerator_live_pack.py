@@ -894,7 +894,16 @@ async def run_live_agentgenerator_pack_smoke(
             metadata_payload = metadata_result.output if isinstance(metadata_result.output, dict) else {}
             if not metadata_payload.get("PackMetadata"):
                 raise RuntimeError("PackMetadataAgent completed without PackMetadata structured output")
-            context["PackMetadata"] = metadata_payload["PackMetadata"]
+            from factory_app.workflows.AgentGenerator.tools.pack_metadata import (
+                compile_pack_metadata,
+            )
+
+            context["workflow_registry"] = compile_pack_metadata(
+                metadata_payload, bundle_entries=[
+                    value for key, value in context["workflow_bundle_results"].items()
+                    if not key.startswith("_") and isinstance(value, dict)
+                ], workflows_spec=context["workflows_spec"], pack_name=context["pack_name"],
+            )
             return metadata_payload, expected_names
 
         coordinator_output, batch_results, initial_trace = await _run_generation_batch("initial")

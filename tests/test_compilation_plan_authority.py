@@ -777,7 +777,7 @@ def test_non_json_values_reject_immediately_at_construction() -> None:
         "arr": [1, "two", {"k": []}],
     }
     with pytest.raises((ValueError, TypeError)):
-        CanonicalJsonObject.from_python({"file": open(__file__)})  # noqa: SIM115
+        CanonicalJsonObject.from_python({"file": open(__file__)})
 
 
 def test_deep_immutability_and_source_mutation_independence() -> None:

@@ -48,7 +48,6 @@ Covers:
     - "bridge" → AdoptionPath.ADAPTER
     - "ecosystem" → AdoptionPath.OVERLAY
     - "gradual_modernization" → AdoptionPath.GRADUAL_MODERNIZATION
-    - "native_migration" → AdoptionPath.GRADUAL_MODERNIZATION
     - unknown → AdoptionPath.OBSERVE
 
   _parse_decomposition_plan:
@@ -292,9 +291,6 @@ class TestMapAdoptionPath:
 
     def test_gradual_modernization(self):
         assert _map_adoption_path("gradual_modernization") == AdoptionPath.GRADUAL_MODERNIZATION
-
-    def test_native_migration_maps_to_gradual_modernization(self):
-        assert _map_adoption_path("native_migration") == AdoptionPath.GRADUAL_MODERNIZATION
 
     def test_unknown_maps_to_observe(self):
         assert _map_adoption_path("unknown") == AdoptionPath.OBSERVE

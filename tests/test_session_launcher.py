@@ -52,13 +52,13 @@ class _MemoryCollection:
                 return False
         return True
 
-    async def find_one(self, query, projection=None, sort=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None, sort=None):
         for doc in self._docs.values():
             if self._matches(doc, query):
                 return dict(doc)
         return None
 
-    async def update_one(self, filter_query, update, upsert=False):  # noqa: ANN001
+    async def update_one(self, filter_query, update, upsert=False):
         doc_id = filter_query.get("_id")
         if not doc_id:
             for existing_id, existing_doc in self._docs.items():
@@ -75,7 +75,7 @@ class _MemoryCollection:
             base[key] = value
         self._docs[doc_id] = base
 
-    async def insert_one(self, doc):  # noqa: ANN001
+    async def insert_one(self, doc):
         self._docs[doc["_id"]] = dict(doc)
 
 
@@ -84,7 +84,7 @@ class _FakePersistence:
         self._default = _MemoryCollection()
         self._named = {}
 
-    async def _coll(self, name=None):  # noqa: ANN001
+    async def _coll(self, name=None):
         if not name:
             return self._default
         if name not in self._named:
@@ -166,7 +166,7 @@ def test_validate_context_for_workflow_fails_closed_when_config_load_raises(monk
 async def test_apply_launch_context_provider_invokes_env_provider(monkeypatch) -> None:
     provider_module = types.ModuleType("_test_launch_context_provider")
 
-    def _merge(  # noqa: ANN001
+    def _merge(
         context_variables,
         *,
         workflow_id,
@@ -220,7 +220,7 @@ async def test_prepare_routed_workflow_launch_rejects_unregistered_provider_clai
 
     provider_module = types.ModuleType("_test_appgenerator_context_provider")
 
-    def _merge(  # noqa: ANN001
+    def _merge(
         context_variables,
         *,
         workflow_id,
@@ -247,7 +247,7 @@ async def test_prepare_routed_workflow_launch_rejects_unregistered_provider_clai
     )
 
     class _Router:
-        async def route_trigger(self, trigger):  # noqa: ANN001
+        async def route_trigger(self, trigger):
             return _session_model.RoutingDecision(
                 workflow_id="AppGenerator",
                 requested_workflow_id=trigger.workflow_id,
@@ -695,7 +695,7 @@ async def test_value_engine_to_theme_capture_keeps_host_after_target_router_reta
     target = "release-greenfield-value-target"
 
     class _Hooks:
-        async def call_chat_session_fields(self, **kwargs):  # noqa: ANN003
+        async def call_chat_session_fields(self, **kwargs):
             assert kwargs["app_id"] == host
             assert kwargs["phase"] == "route"
             return {"target_app_id": target}
@@ -708,7 +708,7 @@ async def test_value_engine_to_theme_capture_keeps_host_after_target_router_reta
             self.target_app_id = target_app_id
             return self
 
-        async def resolve_transition(self, **kwargs):  # noqa: ANN003
+        async def resolve_transition(self, **kwargs):
             assert kwargs["app_id"] == host
             assert self.target_app_id == target
             return _session_model.TransitionResolution(
@@ -758,7 +758,7 @@ async def test_emit_workflow_launch_navigation_sends_chat_navigate_envelope(monk
     captured = []
 
     class _FakeTransport:
-        async def send_event_to_ui(self, event, chat_id=None):  # noqa: ANN001
+        async def send_event_to_ui(self, event, chat_id=None):
             captured.append((event, chat_id))
 
     class _FakeTransportFactory:
@@ -845,3 +845,33 @@ def test_validate_context_value_at_exact_limit_is_accepted() -> None:
     validated = _session_launcher.validate_context_for_workflow("unknown_wf", context)
     assert "key" in validated
 
+
+
+@pytest.mark.asyncio
+async def test_exact_build_preflight_refuses_dependency_redirect_without_allocating(monkeypatch):
+    from mozaiksai.core.session.build_binding import ExpectedBuildBaseline
+    from mozaiksai.core.session.trigger_routing import TriggerRoutingContribution
+
+    phases = []
+    async def session_fields(**kwargs):
+        phases.append(kwargs.get("phase", "prepare"))
+        assert kwargs.get("phase") == "route"
+        return {"target_app_id": "selected-app"}
+    hooks = SimpleNamespace(call_chat_prereqs=AsyncMock(return_value=(True, None)), call_chat_session_fields=session_fields)
+    monkeypatch.setattr(_session_launcher, "get_platform_hooks", lambda: hooks)
+    class Router:
+        def for_target(self, target):
+            assert target == "selected-app"
+            return self
+        async def route_trigger(self, trigger, *, contribution, persist):
+            assert persist is False
+            assert contribution.require_exact_route is True
+            raise ValueError("Trigger requires exact route; prerequisites no longer match")
+    with pytest.raises(ValueError, match="exact route"):
+        await _session_launcher.prepare_routed_workflow_launch(
+            workflow_id=None, app_id="host", user_id="owner", trigger_source="refinement", build_registry_id="selected-registry",
+            session_router=Router(), journey_id="subscription_patch",
+            expected_baseline=ExpectedBuildBaseline(build_id="selected-build", artifact_version_id="selected-bundle"),
+            routing_contribution=TriggerRoutingContribution(workflow_id="SubscriptionContractDesigner", journey_id="subscription_patch", require_exact_route=True),
+        )
+    assert phases == ["route"]

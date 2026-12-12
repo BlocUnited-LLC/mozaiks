@@ -45,9 +45,7 @@ def offline_keys(monkeypatch, signing_keys):
     clients = []
 
     class LocalJWKSClient:
-        def __init__(self, *, jwks_url, cache_ttl, use_discovery, consult_environment, discovery_client):
-            assert not use_discovery
-            assert not consult_environment
+        def __init__(self, *, jwks_url, cache_ttl):
             self.url = jwks_url
             self.cache_ttl = cache_ttl
             clients.append(self)

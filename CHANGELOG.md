@@ -13,8 +13,429 @@ This project follows a practical pre-1.0 changelog format:
 ## Unreleased
 
 
+### Changed
+
+- `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
+  generated apps are tested in from the checkout and start the backend with
+  its ID, so local app builds can be verified without setting
+  `MOZAIKS_APP_RUNTIME_IMAGE_ID` by hand. The first build, or the first after
+  an update, takes several minutes; later starts take seconds. An ID already
+  set in the shell or `.env` is used instead, and `-SkipValidatorImage` skips
+  the build. When `MOZAIKS_APP_VALIDATION_STRATEGY=docker` is set and no image
+  ID is configured, an app build now stops after planning with a message that
+  names the fix, instead of building the whole app and ending unverified.
+
+- Factory and generated-app workflows use AG2 1.4.1. Saved Gemini endpoints
+  and matching refinement budgets reach the SDK. An explicit output cap stops
+  automatic continuation requests. Studio Ask and workflow agents request
+  OpenAI Responses storage only when explicitly enabled.
+
+- When an app's module refuses a request because the input breaks one of its
+  rules, the person now sees the module's own reason, such as "Tool is not
+  available for the requested date range", instead of "Invalid parameters for
+  action 'create_reservation'". The reason is the plain-string message of the
+  `ModuleInputValidationError` the module raised, returned by the module's
+  HTTP route; control characters are removed and it is capped at 300
+  characters. It stays out of the server log and the audit, and these
+  refusals are now recorded in the dispatch audit like every other failed
+  action. App generation's guidance says the message is
+  written for the person who sent the input and never carries another
+  record's data. A live tool-lending build's repair step had to guess a
+  booking conflict from the code, because it too saw only the generic text.
+
 ### Fixed
 
+- A build no longer fails the moment Gemini reports that it is busy ("503
+  UNAVAILABLE: This model is currently experiencing high demand"). AG2 sent
+  the call again twice at once, so all three requests met the same spike;
+  google-genai now waits and retries busy or failing requests (408 and 5xx)
+  with growing, jittered waits inside each AG2 attempt: three attempts by
+  default, the budget AG2 already gives OpenAI and Anthropic.
+  `max_retries` in a Gemini model configuration now sets those re-sends
+  instead of being rejected.
+
+- A Gemini key whose quota is spent for an hour or more, such as a Google AI
+  Studio Free Tier key's 20 requests a day, is now treated as a refusal of
+  the account, like running out of credits. The person whose run failed sees
+  the provider-neutral sentence instead of Google's raw error text, the
+  operator gets the `MODEL_PROVIDER_REFUSED` alert naming the quota, its limit
+  and its reset, and task batches stop retrying it. Structured checkpoint
+  calls classify refusals too.
+
+- Every failed model call from a workflow agent or a structured checkpoint
+  that is not a refusal is now logged as `MODEL_PROVIDER_CALL_FAILED` with its
+  status and error class, so overload and rate limits show up in the server
+  log.
+
+- A build left open on its last screen no longer stops later builds from
+  starting. Each build step holds one of `MOZAIKS_MAX_PARALLEL_WORKFLOWS`
+  slots (4 by default), and a step waiting for a person's on-screen choice,
+  such as AppGenerator's app workbench, kept its slot until the server
+  restarted. After four finished builds, every new build stopped at its
+  second step with no error. A step now gives up its slot when it waits for
+  an on-screen choice, as it already did when waiting for a chat reply.
+
+- Sign-in through Keycloak no longer ends after five minutes. Studio and
+  generated apps now renew the session with the provider's refresh token
+  shortly before the access token expires, so a long build or task keeps going
+  instead of returning to the sign-in page. A provider that issues no refresh
+  token behaves as before.
+- Studio runs on the native Keycloak provider, which its preview client
+  registrar requires. The provider read the app id from `azp`, the browser
+  client's name, so Studio's own operator was refused (dashboard 404, module
+  calls 403). App and tenant ids now come from `app_id` and `tenant_id` claims,
+  as preview clients already carry; `KEYCLOAK_APP_ID_CLAIM` and
+  `KEYCLOAK_TENANT_ID_CLAIM` rename them.
+- A build step whose structured reply is malformed now gets that reply
+  corrected on the spot instead of losing the whole attempt. In a live
+  maintenance-request build, a module contract's one allowed correction
+  fixed its real error and then wrapped one list entry under its own name;
+  with no attempt left, the build failed. Build tasks now ask the agent's
+  tool-less twin to correct a reply that fails its schema, at most twice and
+  within the task's time limit, as workflow conversation turns already did.
+- A module's create, update and delete requests that the reviewed design
+  already spells out are now written by the builder instead of being sent
+  back to the model to retype. Builds kept failing on this: a live
+  tool-lending build was told the exact request, typed an optional field as
+  nullable again, and ran out of attempts. The module's own decisions (who
+  may call each write and how it is implemented) are kept, and each
+  correction is logged.
+- When the AI model provider refuses the account or the model (no credits
+  or quota left, a rejected API key, denied access, or a model the account
+  cannot use), the build now says so in plain words and stops asking. A live
+  build that ran out of model credits attempted every task four times, three
+  provider calls each, recorded only `internal_error`, and then showed the
+  provider's raw response, which named the provider and its console. Each task
+  now stops after its first refused attempt, and the run's failure reason is
+  one provider-neutral sentence telling the operator what to restore.
+- The operator now hears about a model provider refusal before their users
+  do. The user's message still names no provider and now says the
+  administrator has been alerted. The server log names the provider, the
+  model, the fix and the provider's console; the admin Overview page shows a
+  red banner that closes once a call to that model succeeds again, in any
+  worker or replica and after a restart (a process that did not record the
+  alert looks for it at its first success and then at most once a minute,
+  remembered for up to 4,096 app, provider and model combinations, so while
+  calls keep succeeding it clears within about a minute); and an
+  optional Slack or Discord webhook (`MOZAIKS_OPERATOR_ALERT_WEBHOOK_URL`) is
+  posted at most once an hour. The banner names the provider and links to its
+  billing or key page only when `MOZAIKS_PROVIDER_ALERT_DETAILS=true`, which
+  `.env.example` sets; leave it off where an app's admins are your customers.
+  An admin bound to one app sees only that app's alerts. None of this delays
+  a model call: recording and posting run in the background. See
+  `docs/operations/alerting.md`.
+- An AI workflow that saves its result onto the record that started it now
+  gets its own action for that save. In a live maintenance-request build,
+  the triage workflow chose `update_maintenance_request`, the name of the
+  manager's edit action. One action cannot accept both the manager's edit
+  and the triage result, so the module was refused on every attempt and the
+  build failed. Workflow planning now rejects that choice and asks for a new
+  name such as `apply_triage_result`.
+- A page that offers the in-app assistant data from an action the module
+  keeps out of assistant context is now corrected while its page is being
+  built. In a live tool-lending build, a page named a module read that was
+  not marked safe for the assistant. Nothing stopped it until the finished
+  app refused to load, and no repair step owned the error, so the build
+  failed. The page task is now told which actions are safe (usually none,
+  so it leaves the entry out), and the same failure found at validation
+  goes to the page's repair.
+- When an agent's output does not fit any of the shapes a field accepts, it
+  is now told what is wrong with the closest shape instead of with every
+  shape. In a live volunteer-shift build, a page agent added one unknown field
+  to a table, and the error came back as 428 errors, one for each mismatched
+  field of every page component type. Three attempts repeated the field, and
+  the build ended. The same mistake is now reported as one error that names
+  the table type, and the number of errors left out is stated.
+- A rejected repair now gets its one retry even when the repair budget is
+  spent. In a live maintenance-request build, the last repair attempt went to
+  the module's test data, which was rejected for how it named the record to
+  read. Nothing was saved, and the retry that would have named that rule never
+  ran, so the build ended. A second rejection still stops the task.
+- A page repair no longer fails because of a form on another page. App
+  generation adds Create and Edit forms to pages and writes their submitted
+  values as key/value entries, which the app runtime accepts. A repair re-checks
+  every page with a stricter rule that accepted only an object, so in a live
+  maintenance-request build it refused a form on a page the repair was not
+  allowed to change, and the build ended. Every validated build checked had
+  such forms on two or three pages. The repair check now accepts what the
+  runtime accepts.
+- A generated workflow's event trigger is now wired by the module that produces
+  the event, and a missing trigger can be repaired. Every module contract was
+  told only to declare the workflow "in the module assigned the binding". In a
+  live tool-lending build, none did. The two resulting errors named no single
+  module, so nothing could repair them and the build stopped. The approved plan
+  already names the module that produces a workflow's trigger events. That
+  module is now told to declare the workflow and route its trigger, and every
+  other module is told not to. If it still leaves the binding out, repair goes
+  to that module. A module that already declares the workflow keeps it, and
+  the assigned module is no longer told not to write the file that routes it.
+- A design can no longer approve two pages that would be saved to the same
+  file. A page file is named from the last part of its route, so a volunteer
+  shift board's approved `/shifts` and `/manage/shifts` pages were both
+  `ui/pages/shifts.yaml`. App planning must keep every approved route, so no
+  plan could pass, and the build ended. When it designs a new app, the design
+  step now refuses such pages and names the routes to change, and plan review
+  names them too. A page the platform takes over, such as an app sign-in page,
+  no longer counts.
+- A repair of one part of a generated app no longer breaks pages that were
+  already accepted. A live tool-lending build's contract repair was asked to
+  fix smoke fixtures. It also dropped two read fields that accepted page tables
+  showed as columns. The next gate refused those pages, and the page task spent
+  its own repair restoring them. A repair that removes a field, query input or
+  action an accepted page outside it binds is now rejected before it is saved.
+  Its one retry names each broken binding and the fields still available.
+- A module whose read needs an explicit smoke fixture no longer fails at
+  assembly after its contract was accepted. Assembly checked every module's
+  reads against its smoke fixtures but rebuilt the module without its
+  `contracts/fixtures.yaml`. A live tool-lending build's `get_loans` fixture
+  passed the contract task, then assembly refused the same read as unbound.
+  An assembly failure gets no repair round, so the build stopped. Assembly
+  now closes each module with the fixtures its contract task wrote.
+- Ordinary app wording no longer fails a generated page's copy check. The
+  check matched words such as `handoff`, `posture` and `todo` anywhere in a
+  page's visible text. A live tool-lending build was refused at the last gate
+  for "Monitor tool handoffs", and a to-do app titled "My Todos" could never
+  pass. The check now looks only for whole-word markers of unfinished or
+  leaked-design copy: Lorem, Coming soon, Placeholder, uppercase TODO and
+  TBD, `control room` and `KPI wall`.
+- A generated page's table on a paged list now gets its server paging without
+  a correction round. When a DataTable's module action takes `page`,
+  `page_size` and `search` and returns required `items` and `total`, client
+  mode cannot reach later pages, so server paging is the only valid setting. Two live
+  tool-lending builds each spent their one page correction writing exactly
+  that. Page compilation now writes `pagination_mode: server`,
+  `pagination: true`, `total_key: total` and, when omitted, `page_size: 20`,
+  and logs the change, but only when the result passes the server paging
+  check. An optional or nullable envelope, a missing query input, a page size
+  the action rejects, or a ResourceTable is still refused. A server table also
+  now needs its action to accept typed search unless the table sets
+  `search: false`, because the search box is on by default.
+- A collection's `search_by` now always finds one record. A live tool-lending
+  build designed `tools` with `search_by: name`. Names can repeat, the authored
+  get looked tools up by `tool_id`, and no repair could reconcile the two.
+  DesignDocs now keeps a `search_by` only when it is the generated record id
+  or a unique index keys it alone, apart from `app_id` and an owned
+  collection's owner field. Any other value, such as a title or the owner
+  field of a collection with several records per user, is cleared to null so
+  get reads use the record id. The change is recorded in the design's field
+  normalizations. The DesignDocs prompt and schema now state this rule.
+  Designs saved before this change still compile as they were.
+- AppGenerator's automatic repair now reaches every part of the app that
+  failed validation. Two repair rounds were shared by all failing tasks, so a
+  live tool-lending build fixed its pages and module contract and then
+  stopped, leaving its service task's one-line defect unrepaired. Each failing
+  task now gets at least one repair; the two-round limit applies to repeat
+  repairs. A missing workflow trigger reaction now names the module file that
+  must declare it, where it previously matched several and could never be
+  repaired. Generated services are also told not to swallow errors with
+  `except Exception: pass`.
+- One malformed structured reply no longer ends a workflow run. AG2 packs a
+  workflow-channel turn's raw reply without validating it, so a single
+  invalid key in an agent's JSON failed the whole build: a live tool-lending
+  build lost 15 minutes of AppGenerator work to `{"status": "status"}` where
+  `{"name": "status"}` belonged. Within the same turn, the runner now asks a
+  tool-less copy of the agent (same prompt, model and schema) to correct a
+  reply that fails its structured output, at most twice. The copy is shown the
+  rejected reply and the exact validation error. A correction cannot run a
+  tool or change where the workflow goes next, and a reply that is still
+  invalid fails the run as before.
+- A module contract's canonical write requests are now shown before the task
+  runs and refused all at once when they differ. A failed task gets one
+  correction, but the refusal named only its first problem. A live
+  tool-lending build fixed a nullable field and was then refused, with no
+  attempt left, for addressing `update_tool` by `id` instead of the record id
+  `tool_id`. The module contract task's prompt now lists each reviewed write
+  request, and update/delete name the record id. A refusal lists every
+  mismatched write of the collection with its exact accepted request,
+  including differences behind a nullable field.
+- A paged list read that the approved plan shows in a table must now also take
+  `search`. When a planned DataTable or ResourceTable binds an action that takes
+  integer `page` and `page_size` and returns rows with a required `total`, page
+  review requires a server-paged table, which always sends all three. The
+  module contract task now refuses such an action without `search`. A live
+  tool-lending build declared its "My Reservations" table's read without it, so
+  no table could call it, and the page task failed four times at the end of the
+  build, where it could not change the contract. Reads no planned table shows
+  are unaffected.
+- DesignDocs no longer copies a pack action's module name into action ids.
+  Its prompt listed a selected pack's actions as `module.action` (for example
+  `notification_settings.get_notification_preferences`), while surface reads,
+  owned mutations and role grants accept only the bare id. A live tool-lending
+  build spent its last two design repairs on that and failed. The prompt now
+  lists each module's actions by bare id under the module's heading.
+- One busy or dropped provider call no longer ends a workflow stage. Every
+  workflow agent that calls a model locally now retries transient provider
+  failures, not only agents with a response schema. Provider calls no longer
+  stream by default: no Mozaiks consumer reads provider chunks, and a call that
+  has streamed cannot be retried. A live build lost DesignDocs to Gemini
+  `503 UNAVAILABLE` ("high demand") sent 78 seconds into a streamed reply; the
+  same error on a complete response is retried. A Gemini, OpenAI or Anthropic
+  call that does not stream now always has a timeout: the configured one, a
+  supplied Gemini HTTP client's, or 600 seconds. Anthropic now receives it, so a
+  large output budget no longer needs streaming. Set `streaming: true` in the
+  LLM config to opt back in.
+
+- An app that selects the notifications pack now assembles. Its plan carries
+  a row for the pack's `notification_settings` module, and assembly compiled
+  canonical reads, writes and `schemas.py` over the pack's own module, so the
+  pack's `service.py` imported helpers that no longer existed and the build
+  failed at the last step. The pack now ships the module complete (notifications
+  0.1.17 adds its `policy.py` and declares its package marker), so assembly
+  leaves it exactly as the pack ships it, as it already did for messaging,
+  social, files, support, commerce and content.
+- An app whose reviewed data contract lists the exact fields a role-protected
+  write accepts (`lifecycle.module_writes`) no longer fails at the end of
+  AppGenerator over that write's request. When a module contract declared a
+  narrower request than the reviewed one, the mismatch surfaced only at
+  assembly, after every task had run, and no automatic repair could reach it.
+  The module contract task now refuses such a request straight away, naming
+  the exact approved request, while the task can still be retried.
+- An app that selects the notifications pack, or another pack whose modules
+  have names other than the pack's own (messaging, social), no longer fails
+  AppGenerator plan review. The pack's own plan row was read as an app module,
+  so review demanded hand-written files for a module nobody approved, such as
+  `modules/notifications/`. The row now stays the pack's reviewed identity. A
+  task that tries to build such a module is refused with the modules the pack
+  actually ships. A plan that keeps the pack's row no longer stops review from
+  adding an approved app module the planner left out.
+- A generated app's list search can cover only the fields the product asks
+  for. A data-contract collection may declare `search_fields` (for example
+  `["title"]`); the list search matches only those, and still matches every
+  text field when none are declared. A refinement such as "search notes by
+  title" is routed as a design change so the contract can change.
+- When a generated app's get action misses a record it just created, runtime
+  validation now names the field the canonical get looks records up by, and
+  why, instead of only suggesting a fixture. AppGenerator states that key to
+  the service author up front.
+- A generated app's canonical get finds a record by the same key its update
+  and delete use: `search_by` when the data contract sets one, else the record
+  id its canonical create assigns (`<entity>_id`, else `id`). Before, such a
+  collection with no `search_by` was looked up by Mongo `_id`, which the app
+  never shows. A page can now offer edit and delete on it without a unique
+  index. A collection without a canonical create (written by a workflow) still
+  uses Mongo `_id`, the only key every record carries.
+- A generated app without sign-in no longer ships pages nobody can open. Pages
+  require sign-in unless they say otherwise, so a page that left it out showed a
+  blank preview. AppGenerator now makes such pages public, tells the page author
+  the app has no sign-in, and refuses a page that explicitly requires sign-in.
+- A repaired page is no longer discarded when the repair uses the page's
+  display label as its name. Assembly names a page after its file (`notes`);
+  a repair that sent `Notes` kept both copies, and their shared route
+  rejected every such repair. The repaired page now replaces the assembled
+  page with the same name or route and takes its file name.
+- A write hook whose body is only `pass` or `...` no longer fails the build:
+  the generated service gives it the explicit `return None` it already
+  returned. The hook stays, so every caller still finds it, and a hook
+  returning None changes nothing.
+- A repair whose output was rejected at save gets one retry that names the
+  rejection, when budget remains and no untried task is waiting. Before, one
+  stray token in an unrelated file blocked the task for the rest of the run.
+- Plan review refuses an InlineEmptyState, LoadingState or ErrorState section
+  beside a live table on a list or dashboard page, which the bundle scan
+  would later refuse, and tells the planner to use the table's empty copy.
+- The module author is told up front when an app has no sign-in: leave the
+  built-in create, update and delete actions without an `api_surface`, since
+  every visitor already reaches them as the anonymous user. Marking them
+  `public` cost a repair round in most no-sign-in builds, and is still
+  refused. The hint, like the page author's, is given only when every input
+  that decides sign-in agrees, and never when a reusable pack is selected.
+- A page or auth file with a malformed YAML tag (such as `!!bool invalid`) is
+  reported by the bundle scan instead of crashing it.
+- AppGenerator no longer plans module records on a page section that can only
+  show static content. Plan review refuses a data binding on a primitive such
+  as Timeline and names the primitives that load records, so a generated app
+  shows what it saves.
+- Factory assigns a module manifest and backend writer when a revision adds an
+  approved action. Final validation names any reviewed actions missing from the bundle.
+- Agents on Gemini no longer leave optional fields out of their structured
+  output. Gemini now receives the same every-key-required schema as OpenAI, so
+  a field such as AgentGenerator's no-workflow rationale arrives as a value or
+  `null` instead of missing, which had failed builds of apps without AI
+  workflows.
+- AppGenerator can plan and build apps on the default Gemini model. Gemini
+  rejected the structured-output schemas of four AppGenerator agents (app plan,
+  app schema, module contracts, controllers) as too complex, so no app could be
+  planned.
+  Agents can now declare `prompted_schema_providers` in `agents.yaml`, and
+  those four declare `google`. They use AG2's prompted schema transport on
+  Gemini and keep native schemas on other providers.
+- Studio's link to another app branding or subscription settings edit awaiting
+  a decision opens the host's declared route for that page, when its only
+  parameter is the app id. A host that keeps an app's subscription plans at
+  another path than `/apps/:appId/billing` is followed there. Project (building)
+  edits and hosts without such a route keep the framework default.
+- Generated app validation accepts the shared auth facade across LF, CRLF and
+  CR line endings while preserving source bytes and rejecting code changes.
+- AgentGenerator guidance distinguishes concurrent bundle generation from
+  runtime phase launches and retains required producers for user-facing workflows.
+- Declarative workflow actions can select a registered sequence. Factory checks
+  exact sequence membership through generation, assembly and final wiring.
+  Direct starts receive independent journey identities, and final review
+  transitions use the shared workflow phase resolver.
+- Factory checks worker input contracts before workflow metadata assembly and
+  sends invalid bundles through bounded repair. Single-workflow planning follows
+  pattern selection and generation-brief steps.
+- Shared page workflow actions show launch failures and preserve modal input for
+  retry. Startup guidance describes entry behavior through the runtime contract.
+- Workflow and artifact dependency cycles fail canonical validation. Active
+  journeys retain their registry identity and reject changed routing definitions.
+- Completed Factory builds and explicit Studio promotion carry the exact pinned
+  workflow archive into a standalone workspace beside `app/`, preserving binary
+  assets. Hosting consumers can validate the workflow source statically through
+  the public validation facade before materializing that workspace.
+- Workflow journeys pass declared producer outputs through verified input
+  snapshots and claim phase advancement once. Historical chat views preserve
+  the active cursor, and explicit initial entries can start a new instance.
+- Transition launches validate caller input separately from server-owned
+  routing state, including when a browser supplies a transition trigger label.
+- Generated workflow packs include their validated cross-workflow registry. The
+  same saved topology is available to app generation, previews, and relationship
+  context; ordinary page workflow actions also launch on the Platform host.
+- Project documents open a selected saved version, show its recorded inputs and
+  downstream routes, resume eligible conversations, and revise saved designs
+  against their exact baseline with a return to the same document workspace.
+- Workflow tools that describe a parameter in plain words, as
+  `Annotated[T, "what it is"]`, work again. AG2 1.3 read those words as Python
+  code and failed to create the agent before any model call. The runtime now
+  passes each description to AG2 as a pydantic `Field` description, so the
+  model still sees it.
+- Subscription token allowances no longer add up when a plan changes inside a
+  month. A change tops the wallet up to the new plan's allowance, and moving
+  down or back up again credits nothing, so switching plans cannot collect
+  several plans' allowances in one month. Months granted before this change are
+  not granted again.
+- Mobile navigation reads notification counts only when its effective items display that badge; visible badges retain their existing polling and event refreshes.
+- Config validation skips discarded StrictMode effect setups before starting its reads; the live overlay still validates and displays current config issues.
+- Route authorization keeps a page mounted when only undeclared query values change; declared inputs and authenticated scope still require a fresh check before rendering.
+- Workspace detail routes keep their nearest visible section selected in the
+  sidebar and mobile navigation. Route targets and authorization stay unchanged.
+- Saved workflow interviews retain the automatic tool's displayed question on
+  reload. Public text is stored once through the existing run transcript;
+  structured model output and interactive review cards keep their own paths.
+- Generated app operators can open only the app-local admin panels admitted by
+  their existing module permissions. Support staff get the configured inbox;
+  runtime and connected-backend administration remain admin-only. No roles or
+  action grants are added.
+- Selected-app Branding and Subscription settings reuse Factory refinement.
+  Edits carry the displayed saved build and reject stale or cross-app selections.
+  Subscription plans come from that build's catalog and reviewed inputs; edits
+  stage for review. Pending edits can be cancelled, active edits paused, and saved
+  sessions resumed with a return to the same app's settings.
+
+- Studio keeps global portfolio navigation separate from selected-app tools.
+  Existing app-picker deep links still work. Revenue lists customer revenue by
+  app with unavailable values shown explicitly. Each app overview shows its
+  recorded build phase linking to Project, without a repeated administration menu.
+  The overview reads only its displayed data. Personal Support stays in Profile,
+  and AI model settings are linked from Integrations.
+
+- Mozaiks installs exclude Tree-sitter 0.26.0, which can crash the process
+  while building a workspace dependency graph on Windows and Linux.
+- Notifications pack `0.1.16`: an email the SMTP server accepted no longer
+  reports failure when the connection then closes badly, so a retry does not
+  send it twice, and a failed send raises its own error. Group and
+  leading or trailing separator addresses and non-ASCII credentials are
+  refused. The app planner is told to say push and SMS are not included.
 - Studio's app Building page is replaced by a Project page at the same route.
   The old page read a build-state record nothing writes, so its build requests
   and approvals were always empty, and its Continue Build link did not open the
@@ -100,10 +521,23 @@ This project follows a practical pre-1.0 changelog format:
 - App profile menus offer the declared app home, floating assistants follow app AI configuration, and chat surfaces use the app brand.
 - Existing-app design guidance avoids an unsupported surface owner for
   protected discovered sources.
+- Generated module settings now load. AppGenerator emitted settings fields the module loader rejects (`required`, `scope`, `allowed_values`, `validator`, `on_change`, and the types `select`, `secret_ref` and `object`), so a generated module with settings failed to load. It now emits exactly the loader's fields: `id`, `label`, `type` (string, integer, boolean or enum), `default`, `description` and `enum_values`. A contract test keeps the two in step.
+- The real-MongoDB HTTP BSON-safety test no longer fails with "Event loop is closed" after the entitlement dispatch test, because each test now closes the cached Motor client.
+- `scripts/prune_agent_worktrees.py --apply` now skips a worktree path that is itself a link, and deletes the symlinks and junctions inside a worktree before removing it. A recursive delete can follow a Windows junction and empty the directory it points at.
 
 
 ### Added
 
+- Private records can opt in to one read-only teammate per record. The owner can
+  replace or revoke the grant, and the selected teammate sees the owner's latest edits.
+- Apps that select the notifications pack can send email through any SMTP
+  service. Self-hosted operators and managed hosts set the same `SMTP_*` names,
+  which the generated env examples and deployment manifest now list. The pack's
+  unfinished push adapter is removed, so apps with this pack pass acceptance; the
+  pack does not deliver push or SMS.
+- A workflow can use `reply_tool` to send a verified receipt or calculation
+  directly into chat. The reply stays in the conversation history, accepts
+  follow-up questions, and requires no model call to present the result.
 - In Studio app review, you can ask for a color change, a visual redesign, or
   a new logo without naming any files. Studio edits the selected build's theme,
   opens ThemeCapture, or starts the logo designer according to your request.
@@ -116,6 +550,15 @@ This project follows a practical pre-1.0 changelog format:
 
 - Factory refinement agents can receive advisory file and dependency evidence
   tied to the verified app build they are changing.
+- Scoped editors can return exact text replacements for a local change. Studio
+  builds the candidate from the verified source and rejects ambiguous matches.
+
+- App builders can approve a background workflow to save one result on the
+  private record that triggered it. The workflow plan shows the source event,
+  receiving action and writable fields. Retrying the same result is idempotent.
+- App builders can choose which create, update and delete actions a collection
+  exposes and which fields each action accepts. The choice travels with the
+  app's reviewed data contract during generation and refinement.
 
 - Notification rules can explicitly select `audience.scope: app` for validated
   direct recipients across workspaces. Event ownership remains the default;
@@ -514,6 +957,21 @@ This project follows a practical pre-1.0 changelog format:
   `ui.page.title`). Generated UI browser docs state that a mocked run is a
   rendering smoke and that only a real-host run on an owned launch can accept
   a candidate. The generated-UI Playwright configuration retries no test.
+- `mozaiksai.core.workflow.generator_support.module_revision`:
+  `legacy_optional_updated_at_reads` is now `revision_optional_updated_at_reads`
+  and `bind_legacy_read_timestamps` is now `bind_revision_read_timestamps`; the
+  AppGenerator context variable of the same name follows.
+- The docs site navigation now lists every decision record (ADR 0000-0028). It also lists the Owner Analytics, Entitlement Dispatch, Workspace Integrations, Register an Existing App and Refinement Live Coding Worker pages, which were previously unreachable. `mkdocs build --strict` passes.
+- `docs/operations/` now describes only what the runtime does:
+  - Monitoring and Alerting covers the health probes, JSON logs, the log events to alert on and optional OpenTelemetry traces.
+  - Backup lists the real MongoDB databases and the Keycloak Postgres volume.
+  - Secrets Rotation reflects Gemini as the default provider.
+  - Deploying a New Version states that a restart interrupts in-flight runs.
+- The self-hosting guide's monitoring section matches this.
+- The Helm chart passes `GEMINI_API_KEY`, the default provider's key, from its secret.
+- A `data/contract.json` with a top-level `entities` key now fails to load; declare collections under `surfaces`. Migration operations must use `type` and `entity_name`; `operation` and `name` are no longer read.
+- CI test shards now run the 93 real-MongoDB tests (`MOZAIKS_RUN_REAL_MONGO_TESTS=1`). They fail rather than skip when MongoDB is unreachable (`MOZAIKS_REQUIRE_REAL_MONGO=1`).
+- The README no longer claims crash-safe execution. It now says that chat sessions persist and that a restart interrupts in-flight runs.
 
 ### Fixed
 
@@ -569,6 +1027,7 @@ This project follows a practical pre-1.0 changelog format:
   design step repeated the same omission until its repair attempts ran out.
   When a design save is refused, the retry now opens with the exact reason,
   instead of leaving it as one value at the end of a long prompt.
+
 - App Studio cancels abandoned data loads during navigation and development
   StrictMode replay, preventing duplicate detail requests while keeping refresh available.
 
@@ -616,6 +1075,26 @@ This project follows a practical pre-1.0 changelog format:
   approved build inputs while rejecting changes to verified implementations.
   Commerce no longer requires fixed pricing gates, uses current schema admin panels,
   and declares the product response envelopes used by its mutation actions.
+- Stores built with Commerce pack `0.1.17` can browse and edit products without a
+  payment integration. Checkout creates a pending order and emits
+  `domain.commerce.checkout.requested`. If your workflow used the `0.1.16`
+  `commerce_checkout_requested_payment_facade` reaction, move that single row into
+  the payment module's `contracts/reactions.yaml` in the same reviewed upgrade.
+  Keep its workflow trigger and capability declaration. The upgrade preview
+  lists the changed file. Verify that the receiving module owns exactly one
+  subscription before activating the upgraded app.
+- MozaiksPay pack `0.1.13` shows the approved recurring plan price on the
+  app's Pricing and Billing pages. Fresh Windows and Linux checkouts produce
+  the same integrity pins for both Commerce and MozaiksPay.
+- For new paid memberships or usage billing, DesignDocs proposes MozaiksPay
+  for owner review. A self-hoster can remove the optional
+  `build_context/billing_offering/context.yaml` registry or choose an
+  alternative in the design. CLI initialization preserves an existing registry.
+  One-time Store orders use Commerce and require a merchant payment receiver.
+- The subscription designer can submit an optional recurring price in cents.
+  The owner reviews the amount, currency, interval and display label before the
+  Factory writes them to `app/config/subscriptions.yaml`. Include the cadence
+  in a custom label to show it on the buyer's Pricing and Billing pages.
 - Failed automatic workflow steps now show a safe conversation notice without
   enabling debug messages, exposing result details, or changing retry eligibility.
 
@@ -864,6 +1343,104 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Removed
 
+- Unused runtime routes `POST /chat/{app_id}/{chat_id}/component_action` and
+  `POST /api/session/decisions/pending`; no client called either. Pending
+  decisions are still created during revision routing and resolved through
+  `POST /api/session/decisions/resolve`.
+- The `webhook_url` field of `POST /api/workflows/{workflow_name}/trigger`. It
+  was validated and stored but never delivered after the completion dispatcher
+  lost its last caller, so the runtime now ignores it. The unused
+  `mozaiksai.core.transport.webhook_dispatcher` module went with it.
+- Unused runtime modules `mozaiksai.core.ports.artifact_store` (artifact content
+  uses `mozaiksai.core.artifacts.content_store`),
+  `mozaiksai.core.transport.websocket`, `mozaiksai.core.utils.domain_ownership`,
+  `mozaiksai.core.data.persistence.db_manager`,
+  `mozaiksai.core.events.handoff_events`,
+  `mozaiksai.core.runtime.persistence.artifact_version`,
+  `mozaiksai.core.workflow.pack.gating`, `mozaiksai.core.workflow.pack.graph`,
+  `mozaiksai.core.workflow.messages` and `logs.runtime_sanitizer`.
+- Helpers and re-exports that nothing in the runtime, Factory, Studio or hosted
+  product called, across `logs.logging_config`, `mozaiksai.core` and
+  `mozaiksai.control_plane`. Where a replacement exists: construct
+  `RefinementTriggerRouteResolver()` instead of calling
+  `get_refinement_trigger_route_resolver()`, use
+  `get_orchestration_control_harness()` instead of
+  `build_selected_control_plane_harness()`, use `load_control_plane_config()`
+  and `resolve_refinement_policy_config_path()` instead of the removed config
+  path helpers, and use `resolve_factory_refinement_harness_root` /
+  `resolve_app_refinement_harness_root` instead of the `*_control_plane_root`
+  aliases.
+- Retired input aliases: `ContractSurfacePlan` no longer accepts
+  `artifact_kind`, `artifact_key` or `artifact_version_id` (pass
+  `build_family`); ExistingAppDiscovery no longer maps the retired
+  `native_migration` adoption level to gradual modernization and falls back to
+  `observe`; the API-keys setup surface reads only `allowed_setup_lanes`; and
+  the `WorkflowCompletion` transition component reads only
+  `transition.context`.
+- `@mozaiks/chat-ui`: the unexported `runtimeBridge.js`, the React Native screen
+  chain (`ChatScreen`, `ConversationListScreen`, `MessageBubble`,
+  `MessageInput`, `RootNavigator`), `themeProvider.DEFAULT_CHAT_CONFIG`, and the
+  component registry's `getRegisteredComponents`, `getComponentMeta`,
+  `unregisterComponent` and `clearRegistry`. `registerComponent`,
+  `getComponent` and `hasComponent` remain.
+- Environment keys nothing read: `UPLOAD_BUNDLE_MAX_BYTES`,
+  `WORKFLOW_QUEUE_POLL_INTERVAL`, `MOZAIKS_PERSIST_PERF`, `MOZAIKS_PERF_DEBUG`,
+  `AG2_RUNTIME_LOGGER_TYPE`, `AG2_WORKFLOW_DEBUG`, `TOKENS_API_URL`,
+  `CLEAR_TOOL_CACHE_ON_START`, `MCP_REGISTRY_ENABLE_API`,
+  `CONTEXT_VERBOSE_DEBUG`, `RATE_LIMIT_BURST`, and the never-wired Insights push
+  settings (`INSIGHTS_PUSH_ENABLED`, `INSIGHTS_BASE_URL`, `MOZAIKS_API_KEY`,
+  `INSIGHTS_PUSH_INTERVAL_S`, `INSIGHTS_HEARTBEAT_INTERVAL_S`).
+- Unused scripts `scripts/run-mongo.ps1` (use
+  `scripts/run-infra.ps1 -Profile mongo`), `scripts/setup_docs_azure.ps1`,
+  `scripts/smoke_backend_coordination.ps1` and
+  `scripts/validate_workflow_json.py`, plus unregistered Factory tool modules
+  and stale review, handoff and screenshot files.
+- Unused runtime routes `GET /api/workflows/{workflow_name}/tools` and
+  `GET /api/workflows/{workflow_name}/ui-tools`, with the `get_workflow_tools`
+  helper behind them. No client called either route.
+- Unused modules `mozaiksai.core.workflow.idempotency` (the tool-call
+  `IdempotencyGuard`; startup no longer creates indexes on
+  `idempotency_records`), the
+  `factory_app.workflows.AppGenerator.tools.pack_context_schema` re-export
+  (import `validate_pack_context` and the schema constants from
+  `mozaiksai.core.session.build_context_schema`), and the unregistered
+  `get_stale_build_families` refinement-harness tool.
+- More exports nothing called. In `mozaiksai.core.artifacts`:
+  `get_bundle_content_store` (use `get_artifact_content_store`), the
+  `LocalBundleContentStore` and `GridFSBundleContentStore` aliases (use
+  `LocalArtifactContentStore` and `GridFSArtifactContentStore`),
+  `BuildRecordCommitMetadata` (use `ArtifactCommitMetadata`),
+  `persist_summary_build_record`, `resolve_latest_build_record_refs`, and
+  `BuildRecordStore.invalidate_build_record_refs` and
+  `get_current_artifact_version_refs` (use `get_current_build_record_refs`).
+  In `mozaiksai.core.auth`: `list_adapters` and `require_any_role`;
+  `validate_auth_provider_configuration` is imported from
+  `mozaiksai.core.auth.adapters.registry`. Also
+  `llm_fallback.get_healthy_config_list`, the `ARTIFACT_EVENT_*` constants and
+  `build_artifact_lifecycle_event`, `SessionRouter.mark_pending_harness_decision`
+  (pending decisions are created only by revision routing),
+  `ControlPlaneCheckpointManifest.output_contract` (read
+  `AG2_CHECKPOINT_OUTPUT_CONTRACTS[checkpoint.event]`),
+  `APP_DATA_MIGRATIONS_GLOB`, `canonical_write_shapes`, the builder artifact
+  store's `save_build_plan`, `get_design_doc` and `get_latest_data_contract`,
+  AppGenerator's `promote_generated_app` and `SUBSCRIPTION_WRITE_PATH_CAPABILITY`,
+  the CLI's `build_default_control_plane_config`, and `fontImports` from the
+  `@mozaiks/chat-ui` theme index.
+- Settings nothing needed: `OPENAI_MODEL_FALLBACK` is no longer read (set
+  `LLM_PRIMARY_MODEL` and `LLM_FALLBACK_MODELS`); `MOZAIKS_BUNDLE_CONTENT_BACKEND`
+  (`MOZAIKS_ARTIFACT_CONTENT_BACKEND` selects bundle storage);
+  `MOZAIKS_WORKFLOW_CONVERTER_LOG_DIR` and the startup cleanup of
+  `logs/workflow_converter`, which nothing wrote; and the unread
+  `MOZAIKS_APP_CODE_DB`, `MOZAIKS_APP_CODE_SNAPSHOTS_COLLECTION`,
+  `MOZAIKS_APP_CODE_PATCHSETS_COLLECTION`, `MOZAIKS_EXPORTS_DB` and
+  `MOZAIKS_WORKFLOW_EXPORTS_COLLECTION` keys in `.env.example`.
+- Readers with no writer: the chat page, run replay and event dispatcher no
+  longer look for a `_mozaiks_seed_kind` marker that nothing set, and hidden
+  first messages are still recognized by content. AppGenerator's duplicate
+  `agent_names` and `tool_names` context keys are gone (use `available_agents`
+  and `available_tools`), as is ValueEngine's unused `generation_status`
+  context variable. `mozaiks onboard` no longer rewrites a blank placeholder
+  `app/config/shell.json`.
 - The `build_requests`, `artifact_timeline`, `approval_queue`, and
   `workflow_launcher` dashboard panel types, used only by the old Building
   page. A dashboard manifest that still declares one fails validation; use
@@ -917,9 +1494,191 @@ This project follows a practical pre-1.0 changelog format:
   `useTheme`, which fail closed on an invalid page-title style.
 - The Messages profile tab's Friends list and start-conversation path, and
   the Messaging UI's unprefixed theme tokens with fixed colour fallbacks.
+- Old names left over from the artifact → build-record rename:
+  `ArtifactVersionDoc` (use `BuildRecord`), `ArtifactFileManifestEntry`
+  (`BuildRecordFileEntry`), `ArtifactStore` (`BuildRecordStore`) and
+  `BundleContentStore` (`ArtifactContentStore`) in `mozaiksai.core.artifacts`.
+  `BuildRecord` no longer reads the stored keys `parent_version_id` /
+  `invalidated_by_version_id` or exposes them as properties; the store now
+  writes `invalidated_by_build_record_id`, and `BuildRecordStore` methods take
+  `invalidated_by_build_record_id=`. `RefinementSessionDoc` no longer accepts
+  `artifact_version_id` / `result_artifact_version_id`, and
+  `ControlPlaneToolContext` / `CodingWorkerRequest` no longer accept
+  `artifact_kind` / `artifact_key` / `artifact_version_id` (use
+  `build_family` / `build_key` / `build_record_id`). Local MongoDB data written
+  before this change: rename the stored keys with
+  `db.ArtifactVersions.updateMany({invalidated_by_version_id: {$exists: true}}, {$rename: {invalidated_by_version_id: "invalidated_by_build_record_id"}})`
+  (and the same for `parent_version_id` → `parent_build_record_id`), or drop
+  the collection.
+- The prior staged-refinement promotion API: `DraftAppBundleArtifactVersionResult`,
+  `DraftAppBundleArtifactVersionError` (now `DraftAppBundleBuildRecordError`),
+  `AcceptedStagedAppBundleArtifactVersionResult`,
+  `AcceptedStagedAppBundleArtifactVersionError` and
+  `accept_staged_refinement_artifact_version` (use
+  `accept_staged_refinement_build_record`).
+  `create_draft_app_bundle_from_staged_refinement` drops its `artifact_store`,
+  `source_artifact_version_id` and `artifact_key` parameters and always returns
+  `DraftAppBundleBuildRecordResult`; `accept_staged_refinement_build_record`
+  drops `artifact_store`.
+- The environment-reading auth configuration: `mozaiksai.core.auth.AuthConfig`,
+  `get_auth_config`, `clear_auth_config_cache` (the `mozaiksai.core.auth.config`
+  module), `mozaiksai.core.auth.discovery.get_discovery_client` /
+  `reset_discovery_client`, `OIDCDiscoveryClient(consult_environment=...)`, and
+  the `JWKSClient` parameters `use_discovery`, `consult_environment` and
+  `discovery_client` (`jwks_url` is now required). Auth adapters already read
+  their own configuration; neither client reads the environment any more.
+- `ENV` / `ENVIRONMENT` short names `dev`, `prod` and `stage`. They are no
+  longer aliases for `development`, `production` and `staging`; they classify
+  as unknown deployments, which allow no unauthenticated mode.
+- `mozaiksai.core.workflow.context.structured_output_overlay.STRUCTURED_OUTPUT_KEY`;
+  use `mozaiksai.core.workflow.reserved_context_keys.STRUCTURED_OUTPUT_CONTEXT_KEY`.
+- Second spellings in data contracts. `aliases[]` entries read only `alias`
+  and `collection` (no `data_alias` / `mongo_collection`); collection rows and
+  `shared_collections[]` read the literal Mongo name only from
+  `mongo_collection` (no `collection`); `shared_with[]` / `read_by[]` entries
+  read only `data_alias` (no `alias`).
+- `scripts/inventory_connector_vault.py`, the inventory of pre-0.2.0
+  unscoped connector vault records, with its guide section, and the unlisted
+  `scripts/test-example.ps1` launcher.
+- The `LoadingState` `message` prop in `@mozaiks/chat-ui` and the page-schema
+  `LoadingState` `config.message`; both were aliases for `label`. Pages that
+  pass `message` now show the default "Loading..." text, and page validation
+  rejects `config.message`.
+- `DELETE /api/admin/usage/orphaned` and the `purge_orphaned_usage` helpers
+  behind it; nothing called the route.
+- `mozaiksai.core.contract_identity` and `scripts/verify_contract_identity.py`.
+  Nothing ever recorded a contract identity in generated provenance, so the
+  verifier checked metadata no build produced.
+- `mozaiksai.core.policy_hooks` (`load_policy_hook_providers`). No host loaded
+  it; `contracts/policy_hooks.yaml` is still validated, materialized and
+  carried forward.
+- `PlanPriceDef.monthly_amount_cents()`, which nothing called.
+- `GET` and `PUT /api/me/settings/{module_id}`. No client called them and
+  module dispatch never read the stored overrides; handlers still receive each
+  setting's declared default in `ModuleContext.settings`.
+- Studio routes `POST /api/studio/apps/{app_id}/context/app-intelligence/index`,
+  `GET .../context/app-intelligence/index/latest`,
+  `GET .../context/app-intelligence/index/{job_id}` and
+  `POST .../context/validation/run`. No Studio screen called them; index jobs
+  start from `POST .../context/source-import` and promotion and report through
+  `GET /api/studio/apps/{app_id}/context`, and validation runs through the
+  refinement harness tool.
+- The input-request registry left from the stream layer that the AG2 run model
+  replaced in June: `SimpleTransport.register_input_request`,
+  `SimpleTransport.submit_user_input`, `TransportProtocol.submit_user_input`,
+  `mozaiksai.core.workflow.runtime_signals` (`SYSTEM_RESUME_SIGNAL`),
+  `AG2PersistenceManager.save_pending_input_request` /
+  `clear_pending_input_request` / `get_pending_input_request`,
+  `extract_pending_input_request`, `WorkflowUIPendingInputState` and the
+  `WorkflowUIState.pending_input_request` field. Nothing had written them since
+  June; a paused run receives replies through its live AG2 run. Local chat
+  documents created earlier carry `workflow_ui_state.pending_input_request:
+  null`; clear it with `db.ChatSessions.updateMany({}, {$unset:
+  {"workflow_ui_state.pending_input_request": ""}})` or reopening them reports
+  saved state that cannot be verified.
+- The per-chat usage summary: `TokenManager.emit_usage_summary`,
+  `USAGE_SUMMARY_EVENT_TYPE`, the `chat.usage_summary` event
+  (`MozaiksEventType.CHAT_USAGE_SUMMARY`) and its chat-ui handler, and the
+  unconfigured control-plane ingest `mozaiksai.core.events.usage_ingest`
+  (`CONTROL_PLANE_USAGE_INGEST_ENABLED` / `_URL`). Nothing emitted the event;
+  live usage is reported by `chat.usage_delta`.
+- Unwired AG2 media input conversion: `MediaInputRef`,
+  `media_input_ref_to_ag2_input`, `media_input_refs_to_ag2_inputs`,
+  `attachment_to_media_input_ref`, `multimodal_inputs_enabled`,
+  `is_ag2_input_media_type`, `AG2_INPUT_MIME_TYPES` and
+  `AG2_IMAGE_INPUT_MIME_TYPES` from `mozaiksai.core.media`, and the no-op
+  `agents.yaml` field `multimodal_inputs_enabled`, which workflow validation now
+  rejects. Chat attachment upload and image generation are unchanged.
+- `BuildRecordStore.mark_artifact_version_stale()` and
+  `BuildRecordStore.set_validation_status()`; use
+  `mark_build_record_stale(build_record_id=...)` and
+  `set_validation_status_for_build_record(build_record_id=...)`. The index
+  setup no longer drops the pre-rename unique indexes `av_app_kind_key_version`
+  and `avc_app_kind_key`; a local database that still has them must drop them
+  by hand (`db.ArtifactVersions.dropIndex("av_app_kind_key_version")`,
+  `db.ArtifactVersionCounters.dropIndex("avc_app_kind_key")`).
+- The `factory_app.refinement_harness.tools.get_artifact_summary` module. The
+  `get_artifact_summary` tool id is unchanged and now runs
+  `get_build_record_summary`, which reports `parent_build_record_id` instead of
+  `parent_version_id`.
+- Persistence index and ownership lookups falling back to a collection row's
+  `entity_name`; the data-contract loader already rejected that key.
+- The page renderer's `InlineEmptyState` fallback from `config.message` to
+  `description`; page validation already rejected `message` there.
+- Scripts that nothing ran, documented or tested:
+  - `scripts/bootstrap-builder.sh`. Its documented entry was removed in July, and `scripts/bootstrap-builder.ps1` remains the documented bootstrap.
+  - `scripts/capture-logs.ps1`
+  - `scripts/run_connector_vault_smoke.py`. `tests/test_connector_vault_real_mongo.py` covers the vault.
+  - `scripts/smoke_appplan_mozaikspay.py`. The hosted product keeps its own maintained copy, and recorded live plans in `tests/fixtures/appplan_review_live_*.json` cover MozaiksPay planning.
+  - `scripts/test_e2b_connection.py`
+  - `scripts/validate-ui-primitive-usage.js`, a shim for `web_shell/scripts/validate-ui-primitive-usage.cjs`.
+  - `scripts/validate_openai_usage_pricing.py`. `scripts/update_usage_pricing_catalog.py` maintains the catalog.
+  - `scripts/validate_pattern_examples.py`, which targeted the absent `docs/pattern_examples`.
+- Tests that could never run in CI:
+  - `tests/test_appplanagent_managed_wallet_live_smoke.py` and its `scripts/smoke_appplan_managed_wallet.py`. The replay fixture was never committed, so all 28 tests skipped on every run.
+  - `tests/test_marketplace_page_contract.py`, which checks a hosted-product page that is not in this repository.
+- The unregistered refinement-harness tools `get_bundle_workspace_catalog` and `get_bundle_workspace_scope`, and their loader `factory_app/refinement_harness/tools/_bundle_workspace.py` (`load_bundle_workspace`, `read_bundle_zip`, `read_bundle_zip_bytes`). They were older twins of the registered `get_artifact_workspace_catalog` / `get_artifact_workspace_scope` tools and `_artifact_workspace.py`, which remain.
+- The unused Studio brand asset `factory_app/app/brand/assets/chat_bg_template.png`. Studio's theme sets no chat background.
+- Docs that no page linked to and that described superseded designs, finished reviews or agent handoffs:
+  - `docs/capability-pack-extension-pattern.md`
+  - `docs/guides/entitlement/infra-scaffold-templates.md`
+  - `docs/reference/index.md`
+  - `docs/runtime-failed-run-durability.md`
+  - four dated `docs/reviews/` snapshots. Their still-open findings moved to #1170.
+- Operations material for metrics the runtime never produced:
+  - `docs/operations/scaling.md`
+  - `docs/operations/runbooks/llm-api-down.md`
+  - `infra/grafana/mozaiks-dashboard.json`, which charted `mozaiks_*` Prometheus metrics that do not exist
+  - the dated `docs/enterprise-readiness-report.md`
+  - the Helm chart's `prometheus.io/*` pod annotations, which pointed at a `/metrics` endpoint the runtime does not serve
+- The Helm chart's unread `ARTIFACT_STORE_BACKEND` setting and the unread `JWT_SECRET_KEY` secret key.
+- The unused Redis cache layer: `mozaiksai.core.cache` (`RedisCache`, `get_redis_cache`) and the `REDIS_CACHE_*` settings. Nothing read or wrote the cache. `REDIS_URL` still drives rate limiting and the Redis event bus.
+- The AG2 Prometheus ASGI mount (`AG2_METRICS_PATH`, `make_metrics_asgi_app`). It ran at import time, before any metrics registry existed, so it never mounted. AG2 counters stay available at `GET /api/admin/metrics/runtime`.
+- `factory_app/build_context/infra`, including `cron_tick.py`, `provision.sh` and an Azure deploy workflow. No build ever selected it, because it declared no pack. State-machine ticks run through a module `startup_service`.
+- The Helm chart's `REDIS_CACHE_ENABLED` and `WORKFLOW_QUEUE_BACKEND`.
+- The greenfield app-context step that read entities from non-canonical top-level data-contract keys. It produced nothing for canonical contracts.
+- Downstream build-family staleness, which never fired because every lookup used retired keys:
+  - `BuildRecordStore.invalidate_artifact_family()`, `get_stale_artifact_families()`, `get_stale_build_families()` and `invalidate_build_family()`;
+  - the refinement router's stale-upstream pre-check;
+  - the `get_stale_artifact_families` refinement-harness tool and the classifier prompt's staleness rules;
+  - the `downstream_staled_families` key in invalidation results;
+  - the `artifact_kind` / `artifact_key` fallbacks in `list_build_records()` and `get_current_build_record_refs()`.
+
+  Invalidation still marks the selected build record stale by id, and routing is unchanged.
+- The `contracts/policy_hooks.yaml` module contract: `ModulePolicyHooksManifest`, `policy_hooks_yaml`, its generator prompts, carry-forward allowlists and inventory flag. Its runtime reader was removed earlier. Modules keep evaluator actions such as `evaluate_policy_hook`.
+- `scope` from module settings and feature flags, and the `settings_hook` Python stub kind. Nothing read them.
+- The dormant workflow queue: `mozaiksai/core/workflow/queue.py` (`WorkflowQueue`, `MongoWorkflowQueue`, `NoOpWorkflowQueue`, `get_workflow_queue`) and its `WORKFLOW_QUEUE_*` settings. Nothing called it. ADR 0006 and ADR 0013 are amended.
+- The second test opt-in name `MOZAIKS_RUN_MONGO_INTEGRATION`; use `MOZAIKS_RUN_REAL_MONGO_TESTS=1`.
+- `docs/yc-alignment.md` and `docs/mozaiks-framework-analysis.md`, which were internal founder and investor documents. They moved to the private product repository.
 
 ### Security
 
+- The admin API's stats, runs, sessions and usage reads now honour an
+  admin's app binding. An admin whose sign-in token carries an app claim
+  (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an
+  `app_id` naming another app is refused with 403, and no `app_id` means its
+  own app rather than every app. Admins whose tokens carry no app claim, such
+  as a deployment's operator, can still filter by any app or read them all.
+- Updated the AG2 runtime, provider extras and ACP images from 1.3.0 to 1.3.4
+  for CVE-2026-141554 (GHSA-xhqj-2fcc-8vf7, low). In AG2 1.3.0 to 1.3.3, a
+  `SandboxShellTool` created with `readonly=True` and `ignore` patterns let a
+  recursive `grep` or `diff` read the files those patterns hide. Mozaiks
+  attaches `SandboxShellTool()` with neither option, so it has no such filter
+  to bypass, but installations cannot override the exact pin. AG2 1.3.4 needs
+  `agent-client-protocol` 1.x, and 1.1.0 removed a type AG2 still uses, so ACP
+  moves from 0.12.1 to exactly 1.0.0. Fresh installs now take `google-genai`
+  3.x, whose Gemini API default is `v1`; a configured `-latest` or preview
+  Gemini model that exists only on `v1beta` needs
+  `GOOGLE_GENAI_API_VERSION=v1beta`. Anthropic prompt token counts now include
+  cache reads and writes, so usage receipts count Anthropic cache reads as
+  cached prompt tokens, and cost estimates price them at the cached rate.
+- AI usage larger than the remaining token balance now takes the rest of the
+  balance and stops further calls. It was refused and left the balance unchanged,
+  so a small balance admitted calls without limit. Usage is also charged when an
+  allowance sync fails, when an agent, workspace or app name looks like a secret
+  (`task-planner` contains `sk-`), and on a wallet that may go negative but was
+  never credited. A v1 app's other auto-debit wallets are no longer charged for
+  AI tokens when it declares an `ai_tokens` wallet.
 - Generated app container images now serve as an unprivileged `mozaiks` user
   (uid 10001) that owns `/app`, instead of as root, and write their logs under
   `/app/logs`. The generated `docker-compose.yml` also drops the obsolete

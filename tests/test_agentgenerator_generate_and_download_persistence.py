@@ -91,6 +91,7 @@ def test_register_workflow_bundle_artifact_version_sets_canonical_inputs(monkeyp
             }
         ],
     }
+    registry = {"version": 3, "pack_name": "LeadWorkflow", "workflows": []}
 
     artifact_version = asyncio.run(
         generate_and_download_module._register_workflow_bundle_artifact_version(
@@ -102,6 +103,7 @@ def test_register_workflow_bundle_artifact_version_sets_canonical_inputs(monkeyp
             zip_path=zip_path,
             context_variables=context,
             workflow_integration_metadata=workflow_integration_metadata,
+            workflow_registry=registry,
         )
     )
 
@@ -120,6 +122,11 @@ def test_register_workflow_bundle_artifact_version_sets_canonical_inputs(monkeyp
         == workflow_integration_metadata
     )
     assert context.data["artifact_version_id"] == "av_workflow_bundle_1"
+    metadata = fake_artifact_store.calls[0]["commit_metadata"]["metadata"]
+    assert metadata["workflow_registry"] == registry
+    from factory_app.workflows.AgentGenerator.tools.pack_metadata import registry_sha256
+
+    assert metadata["workflow_registry_sha256"] == registry_sha256(registry)
 
 
 def test_record_context_and_artifacts_propagates_artifact_registration_failure(
@@ -210,6 +217,8 @@ def test_empty_workflow_partition_is_recorded_without_fake_endpoints(monkeypatch
     assert context.get("generated_workflow_name") is None
     assert context.get("artifact_version_id") == "av_workflow_bundle_1"
     extra = export_write.call_args.kwargs["extra_fields"]
+    assert context.get("workflow_integration_metadata")["source_artifact_version_id"] == "av_workflow_bundle_1"
+    assert extra["workflow_integration_metadata"]["source_artifact_version_id"] == "av_workflow_bundle_1"
     assert extra["agent_websocket_url"] is None
     assert extra["agent_api_url"] is None
 

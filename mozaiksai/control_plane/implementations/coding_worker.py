@@ -287,14 +287,12 @@ async def _never_accepted_refusal(
       shares with its caller.
 
     Studio's trigger stales the build its change request was made from. The
-    invalidation service's other paths stale no build record today: its
-    downstream family propagation (``store.invalidate_artifact_family``)
-    filters on ``artifact_kind`` and ``artifact_key``, which a build record
-    never stores, and the session refs it reads are looked up under the
-    artifact app without a target, where Studio keeps no session. A record
-    staled by a change request made from another build therefore refuses
-    (nothing saved its state); if either path is made live, what it stales
-    must be decided by that owner's own evidence.
+    invalidation service's only other path stales no build record today: the
+    session refs it reads are looked up under the artifact app without a
+    target, where Studio keeps no session. Nothing propagates staleness to
+    downstream families. A record staled by a change request made from another
+    build therefore refuses (nothing saved its state); if that path is made
+    live, what it stales must be decided by that owner's own evidence.
 
     Returns the cause as a clause about the record ("it carries ..."). A lookup
     error propagates, and every caller refuses on it.

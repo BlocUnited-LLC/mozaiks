@@ -328,25 +328,10 @@ def build_integration_response(
     return response
 
 
-def build_note_document(
-    *,
-    integration_id: str,
-    note: str,
-    updated_by: str,
-) -> dict[str, Any]:
-    return {
-        "integration_id": integration_id,
-        "note": note,
-        "updated_by": updated_by,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Integration declaration shapes
 # Persisted by the factory after IntegrationReadinessAgent resolves needs.
 # ---------------------------------------------------------------------------
-
-DECLARATIONS_ENTITY = "integration_declarations"
 
 
 def build_declaration_document(

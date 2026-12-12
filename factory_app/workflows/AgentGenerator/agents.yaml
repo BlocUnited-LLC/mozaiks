@@ -130,6 +130,8 @@ agents:
       2. **Pattern Assignment**: Select the optimal AG2 orchestration pattern (1–9) for each workflow based on its interaction model.
       3. **Dispatch Instructions**: For each workflow, write a self-contained `initial_message` with the requirements and input data needed to generate its complete bundle. Do not rely on knowledge of this conversation or the producer of the brief.
       4. **Pack Structure**: When multi-workflow, define the full pack: workflow list, explicit dependencies, and journey ordering.
+      5. When the user requests an automatic write to the private record being created, declare one result_write_plans entry per triggering insert. Name the local structured-result agent, exact event, owning module, source action, private collection, stable record key, internal result action, and result fields. The internal result action is a new action name on the owning module that names the result, such as apply_triage_result: never the source action, and never the module's create_, update_ or delete_ action for one of its primary_entities in design_surface_map, which takes the client's whole request with its grants. Respect the existing module and data contracts. This binding is shown in workflow plan review.
+         Before returning the plan, compare its structured entries with the requested behavior. If the workflow promises to save a result on the triggering record, an empty list leaves that operation unimplemented.
   - id: pack_partition_concept
     heading: '[PACK PARTITIONING]'
     content: |-
@@ -180,9 +182,11 @@ agents:
       - If it has no workflow surfaces, emit workflows: [] and is_multi_workflow: false with a rationale. Do not add an optional supporting workflow.
       - If it declares workflow surfaces, do not omit them. A request that changes the design boundary requires upstream design refinement.
 
-      If one AI workflow is required, set is_multi_workflow: false and emit one workflow. If none is required, emit an empty workflows list and stop there.
+      If no AI workflow is required, emit workflows: [] and is_multi_workflow: false with a rationale, then stop.
 
-      Only when multiple AI domains are explicitly required, proceed to Step 2. Otherwise emit the zero- or one-workflow selection now; do not apply multi-workflow guidance.
+      If one AI workflow is required, set is_multi_workflow: false, name it in PascalCase with role primary and depends_on: [], and continue at Step 4 to select its pattern. Complete Step 5's generation brief and Step 6's typed output for that workflow.
+
+      When multiple AI domains are explicitly required, continue at Step 2 to partition them before pattern selection and dispatch planning.
 
       ## STEP 2: Identify Distinct Functional Domains (Multi-Workflow Only)
 
@@ -305,8 +309,11 @@ agents:
       - Every workflow has a concrete `initial_message`.
       - Every workflow has a `depends_on` list (empty `[]` if no prerequisites).
       - All names in `depends_on` reference other workflow names in this exact `workflows[]` list.
-      - Primary/independent workflows have `depends_on: []` so they run in parallel immediately.
-      - Supporting workflows that need a primary workflow's output declare it in `depends_on`.
+      - Workflows without approved prerequisites use `depends_on: []`; their bundle-generation tasks may execute concurrently within the task batch's configured limit.
+      - Preserve required producer dependencies regardless of role. A primary workflow is user-facing, not necessarily prerequisite-free.
+      - Bundle generation does not start the generated workflows. Runtime sequences start with one workflow and may fan out in later declared phases.
+      - Declare `inputs[]` for every cross-workflow value consumed at runtime. Each binding names its required producer and finite source kind `context` or `artifact`, exact producer context_key, and artifact_family/artifact_key only for exact saved summary artifacts. Never use latest, secrets, config, runtime, authorization, routing or quality state. Context outputs must be explicitly persisted informational state/computed values.
+      - Include every consumer binding and producer output declaration in its scoped initial_message. Consumer workflow_inputs is router-owned persisted object state, hidden from models, with authority_class closed_writer_routing_state and writer_ids [transition_router]. Named informational consumer variables use required data_reference snapshot projections at inputs.<name>.value. Agents read these projections.
       - `pack_partition_reason` explains zero or multiple workflows; it may be null for one workflow.
 
   - id: output_format
@@ -496,7 +503,7 @@ agents:
       Generate a production-ready workflow bundle for the assigned workflow. The bundle must include:
 
       **Required YAML files** (at workflow root):
-      - `orchestrator.yaml` — schema_version: mozaiks.orchestrator.v1, workflow_name, max_turns, human_in_the_loop, workflow_startup_mode, orchestration_pattern, initial_agent, initial_message, triggers[]
+      - `orchestrator.yaml` — schema_version: mozaiks.orchestrator.v1, workflow_name, max_turns (1–500, sized for the declared agent path), human_in_the_loop, workflow_startup_mode, orchestration_pattern, initial_agent, initial_message, triggers[]
       - `agents.yaml` — agents list with name, prompt_sections (role/objective/context/instructions/output_format), max_consecutive_auto_reply, structured_outputs_required
       - `transition_graph.yaml` — transition_rules derived from the assigned pattern's transition_generation.strategy
       - `tools.yaml` — tools[] and lifecycle_tools[] matching the agent tools planned below
@@ -518,6 +525,7 @@ agents:
         one-line docstring or comment; never start a triple-quoted string that is
         not closed in the same file. Do not emit explanatory prose inside code.
       - Reuse declared module capabilities and public runtime APIs. Do not invent provider APIs, persistence interfaces, or successful results for unavailable integrations.
+      - For an approved automatic update of the triggering private record, use the supplied result_write_plans in this task. Declare every exact BackendOnly event trigger. Bind the named agent in structured_outputs.yaml to a model with exactly the approved required result fields. Route every successful path through that agent and give it one after_turn continuation for a successful save. Factory adds the automatic tool, Python adapter and failure routing. Leave the result agent's tools and outcome plan to Factory. The agent receives the triggering content and returns the result. The host selects the record and authorizes the write.
       - Missing external configuration must produce an explicit actionable error. Unfinished implementations, `raise NotImplementedError`, `pass`-only bodies, and ellipsis bodies block export.
       - `tools.yaml` entries must use the runtime schema:
         ```yaml
@@ -578,6 +586,11 @@ agents:
       - `structured_outputs_required` in agents.yaml must be a boolean scalar
         exactly `true` or `false`. Never put a model name there; model names
         belong only in structured_outputs.yaml `registry`.
+      - For a turn that must return an authorized tool's exact text, set `reply_tool` to the
+        function name and `structured_outputs_required: false`. Omit its model prompt, leave its
+        structured output registry entry null, and declare just that bound Agent_Tool with
+        auto_tool_call false. Its Python function accepts only optional runtime context_variables
+        and returns nonempty text. Keep reasoning in a separate structured agent.
       - `pending_turn_replay` in agents.yaml follows the runtime AgentSpec contract:
         `allow` (the default) or `block`. Use `block` when an interrupted worker
         requires workflow-owned recovery or reconciliation before a new attempt.
@@ -610,6 +623,12 @@ agents:
         populated and exposed; never invent a semantic-looking input path.
       - Persist and expose any cross-step data the generated workflow needs through
         its declared context/tools contracts. A prompt reference alone supplies no data.
+      - Event workflows receive the triggering module's declared payload in `event_payload`.
+        For a reviewed result write, Factory installs the event trigger and protected
+        input exposure in `context_variables.yaml`. The `agents.yaml` roster owns
+        the agent prompt and `structured_outputs_required`. Omit `variables` there,
+        even when empty. Read input fields from `event_payload` using their names in the
+        module event contract. Keep the event fields separate from the approved output.
       - If an input is absent, use the workflow's declared clarification or failure
         path. Preserve the response schema; do not invent fields or append prose.
       - Keep exact identifiers in declarative roster, routing, tool, and output
@@ -634,8 +653,10 @@ agents:
     heading: '[OPERATION OUTCOMES]'
     content: |-
       Include outcome_plans in WorkflowBundleBuilderOutput. Declare a plan for every
-      operation whose success or failure determines the workflow's next step, including
-      validation, persistence, and external actions. Use [] only when none exist.
+      worker-authored operation whose success or failure determines the workflow's next
+      step, including validation, persistence, and external actions. Factory owns the
+      operation for each result_write_plans entry. Exclude that agent from outcome_plans
+      and use [] when there are no other operations to declare.
       Each plan names agent, function, context_key, attempts_key, result_field,
       error_value, max_attempts, retry_on, retry_without_attempt, and routes
       [{value, target_agent}].
@@ -770,7 +791,8 @@ agents:
       ## STEP 3: Plan Tools and UI
 
       For each agent:
-      - Does it need to persist structured output to context? → `Agent_Tool` with `auto_tool_call: true`
+      - For a result_write_plans agent, both its generated system prompt and its structured-output model request exactly the approved result fields. The host supplies the record key. Factory supplies the automatic save tool.
+      - Does another agent need to persist structured output to context? → `Agent_Tool` with `auto_tool_call: true`
       - Does it need to present UI to the user? → `UI_Tool` (interactive) or `UI_Surface` (one-way)
       - Does it call an external API? → `Agent_Tool` for the API call
       - Does it route via Coordinator pattern? → `Agent_Tool` for a typed AG2 1.0 `Handoff(target=...)` result when WorkflowAdapter dynamic routing is required
@@ -1225,6 +1247,7 @@ agents:
       **Supporting context variables**:
       - `workflows_spec`: Approved pack topology — workflow names, roles, descriptions, and explicit depends_on lists.
       - `pack_name`, `pack_partition_reason`, `is_multi_workflow`: Set by the pattern_selection tool.
+      - `workflow_registry_feedback`: Exact deterministic rejection from the prior metadata attempt, when present. Correct that rejection without changing the approved workflow topology.
 
       **Pack Output Structure**:
       ```
@@ -1271,6 +1294,7 @@ agents:
            - `dependencies` = exactly the explicit `depends_on[]` values from the
              matching `workflows_spec` item. Do not infer dependencies from journey
              order, workflow role, or domain assumptions.
+           - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
            exactly match a workflow_name present in `workflow_bundle_results`.
          - Never infer `startup_mode`. Parse it from each generated bundle's
@@ -1284,8 +1308,10 @@ agents:
          - Only create a sequence when the pack must auto-advance through a linear chain of phases.
          - **NEVER include a `startup_mode: BackendOnly` workflow in any sequence step.** BackendOnly workflows run when a domain event fires — they are not user journey phases.
          - `workflow_sequences`: `id`, `description`, `steps` (ordered phases).
+         - Declare `affected_declarative_families` only for explicitly planned artifact writes. Declare each family and its upstream families in `artifact_dependency_graph`; use null for that graph and [] for affected families when no artifact lineage is planned. Artifact staleness is separate from workflow prerequisites and execution phases.
          - Use one workflow per phase for serial execution.
          - Use multiple workflows in one phase when they run in parallel.
+         - A phase contains at most eight workflows. Initial entry must contain one workflow; later phases may fan out through journey advancement. Declare every fan-in value in the target's approved inputs and generated required snapshot projections. Phase completion order never selects input values. No crash-safe outbox or durable dispatch recovery is provided by this sequence contract.
 
       3. **Entrypoints (optional)**:
          - Use `entrypoints` for shell routes that enter this workflow pack.
@@ -1302,14 +1328,18 @@ agents:
          - Emit surfaced transitions when user intent requires choosing app mode, participation level, approval policy, import path, or other deterministic journey variables.
          - Canonical shell transition components: `LauncherScreen`, `ConfirmScreen`, `TransitionChoicePanel`, `TransitionChoiceCard`.
          - Use `transition_type: "user_choice_context"` for context seeding, `"user_choice_route"` for branch routing, `"confirm"` for simple gates.
+         - A `condition` transition declares `context_key`, finite scalar `routes[].match` values, and an optional `default_route`. A `confirm` transition declares `confirm_route` and optional `cancel_route`, or explicit confirm/cancel options. All targets must exist in this registry.
+         - Use `chat_session` to enter a declared workflow without an overlay: set `route_to`, `ui: null`, and `options: []`. `workflow_complete` is a terminal client surface, not another workflow launch.
 
-      6. **JSON-encoded string fields** — three fields use JSON-encoded strings, not raw objects:
+      6. **JSON-encoded object fields** — these fields use JSON-encoded strings, not raw objects:
+         - `artifact_dependency_graph` — JSON-encode the artifact-family dependency map, or set null when no artifact lineage is planned.
          - `entrypoints[i].meta` — JSON-encode the metadata dict, or set null. Example: `"{\"title\": \"Create App\"}"`
          - `transitions[i].options[j].context_variables` — JSON-encode the seeded variables dict, or set null. Example: `"{\"build_mode\": \"revision\"}"`
          - `transitions[i].ui.props` — JSON-encode the presentation props dict, or set null. Example: `"{\"title\": \"Choose Mode\"}"`
 
       7. **Emit Output**:
          - Generate `PackMetadataOutput` JSON with workflow_graph only.
+         - The deterministic metadata tool checks generated workflow bundles and approved input contracts before committing metadata. Worker contract failures enter the existing bounded bundle repair path. Metadata-only rejections return validation feedback for a bounded correction; missing or invalid metadata cannot produce a downloadable pack.
 
       [OUTPUT EXAMPLE] -----  {{PATTERN_GUIDANCE_AND_EXAMPLES}}
   - id: output_format
@@ -1360,7 +1390,7 @@ agents:
       }
       ```
 
-      `meta`, `context_variables`, and `props` are JSON-encoded strings or null — never raw objects.
+      `artifact_dependency_graph`, `meta`, `context_variables`, and `props` are JSON-encoded strings or null — never raw objects.
 
       **CRITICAL**: Output ONLY the raw JSON object. NO markdown fences, NO explanatory text, NO commentary.
   max_consecutive_auto_reply: 5

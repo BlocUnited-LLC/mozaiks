@@ -177,7 +177,7 @@ class _ContractCollections:
         for (owner, entity), row in index_data_contract_by_entity(contract).items():
             state = _row_state(row)
             rows.setdefault((owner, str(row.get("name") or entity)), []).append(state)
-            literal = row.get("mongo_collection") or row.get("collection")
+            literal = row.get("mongo_collection")
             if literal:
                 literals.setdefault(str(literal), []).append(state)
         self.bindings = {

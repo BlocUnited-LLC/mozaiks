@@ -22,7 +22,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import Enum
 from typing import Any, Literal
 
 from logs.logging_config import get_core_logger, get_workflow_logger
@@ -32,7 +31,6 @@ from mozaiksai.core.events.runtime_events import (
     RUNTIME_AGENT_OUTPUT_VALIDATED,
     RUNTIME_PROCESS_COMPLETED,
 )
-from mozaiksai.core.events.usage_ingest import get_usage_ingest_client
 from mozaiksai.core.ports.orchestration import DomainEvent
 from mozaiksai.core.taxonomy import SemanticCategory, validate_registered_identifier
 from mozaiksai.core.transport.event_contract import (
@@ -40,32 +38,11 @@ from mozaiksai.core.transport.event_contract import (
     MozaiksEventType,
     validate_event_envelope_schema_version,
 )
-from mozaiksai.core.workflow.runtime_signals import SYSTEM_RESUME_SIGNAL
 from mozaiksai.core.workflow.startup_messages import matches_hidden_initial_message
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
 logger = get_core_logger("unified_event_dispatcher")
 wf_logger = get_workflow_logger("event_dispatcher")
-
-class EventCategory(Enum):
-    """
-    mozaiksai Event System Categories:
-    
-    BUSINESS: System monitoring and lifecycle events
-              - Uses 'log_event_type' field for classification
-              - Examples: SERVER_STARTUP_COMPLETED, WORKFLOW_SYSTEM_READY
-              - Handled by BusinessLogHandler for logging/observability
-    
-    TOOL_CALL: Interactive agent-to-UI communication
-              - Uses 'tool_name' field for component identification
-              - Examples: agent_api_key_input, file_download_center
-              - Handled by ToolCallRequestHandler for dynamic UI components
-              
-    Note: AG2 Runtime Events use a separate 'kind' field and are processed
-          via event_serialization.py -> WebSocket transport (not this enum)
-    """
-    BUSINESS = "business"
-    TOOL_CALL = "tool_call"
 
 @dataclass
 class BusinessLogEvent:
@@ -195,11 +172,6 @@ class UnifiedEventDispatcher:
         self.handlers: list[EventHandler] = []
         self._taxonomy_advisory = taxonomy_advisory
         self._event_handlers: dict[str, list[Callable[[dict[str, Any]], Awaitable[Any] | Any]]] = {}
-        # Greeting echo dedup: tracks (chat_id, agent_name) pairs where
-        # ws_protocol already sent the greeting before the workflow started.
-        # The next text message from that agent is a run-history echo and
-        # should be converted to a silent 'greeting_echo' event.
-        self._greeting_echo_keys: set = set()
         self._hidden_initial_message_keys: set = set()
         self.metrics: dict[str, Any] = {
             "events_processed": 0,
@@ -210,14 +182,10 @@ class UnifiedEventDispatcher:
         from mozaiksai.core.workflow.pack.journey_orchestrator import JourneyOrchestrator
         self._auto_tool_handler = AutoToolEventHandler()
         self._journey_orchestrator = JourneyOrchestrator()
-        # Advisory-only usage ingest (measurement signals only; no billing mutations).
-        self._usage_ingest = get_usage_ingest_client()
         self._setup_default_handlers()
         self.register_runtime_handler(RUNTIME_AGENT_OUTPUT_VALIDATED, self._auto_tool_handler.handle_tool_dispatch)
         # Journey auto-advance
         self.register_runtime_handler(RUNTIME_PROCESS_COMPLETED, self._journey_orchestrator.handle_run_complete)
-        # Best-effort control-plane notification; must never block execution.
-        self.register_handler("chat.usage_summary", self._usage_ingest.handle_usage_summary)
         from mozaiksai.core.usage import get_runtime_usage_ledger
 
         self._runtime_usage_ledger = get_runtime_usage_ledger()
@@ -376,12 +344,6 @@ class UnifiedEventDispatcher:
             self.metrics["events_failed"] += 1
             return False
 
-    def mark_greeting_echo(self, chat_id: str, agent_name: str) -> None:
-        """Flag that the next text from *agent_name* in *chat_id* is a greeting
-        echo (already sent by ws_protocol) and should be silently dropped."""
-        if chat_id and agent_name:
-            self._greeting_echo_keys.add((chat_id, agent_name))
-
     def get_metrics(self) -> dict[str, Any]:
         return {**self.metrics, "handler_count": len(self.handlers), "timestamp": datetime.now(UTC).isoformat()}
 
@@ -405,21 +367,6 @@ class UnifiedEventDispatcher:
     ) -> bool:
         event = ToolCallRequestEvent(tool_name=tool_name, payload=payload, workflow_name=workflow_name, display=display, chat_id=chat_id)
         return await self.dispatch(event)
-
-    async def emit_domain_event(self, event: DomainEvent) -> bool:
-        """Dispatch a typed control-plane DomainEvent and fan it out to listeners."""
-        success = await self.dispatch(event)
-        await self.emit(
-            event.kind,
-            {
-                "kind": event.kind,
-                "payload": event.payload,
-                "chat_id": event.chat_id,
-                "timestamp": event.timestamp,
-                "source": event.source,
-            },
-        )
-        return success
 
     @staticmethod
     def domain_event_to_envelope(event: DomainEvent) -> dict[str, Any]:
@@ -492,56 +439,10 @@ class UnifiedEventDispatcher:
         } and get_sequence_cb and chat_id:
             event_dict["sequence"] = get_sequence_cb(chat_id)
 
-        # ── Greeting echo detection (no workflow_manager dependency) ──
-        # If ws_protocol already sent the UserDriven greeting, the AG2
-        # run-history replay is just bookkeeping — emit as chat.greeting_echo
-        # so the frontend silently ignores it.
-        if base_kind in ('text', 'print') and chat_id:
-            _agent = event_dict.get('agent') or event_dict.get('sender')
-            _key = (chat_id, _agent)
-            if _key in self._greeting_echo_keys:
-                self._greeting_echo_keys.discard(_key)
-                logger.debug("[GREETING_ECHO] Converting duplicate greeting from %s to chat.greeting_echo", _agent)
-                return {
-                    "type": "chat.greeting_echo",
-                    "data": event_dict,
-                    "chat_id": chat_id,
-                    "timestamp": timestamp,
-                }
-
         # SUPPRESSION CHECKS (must happen BEFORE other flags)
         if base_kind in ('text', 'print') and workflow_name:
             agent_name = event_dict.get('agent') or event_dict.get('sender')
             content = event_dict.get('content', '')
-            metadata = event_dict.get('metadata') if isinstance(event_dict.get('metadata'), dict) else {}
-            seed_kind = event_dict.get('_mozaiks_seed_kind') or metadata.get('_mozaiks_seed_kind')  # type: ignore[union-attr]
-            
-            # Check 0: System resume signals (always suppress)
-            if isinstance(content, str) and SYSTEM_RESUME_SIGNAL in content:
-                event_dict['_mozaiks_hide'] = True
-                logger.debug("[SYSTEM_SIGNAL] Suppressing internal resume signal from %s", agent_name)
-                return {
-                    "type": f"chat.{base_kind}",
-                    "data": event_dict,
-                    "chat_id": chat_id,
-                    "timestamp": timestamp
-                }
-
-            # Check 0.25: Hidden AG2 seed messages should never surface to users.
-            # These are internal orchestration primers retained for AG2 context only.
-            if isinstance(seed_kind, str) and seed_kind.strip() in {"initial_message", "userdriven_trigger"}:
-                event_dict['_mozaiks_hide'] = True
-                logger.debug(
-                    "SEED_MSG_SUPPRESSED seed=%s agent=%s",
-                    seed_kind.strip(),
-                    agent_name,
-                )
-                return {
-                    "type": f"chat.{base_kind}",
-                    "data": event_dict,
-                    "chat_id": chat_id,
-                    "timestamp": timestamp,
-                }
 
             suppression_key = (str(chat_id), str(workflow_name))
             if (
@@ -663,7 +564,7 @@ class UnifiedEventDispatcher:
         ns_map = {
             'print': MozaiksEventType.CHAT_PRINT, 'text': MozaiksEventType.CHAT_TEXT, 'input_ack': MozaiksEventType.CHAT_INPUT_ACK,
             'input_timeout': MozaiksEventType.CHAT_INPUT_TIMEOUT, 'select_speaker': MozaiksEventType.CHAT_SELECT_SPEAKER, 'resume_boundary': MozaiksEventType.CHAT_RESUME_BOUNDARY,
-            'usage_delta': MozaiksEventType.CHAT_USAGE_DELTA, 'usage_summary': MozaiksEventType.CHAT_USAGE_SUMMARY, 'run_complete': MozaiksEventType.CHAT_RUN_COMPLETE, 'error': MozaiksEventType.CHAT_ERROR, 'tool_call': MozaiksEventType.CHAT_TOOL_CALL, 'tool_response': MozaiksEventType.CHAT_TOOL_RESPONSE,
+            'usage_delta': MozaiksEventType.CHAT_USAGE_DELTA, 'run_complete': MozaiksEventType.CHAT_RUN_COMPLETE, 'error': MozaiksEventType.CHAT_ERROR, 'tool_call': MozaiksEventType.CHAT_TOOL_CALL, 'tool_response': MozaiksEventType.CHAT_TOOL_RESPONSE,
             'tool_progress': MozaiksEventType.CHAT_TOOL_PROGRESS,
             'token_budget_alert': MozaiksEventType.CHAT_TOKEN_BUDGET_ALERT,
             'agent_output_validated': MozaiksEventType.CHAT_AGENT_OUTPUT_VALIDATED, 'run_start': MozaiksEventType.CHAT_RUN_START, 'tool_call_dismiss': MozaiksEventType.CHAT_TOOL_CALL_DISMISS,

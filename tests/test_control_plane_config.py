@@ -223,7 +223,7 @@ def test_factory_workflows_do_not_reference_undeclared_llm_profiles() -> None:
     assert undeclared == []
 
 
-def _collect_llm_profile_refs(value) -> list[str]:  # noqa: ANN001
+def _collect_llm_profile_refs(value) -> list[str]:
     if isinstance(value, dict):
         refs = [str(value["llm_profile"])] if isinstance(value.get("llm_profile"), str) else []
         for child in value.values():

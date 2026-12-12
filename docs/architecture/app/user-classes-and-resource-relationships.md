@@ -22,8 +22,9 @@ Mozaiks App billing, wallet, campaign, hosting, or payout logic.
   project, team, community, listing, document, or campaign.
 - `contracts/relationships.yaml` remains a resource inventory and routing
   contract. It does not grant rights by itself.
-- `contracts/policy_hooks.yaml` is the optional generic hook contract for
-  app-owned modules that need classification, access, or decision inputs.
+- A module that other modules ask for classification, access, or decision
+  inputs exposes an ordinary declared evaluator action, such as
+  `evaluate_policy_hook`.
 - Authorization remains in module service/policy code using `ctx.user_id`,
   `ctx.tenant_id`, `ctx.workspace_id`, `ctx.permissions`, and module-owned
   records.
@@ -63,7 +64,6 @@ The OSS runtime already provides:
 - entitlement gates
 - app-scoped persistence through `ctx.persistence.collection(...)`
 - `contracts/relationships.yaml`
-- `contracts/policy_hooks.yaml`
 - `/api/me/relationships`
 - route authorization metadata that can call app-owned module actions
 
@@ -118,7 +118,6 @@ app/modules/{membership_module}/
     notifications.yaml      # optional
     settings.yaml           # optional
     admin.yaml              # optional
-    policy_hooks.yaml       # optional
   backend/
     handler.py
     service.py
@@ -223,27 +222,15 @@ what payout should this user receive?
 which private provider secret should this user see?
 ```
 
-## Policy Hooks
+## Policy Evaluation Actions
 
 When one app module needs to ask another module how a user or resource should
-be classified, it should use a declared policy hook instead of importing service
-internals or inventing a global score field.
+be classified, it should call a declared evaluator action on that module, such
+as `evaluate_policy_hook`, instead of importing service internals or inventing a
+global score field. The action is an ordinary `module.yaml` action with its own
+permissions and input and output schemas.
 
-Example:
-
-```yaml
-schema_version: mozaiks.policy_hooks.v1
-
-hooks:
-  - id: project-participation
-    label: Project Participation
-    hook_type: decision_input
-    action: evaluate_project_participation
-    resource_types: [project]
-    deterministic: true
-```
-
-The hook action returns an allowlisted, app-owned shape. For example:
+The evaluator action returns an allowlisted, app-owned shape. For example:
 
 ```json
 {
@@ -260,17 +247,16 @@ The hook action returns an allowlisted, app-owned shape. For example:
 }
 ```
 
-Policy hook rules:
+Evaluator action rules:
 
-- hooks point to declared module actions
-- hook actions derive scope from `ctx.user_id`, `ctx.tenant_id`,
+- evaluator actions derive scope from `ctx.user_id`, `ctx.tenant_id`,
   `ctx.workspace_id`, `ctx.permissions`, and module-owned records
 - outputs are allowlisted DTOs, not raw membership or ledger documents
 - app-owned Python evaluators may live in normal module backend code, reviewed
   and deployed with the app bundle
 - admin-authored raw Python is not a production-safe OSS feature
-- hooks do not execute payments, grant equity, modify subscriptions, or run
-  hosted-product provider logic
+- evaluator actions do not execute payments, grant equity, modify
+  subscriptions, or run hosted-product provider logic
 
 ## Route Authorization Summary
 
@@ -370,7 +356,7 @@ Required guidance:
 - define class assignment records in module schemas
 - keep route authorization summaries minimal
 - use `contracts/relationships.yaml` for current-user resource inventory
-- use `contracts/policy_hooks.yaml` when another module needs deterministic
+- expose a declared evaluator action when another module needs deterministic
   access/classification/decision inputs
 - keep decision records and freeze semantics in the consuming feature module
 
@@ -400,8 +386,8 @@ Add tests that prove generated membership modules:
   resource membership authorization in `backend/service.py`
 - serialize list responses through allowlist helpers
 - expose relationships through `contracts/relationships.yaml`
-- expose policy hooks through `contracts/policy_hooks.yaml` when another
-  module needs deterministic policy input
+- expose a declared evaluator action when another module needs deterministic
+  policy input
 - do not trust request body role/class fields
 - do not hardcode hosted Mozaiks App classes or MozaiksPay concepts
 
@@ -466,8 +452,8 @@ The OSS user-class model is ready when:
   strings alone.
 - `/api/me/relationships` can list user resources without granting rights.
 - Authorization remains in module policy/service code.
-- Optional `contracts/policy_hooks.yaml` lets generated modules expose
-  deterministic policy inputs without hardcoding governance or economics.
+- Declared evaluator actions let generated modules expose deterministic
+  policy inputs without hardcoding governance or economics.
 - Modules that need frozen outcomes store their own decision records.
 - No proprietary Mozaiks App billing, wallet, campaign, or payout policy
   appears in OSS templates, prompts, generated examples, or tests.

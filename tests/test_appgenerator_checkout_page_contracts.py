@@ -446,7 +446,7 @@ class TestPostRedirectConfirmationCustomRoute:
             "  }, []);\n"
             "  return (\n"
             "    <PageFrame name='payment-confirmation' layout='full-width'>\n"
-            "      {status === 'loading' && <LoadingState message='Confirming your payment...' />}\n"
+            "      {status === 'loading' && <LoadingState label='Confirming your payment...' />}\n"
             "      {status === 'confirmed' && order && (\n"
             "        <Panel title='Payment Confirmed'>\n"
             "          <p>{order.receipt_id}</p>\n"

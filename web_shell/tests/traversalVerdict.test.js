@@ -350,6 +350,150 @@ test('an always-visible Add Note submits exactly once per creation', async (t) =
   }
 });
 
+test('a generated form with its own copy submits the title and body', async (t) => {
+  // The 2026-12-04 live run generated this shape: "Note" labels a textarea and the
+  // submit button reads "Capture Note", beside a table search box.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <form id="capture" novalidate>
+      <label for="t">Title<span>*</span></label><input id="t" placeholder="Title or quick thought...">
+      <label for="b">Note<span>*</span></label><textarea id="b" placeholder="Jot down details, ideas, or reminders..."></textarea>
+      <button type="submit">Capture Note</button>
+    </form>
+    <input type="search" aria-label="Search..." placeholder="Search..."><ul id="notes"></ul>
+    <script>
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    </script>`);
+  await createNote(page, 'Generated form note', 'Body typed into the textarea', 1000);
+  assert.deepEqual(
+    await page.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Generated form note', 'Body typed into the textarea']],
+  );
+});
+
+test('a title written as a textarea never receives the body', async (t) => {
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <form id="capture" novalidate>
+      <label for="t">Note title</label><textarea id="t"></textarea>
+      <label for="b">Details</label><textarea id="b"></textarea>
+      <button type="submit">Keep it</button>
+    </form><ul id="notes"></ul>
+    <script>
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    </script>`);
+  await createNote(page, 'Textarea title note', 'Body in the details field', 1000);
+  assert.deepEqual(
+    await page.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Textarea title note', 'Body in the details field']],
+  );
+});
+
+test('a body field that renders late inside the preview frame is still found', async (t) => {
+  // The live journey passes a FrameLocator, which has no waitForTimeout.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  const app = `
+    <form id="capture" novalidate>
+      <label for="t">Title</label><input id="t">
+      <span id="slot"></span>
+      <button type="submit">Save</button>
+    </form><ul id="notes"></ul>
+    <script>
+      setTimeout(() => {
+        document.querySelector('#slot').innerHTML = '<label for="b">Note</label><textarea id="b"></textarea>';
+      }, 600);
+      document.querySelector('#capture').onsubmit = event => {
+        event.preventDefault();
+        const item = document.createElement('li');
+        item.textContent = document.querySelector('#t').value;
+        item.dataset.body = document.querySelector('#b').value;
+        document.querySelector('#notes').append(item);
+      };
+    <\/script>`;
+  await page.setContent(`<iframe title="Draft app preview" srcdoc="${app.replace(/"/g, '&quot;')}"></iframe>`);
+  const frame = page.locator('iframe[title="Draft app preview"]').contentFrame();
+  await createNote(frame, 'Late body note', 'Typed after the field appeared', 5000);
+  assert.deepEqual(
+    await frame.locator('#notes li').evaluateAll(items => items.map(item => [item.textContent, item.dataset.body])),
+    [['Late body note', 'Typed after the field appeared']],
+  );
+});
+
+test('a form with no body field fails within the caller timeout', async (t) => {
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`<form><label for="t">Title</label><input id="t"><button type="submit">Save</button></form>`);
+  const started = Date.now();
+  await assert.rejects(createNote(page, 'No body note', 'Nowhere to go', 700), /No note body field beside the title field/);
+  assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
+});
+
+test('a note written on one page is found on the page that lists notes', async (t) => {
+  // Live run 25 (2026-12-04) generated /capture with the form and /notes with the table.
+  const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`
+    <nav aria-label="App navigation"><button id="to-capture">Capture</button><button id="to-notes">Notes</button></nav>
+    <main>
+      <section id="capture">
+        <form id="form" novalidate>
+          <label for="t">Title</label><input id="t">
+          <label for="b">Note</label><textarea id="b"></textarea>
+          <button type="submit">Capture Note</button>
+        </form>
+      </section>
+      <section id="notes" hidden>
+        <label>Search <input id="search" type="search"></label><div id="rows"></div>
+      </section>
+    </main>
+    <script>
+      const show = id => { for (const s of ['capture', 'notes']) document.getElementById(s).hidden = s !== id; };
+      document.getElementById('to-capture').onclick = () => show('capture');
+      document.getElementById('to-notes').onclick = () => show('notes');
+      document.getElementById('form').onsubmit = event => {
+        event.preventDefault();
+        const row = document.createElement('div');
+        row.textContent = document.getElementById('t').value;
+        document.getElementById('rows').append(row);
+        event.target.reset();
+      };
+      document.getElementById('search').oninput = event => {
+        for (const row of document.querySelectorAll('#rows > div')) {
+          row.hidden = !row.textContent.toLowerCase().includes(event.target.value.toLowerCase());
+        }
+      };
+    </script>`);
+  await createNote(page, 'Cobalt split-page note', 'Body one', 3000);
+  assert.ok(await page.locator('#notes').isVisible(), 'the journey moved to the page that lists notes');
+  await createNote(page, 'Amber split-page note', 'Body two', 3000);
+  await verifyTitleSearch(page, 'Cobalt split-page note', 'Amber split-page note', 'Cobalt', 3000);
+});
+
 test('a New Note opener still opens a hidden form', async (t) => {
   const browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
   t.after(() => browser.close());

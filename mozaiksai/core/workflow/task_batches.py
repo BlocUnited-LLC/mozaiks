@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -18,6 +19,8 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
     AG2TaskBatchRunnerResult,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.validation.functional_generated_app import module_handler_diagnostics
 from mozaiksai.core.workflow.context.authority import (
     CALLER_INPUT_WRITER,
     ContextAuthorityPolicy,
@@ -27,6 +30,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
     resolve_design_access_policy,
+    reviewed_page_read_grants,
 )
 
 from .dependency_graph import deterministic_topological_order
@@ -42,8 +46,10 @@ from .generator_support.code_files import (
 from .generator_support.module_account_data import materialize_task_module_account_handlers
 from .generator_support.module_action_inventory import (
     all_module_actions,
+    approved_manifest_action_ids,
     approved_workflow_surface_ids,
     pack_owned_output_paths,
+    pinned_result_action_schemas,
     scoped_module_implementation_sources,
     ungated_module_actions,
 )
@@ -53,10 +59,15 @@ from .generator_support.module_entitlement_gates import (
     compile_module_entitlement_gates,
     resolve_subscription_contract,
 )
-from .generator_support.module_policy import materialize_task_module_policies
+from .generator_support.module_policy import materialize_task_module_policies, policy_module_id
 from .generator_support.module_read_actions import materialize_module_read_implementations
 from .generator_support.module_revision import (
+    RetainedAskRead,
+    retained_custom_action_context,
+    retained_read_repair,
+    retained_workflow_page_prompt,
     scoped_service_revision_paths,
+    validate_retained_ask_callers,
     validate_scoped_service_repositories,
 )
 from .generator_support.module_smoke_fixtures import pack_smoke_fixture_task_output
@@ -77,9 +88,11 @@ from .generator_support.page_plan_utils import (
     module_action_index_from_context,
     normalize_page_structure,
     normalize_planned_page_content,
+    validate_page_ask_context,
     validate_planned_custom_routes,
     validate_planned_page,
     workflow_names_from_context,
+    workflow_sequences_from_context,
 )
 from .path_ownership import detect_owned_path_collisions, normalize_owned_paths
 from .paths import resolve_workflow_path
@@ -89,6 +102,35 @@ logger = logging.getLogger(__name__)
 # Worker file lanes. Typed fields (module_contract, pages, ...) render YAML and
 # JSON, never Python, so these lanes hold every model-authored .py file.
 _AUTHORED_FILE_LANES = ("code_files", "python_files", "database_files", "model_files", "service_foundation_bundle")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedTaskFiles:
+    """Local selection receipt. An ordinary model response cannot construct one."""
+    payload: dict[str, Any]
+    edited_files: dict[str, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedTaskBatchStart:
+    workflow_name: str
+    trigger_agent: str
+    plan_context_key: str
+
+
+def admit_task_batch_start(context_variables: Any, *, workflow_name: str, trigger_agent: str, plan_context_key: str) -> None:
+    """Attach a trusted lifecycle decision to this run, outside serialized context."""
+    context_variables._mozaiks_admitted_task_batch_start = _AdmittedTaskBatchStart(workflow_name, trigger_agent, plan_context_key)
+
+
+def take_task_batch_start(context_variables: Any, *, workflow_name: str, required: bool) -> _AdmittedTaskBatchStart | None:
+    start = getattr(context_variables, "_mozaiks_admitted_task_batch_start", None)
+    if start is None and not required:
+        return None
+    if not required or not isinstance(start, _AdmittedTaskBatchStart) or start.workflow_name != workflow_name:
+        raise ValueError("native task batch start requires re-admission in the current workflow")
+    del context_variables._mozaiks_admitted_task_batch_start
+    return start
 
 
 class TaskBatchSource(BaseModel):
@@ -432,13 +474,6 @@ def load_task_batches_config(
     ui_config = (yaml.safe_load(ui_path.read_text(encoding="utf-8")) or {}) if ui_path.exists() else {}
     validate_task_batch_progress(config, ui_config)
     return config
-
-
-def workflow_has_task_batches(workflow_name: str, workflows_root: Path | None = None) -> bool:
-    """Return true when a workflow declares at least one task batch."""
-
-    config = load_task_batches_config(workflow_name, workflows_root)
-    return bool(config and config.batches)
 
 
 def resolve_path_value(payload: Any, path: str) -> Any:
@@ -1067,6 +1102,27 @@ async def _execute_one_batch(
 _VALIDATION_FEEDBACK_LIMIT = 16000
 
 
+def _service_repair_display(rejected_output: str) -> str:
+    """Project a saved ServiceOutput for display without modifying its recovery evidence."""
+    candidate = json.loads(rejected_output)
+    files = candidate.get("python_files")
+    if isinstance(files, list) and "code_files" not in candidate and all(
+        isinstance(entry, dict) and isinstance(entry.get("content"), str) for entry in files
+    ):
+        sources = [entry.pop("content") for entry in files]
+        sections = [
+            "The file metadata is JSON. Each content field follows as literal Python source. "
+            "Return complete source strings in ServiceOutput, encoding them once.",
+            json.dumps(candidate, ensure_ascii=False, separators=(",", ":")),
+        ]
+        sections.extend(f"python_files[{index}].content\n{source}" for index, source in enumerate(sources))
+        rejected_output = "\n\n".join(sections)
+    if len(rejected_output) > _VALIDATION_FEEDBACK_LIMIT:
+        marker = "\n[Rejected output display truncated]"
+        return rejected_output[:_VALIDATION_FEEDBACK_LIMIT - len(marker)] + marker
+    return rejected_output
+
+
 def _validation_feedback(last_error: str, rejected_output: str | None) -> str:
     """Append the previous rejection, and the rejected candidate, to a retry prompt."""
     feedback = (
@@ -1132,7 +1188,38 @@ async def _run_one_task(
         user_id=user_id,
         context_authority_policy=context_authority_policy,
     )
+    if workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
+        # Admission uses the complete plan below. Only the worker sees the narrower authoring scope.
+        paths = _normalize_owned_paths(task.get("owned_paths"))
+        rendered = [path for path in paths if policy_module_id(path)]
+        if rendered:
+            authored = [path for path in paths if path not in rendered]
+            task_context["owned_paths"] = authored
+            for key in ("current_task", "current_build_task"):
+                # AppBuildPlan dispatch rows also embed the pre-projection task.
+                task_context[key].pop("current_build_task", None)
+                task_context[key].update(owned_paths=authored.copy(), factory_rendered_paths=rendered.copy())
+            prompt += (
+                "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
+                "and checks their acceptance criteria after your response."
+            )
     scoped_prompt = _build_scoped_worker_prompt(prompt, task_context)
+    if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
+        scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
+    retained_ask_callers: dict[str, RetainedAskRead] = {}
+    retained_service_module = None
+    if workflow_name == "AppGenerator" and task.get("task_type") in {"module_contract", "business_services"}:
+        module_id = str(task.get("capability_pack_id") or "")
+        is_service = task["task_type"] == "business_services"
+        retained_prompt, retained_ask_callers = await retained_custom_action_context(
+            base_context, module_id, all_task_items, for_service=is_service,
+        )
+        scoped_prompt += retained_prompt
+        if is_service and retained_prompt and any(
+            path in (task.get("owned_paths") or ())
+            for path in (f"modules/{module_id}/backend/handler.py", f"modules/{module_id}/backend/base_handler.py")
+        ):
+            retained_service_module = module_id
 
     if fresh_agents_per_task:
         if agents_factory is None:
@@ -1165,6 +1252,93 @@ async def _run_one_task(
     if getattr(agent, "_mozaiks_tool_outcome", None) is not None:
         raise ValueError(f"task agent {agent_name!r} declares a network-only tool outcome; use the task-batch failure policy")
     code_owned_output = _code_owned_task_output(task, task_context, workflow_name=workflow_name)
+    source_candidate = None
+    source_offer = None
+    run_source_choice = None
+    offered_files: dict[str, str] | None = None
+    if (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
+            and task.get("task_type") == "module_contract"):
+        from factory_app.workflows.AppGenerator.tools.reviewed_module_choice import (
+            reviewed_module_choice_prompt,
+            run_reviewed_module_choice,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_result_module_task import (
+            reviewed_result_module_task_output,
+        )
+
+        source = await reviewed_result_module_task_output(
+            task, base_context, retained_ask_callers=retained_ask_callers,
+        )
+        if source is not None:
+            source_candidate = source.candidate
+            try:
+                preview, _, subscription_contract, result_schemas = _close_task_module_actions(
+                    copy.deepcopy(source_candidate), workflow_name=workflow_name, task=task,
+                    base_context=base_context, task_context=task_context, retained_ask_callers=retained_ask_callers,
+                )
+                offered_files = extract_code_file_map_from_payload(preview, build_timestamp=base_context.get("build_timestamp"))
+                offered_files = _apply_task_entitlement_gates(
+                    offered_files, task_context=task_context, base_context=base_context,
+                    subscription_contract=subscription_contract, result_schemas=result_schemas,
+                )
+                evidence = source.compiled_evidence(str(task["capability_pack_id"]), offered_files)
+            except ValueError:
+                # A partially compilable source is not an offer. Its ordinary module worker still owns the task.
+                logger.info("Module source requires ordinary authoring: task=%s", task["task_id"])
+            else:
+                source_offer = reviewed_module_choice_prompt(
+                    base_context, task, source_candidate, retained_ask_callers, compiled_evidence=evidence,
+                )
+                run_source_choice = run_reviewed_module_choice
+    elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
+          and task.get("task_type") == "business_services"):
+        from functools import partial
+
+        from factory_app.workflows.AppGenerator.tools.reviewed_module_choice import (
+            run_reviewed_file_choice,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_service_choice import (
+            SERVICE_CHOICE_PROMPT,
+            reviewed_service_offer,
+        )
+
+        service_offer = await reviewed_service_offer(task, base_context, task_context)
+        if service_offer is not None:
+            source_candidate, offered_files, source_offer = service_offer
+            run_source_choice = partial(run_reviewed_file_choice, model_name="ReviewedModuleChoice",
+                                        prompt_projection=SERVICE_CHOICE_PROMPT, author_decision="author_module")
+    elif (not prior_failure and code_owned_output is None and workflow_name == "AppGenerator"
+          and task.get("task_type") == "page_bundle"):
+        from functools import partial
+
+        from factory_app.workflows.AppGenerator.tools.reviewed_module_choice import (
+            run_reviewed_file_choice,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_page_choice import (
+            REVIEWED_PAGE_SYSTEM_PROMPT,
+            reviewed_page_choice_prompt,
+        )
+        from factory_app.workflows.AppGenerator.tools.reviewed_result_page_task import (
+            apply_reviewed_page_copy,
+            reviewed_result_page_task_output,
+        )
+
+        page_source = await reviewed_result_page_task_output(task, base_context, task_context)
+        if page_source is not None:
+            source_candidate = page_source.candidate
+            try:
+                normalized = _normalize_owned_page_files_from_plan(
+                    source_candidate["code_files"], task=task, base_context=task_context, plan_context=base_context,
+                    reject_api_endpoints=False,
+                )
+            except ValueError:
+                logger.info("Page source requires ordinary authoring: task=%s", task["task_id"])
+            else:
+                offered_files = {entry["filename"]: entry["content"] for entry in normalized}
+                source_offer = reviewed_page_choice_prompt(base_context, task, page_source, offered_files)
+                run_source_choice = partial(run_reviewed_file_choice, model_name="ReviewedPageChoice",
+                                            prompt_projection=REVIEWED_PAGE_SYSTEM_PROMPT, author_decision="author_page",
+                                            edit_files=partial(apply_reviewed_page_copy, page_source, offered_files))
     pack_paths = pack_owned_output_paths(base_context)
 
     async with semaphore:
@@ -1179,8 +1353,31 @@ async def _run_one_task(
         stop_at = min(attempts, spent + 1) if prior_failure else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
-            if last_error:
-                attempt_prompt += _validation_feedback(last_error, rejected_output)
+            read_repair = retained_read_repair(
+                rejected_output, str(task.get("capability_pack_id") or ""), retained_ask_callers, last_error,
+            )
+            response_model = None
+            prompt_projection = None
+            if last_error and read_repair:
+                from factory_app.workflows.AppGenerator.tools.retained_read_prompt import (
+                    RETAINED_READ_SYSTEM_PROMPT,
+                    retained_read_evidence,
+                )
+
+                from .outputs.structured import load_workflow_structured_outputs
+
+                models, _ = load_workflow_structured_outputs(workflow_name)
+                response_model = models["RetainedReadCorrection"]
+                prompt_projection = RETAINED_READ_SYSTEM_PROMPT
+                attempt_prompt = read_repair.prompt(str(task["task_id"]), prompt, last_error)
+                attempt_prompt += retained_read_evidence(
+                    base_context, str(task.get("capability_pack_id") or ""), {read.page for read in read_repair.reads.values()},
+                )
+            elif last_error:
+                display = rejected_output
+                if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
+                    display = _service_repair_display(display)
+                attempt_prompt += _validation_feedback(last_error, display)
             if before_attempt:
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:
@@ -1195,24 +1392,35 @@ async def _run_one_task(
                     task_id=str(task["task_id"]), lifecycle_status="code_owned",
                 )
             else:
-                runner_result = await AG2TaskBatchRunner().run(
-                    AG2TaskBatchRunnerRequest(
-                        workflow_name=workflow_name,
-                        batch_id=batch.id,
-                        task_id=str(task["task_id"]),
-                        chat_id=chat_id,
-                        app_id=app_id,
-                        agent_name=agent_name,
-                        agent=agent,
-                        prompt=attempt_prompt,
-                        context_variables=task_context,
-                        structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
-                        context_authority_policy=context_authority_policy,
-                        timeout_seconds=batch.execution.timeout_seconds,
-                    )
+                request = AG2TaskBatchRunnerRequest(
+                    workflow_name=workflow_name,
+                    batch_id=batch.id,
+                    task_id=str(task["task_id"]),
+                    chat_id=chat_id,
+                    app_id=app_id,
+                    agent_name=agent_name,
+                    agent=agent,
+                    prompt=attempt_prompt,
+                    context_variables=task_context,
+                    structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+                    response_model=response_model,
+                    prompt_projection=prompt_projection,
+                    context_authority_policy=context_authority_policy,
+                    timeout_seconds=batch.execution.timeout_seconds,
                 )
+                if source_offer is not None and source_candidate is not None and run_source_choice and not last_error:
+                    runner_result = await run_source_choice(request, source_candidate, source_offer)
+                else:
+                    runner_result = await AG2TaskBatchRunner().run(request)
             if runner_result.status is not RunStatus.COMPLETED:
                 last_error = runner_result.error or runner_result.status.value
+                # A provider refusal (no credits, rejected key, denied model)
+                # fails every further attempt the same way until the operator acts.
+                if runner_result.close_reason in {"file_choice_failed", "provider_refused"}:
+                    raise _TaskRejected(TaskBatchFailure(
+                        task_id=str(task["task_id"]), worker_agent=agent_name, failure_kind="execution_failed",
+                        error=last_error, attempts=_attempt + 1,
+                    ))
                 rejected_output = None
                 continue
             candidate_json: str | None = None
@@ -1221,12 +1429,24 @@ async def _run_one_task(
             # the attempt's ownership errors instead of spending a round each.
             rendered_failures: list[str] = []
             try:
-                output = _normalize_agent_reply(runner_result.output)
+                selection = runner_result.output
+                used_offer = isinstance(selection, ReviewedTaskFiles)
+                if used_offer:
+                    if source_offer is None or last_error:
+                        raise ValueError("Compiled files require a current worker offer")
+                    if selection.edited_files is not None:
+                        offered_files = selection.edited_files
+                    selection = selection.payload
+                output = _normalize_agent_reply(selection)
                 if not isinstance(output, dict):
                     output = {"agent_message": str(output)}
                 # AG2 task attempts have independent streams; preserve the candidate for repair.
                 candidate_json = json.dumps(output, separators=(",", ":"), default=str)
                 _reject_task_output_identity_drift(task, output)
+                if read_repair is not None:
+                    output = read_repair.resolve(output)
+                    candidate_json = json.dumps(output, separators=(",", ":"), default=str)
+                    _reject_task_output_identity_drift(task, output)
                 # Selected packs write their declared outputs from templates; a
                 # worker's copy of one is never validated or assembled.
                 output, discarded = discard_pack_owned_outputs(output, pack_paths)
@@ -1236,27 +1456,26 @@ async def _run_one_task(
                         task.get("task_id"), agent_name, discarded,
                     )
                 authored_python = _authored_python_files(output)
-                approved_access_policy = resolve_design_access_policy(base_context)
-                if approved_access_policy and approved_access_policy["grants"]:
-                    for key in ("data_contract", "design_surface_map"):
-                        if detach(task_context.get(key)) != detach(base_context.get(key)):
-                            raise ValueError(f"Task context cannot replace {key} beneath approved role grants")
-                authored_access_policy = resolve_authored_module_access_policy(base_context)
-                subscription_contract = resolve_subscription_contract(task_context)
-                companion_files = dict(base_context.get("generated_files") or {})
-                for dependency in (task_context.get("dependency_task_outputs") or {}).values():
-                    companion_files.update(extract_code_file_map_from_payload(dependency))
-                output = cast(dict[str, Any], close_module_actions(
-                    output, app_build_plan=base_context.get("app_build_plan"),
-                    data_contract=task_context.get("data_contract"),
-                    design_surface_map=task_context.get("design_surface_map"),
-                    access_policy=authored_access_policy,
-                    subscription_contract=subscription_contract, companion_files=companion_files,
-                ))
+                output, authored_access_policy, subscription_contract, result_schemas = _close_task_module_actions(
+                    output, workflow_name=workflow_name, task=task, base_context=base_context,
+                    task_context=task_context, retained_ask_callers=retained_ask_callers,
+                )
                 canonical_code_files = extract_code_file_entries_from_payload(
                     output, build_timestamp=base_context.get("build_timestamp"),
                 )
                 canonical_file_map = {entry["filename"]: entry["content"] for entry in canonical_code_files}
+                if (
+                    workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle"
+                    and output.get("journeys") is not None
+                ):
+                    from factory_app.workflows.AppGenerator.tools.app_journey_catalog import (
+                        render_app_journey_catalog,
+                    )
+
+                    canonical_file_map[APP_JOURNEY_CATALOG_PATH] = render_app_journey_catalog(
+                        output["journeys"], base_context,
+                        current=(base_context.get("generated_files") or {}).get(APP_JOURNEY_CATALOG_PATH),
+                    )
                 data_contract = detach(task_context.get("data_contract"))
                 if isinstance(data_contract, dict):
                     data_contract = compile_data_contract(
@@ -1270,9 +1489,12 @@ async def _run_one_task(
                 # A page task's binding, identity and schema errors are raised
                 # together below, so its one bounded correction sees them all.
                 page_failures: list[str] = []
-                canonical_file_map = compile_authored_page_files(
-                    canonical_file_map, payload=output, context=task_context, failures=page_failures,
-                )
+                # The selected page compilation already contains resolved action endpoints.
+                # All page files still undergo final endpoint, identity and row-binding validation below.
+                if not (used_offer and task.get("task_type") == "page_bundle"):
+                    canonical_file_map = compile_authored_page_files(
+                        canonical_file_map, payload=output, context=task_context, failures=page_failures,
+                    )
                 if page_failures and str(task.get("task_type") or "").strip() != "page_bundle":
                     raise ValueError("\n".join(page_failures))
                 policies = materialize_task_module_policies(
@@ -1307,32 +1529,19 @@ async def _run_one_task(
                     validate_scoped_service_repositories(
                         read_sources, revision_paths.intersection(canonical_file_map),
                     )
-                elif sources := scoped_module_implementation_sources(read_sources, task.get("owned_paths") or []):
-                    reads = materialize_module_read_implementations(
-                        sources, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                    )
-                    canonical_file_map.update(reads)
-                    canonical_file_map.update(materialize_module_write_implementations(
-                        {**sources, **reads}, app_build_plan=task_context.get("app_build_plan"),
-                        data_contract=task_context.get("data_contract"), owned_paths=task.get("owned_paths") or [],
-                        subscription_contract=subscription_contract,
-                        access_policy=authored_access_policy,
-                        design_surface_map=task_context.get("design_surface_map"),
+                else:
+                    canonical_file_map.update(materialize_task_service_implementations(
+                        read_sources, task.get("owned_paths") or [], task_context,
+                        subscription_contract=subscription_contract, access_policy=authored_access_policy,
                     ))
-                canonical_file_map = compile_module_entitlement_gates(
-                    canonical_file_map,
-                    gates_by_module=approved_subscription_gates(
-                        subscription_contract,
-                        approved_actions=all_module_actions(task_context),
-                        ungated_actions=ungated_module_actions(task_context),
-                        approved_workflows=approved_workflow_surface_ids(task_context),
-                    ),
-                    approved_actions=all_module_actions(task_context),
-                    ungated_actions=ungated_module_actions(task_context),
-                    existing_files=task_context.get("generated_files") or {},
+                canonical_file_map = _apply_task_entitlement_gates(
+                    canonical_file_map, task_context=task_context, base_context=base_context,
+                    subscription_contract=subscription_contract, result_schemas=result_schemas,
                 )
+                if retained_service_module:
+                    failures = module_handler_diagnostics({**read_sources, **canonical_file_map}, retained_service_module)
+                    if failures:
+                        raise ValueError("\n".join(failure.message for failure in failures))
                 module_contract = output.get("module_contract")
                 if isinstance(module_contract, dict) and isinstance(module_contract.get("module_yaml"), dict):
                     manifest_path = f"modules/{module_contract.get('module_id')}/module.yaml"
@@ -1373,6 +1582,8 @@ async def _run_one_task(
                 if ownership_failures:
                     raise ValueError("\n".join(ownership_failures))
                 _validate_exclusive_task_paths(task, output, all_task_items)
+                if used_offer and {entry["filename"]: entry["content"] for entry in output["code_files"]} != offered_files:
+                    raise ValueError("The admitted files differ from the worker's verified compilation offer")
             except ValueError as exc:
                 message = str(exc)
                 deferred_failures = [failure for failure in rendered_failures if failure not in message]
@@ -1431,6 +1642,76 @@ async def _run_one_task(
         },
     )
     return output
+
+
+def materialize_task_service_implementations(
+    files: dict[str, str], owned_paths: list[str], context: dict[str, Any], *,
+    subscription_contract: dict[str, Any] | None, access_policy: dict[str, Any] | None,
+) -> dict[str, str]:
+    sources = scoped_module_implementation_sources(files, owned_paths)
+    if not sources:
+        return {}
+    args: dict[str, Any] = dict(app_build_plan=context.get("app_build_plan"), data_contract=context.get("data_contract"),
+                                owned_paths=owned_paths, subscription_contract=subscription_contract)
+    reads = materialize_module_read_implementations(sources, **args)
+    writes = materialize_module_write_implementations(
+        {**sources, **reads}, **args, access_policy=access_policy, design_surface_map=context.get("design_surface_map"),
+    )
+    return {**reads, **writes}
+
+
+def _apply_task_entitlement_gates(
+    files: dict[str, str], *, task_context: dict[str, Any], base_context: dict[str, Any],
+    subscription_contract: dict[str, Any] | None, result_schemas: dict[str, Any],
+) -> dict[str, str]:
+    inventory_context = base_context if result_schemas else task_context
+    design_actions = all_module_actions(inventory_context)
+    ungated_actions = ungated_module_actions(inventory_context)
+    return compile_module_entitlement_gates(
+        files,
+        gates_by_module=approved_subscription_gates(
+            subscription_contract, approved_actions=design_actions, ungated_actions=ungated_actions,
+            approved_workflows=approved_workflow_surface_ids(inventory_context),
+        ),
+        approved_actions=design_actions,
+        manifest_actions=approved_manifest_action_ids(base_context, design_actions) if result_schemas else None,
+        ungated_actions=ungated_actions, existing_files=task_context.get("generated_files") or {},
+    )
+
+
+def _close_task_module_actions(
+    output: dict[str, Any], *, workflow_name: str, task: dict[str, Any],
+    base_context: dict[str, Any], task_context: dict[str, Any], retained_ask_callers: Mapping[str, RetainedAskRead],
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
+    """Close public, retained and result actions identically for a preview and a submitted task."""
+    approved_access_policy = resolve_design_access_policy(base_context)
+    if approved_access_policy and approved_access_policy["grants"]:
+        for key in ("data_contract", "design_surface_map"):
+            if detach(task_context.get(key)) != detach(base_context.get(key)):
+                raise ValueError(f"Task context cannot replace {key} beneath approved role grants")
+    authored_access_policy = resolve_authored_module_access_policy(base_context)
+    subscription_contract = resolve_subscription_contract(task_context)
+    companion_files = dict(base_context.get("generated_files") or {})
+    for dependency in (task_context.get("dependency_task_outputs") or {}).values():
+        companion_files.update(extract_code_file_map_from_payload(dependency))
+    result_schemas = pinned_result_action_schemas(base_context) if workflow_name == "AppGenerator" else {}
+    output = cast(dict[str, Any], close_module_actions(
+        output, app_build_plan=base_context.get("app_build_plan"),
+        data_contract=task_context.get("data_contract"),
+        design_surface_map=task_context.get("design_surface_map"),
+        access_policy=authored_access_policy,
+        subscription_contract=subscription_contract, companion_files=companion_files,
+        result_action_schemas=result_schemas,
+    ))
+    if retained_ask_callers:
+        validate_retained_ask_callers(output.get("module_contract") or {}, retained_ask_callers)
+    if result_schemas:
+        from factory_app.workflows.AppGenerator.tools.workflow_result_writes import (
+            compile_result_task_bindings,
+        )
+
+        compile_result_task_bindings(output, task, base_context)
+    return output, authored_access_policy, subscription_contract, result_schemas
 
 
 def _authored_python_files(output: dict[str, Any]) -> dict[str, str]:
@@ -1580,6 +1861,7 @@ def _normalize_owned_page_files_from_plan(
         owned_paths=set(_normalize_owned_paths(task.get("owned_paths"))),
         baseline_files=base_context.get("generated_files") if base_context.get("build_mode") == "revision" else None,
     )
+    validate_page_ask_context(file_map, context=base_context)
     owned_page_paths = [
         path
         for path in _normalize_owned_paths(task.get("owned_paths"))
@@ -1592,13 +1874,15 @@ def _normalize_owned_page_files_from_plan(
         ]
 
     required_writes = planned_page_writes(pages, plan_context)
+    read_grants = reviewed_page_read_grants(plan_context)
     planned_by_stem: dict[str, dict[str, Any]] = {}
     for page in pages:
         for stem in _page_stems(page):
             planned_by_stem.setdefault(stem, page)
 
     modules = module_action_index_from_context(base_context)
-    workflows = workflow_names_from_context(base_context)
+    workflows = workflow_names_from_context(base_context, for_page_launch=True)
+    sequences = workflow_sequences_from_context(base_context)
     data_contract = detach(base_context.get("data_contract"))
     surface_map = detach(base_context.get("design_surface_map"))
     # Validate every owned page before rejecting, so one correction sees it all.
@@ -1621,10 +1905,12 @@ def _normalize_owned_page_files_from_plan(
             else:
                 file_map[path] = normalize_planned_page_content(
                     file_map[path], path=path, modules=modules, reject_api_endpoints=reject_api_endpoints,
-                    workflow_names=workflows, data_contract=data_contract, design_surface_map=surface_map,
+                    workflow_names=workflows, workflow_sequences=sequences,
+                    data_contract=data_contract, design_surface_map=surface_map, read_grants=read_grants,
                 )
             validate_planned_page(file_map[path], planned, path)
-            validate_required_page_writes(file_map[path], planned["route"], required_writes, path, identity_validated=True)
+            validate_required_page_writes(file_map[path], planned["route"], required_writes, path,
+                                          identity_validated=True, read_grants=read_grants)
         except ValueError as exc:
             message = str(exc)
             failures.append(message if message.startswith(f"{path}:") else f"{path}: {message}")
@@ -1962,5 +2248,4 @@ __all__ = [
     "task_inventory_digest",
     "execute_task_batches_for_trigger",
     "resolve_path_value",
-    "workflow_has_task_batches",
 ]

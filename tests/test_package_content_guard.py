@@ -39,6 +39,11 @@ APPROVED_FACTORY_APP_SUBFAMILIES = _guard.APPROVED_FACTORY_APP_SUBFAMILIES
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def archive_workspace(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 def _make_wheel(members: dict[str, bytes | str]) -> Path:
     """Return a Path to an in-memory-backed fake .whl zip for testing."""
     buf = io.BytesIO()
@@ -49,7 +54,7 @@ def _make_wheel(members: dict[str, bytes | str]) -> Path:
             zf.writestr(name, content)
     buf.seek(0)
     # Write to a tmp Path so inspect_archive can open it normally.
-    tmp = Path(f"/tmp/test_guard_{id(members)}.whl")
+    tmp = Path(f"test_guard_{id(members)}.whl")
     tmp.write_bytes(buf.getvalue())
     return tmp
 

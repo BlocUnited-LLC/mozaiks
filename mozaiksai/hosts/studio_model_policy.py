@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -14,19 +14,17 @@ from mozaiksai.core.auth.dependencies import UserPrincipal
 from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, PlatformCollections
 from mozaiksai.core.secrets import SecretResolutionError
-from mozaiksai.core.session.build_binding import RefinementModel, refinement_model_config
+from mozaiksai.core.session.build_binding import RefinementModel
+from mozaiksai.core.session.studio_models import studio_model_spec
 
-_MODEL_LABELS: dict[RefinementModel, str] = {
-    "gemini": "Gemini 3.8 Flash",
-    "openai": "GPT-5 Nano",
-}
+_MODEL_IDS: tuple[RefinementModel, ...] = get_args(RefinementModel)
 
 
 class StudioModelPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     default: RefinementModel = "gemini"
-    allowed: list[RefinementModel] = Field(default_factory=lambda: list(_MODEL_LABELS))
+    allowed: list[RefinementModel] = Field(default_factory=lambda: list(_MODEL_IDS))
 
     @model_validator(mode="after")
     def _validate_default(self) -> StudioModelPolicy:
@@ -51,8 +49,8 @@ def _collection():
 
 def _configured_models() -> set[RefinementModel]:
     configured = set()
-    for model in _MODEL_LABELS:
-        provider = refinement_model_config(model)["api_type"]
+    for model in _MODEL_IDS:
+        provider = studio_model_spec(model)["api_type"]
         try:
             if resolve_configured_provider_key(provider):
                 configured.add(model)
@@ -84,7 +82,7 @@ def _effective_default(policy: StudioModelPolicy, available: list[RefinementMode
 
 
 def studio_model_label(model: RefinementModel) -> str:
-    return _MODEL_LABELS[model]
+    return studio_model_spec(model)["label"]
 
 
 async def studio_model_options(principal: UserPrincipal, *, admin: bool = False) -> dict:
@@ -97,11 +95,11 @@ async def studio_model_options(principal: UserPrincipal, *, admin: bool = False)
             "default": policy.default,
             "allowed": policy.allowed,
             "models": [
-                {"id": model, "label": label, "configured": model in configured}
-                for model, label in _MODEL_LABELS.items()
+                {"id": model, "label": studio_model_label(model), "configured": model in configured}
+                for model in _MODEL_IDS
             ],
         }
-    return {"default": default, "models": [{"id": model, "label": _MODEL_LABELS[model]} for model in available]}
+    return {"default": default, "models": [{"id": model, "label": studio_model_label(model)} for model in available]}
 
 
 async def select_studio_model(

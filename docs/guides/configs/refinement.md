@@ -28,8 +28,8 @@ llm_profiles:
     purpose: Classify refinement requests into stable change classes.
     expected_behavior: deterministic structured classification
     llm_config:
-      api_type: openai
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
   codegen:
     purpose: Generate scoped code or artifact patches.
     expected_behavior: deterministic code and artifact generation
@@ -62,11 +62,15 @@ before enabling them. Studio displays provider availability without returning
 key values.
 
 Factory prefers Gemini 3.8 Flash. A workspace with only an allowed OpenAI key
-can start builds with GPT-5 Nano. Choose a model when starting an app build.
+can start builds with GPT-6 Luna. The host operator can change the model behind
+each choice; see [Studio models](../../model-configuration.md#studio-models).
+Choose a model when starting an app build.
 The chat composer shows the model attached to an active build. In App Review,
 use the dropdown inside the composer, below the message text and beside Send,
 to choose the model for a new refinement. Studio saves the choice with the run
-so routed workflows and approval continue with that model.
+so routed workflows and approval continue with that model. When only one model
+is available, Studio uses it without showing a model choice. The choice appears
+once a second model is available.
 
 For file-based configuration, `model_override: gemini` or
 `model_override: openai` in `app/config/refinement_policy.yaml` supplies
@@ -159,7 +163,7 @@ Refinement should use code context progressively:
 
 | Checkpoint | Context tools | Purpose |
 | --- | --- | --- |
-| `request_submitted` | `get_revision_context`, `get_artifact_summary`, `get_app_intelligence_context`, `get_stale_artifact_families` | classify request scope from builder state, App Intelligence freshness, and staleness, without raw code snippets |
+| `request_submitted` | `get_revision_context`, `get_artifact_summary`, `get_app_intelligence_context` | classify request scope from builder state and App Intelligence freshness, without raw code snippets |
 | `dependency_graph_requested` | Verified app bundle and bounded graph traversal | assess relevant existing files and tests for scope, coding, and generator revision prompts |
 | `scope_requested` | `get_app_intelligence_context`, `get_artifact_workspace_catalog`, `get_context_graph_catalog`, `search_app_source_context` | choose the smallest safe file scope from app shape, graph relationships, and bounded source search |
 | `contract_surface_requested` | `get_contract_surface_context`, `get_app_intelligence_context`, `search_app_source_context` | map the request to module/page/workflow/config contract surfaces |
@@ -184,9 +188,21 @@ the target app, build record, bundle digest, and graph hash. Scope and coding
 agents receive this evidence as advice. The harness still enforces edit scope.
 
 Generator revision middleware renders the assessment through the existing
-graph prompt pack when a verified app bundle is available. A new app without
+graph prompt pack when a verified app bundle is available. When a request
+starts from an app, AgentGenerator and AppGenerator keep using that app's
+build record after DesignDocs or AgentGenerator exports a new artifact.
+AppGenerator uses the selected app archive as its implementation baseline
+and records the revised workflow separately. A new app without
 a source build has no dependency assessment. An unavailable or invalid
 requested build has no fallback to current app evidence.
+
+## Reviewing workflow revisions
+
+When DesignDocs asks the owner to review permissions, the card also lists
+workflow surfaces, the events modules emit, and the triggers each surface
+declares. For a workflow revision that declares no workflow surfaces, the
+card says so and the owner can request changes before the design is saved.
+AgentGenerator presents the executable workflow plan in its own review.
 
 ## AppGenerator backend revisions
 

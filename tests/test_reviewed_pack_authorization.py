@@ -73,7 +73,7 @@ async def test_pack_review_survives_capture_registration_and_bound_replay(
     from mozaiksai.core.session.build_context import load_trusted_build_context
     from mozaiksai.core.validation.compilation_inputs import resolve_app_compilation_inputs
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
-    from tests.test_designdocs_selected_pack_context import _prompt_runner
+    from tests.test_designdocs_selected_pack_context import _pack_actions, _prompt_runner
 
     root = tmp_path / "build_context"
     registry = root / "selection"
@@ -101,7 +101,7 @@ async def test_pack_review_survives_capture_registration_and_bound_replay(
     design_context.set("pack_selection", [row.model_dump() for row in authorization.identities])
     design_context.set("operator_contracts", selection.get("operator_contracts", []))
     prompt = await _prompt_runner(design_context)._run_prompt_middleware(SimpleNamespace(variables={}, prompt=[]))
-    assert f"{module_id}.{action}" in prompt
+    assert action in _pack_actions(prompt, module_id)
     bundle = inventory._bundle(pricing=False)
     bundle["access_policy"] = policy
 
@@ -533,6 +533,56 @@ def test_messaging_permission_uses_only_reviewed_real_pack_actions():
     assert compiled_role_grants(validated, data_contract=data, pack_authorization=authorization) == [
         {"id": "member", "permissions": ["messages.write"]},
     ]
+
+
+def test_permissionless_pack_grants_are_removed_without_changing_role_permissions():
+    """The 2026-12-03 live run: DesignDocs granted the content pack's public reads to roles and repeated
+    it on every attempt, even after the rejection named each grant and its remedy. Such a grant gives a
+    role nothing, so validation drops it."""
+    root = ROOT / "factory_app/build_context/content"
+    metadata = verify_pack_integrity(root, "content")
+    authorization = _candidate_authorization({"capability_packs": [{
+        "id": "content", "pack_source_path": str(root), "capability_source": "generated_module",
+        "version": metadata["version"], "digest": metadata["digest"],
+    }]})
+    assert authorization.actions["content"]["list_entries"] == ()
+    assert authorization.actions["content"]["get_entry"] == ()
+    surface_map = {"surfaces": []}
+    data = _compose_reviewed_pack_data({"version": "1", "surfaces": [], "shared_collections": []}, surface_map, authorization)
+    roles = [{"role_id": role, "label": role.title(), "description": "Uses entries."} for role in ("viewer", "editor")]
+    writes = ["create_entry", "update_entry", "archive_entry"]
+    policy = {"roles": roles, "grants": [
+        {"role_id": "viewer", "collection": "entries", "actions": ["list_entries", "get_entry"]},
+        {"role_id": "editor", "collection": "entries", "actions": ["list_entries", *writes]},
+    ]}
+    validated = validate_access_policy(policy, data_contract=data, design_surface_map=surface_map,
+                                       pack_authorization=authorization)
+    repaired = {"roles": roles, "grants": [{"role_id": "editor", "collection": "entries", "actions": writes}]}
+    assert validated == repaired
+    assert validate_access_policy(validated, data_contract=data, design_surface_map=surface_map,
+                                  pack_authorization=authorization) == validated
+    assert compiled_role_grants(validated, data_contract=data, pack_authorization=authorization) == [
+        {"id": "viewer", "permissions": []},
+        {"id": "editor", "permissions": ["content.manage"]},
+    ]
+
+    only_public = {"roles": roles, "grants": [policy["grants"][0]]}
+    assert validate_access_policy(only_public, data_contract=data, design_surface_map=surface_map,
+                                  pack_authorization=authorization) == {"roles": roles, "grants": []}
+
+    # Codex review: the cleanup runs after every check, so it hides neither an undeclared role nor a repeat.
+    typo = {"roles": roles, "grants": [{**policy["grants"][0], "role_id": "typo"}]}
+    with pytest.raises(ValueError, match="unknown role 'typo'"):
+        validate_access_policy(typo, data_contract=data, design_surface_map=surface_map,
+                               pack_authorization=authorization)
+    repeated_row = {"roles": roles, "grants": [policy["grants"][0], policy["grants"][0]]}
+    repeated_action = {"roles": roles, "grants": [
+        {"role_id": "viewer", "collection": "entries", "actions": ["list_entries", "list_entries"]},
+    ]}
+    for repeated in (repeated_row, repeated_action):
+        with pytest.raises(ValueError, match="repeats grant"):
+            validate_access_policy(repeated, data_contract=data, design_surface_map=surface_map,
+                                   pack_authorization=authorization)
 
 
 def test_selected_pack_data_cannot_be_forged_or_replaced(social):

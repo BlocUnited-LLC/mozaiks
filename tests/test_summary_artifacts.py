@@ -5,11 +5,12 @@ import pytest
 from mozaiksai.core.artifacts import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     extract_summary_payload,
     persist_summary_artifact,
     resolve_latest_artifact_version_refs,
 )
+from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 
 
 class _FakeArtifactStore:
@@ -27,7 +28,7 @@ class _FakeArtifactStore:
     ):
         data = {
             ("design_docs", "design_docs"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_design_docs_1",
                     app_id=app_id,
                     build_family="design_docs",
@@ -40,7 +41,7 @@ class _FakeArtifactStore:
                 )
             ],
             ("concept", "concept"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_concept_2",
                     app_id=app_id,
                     build_family="concept",
@@ -54,7 +55,7 @@ class _FakeArtifactStore:
                 )
             ],
             ("build_plan", "build_plan"): [
-                ArtifactVersionDoc(
+                BuildRecord(
                     _id="av_build_plan_1",
                     app_id=app_id,
                     build_family="build_plan",
@@ -75,13 +76,14 @@ class _FakeArtifactStore:
 
     async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
-        return ArtifactVersionDoc(
+        return BuildRecord(
             _id="av_design_docs_2",
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
             build_key=kwargs["build_key"],
             version_number=2,
             parent_build_record_id=kwargs.get("parent_build_record_id"),
+            files_manifest=kwargs["files_manifest"],
             lineage_root_id="av_design_docs_1",
             canonical_inputs_version=dict(kwargs.get("canonical_inputs_version") or {}),
             lifecycle_status=kwargs["lifecycle_status"],
@@ -129,6 +131,10 @@ async def test_persist_summary_artifact_registers_parent_inputs_and_summary_payl
     assert store.create_calls[0]["lifecycle_status"] == ArtifactLifecycleStatus.DRAFT
     assert store.create_calls[0]["validation_status"] == ArtifactValidationStatus.SKIPPED
     assert extract_summary_payload(artifact) == {"surface_map": {"surfaces": [{"surface_id": "dashboard"}]}}
+    assert verified_summary_payload(artifact) == extract_summary_payload(artifact)
+    artifact.commit_metadata.metadata["summary_payload"]["surface_map"]["surfaces"][0]["surface_id"] = "elsewhere"
+    with pytest.raises(ValueError, match="manifest"):
+        verified_summary_payload(artifact)
 
 
 # ── DRAFT suppression and first-run tests ─────────────────────────────────────
@@ -150,7 +156,7 @@ class _DraftOnlyArtifactStore:
         limit: int = 1,
     ):
         all_versions = [
-            ArtifactVersionDoc(
+            BuildRecord(
                 _id="av_concept_draft_1",
                 app_id=app_id,
                 build_family="concept",
@@ -169,7 +175,7 @@ class _DraftOnlyArtifactStore:
 
     async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
-        return ArtifactVersionDoc(
+        return BuildRecord(
             _id="av_new",
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],

@@ -169,30 +169,6 @@ class RuntimeUsageLedger:
         coll = await self._coll()
         await coll.update_one({"_id": event_id}, {"$setOnInsert": doc}, upsert=True)
 
-    async def purge_usage_for_app(self, *, app_id: str) -> int:
-        """Delete all usage events for a specific app. Called on app delete."""
-        resolved = coalesce_app_id(app_id=app_id)
-        if not resolved:
-            return 0
-        coll = await self._coll()
-        result = await coll.delete_many(build_app_scope_filter(str(resolved)))
-        deleted = int(getattr(result, "deleted_count", 0) or 0)
-        if deleted:
-            logger.info("[usage_ledger] purged %d events for app_id=%s", deleted, resolved)
-        return deleted
-
-    async def purge_orphaned_usage(self, *, known_app_ids: list[str]) -> int:
-        """Delete usage events for app_ids not in the provided list of known apps."""
-        if not known_app_ids:
-            return 0
-        normalized = [str(aid) for aid in known_app_ids if aid]
-        coll = await self._coll()
-        result = await coll.delete_many({"app_id": {"$nin": normalized}})
-        deleted = int(getattr(result, "deleted_count", 0) or 0)
-        if deleted:
-            logger.info("[usage_ledger] purged %d orphaned events (not in %d known apps)", deleted, len(normalized))
-        return deleted
-
     async def query_usage(
         self,
         *,
@@ -373,9 +349,4 @@ def get_runtime_usage_ledger() -> RuntimeUsageLedger:
     return _global_ledger
 
 
-__all__ = ["RuntimeUsageLedger", "get_runtime_usage_ledger", "summarize_usage_events", "purge_orphaned_usage"]
-
-
-async def purge_orphaned_usage(known_app_ids: list[str]) -> int:
-    """Module-level helper — purge usage events for apps not in known_app_ids."""
-    return await get_runtime_usage_ledger().purge_orphaned_usage(known_app_ids=known_app_ids)
+__all__ = ["RuntimeUsageLedger", "get_runtime_usage_ledger", "summarize_usage_events"]

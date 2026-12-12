@@ -158,6 +158,15 @@ def create_scaffold(
         app_name=app_name,
         preset=preset,
     )
+    build_context = target_dir / "build_context"
+    factory_root = resolve_factory_app_root()
+    if factory_root is not None and not build_context.exists():
+        offering = Path("billing_offering/context.yaml")
+        source = factory_root / "build_context" / offering
+        if source.is_file():
+            destination = build_context / offering
+            destination.parent.mkdir(parents=True)
+            shutil.copyfile(source, destination)
     return target_dir
 
 
@@ -441,7 +450,8 @@ def _current_mozaiks_version() -> str:
 
 def _env_example() -> str:
     return """# Mozaiks runtime
-# Gemini free-tier quotas and data terms apply. Use non-sensitive examples.
+# For free quota, use a Free Tier project: https://aistudio.google.com/projects
+# Keys from paid projects can incur charges. Use non-sensitive Free Tier examples.
 # Get a key: https://aistudio.google.com/api-keys
 GEMINI_API_KEY=
 LLM_PRIMARY_API_TYPE=google
@@ -496,7 +506,9 @@ Copy-Item .env.example .env
 ```
 
 Set `MONGO_URI` before running Studio. Set `GEMINI_API_KEY` before running real workflows.
-The default is Google `gemini-3.8-flash`, with free-tier quotas and data terms.
+The default is Google `gemini-3.8-flash`. For free quota, use a project shown as
+**Free Tier** in [Google AI Studio](https://aistudio.google.com/projects). A key
+from a paid project can incur charges for the same model.
 Use non-sensitive examples with the free tier; Google may use its inputs and
 outputs to improve its products. See [Google's API terms](https://ai.google.dev/gemini-api/terms).
 
@@ -1032,10 +1044,6 @@ def _build_ai_config(app_name: str, *, starter: bool) -> dict:
 
 def build_default_refinement_policy_config() -> dict:
     return deepcopy(_load_factory_refinement_policy_config())
-
-
-def build_default_control_plane_config() -> dict:
-    return build_default_refinement_policy_config()
 
 
 def build_default_shell_config(app_name: str) -> dict:

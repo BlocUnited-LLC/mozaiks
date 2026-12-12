@@ -17,34 +17,21 @@ For machine-readable output:
 python scripts/smoke_refinement_classifier.py --json
 ```
 
-To save a replay fixture:
+For a repeatable routing and impact check with fixed synthetic classifications:
 
 ```powershell
-python scripts/smoke_refinement_classifier.py --save-fixture
+python scripts/smoke_refinement_classifier.py --synthetic --json
 ```
 
-The fixture path is:
-
-```text
-tests/fixtures/refinement_classifier_smoke_output.json
-```
+The synthetic report identifies its mode and leaves the model and LLM profile unset.
+The live command reports the configured classifier and its observed output.
 
 ## Required Configuration
 
-The script uses the `classifier` LLM profile from
-`factory_app/app/config/ai.json`. Provide an LLM provider through the normal
-runtime configuration, usually:
-
-```powershell
-$env:OPENAI_API_KEY="..."
-```
-
-If the provider is stored in the configured runtime database or secret backend,
-that can be used instead. `CAPABILITY_LLM_API_BASE` may point at an
-OpenAI-compatible endpoint. Do not change model settings for this smoke.
-
-If no usable provider key is available, the script exits with a clear error and
-does not save a fixture.
+Synthetic mode runs without credentials. Live mode resolves the `classifier` profile in
+`factory_app/app/config/refinement_policy.yaml`. Its existing preflight checks for
+`OPENAI_API_KEY` in the environment. The selected provider also needs its own
+configured credentials. A missing preflight key exits before classification.
 
 ## Requests
 
@@ -73,18 +60,14 @@ The script validates that change classes are one of
 neutral path families are present; secret-bearing paths are not emitted; and no
 proprietary example terms appear in the output.
 
-## Fixture Replay
-
-Run:
+## Offline coverage
 
 ```powershell
-python -m pytest tests/test_live_refinement_classifier_smoke.py -q
+python -m pytest tests/test_live_refinement_classifier_smoke.py tests/test_refinement_execution_plan.py -q
 ```
 
-The live LLM test is skipped. If
-`tests/fixtures/refinement_classifier_smoke_output.json` exists, pytest replays
-and validates the fixture without calling the LLM. If the fixture is absent, the
-replay tests skip.
+These tests run all five cases through the current route resolver, check their impact
+sets, and construct execution plans from the resulting routes.
 
 ## Failure Meaning
 

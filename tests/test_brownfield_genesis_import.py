@@ -14,7 +14,6 @@ import pytest
 
 from factory_app.app.modules.app_registry.backend.schemas import GenesisImportClaim
 from factory_app.refinement_harness.tools._artifact_workspace import load_artifact_workspace
-from factory_app.refinement_harness.tools._bundle_workspace import load_bundle_workspace
 from factory_app.workflows._shared.platform.genesis_import import (
     GenesisImportError,
     PinnedSourceProvenance,
@@ -394,7 +393,7 @@ async def test_ambiguous_content_authority_cannot_be_read_as_baseline(import_sta
 
 
 @pytest.mark.asyncio
-async def test_harness_workspaces_read_verified_digest_before_mutable_workspace(import_state, tmp_path):
+async def test_harness_workspace_reads_verified_digest_before_mutable_workspace(import_state, tmp_path):
     raw, manifest = _source()
     draft = await _import(import_state, raw, manifest)
     mutable = tmp_path / "mutable"
@@ -405,17 +404,13 @@ async def test_harness_workspaces_read_verified_digest_before_mutable_workspace(
     artifact_workspace = await load_artifact_workspace(
         artifact_store=import_state[2], app_id=draft.app_id, build_record_id=draft.id,
     )
-    bundle_workspace = await load_bundle_workspace(
-        record_store=import_state[2], app_id=draft.app_id, build_record_id=draft.id,
-    )
-    for workspace in (artifact_workspace, bundle_workspace):
-        assert workspace["present"] is True
-        assert workspace["source"] == "content_digest:local"
-        assert json.loads(workspace["file_map"]["app.json"])["appId"] == "mozaiks-platform"
+    assert artifact_workspace["present"] is True
+    assert artifact_workspace["source"] == "content_digest:local"
+    assert json.loads(artifact_workspace["file_map"]["app.json"])["appId"] == "mozaiks-platform"
 
 
 @pytest.mark.asyncio
-async def test_harness_workspaces_fail_closed_on_corrupt_digest(import_state, tmp_path):
+async def test_harness_workspace_fails_closed_on_corrupt_digest(import_state, tmp_path):
     raw, manifest = _source()
     draft = await _import(import_state, raw, manifest)
     digest = draft.commit_metadata.metadata["content_digest"]
@@ -423,11 +418,7 @@ async def test_harness_workspaces_fail_closed_on_corrupt_digest(import_state, tm
     artifact_workspace = await load_artifact_workspace(
         artifact_store=import_state[2], app_id=draft.app_id, build_record_id=draft.id,
     )
-    bundle_workspace = await load_bundle_workspace(
-        record_store=import_state[2], app_id=draft.app_id, build_record_id=draft.id,
-    )
     assert artifact_workspace["reason"] == "content_digest_unavailable_or_invalid"
-    assert bundle_workspace["reason"] == "content_digest_unavailable_or_invalid"
 
 
 @pytest.mark.asyncio

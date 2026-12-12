@@ -92,37 +92,9 @@ async def test_create_build_record_persists_manifest_and_lineage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalidate_artifact_family_marks_versions_stale() -> None:
-    store = BuildRecordStore.__new__(BuildRecordStore)
-    versions_coll = MagicMock()
-    versions_coll.update_many = AsyncMock(return_value=MagicMock(modified_count=2))
-    store._coll = AsyncMock(return_value=versions_coll)
-
-    modified = await store.invalidate_artifact_family(
-        app_id="app-1",
-        artifact_kind="app_bundle",
-        artifact_key="primary",
-        reason="design changed upstream",
-        invalidated_by_version_id="av_new",
-        exclude_version_id="av_keep",
-    )
-
-    assert modified == 2
-    query, update = versions_coll.update_many.await_args.args
-    assert query["app_id"] == "app-1"
-    assert query["artifact_kind"] == "app_bundle"
-    assert query["artifact_key"] == "primary"
-    assert query["_id"] == {"$ne": "av_keep"}
-    assert update["$set"]["lifecycle_status"] == ArtifactLifecycleStatus.STALE.value
-    assert update["$set"]["invalidated_by_version_id"] == "av_new"
-    assert update["$set"]["invalidation_reason"] == "design changed upstream"
-    assert isinstance(update["$set"]["stale_at"], datetime)
-
-
-@pytest.mark.asyncio
 async def test_invalidate_artifact_version_refs_marks_only_targeted_known_versions() -> None:
     store = BuildRecordStore.__new__(BuildRecordStore)
-    store.mark_artifact_version_stale = AsyncMock(side_effect=[True, False, True])
+    store.mark_build_record_stale = AsyncMock(side_effect=[True, False, True])
 
     invalidated = await store.invalidate_artifact_version_refs(
         app_id="app-1",
@@ -136,9 +108,9 @@ async def test_invalidate_artifact_version_refs_marks_only_targeted_known_versio
     )
 
     assert invalidated == ["av_concept_1", "av_workflow_1"]
-    assert store.mark_artifact_version_stale.await_args_list[0].kwargs["artifact_version_id"] == "av_concept_1"
-    assert store.mark_artifact_version_stale.await_args_list[1].kwargs["artifact_version_id"] == "av_bundle_1"
-    assert store.mark_artifact_version_stale.await_args_list[2].kwargs["artifact_version_id"] == "av_workflow_1"
+    assert store.mark_build_record_stale.await_args_list[0].kwargs["build_record_id"] == "av_concept_1"
+    assert store.mark_build_record_stale.await_args_list[1].kwargs["build_record_id"] == "av_bundle_1"
+    assert store.mark_build_record_stale.await_args_list[2].kwargs["build_record_id"] == "av_workflow_1"
 
 
 @pytest.mark.asyncio
@@ -397,15 +369,9 @@ async def test_list_run_child_build_records_finds_one_runs_children_of_one_paren
 
 
 def _matches(document: dict, query: dict) -> bool:
-    """Whether ``document`` satisfies a Mongo filter built from equality, ``$gte``, ``$or`` and ``$and``."""
+    """Whether ``document`` satisfies a Mongo filter built from equality and ``$gte``."""
     for key, condition in query.items():
-        if key == "$or":
-            if not any(_matches(document, branch) for branch in condition):
-                return False
-        elif key == "$and":
-            if not all(_matches(document, branch) for branch in condition):
-                return False
-        elif isinstance(condition, dict):
+        if isinstance(condition, dict):
             value = document.get(key)
             if set(condition) != {"$gte"} or value is None or not value >= condition["$gte"]:
                 return False
@@ -460,90 +426,3 @@ async def test_list_build_records_filters_by_family_key_status_and_last_write() 
     assert "updated_at" not in query
     assert _matches({**in_scope, "build_key": "app_intelligence_workspace"}, query)
     assert not _matches({**in_scope, "build_family": "workflow_bundle"}, query)
-
-
-@pytest.mark.asyncio
-async def test_get_stale_artifact_families_returns_stale_without_current() -> None:
-    """Families with a STALE version but no CURRENT version are returned."""
-    store = BuildRecordStore.__new__(BuildRecordStore)
-    versions_coll = MagicMock()
-    versions_coll.distinct = AsyncMock(
-        side_effect=[
-            ["design_docs", "workflow_bundle"],  # stale query
-            ["workflow_bundle"],                 # current query -- workflow_bundle was rebuilt
-        ]
-    )
-    store._coll = AsyncMock(return_value=versions_coll)
-    store._ensure_client = AsyncMock()
-
-    result = await store.get_stale_artifact_families(app_id="app-1")
-
-    # workflow_bundle has a CURRENT version, so it is not stale
-    # design_docs has no CURRENT version, so it remains stale
-    assert result == ["design_docs"]
-    assert versions_coll.distinct.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_get_current_artifact_version_refs_returns_highest_current_per_kind() -> None:
-    """Returns the highest-versioned CURRENT artifact_version_id for each kind."""
-    store = BuildRecordStore.__new__(BuildRecordStore)
-    versions_coll = MagicMock()
-    cursor = MagicMock()
-    # sort() returns cursor; to_list() returns rows sorted by version_number desc
-    cursor.sort.return_value = cursor
-    cursor.to_list = AsyncMock(
-        return_value=[
-            {"_id": "av_concept_2", "artifact_kind": "concept", "version_number": 2},
-            {"_id": "av_concept_1", "artifact_kind": "concept", "version_number": 1},
-            {"_id": "av_design_1", "artifact_kind": "design_docs", "version_number": 1},
-        ]
-    )
-    versions_coll.find.return_value = cursor
-    store._coll = AsyncMock(return_value=versions_coll)
-    store._ensure_client = AsyncMock()
-
-    refs = await store.get_current_artifact_version_refs(app_id="app-1")
-
-    # concept -> highest version (av_concept_2); design_docs -> only version
-    assert refs == {"concept": "av_concept_2", "design_docs": "av_design_1"}
-    # confirm only CURRENT versions were queried
-    query = versions_coll.find.call_args.args[0]
-    assert query["lifecycle_status"] == ArtifactLifecycleStatus.CURRENT.value
-    assert query["app_id"] == "app-1"
-
-
-@pytest.mark.asyncio
-async def test_get_current_artifact_version_refs_returns_empty_when_no_current() -> None:
-    """Returns empty dict when no CURRENT artifact versions exist."""
-    store = BuildRecordStore.__new__(BuildRecordStore)
-    versions_coll = MagicMock()
-    cursor = MagicMock()
-    cursor.sort.return_value = cursor
-    cursor.to_list = AsyncMock(return_value=[])
-    versions_coll.find.return_value = cursor
-    store._coll = AsyncMock(return_value=versions_coll)
-    store._ensure_client = AsyncMock()
-
-    refs = await store.get_current_artifact_version_refs(app_id="app-1")
-
-    assert refs == {}
-
-
-@pytest.mark.asyncio
-async def test_get_stale_artifact_families_clears_when_all_rebuilt() -> None:
-    """If every stale family has a CURRENT version, the list is empty."""
-    store = BuildRecordStore.__new__(BuildRecordStore)
-    versions_coll = MagicMock()
-    versions_coll.distinct = AsyncMock(
-        side_effect=[
-            ["design_docs"],   # stale query
-            ["design_docs"],   # current query -- rebuilt successfully
-        ]
-    )
-    store._coll = AsyncMock(return_value=versions_coll)
-    store._ensure_client = AsyncMock()
-
-    result = await store.get_stale_artifact_families(app_id="app-1")
-
-    assert result == []

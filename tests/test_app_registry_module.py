@@ -33,7 +33,7 @@ class _FakeRepo:
     def __init__(self) -> None:
         self.record = None
 
-    async def upsert_app_record(self, **kwargs):  # noqa: ANN003
+    async def upsert_app_record(self, **kwargs):
         self.record = {
             "build_registry_id": "appreg_1",
             "app_id": kwargs["app_id"],
@@ -51,7 +51,7 @@ class _FakeRepo:
         }
         return self.record
 
-    async def update_lifecycle_state(self, **kwargs):  # noqa: ANN003
+    async def update_lifecycle_state(self, **kwargs):
         if self.record is None:
             return None
         self.record = {

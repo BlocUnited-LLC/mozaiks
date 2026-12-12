@@ -494,9 +494,12 @@ def test_plan_review_rejects_a_cycle_instead_of_removing_a_required_dependency()
     plan["build_tasks"][0]["depends_on"] = ["t_services"]
     _repair_coverage(plan, _coverage_context())
 
-    with pytest.raises(ValueError, match="dependency cycle detected"):
+    with pytest.raises(ValueError, match="dependency cycle detected") as rejected:
         validate_plan_dependencies(plan, _coverage_context())
     assert plan["build_tasks"][0]["depends_on"] == ["t_services"]
+    # The 2026-12-03 live run repeated a cycle three times when the message listed only the
+    # unordered items; it now names the loop to break.
+    assert "One cycle is t_contract -> t_services -> t_contract" in str(rejected.value)
 
 
 @pytest.mark.parametrize("mode", [{"build_mode": "revision"}, {"brownfield_build_path": True}])

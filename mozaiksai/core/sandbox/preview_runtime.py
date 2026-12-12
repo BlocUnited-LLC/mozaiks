@@ -29,21 +29,29 @@ from mozaiksai.resources import (
 _STATE_ROOT = Path("/tmp/mozaiks-preview")
 _PID_PATH = _STATE_ROOT / "supervisor.pid"
 _LOG_PATH = _STATE_ROOT / "runtime.log"
+_START_ERROR_PATH = _STATE_ROOT / "start-error.txt"
+# ``check`` exits with this code when ``start`` stopped on a configuration error;
+# the manager then fails at once with that message instead of waiting out readiness.
+REPORTED_START_ERROR_EXIT = 3
+
+
+class PreviewConfigurationError(ValueError):
+    """The preview cannot start until its configuration changes; the message is safe to show."""
 
 
 def preview_environment(app_root: Path, *, preview_url: str) -> dict[str, str]:
     manifest = json.loads((app_root / "app.json").read_text(encoding="utf-8"))
     app_id = manifest.get("appId")
     if not isinstance(app_id, str) or not app_id:
-        raise ValueError("Preview requires app.json with appId")
+        raise PreviewConfigurationError("Preview requires app.json with appId")
     auth_contract = load_app_auth_contract(app_root, auth_required=manifest.get("authRequired", True))
     web_shell = resolve_web_shell_root()
     chat_ui = resolve_chat_ui_root()
     factory = resolve_factory_app_root()
     if web_shell is None or chat_ui is None or factory is None:
-        raise ValueError("Preview image is missing packaged Mozaiks frontend resources")
+        raise PreviewConfigurationError("Preview image is missing packaged Mozaiks frontend resources")
     if not (web_shell / "node_modules/vite/bin/vite.js").is_file():
-        raise ValueError("Preview image is missing installed web shell dependencies")
+        raise PreviewConfigurationError("Preview image is missing installed web shell dependencies")
 
     env = os.environ.copy()
     env.update({
@@ -83,18 +91,18 @@ def preview_environment(app_root: Path, *, preview_url: str) -> dict[str, str]:
         env.pop("AUTH_ANON_ROLES", None)
     else:
         if env.get("AUTH_ENABLED", "true").lower() not in {"true", "1", "yes", "on"}:
-            raise ValueError("Authenticated app previews cannot disable authentication")
+            raise PreviewConfigurationError("Authenticated app previews cannot disable authentication")
         env["AUTH_ENABLED"] = "true"
         if not env.get("VITE_OIDC_AUTHORITY"):
-            raise ValueError("Configure preview VITE_OIDC_AUTHORITY for this authenticated app")
+            raise PreviewConfigurationError("Configure preview VITE_OIDC_AUTHORITY for this authenticated app")
         if not (env.get("MOZAIKS_OIDC_AUTHORITY") or (env.get("AUTH_ISSUER") and env.get("AUTH_JWKS_URL"))):
-            raise ValueError("Configure preview runtime OIDC authority or issuer/JWKS settings")
+            raise PreviewConfigurationError("Configure preview runtime OIDC authority or issuer/JWKS settings")
         audience = env.get("AUTH_AUDIENCE", "").strip()
         browser_client = env.get("VITE_OIDC_CLIENT_ID", "").strip()
         if not audience or not browser_client:
-            raise ValueError("Configure preview AUTH_AUDIENCE and VITE_OIDC_CLIENT_ID")
+            raise PreviewConfigurationError("Configure preview AUTH_AUDIENCE and VITE_OIDC_CLIENT_ID")
         if audience == browser_client:
-            raise ValueError("Preview AUTH_AUDIENCE must differ from VITE_OIDC_CLIENT_ID")
+            raise PreviewConfigurationError("Preview AUTH_AUDIENCE must differ from VITE_OIDC_CLIENT_ID")
     return env
 
 
@@ -207,11 +215,22 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=3000)
     args = parser.parse_args()
     if args.action == "check":
+        if _START_ERROR_PATH.is_file():
+            print(_START_ERROR_PATH.read_text(encoding="utf-8")[:500])
+            return REPORTED_START_ERROR_EXIT
         return 0 if check_ready(port=args.port, app_root=args.app_root) else 1
     if args.action == "stop":
         stop_runtime()
         return 0
-    return run_runtime(app_root=args.app_root.resolve(), preview_url=args.preview_url.rstrip("/"))
+    _START_ERROR_PATH.unlink(missing_ok=True)
+    try:
+        return run_runtime(app_root=args.app_root.resolve(), preview_url=args.preview_url.rstrip("/"))
+    except PreviewConfigurationError as exc:
+        # Only these authored configuration messages are reported to Studio; process
+        # output can carry arguments or credentials and stays in the runtime log.
+        _STATE_ROOT.mkdir(parents=True, exist_ok=True)
+        _START_ERROR_PATH.write_text(str(exc), encoding="utf-8")
+        raise
 
 
 if __name__ == "__main__":

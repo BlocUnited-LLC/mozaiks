@@ -9,14 +9,6 @@ Covers:
     - whitespace-only string → None (stripped to empty)
     - non-string non-WorkflowDependency → None
 
-  journey_next_step:
-    - empty/None current_workflow → None
-    - current workflow not in any group → None
-    - current workflow is in last group → None
-    - current workflow is in first group → returns first workflow of second group
-    - current workflow is in middle group → returns first workflow of next group
-    - groups with current in middle → next group's first entry returned
-
   list_workflow_ids:
     - empty pack → []
     - pack with one workflow → [workflow_id]
@@ -29,10 +21,6 @@ Covers:
 
   list_entrypoints:
     - pack with entrypoints → list returned
-    - empty pack → []
-
-  list_transitions:
-    - pack with transitions → list returned
     - empty pack → []
 
   get_workflow_sequence:
@@ -69,9 +57,7 @@ from mozaiksai.core.workflow.pack.config import (
     get_workflow_entry,
     get_workflow_sequence,
     infer_auto_workflow_sequence_for_start,
-    journey_next_step,
     list_entrypoints,
-    list_transitions,
     list_workflow_ids,
 )
 from mozaiksai.core.workflow.pack.schema import (
@@ -134,47 +120,6 @@ class TestNormalizeDependencySpec:
 
     def test_int_returns_none(self):
         assert _normalize_dependency_spec(42) is None  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# 2. journey_next_step
-# ---------------------------------------------------------------------------
-
-class TestJourneyNextStep:
-    def test_empty_current_workflow_returns_none(self):
-        j = _journey(["wf_a"], ["wf_b"])
-        assert journey_next_step(j, "") is None
-
-    def test_none_current_workflow_returns_none(self):
-        j = _journey(["wf_a"], ["wf_b"])
-        assert journey_next_step(j, None) is None  # type: ignore[arg-type]
-
-    def test_current_not_in_any_group_returns_none(self):
-        j = _journey(["wf_a"], ["wf_b"])
-        assert journey_next_step(j, "wf_c") is None
-
-    def test_current_is_last_group_returns_none(self):
-        j = _journey(["wf_a"], ["wf_b"])
-        assert journey_next_step(j, "wf_b") is None
-
-    def test_current_is_first_returns_second(self):
-        j = _journey(["wf_a"], ["wf_b"])
-        assert journey_next_step(j, "wf_a") == "wf_b"
-
-    def test_middle_step_returns_next(self):
-        j = _journey(["wf_a"], ["wf_b"], ["wf_c"])
-        assert journey_next_step(j, "wf_b") == "wf_c"
-
-    def test_next_group_first_workflow_returned(self):
-        # When the next group has multiple workflows, return the first
-        j = GlobalJourney(
-            id="j",
-            steps=[
-                JourneyStepGroup(workflows=["wf_a"]),
-                JourneyStepGroup(workflows=["wf_b", "wf_c"]),
-            ],
-        )
-        assert journey_next_step(j, "wf_a") == "wf_b"
 
 
 # ---------------------------------------------------------------------------
@@ -262,27 +207,6 @@ class TestListEntrypoints:
         )
         result = list_entrypoints(pack)
         assert result == [ep]
-
-
-# ---------------------------------------------------------------------------
-# 6. list_transitions
-# ---------------------------------------------------------------------------
-
-class TestListTransitions:
-    def test_empty_pack_returns_empty(self):
-        assert list_transitions(_empty_pack()) == []
-
-    def test_transitions_returned(self):
-        t = WorkflowTransition(id="t1", transition_type="workflow_complete")
-        pack = GlobalPackGraph(
-            version=3,
-            workflows=[],
-            journeys=[],
-            entrypoints=[],
-            transitions=[t],
-        )
-        result = list_transitions(pack)
-        assert result == [t]
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from ag2 import Agent
+from ag2.config.gemini.mappers import response_proto_to_config
 from ag2.response import PromptedSchema
+from ag2.response.schema import ResponseSchema
 from pydantic import ValidationError
 
 from mozaiksai.core.adapters.ag2_agent_runner import AG2StructuredAgentRunner
@@ -45,6 +47,39 @@ def _factory_schema(contract, mode=None):
         agent_config={"structured_outputs_required": True}, structured_model_cls=contract,
         llm_config_dict=config,
     )
+
+
+def _object_schemas(node):
+    if isinstance(node, dict):
+        if isinstance(node.get("properties"), dict):
+            yield node
+        for value in node.values():
+            yield from _object_schemas(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _object_schemas(value)
+
+
+def test_native_gemini_sends_every_property_as_required_and_keeps_acceptance(contract):
+    """Live run 19 (2026-12-04): Gemini left the optional pack_partition_reason out of PatternAgent's
+    selection 10 times in 15, so AgentGenerator failed three attempts with an empty rationale."""
+    pattern = get_structured_outputs_for_workflow("AgentGenerator")["PatternAgent"]
+    wire = _prepare_response_schema_for_agent(
+        workflow_name="AgentGenerator", agent_name="PatternAgent",
+        agent_config={"structured_outputs_required": True}, structured_model_cls=pattern,
+        llm_config_dict={"config_list": [{"api_type": "google", "model": "gemini-test"}]},
+    )
+    schema = response_proto_to_config(ResponseSchema(wire))["response_json_schema"]
+    objects = list(_object_schemas(schema))
+    assert objects and all(set(node.get("required") or []) == set(node["properties"]) for node in objects)
+    selection = next(node for node in objects if "pack_partition_reason" in node["properties"])
+    assert {"type": "null"} in selection["properties"]["pack_partition_reason"]["anyOf"]
+
+    accepted = pattern.model_json_schema()
+    assert "pack_partition_reason" not in accepted["$defs"]["PatternSelection"]["required"]
+    parsed = pattern.model_validate({"PatternSelection": {
+        "is_multi_workflow": False, "pack_name": "Notes", "workflows": []}})
+    assert parsed.PatternSelection.pack_partition_reason is None
 
 
 def test_native_default_keeps_canonical_anthropic_model(contract):

@@ -41,10 +41,10 @@ import pytest
 
 pytest.importorskip("factory_app.workflows.AppGenerator.tools.app_plan_review")
 
-from factory_app.workflows.AppGenerator.tools.app_plan_review import (  # noqa: E402
+from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     validate_plan_origins,
 )
-from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge  # noqa: E402
+from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 
 GENERATED = "generated_module"
 

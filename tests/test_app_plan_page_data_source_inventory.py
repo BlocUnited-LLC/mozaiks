@@ -31,6 +31,8 @@ from factory_app.workflows.AppGenerator.tools.module_entitlement_gates import (
 )
 from factory_app.workflows.AppGenerator.tools.plan_page_data_sources import (
     drop_unapproved_page_data_sources,
+    validate_page_status_companions,
+    validate_realizable_page_data_sources,
 )
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     PackIntegrityError,
@@ -47,6 +49,7 @@ from mozaiksai.core.workflow.generator_support.module_role_grants import verifie
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
 )
+from mozaiksai.core.workflow.ui_primitives import get_page_ui_primitives_reading_module_data
 from tests.reviewed_pack_fixture import registered_pack_fixture, reviewed_pack_fixture
 from tests.test_continuous_deterministic_materialization import _load_models
 
@@ -164,6 +167,88 @@ def test_live_plan_drops_the_unapproved_source_and_changes_nothing_else(caplog):
     assert page_task["initial_message"].count("\n\n" + removed_source_note) == 1
     page_task["initial_message"] = page_task["initial_message"].replace("\n\n" + removed_source_note, "", 1)
     assert cached == expected
+
+
+def test_a_binding_on_a_static_primitive_is_refused_with_the_primitives_that_load_data():
+    """The 2026-12-04 live run planned its notes list as a Timeline bound to note_storage/list_notes. Timeline
+    renders only static items, so the page shipped placeholder entries and never showed a saved note."""
+    fixture = _fixture()
+    plan = deepcopy(fixture["AppBuildPlan"])
+    validate_realizable_page_data_sources(plan, None)  # the recorded plan binds only through data primitives
+
+    hint = next(
+        hint for page in plan["pages"] for hint in page.get("sections_hint") or []
+        if hint.get("section_id_hint") == "recent_activities"
+    )
+    hint["primitive"] = "Timeline"
+    context = _context(fixture["context_variables"])
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+
+    assert result["outcome"] == "needs_revision", result
+    message = result["error"]
+    assert ("Dashboard section 'recent_activities' binds tasks/list_tasks on Timeline, "
+            "which renders only static content") in message
+    assert "(DataTable, Grid, Metric, PricingCatalog, ResourceTable, SummaryStrip)" in message
+    assert "set data_source to null when the section is static" in message
+    assert not context.get("app_task_batch_items")
+
+
+def test_a_custom_react_page_may_bind_a_static_primitive_because_its_code_loads_the_records():
+    plan = deepcopy(_fixture()["AppBuildPlan"])
+    page = plan["pages"][0]
+    page["ui_surface"] = "custom_react_page"
+    page["sections_hint"][1]["primitive"] = "Timeline"
+
+    validate_realizable_page_data_sources(plan, None)
+
+
+def _notes_plan(page_type="record_list", surface="declarative_page", data_source=True):
+    """The notes page live run 28a planned (2026-12-05), reduced to its sections."""
+    source = {"module_id": "note_storage", "action_id": "list_notes"} if data_source else None
+    return {"pages": [{
+        "name": "Notes", "route": "/notes", "ui_surface": surface, "page_type_hint": page_type,
+        "sections_hint": [
+            {"primitive": "PageHeader", "data_source": None, "section_id_hint": "notes-header"},
+            {"primitive": "Form", "data_source": None, "section_id_hint": "create-note-form"},
+            {"primitive": "InlineEmptyState", "data_source": None, "section_id_hint": "empty-archive-state"},
+            {"primitive": "DataTable", "data_source": source, "section_id_hint": "notes-feed"},
+        ],
+    }]}
+
+
+def test_a_status_section_beside_a_live_table_is_refused_at_plan_review():
+    """Run 28a planned an InlineEmptyState beside the notes DataTable; the page built it, the bundle scan
+    refused it, and two repair rounds could not clear it before the build failed."""
+    with pytest.raises(ValueError) as refused:
+        validate_page_status_companions(_notes_plan(), None)
+    message = str(refused.value)
+    assert ("Notes section 'empty-archive-state' plans an unconditional InlineEmptyState "
+            "beside the live table 'notes-feed'") in message
+    assert "config.empty" in message and "remove the section" in message
+    with pytest.raises(ValueError):
+        validate_page_status_companions(_notes_plan(page_type="analytics_dashboard"), None)
+
+
+@pytest.mark.parametrize("plan", [
+    _notes_plan(page_type="detail"),
+    _notes_plan(surface="custom_react_page"),
+    _notes_plan(data_source=False),
+], ids=["not-a-list-page", "custom-react-page", "static-table"])
+def test_a_status_section_is_allowed_where_no_live_table_owns_the_state(plan):
+    validate_page_status_companions(plan, None)
+
+
+def test_the_planner_prompt_warns_against_status_sections_beside_a_live_table():
+    prompt = (ROOT / "factory_app/workflows/AppGenerator/agents.yaml").read_text(encoding="utf-8")
+    assert "plan no InlineEmptyState, LoadingState or ErrorState section" in prompt
+
+
+def test_the_planner_prompt_names_exactly_the_primitives_that_load_module_data():
+    readers = get_page_ui_primitives_reading_module_data()
+    assert readers == {"DataTable", "Grid", "Metric", "PricingCatalog", "ResourceTable", "SummaryStrip"}
+    prompt = (ROOT / "factory_app/workflows/AppGenerator/agents.yaml").read_text(encoding="utf-8")
+    names = ", ".join(sorted(readers)[:-1]) + f", and {sorted(readers)[-1]}"
+    assert f"only {names} load module records" in prompt
 
 
 def test_an_unknown_module_is_dropped_and_the_note_names_the_approved_modules():

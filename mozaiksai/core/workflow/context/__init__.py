@@ -67,13 +67,6 @@ async def _load_context_async(workflow_name: str, app_id):  # type: ignore[no-un
     return await _impl(workflow_name, app_id)
 
 
-def create_minimal_context(workflow_name: str, app_id):  # type: ignore[no-untyped-def]
-    return _create_minimal_context(workflow_name, app_id)
-
-
-async def load_context_async(workflow_name: str, app_id):  # type: ignore[no-untyped-def]
-    return await _load_context_async(workflow_name, app_id)
-
 __all__ = [
     "create_context_container",
     "AGENT_TEXT_WRITER",
@@ -108,6 +101,4 @@ __all__ = [
     "load_context_variables_config",
     "_create_minimal_context",
     "_load_context_async",
-    "create_minimal_context",
-    "load_context_async",
 ]

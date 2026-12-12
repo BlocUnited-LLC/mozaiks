@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any, Literal
@@ -161,7 +160,34 @@ class ControlPlaneConfig(BaseModel):
         if not isinstance(model, str) or not model.strip():
             raise ValueError(f"{owner} LLM profile '{profile_id}' requires a non-empty model")
         if self.model_override is not None:
-            return refinement_model_config(self.model_override)
+            selected = refinement_model_config(self.model_override)
+            use_responses = bool(selected.get("use_responses_api", selected.get("responses_api", False)))
+            profile_responses = bool(llm_config.get("use_responses_api", llm_config.get("responses_api", False)))
+            if llm_config.get("api_type") == "google":
+                # The Studio selector uses bare IDs. Gemini also accepts models/<id>.
+                model = model.removeprefix("models/")
+            if (
+                (llm_config.get("api_type"), model) == (selected["api_type"], selected["model"])
+                and profile_responses == use_responses
+            ):
+                # Keep only the matching protocol's operator-owned transport
+                # settings. The saved selector does not supply these values.
+                protocol_options: tuple[str, ...]
+                if selected["api_type"] == "google":
+                    protocol_options = ("api_version", "max_output_tokens", "thinking_level")
+                elif use_responses:
+                    protocol_options = ("max_output_tokens", "store")
+                else:
+                    protocol_options = ("max_completion_tokens", "max_tokens")
+                selected.update({
+                    key: llm_config[key]
+                    for key in (
+                        "base_url", "max_retries", "retry_count", "schema_validation_retries",
+                        *protocol_options,
+                    )
+                    if key in llm_config
+                })
+            return selected
         return dict(llm_config)
 
     def resolve_capability_llm_config(self, capability: str) -> dict[str, Any]:
@@ -179,37 +205,6 @@ class ControlPlaneConfig(BaseModel):
             profile_id=self.contract_surface.regeneration_llm_profile,
             owner="contract_surface.regeneration_llm_profile",
         )
-
-
-def resolve_ai_config_path(app_root: Path | None = None) -> Path:
-    if app_root is not None:
-        return (app_root / "config" / "ai.json").resolve()
-
-    active_root = resolve_active_app_root()
-    active_path = (active_root / "config" / "ai.json").resolve()
-    if active_path.exists():
-        return active_path
-
-    factory_root = resolve_factory_app_root()
-    if factory_root is not None:
-        factory_path = (factory_root / "app" / "config" / "ai.json").resolve()
-        if factory_path.exists():
-            return factory_path
-
-    return active_path
-
-
-def load_ai_config_json(app_root: Path | None = None) -> dict[str, Any]:
-    ai_path = resolve_ai_config_path(app_root)
-    if not ai_path.exists():
-        return {}
-
-    try:
-        data = json.loads(ai_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("AI_CONFIG_LOAD_FAILED %s: %s", ai_path, exc)
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def resolve_refinement_policy_config_path(app_root: Path | None = None) -> Path:
@@ -270,12 +265,5 @@ def load_control_plane_config(app_root: Path | None = None) -> ControlPlaneConfi
     return cfg
 
 
-def load_refinement_policy_config_yaml(app_root: Path | None = None) -> dict[str, Any]:
-    return load_control_plane_config_yaml(app_root)
-
-
 def load_refinement_policy_config(app_root: Path | None = None) -> ControlPlaneConfig:
     return load_control_plane_config(app_root)
-
-
-resolve_control_plane_runtime_config_path = resolve_refinement_policy_config_path

@@ -52,7 +52,7 @@ async def test_model_catalog_and_selection_are_scoped_and_only_return_public_fie
         assert actual == {**options, "selected": selected}
         coll.update_one.assert_awaited_with(
             {**scope, "status": 0, "run_build_binding.refinement_model": None,
-             "workflow_run_model": None, "workflow_ui_state.pending_input_request": None},
+             "workflow_run_model": None},
             {"$set": {"workflow_model": selected, "workflow_model_rebind_pending": False}},
         )
 
@@ -94,15 +94,11 @@ async def test_removed_unlisted_and_pinned_models(room):
 
 
 @pytest.mark.asyncio
-async def test_input_requests_and_active_turns_cannot_change_model(room, monkeypatch):
+async def test_active_turns_cannot_change_model(room, monkeypatch):
     coll, args = room
-    transport = SimpleNamespace(_input_request_registries={"chat-1": {"request-1": object()}}, get_live_ag2_workflow_run=lambda _: None)
+    transport = SimpleNamespace(get_live_ag2_workflow_run=lambda _: None)
     monkeypatch.setattr(chat.runtime_app, "simple_transport", transport)
     choice = chat.WorkflowModelSelection(model="ollama:local")
-    with pytest.raises(HTTPException) as exc:
-        await chat._workflow_model_options(*args, choice)
-    assert exc.value.status_code == 409
-    transport._input_request_registries.clear()
     monkeypatch.setenv("DISTRIBUTED_LOCK_MAX_RETRIES", "0")
     async with chat_execution_lease(app_id="app-1", chat_id="chat-1"):
         with pytest.raises(HTTPException) as exc:
@@ -148,7 +144,7 @@ async def test_put_checks_durable_and_local_position_before_mutating(room, monke
     monkeypatch.setattr(chat.runtime_app.persistence_manager, "chat_has_resumable_run", AsyncMock(return_value=started))
     live = SimpleNamespace(can_rebind_model=AsyncMock(return_value=live_idle)) if live_idle is not None else None
     monkeypatch.setattr(chat.runtime_app, "simple_transport", SimpleNamespace(
-        get_live_ag2_workflow_run=lambda _: live, _input_request_registries={},
+        get_live_ag2_workflow_run=lambda _: live,
     ))
     if accepted:
         response = await chat._workflow_model_options(*args, chat.WorkflowModelSelection(model=None))
@@ -207,7 +203,7 @@ async def test_locked_workflow_model_cannot_change_across_turns(room, monkeypatc
     options = await chat.get_workflow_model(*args)
     assert options == {
         "locked": True, "selected": "openai", "default": "openai",
-        "models": [{"id": "openai", "label": "GPT-5 Nano"}],
+        "models": [{"id": "openai", "label": "GPT-6 Luna"}],
     }
     with pytest.raises(HTTPException) as exc:
         await chat.set_workflow_model(*args[:3], chat.WorkflowModelSelection(model=None), args[3])
@@ -275,7 +271,10 @@ async def test_bound_model_resolves_one_provider_without_a_catalog_fallback(monk
     gemini = await llm_config.resolve_workflow_model("gemini")
     openai = await llm_config.resolve_workflow_model("openai")
     assert gemini == {"api_type": "google", "model": "gemini-3.8-flash", "api_key": "fake-google"}
-    assert openai == {"api_type": "openai", "model": "gpt-5-nano", "api_key": "fake-openai"}
+    assert openai == {
+        "api_type": "openai", "model": "gpt-6-luna", "use_responses_api": True,
+        "reasoning": {"effort": "medium"}, "api_key": "fake-openai",
+    }
     del keys["openai"]
     assert await llm_config.resolve_workflow_model("openai") is None
     fallback.assert_not_awaited()

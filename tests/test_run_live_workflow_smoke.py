@@ -10,7 +10,6 @@ import pytest
 
 from scripts.run_live_workflow_smoke import (
     SmokeResult,
-    _await_workflow_with_pending_input_fallback,
     _build_tool_call_response_payload,
     _build_trigger_meta,
     _build_uvicorn_config,
@@ -295,21 +294,13 @@ class _LaggyWebSocket:
             raise TimeoutError("no more events")
         step = self._steps.pop(0)
         if step == "lag":
+            # A quiet gap: nothing arrives for a while, then the stream resumes.
             await asyncio.sleep(1.0)
-            raise AssertionError("lag step should be cancelled by wait_for before returning")
+            return await self.recv()
         return json.dumps(step)
 
     async def send(self, raw: str) -> None:
         self.sent.append(json.loads(raw))
-
-
-class _FakeTransport:
-    def __init__(self) -> None:
-        self.responses: list[tuple[str, dict]] = []
-
-    async def submit_tool_call_response(self, request_id: str, response: dict) -> bool:
-        self.responses.append((request_id, response))
-        return True
 
 
 @pytest.mark.asyncio
@@ -525,214 +516,14 @@ async def test_collect_events_keeps_waiting_through_quiet_gap_when_workflow_is_s
         ]
     )
 
-    async def _pending_input_provider():
-        return None
-
     events = await _collect_events(
         websocket,
         chat_id="chat-test-lag",
         timeout_seconds=2.5,
-        pending_input_provider=_pending_input_provider,
     )
 
     assert [event["type"] for event in events] == ["chat.text", "chat.run_complete"]
     assert websocket.sent == []
-
-
-@pytest.mark.asyncio
-async def test_collect_events_responds_to_persisted_pending_input_when_websocket_goes_quiet() -> None:
-    websocket = _FakeWebSocket(
-        [
-            {
-                "type": "chat.text",
-                "data": {
-                    "agent": "ProjectOverviewAgent",
-                    "content": "Review the agent flow below, then reply in chat with approval or requested changes.",
-                },
-            }
-        ]
-    )
-    pending_request = {
-        "request_id": "tc-persisted",
-        "tool_name": "UserInputRequest",
-        "component_type": "UserInputRequest",
-        "interaction_type": "input_request",
-        "prompt": "",
-    }
-
-    async def _pending_input_provider():
-        return pending_request
-
-    events = await _collect_events(
-        websocket,
-        chat_id="chat-test-persisted",
-        timeout_seconds=0.1,
-        assistant_reply_rules=[
-            {
-                "contains": "Review the agent flow below",
-                "reply": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            }
-        ],
-        pending_input_provider=_pending_input_provider,
-    )
-
-    assert [event["type"] for event in events] == ["chat.text"]
-    assert websocket.sent == [
-        {
-            "type": "tool_call_response",
-            "tool_call_id": "tc-persisted",
-            "response": {
-                "status": "submitted",
-                "text": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_input": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_response": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            },
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_collect_events_deduplicates_persisted_pending_input_and_late_tool_call() -> None:
-    websocket = _LaggyWebSocket(
-        [
-            {
-                "type": "chat.text",
-                "data": {
-                    "agent": "ProjectOverviewAgent",
-                    "content": "Review the agent flow below, then reply in chat with approval or requested changes.",
-                },
-            },
-            "lag",
-            {
-                "type": "chat.tool_call",
-                "data": {
-                    "tool_call_id": "tc-dedupe",
-                    "tool_name": "UserInputRequest",
-                    "component_type": "UserInputRequest",
-                    "interaction_type": "input_request",
-                    "awaiting_response": True,
-                    "payload": {
-                        "interaction_type": "input_request",
-                        "component_type": "UserInputRequest",
-                        "prompt": "",
-                    },
-                },
-            },
-        ]
-    )
-    pending_request = {
-        "request_id": "tc-dedupe",
-        "tool_name": "UserInputRequest",
-        "component_type": "UserInputRequest",
-        "interaction_type": "input_request",
-        "prompt": "",
-        "assistant_message": "Review the agent flow below, then reply in chat with approval or requested changes.",
-    }
-
-    async def _pending_input_provider():
-        return pending_request
-
-    events = await _collect_events(
-        websocket,
-        chat_id="chat-test-dedupe",
-        timeout_seconds=2.5,
-        assistant_reply_rules=[
-            {
-                "contains": "Review the agent flow below",
-                "reply": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            }
-        ],
-        pending_input_provider=_pending_input_provider,
-    )
-
-    assert [event["type"] for event in events] == ["chat.text", "chat.tool_call"]
-    assert websocket.sent == [
-        {
-            "type": "tool_call_response",
-            "tool_call_id": "tc-dedupe",
-            "response": {
-                "status": "submitted",
-                "text": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_input": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_response": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            },
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_await_workflow_with_pending_input_fallback_submits_direct_response() -> None:
-    transport = _FakeTransport()
-    workflow_wait_task = asyncio.create_task(asyncio.sleep(1.1, result={"run_status": "completed"}))
-
-    async def _pending_input_provider():
-        return {
-            "request_id": "tc-direct",
-            "assistant_message": "Review the agent flow below and approve it.",
-        }
-
-    reply_state = {
-        "reply_queue": deque(["Fallback queue reply"]),
-        "assistant_reply_rules": [
-            {
-                "contains": "Review the agent flow below",
-                "reply": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            }
-        ],
-    }
-
-    result = await _await_workflow_with_pending_input_fallback(
-        workflow_wait_task=workflow_wait_task,
-        transport=transport,
-        pending_input_provider=_pending_input_provider,
-        events=[],
-        reply_state=reply_state,
-        default_input_reply="Default reply.",
-    )
-
-    assert result == {"run_status": "completed"}
-    assert transport.responses == [
-        (
-            "tc-direct",
-            {
-                "status": "submitted",
-                "text": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_input": "Approved. The sequence diagram looks good. Proceed with implementation.",
-                "user_response": "Approved. The sequence diagram looks good. Proceed with implementation.",
-            },
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_await_workflow_with_pending_input_fallback_skips_already_responded_request() -> None:
-    transport = _FakeTransport()
-    workflow_wait_task = asyncio.create_task(asyncio.sleep(1.1, result={"run_status": "completed"}))
-
-    async def _pending_input_provider():
-        return {
-            "request_id": "tc-direct",
-            "assistant_message": "Review the agent flow below and approve it.",
-        }
-
-    reply_state = {
-        "reply_queue": deque(["Fallback queue reply"]),
-        "assistant_reply_rules": [],
-        "responded_pending_requests": {"tc-direct"},
-        "responded_tool_calls": {"tc-direct"},
-    }
-
-    result = await _await_workflow_with_pending_input_fallback(
-        workflow_wait_task=workflow_wait_task,
-        transport=transport,
-        pending_input_provider=_pending_input_provider,
-        events=[],
-        reply_state=reply_state,
-        default_input_reply="Default reply.",
-    )
-
-    assert result == {"run_status": "completed"}
-    assert transport.responses == []
 
 
 @pytest.mark.asyncio

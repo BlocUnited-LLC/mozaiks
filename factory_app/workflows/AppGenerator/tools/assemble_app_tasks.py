@@ -16,6 +16,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     discard_pack_owned_outputs,
     safe_relpath,
 )
+from mozaiksai.core.workflow.generator_support.design_access_policy import reviewed_page_read_grants
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_UI_OUTPUT_PATHS,
     PackOwnedOutput,
@@ -30,6 +31,7 @@ from mozaiksai.core.workflow.generator_support.module_revision import (
 )
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     generated_workflow_names,
+    generated_workflow_sequences,
     planned_page_writes,
     validate_required_page_writes,
 )
@@ -60,10 +62,12 @@ from .code_file_utils import (
 )
 from .default_runtime_configs import app_admin_bootstrap, build_app_ai_config
 from .hydrate_app_revision_context import (
-    hydrate_app_revision_context,
+    hydrate_revision_files,
     read_bound_revision_files,
+    read_revision_theme,
     revision_baseline_required,
     revision_source_artifact_id,
+    uses_revision_source_theme,
 )
 from .materialize_app_config_contracts import materialize_app_config_contracts
 from .module_entitlement_gates import apply_entitlement_gates
@@ -123,6 +127,22 @@ def _failed_batch_task_ids(task_results: Any) -> set[str]:
     return failed
 
 
+def _unstarted_blocked_page(task: dict[str, Any], results: dict[str, Any]) -> bool:
+    """An unopened page task has no worker output to normalize in partial assembly."""
+    task_id = task.get("task_id")
+    failure = (results.get("_failed") or {}).get(task_id)
+    if not isinstance(failure, dict) or task_id in results:
+        return False
+    history = ((results.get("_meta") or {}).get("failure_history") or {}).get(task_id)
+    return (
+        failure.get("task_id") == task_id and bool(failure.get("blocked_by"))
+        and set(failure["blocked_by"]) <= set(task.get("depends_on") or [])
+        and isinstance(history, list) and bool(history) and history[-1] == failure
+        and all(f.get("failure_kind") == "dependency_blocked" and f.get("attempts") == 0
+                and f.get("rejected_output") is None for f in history)
+    )
+
+
 def _apply_planned_page_contracts(
     code_files: list[dict[str, Any]],
     app_build_plan: Any,
@@ -130,6 +150,7 @@ def _apply_planned_page_contracts(
     context_variables: Any = None,
     pack_outputs: dict[str, PackOwnedOutput] | None = None,
     verified_pack_routes: list[dict[str, Any]] | None = None,
+    revision_baseline: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
     if not isinstance(app_build_plan, dict):
         return [{"filename": str(f["filename"]), "content": str(f["content"])} for f in code_files]
@@ -139,6 +160,7 @@ def _apply_planned_page_contracts(
         return [{"filename": str(f["filename"]), "content": str(f["content"])} for f in code_files]
 
     required_writes = planned_page_writes(pages, context_variables)
+    read_grants = reviewed_page_read_grants(context_variables)
     planned_by_stem: dict[str, dict[str, Any]] = {}
     for page in pages:
         for stem in _page_stems(page):
@@ -146,13 +168,15 @@ def _apply_planned_page_contracts(
 
     file_map = {str(f["filename"]): str(f["content"]) for f in code_files if f.get("filename") and f.get("content") is not None}
     modules = module_action_index(file_map)
-    workflows = generated_workflow_names(file_map, context_variables)
+    workflows = generated_workflow_names(file_map, context_variables, for_page_launch=True)
+    sequences = generated_workflow_sequences(file_map, context_variables)
     # Typed page output is re-materialized here from the worker's structured
     # answer, so the same contract-determined constructions the worker's compile
     # wrote must be written again from the same approved inputs.
     data_contract = detach(context_variables.get("data_contract")) if context_variables is not None else None
     surface_map = detach(context_variables.get("design_surface_map")) if context_variables is not None else None
     failed_tasks = failed_task_ids or set()
+    results = detach(context_variables.get("app_task_batch_results")) if failed_tasks and context_variables is not None else {}
     pack_outputs = pack_outputs or {}
     for task in tasks:
         if str(task.get("task_type") or "").strip() != "page_bundle":
@@ -200,16 +224,23 @@ def _apply_planned_page_contracts(
                     f"{path}: missing planned page during assembly{owner}; "
                     "the task reported no failure, so the page was expected to exist"
                 )
+            if (task_id in failed_tasks and revision_baseline is not None and path in revision_baseline
+                    and file_map[path] == revision_baseline[path] and _unstarted_blocked_page(task, results or {})):
+                # Recovery will give this page's worker its original source.
+                # Speculative controls here would look like an authored overlay.
+                continue
             try:
                 file_map[path] = normalize_planned_page_content(
-                    file_map[path], path=path, modules=modules, workflow_names=workflows,
+                    file_map[path], path=path, modules=modules, workflow_names=workflows, workflow_sequences=sequences,
                     data_contract=data_contract, design_surface_map=surface_map,
+                    read_grants=read_grants,
                 )
                 validate_planned_page(file_map[path], planned_by_stem[stem], path)
             except ValueError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
             validate_required_page_writes(
-                file_map[path], planned_by_stem[stem]["route"], required_writes, path, identity_validated=True,
+                file_map[path], planned_by_stem[stem]["route"], required_writes, path,
+                identity_validated=True, read_grants=read_grants,
             )
     template_errors: list[str] = []
     for path, owned in sorted(pack_outputs.items()):
@@ -217,7 +248,7 @@ def _apply_planned_page_contracts(
         if not template_stem or path not in file_map:
             continue
         errors = pack_template_page_errors(
-            file_map[path], path=path, modules=modules, workflow_names=workflows,
+            file_map[path], path=path, modules=modules, workflow_names=workflows, workflow_sequences=sequences,
             planned=planned_by_stem.get(template_stem),
         )
         if errors:
@@ -446,9 +477,10 @@ def _apply_app_config_contracts(
         if entry_point and entry_point not in workflow_names_from_context(context_variables):
             raise ValueError(f"config/ai.json references unavailable workflow {entry_point!r}")
         file_map[ai_path] = existing_ai or json.dumps(ai, indent=2, ensure_ascii=False) + "\n"
-    captured_theme = (
-        context_variables.get("captured_theme_config") if context_variables is not None else None
-    )
+    if baseline_files is not None and uses_revision_source_theme(context_variables):
+        captured_theme = read_revision_theme(baseline_files)
+    else:
+        captured_theme = context_variables.get("captured_theme_config") if context_variables is not None else None
     theme_path = "brand/theme_config.json"
     theme_patch = json.loads(file_map[theme_path]) if theme_path in file_map else None
     resolved_theme = resolve_app_theme_config(
@@ -511,7 +543,7 @@ async def _assemble_app_tasks(
         Field(description="AG2-injected workflow context variables."),
     ] = None,
 ) -> dict[str, Any]:
-    await hydrate_app_revision_context(context_variables)
+    await hydrate_revision_files(context_variables)
     app_id = None
     feature_outputs: list[dict[str, Any]] = []
     ui_source_owners: list[tuple[str, bool]] = []
@@ -710,6 +742,7 @@ async def _assemble_app_tasks(
         ),
         pack_outputs=pack_outputs,
         verified_pack_routes=verified_pack_routes,
+        revision_baseline=verified_source if revision_baseline_required(context_variables) else None,
     )
     revision_paths = scoped_service_revision_paths(context_variables, verified_source or {})
     if not revision_paths:

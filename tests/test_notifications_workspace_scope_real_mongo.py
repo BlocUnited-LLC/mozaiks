@@ -24,7 +24,6 @@ from pymongo import MongoClient
 
 from mozaiksai.core.auth.adapters import registry as auth_registry
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
-from mozaiksai.core.auth.config import clear_auth_config_cache
 from mozaiksai.core.runtime.composition.module_event_router import ModuleEventRouter
 from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
 from mozaiksai.hosts.routers import notifications as notification_router
@@ -95,7 +94,6 @@ def notification_http(monkeypatch):
         "AUTH_AUDIENCE": "notification-scope", "AUTH_JWKS_URL": "https://auth.test/jwks",
     }.items():
         monkeypatch.setenv(name, value)
-    clear_auth_config_cache()
     auth_registry.reset_auth_adapter()
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -201,7 +199,6 @@ def notification_http(monkeypatch):
         mongo.close()
         seed_client.drop_database(database_name)
         seed_client.close()
-        clear_auth_config_cache()
         auth_registry.reset_auth_adapter()
 
 

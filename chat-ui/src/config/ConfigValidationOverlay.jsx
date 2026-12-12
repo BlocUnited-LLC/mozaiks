@@ -36,15 +36,18 @@ export default function ConfigValidationOverlay() {
 
   useEffect(() => {
     let cancelled = false;
-    validateAllConfigs().then((results) => {
+    queueMicrotask(() => {
       if (cancelled) return;
-      // Also log to console for dev-tools users
-      logValidationResults(results);
-      // Only surface errors + warnings in the overlay (skip info)
-      const actionable = (results || []).filter(
-        (r) => r.level === 'error' || r.level === 'warn'
-      );
-      setIssues(actionable);
+      validateAllConfigs().then((results) => {
+        if (cancelled) return;
+        // Also log to console for dev-tools users
+        logValidationResults(results);
+        // Only surface errors + warnings in the overlay (skip info)
+        const actionable = (results || []).filter(
+          (r) => r.level === 'error' || r.level === 'warn'
+        );
+        setIssues(actionable);
+      });
     });
     return () => { cancelled = true; };
   }, []);

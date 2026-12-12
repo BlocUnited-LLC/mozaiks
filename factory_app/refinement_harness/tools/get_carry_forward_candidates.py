@@ -38,7 +38,7 @@ import logging
 from typing import Any
 
 from mozaiksai.control_plane.contracts import ControlPlaneToolContext
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from ._artifact_workspace import load_artifact_workspace
 from ._module_inventory import extract_module_inventory
@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 async def get_carry_forward_candidates(
     *,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return candidate modules from the previous app_bundle artifact.
 

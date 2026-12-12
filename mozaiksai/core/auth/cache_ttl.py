@@ -1,11 +1,11 @@
 """Canonical parsing/normalization for auth cache TTL configuration.
 
 ``AUTH_JWKS_CACHE_TTL`` and ``AUTH_DISCOVERY_CACHE_TTL`` control how long a
-JWKS or OIDC discovery document is reused before refetching. Every layer that
-needs one — canonical auth resolution, the JWT adapter's immutable config, and
-the ``AuthConfig`` compatibility surface — resolves it through
-:func:`resolve_cache_ttl_setting`, so absent, empty, and whitespace-only values
-all normalize identically and exactly once. Defaults live here only.
+JWKS or OIDC discovery document is reused before refetching. Both layers that
+need one — canonical auth resolution and the JWT adapter's immutable config —
+resolve it through :func:`resolve_cache_ttl_setting`, so absent, empty, and
+whitespace-only values all normalize identically and exactly once. Defaults
+live here only.
 
 Contract:
 

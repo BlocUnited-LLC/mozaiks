@@ -13,9 +13,6 @@ _UNION_ORIGINS = (Union, _types.UnionType) if hasattr(_types, "UnionType") else 
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ..llm_config import get_llm_config
-from ..workflow_manager import workflow_manager
-
 # Workflow-specific model cache
 _workflow_models: dict[str, dict[str, type[BaseModel]]] = {}
 _workflow_registries: dict[str, dict[str, type[BaseModel]]] = {}
@@ -539,6 +536,8 @@ def build_models_from_config(
 
 def load_workflow_structured_outputs(workflow_name: str) -> tuple[dict[str, type[BaseModel]], dict[str, type[BaseModel]]]:
     """Load structured outputs configuration for a workflow."""
+    from ..workflow_manager import workflow_manager
+
     if workflow_name in _workflow_models:
         # Ensure structured agents cache is initialized before returning cached models.
         if workflow_name not in _workflow_structured_agents:
@@ -624,15 +623,6 @@ def get_structured_outputs_for_workflow(workflow_name: str) -> dict[str, type]:
 # ---------------------------------------------------------------------------
 # NEW HELPER TAG / INTROSPECTION FUNCTIONS
 # ---------------------------------------------------------------------------
-def get_structured_output_agents(workflow_name: str) -> list[str]:
-    """Return list of agent names in a workflow that produce structured outputs.
-
-    Provides a simple 'tag' list the rest of the system (or UI) can use to
-    decide whether to treat an agent's messages as candidates for JSON parsing.
-    """
-    load_workflow_structured_outputs(workflow_name)
-    return sorted(_workflow_structured_agents.get(workflow_name, set()))
-
 def agent_has_structured_output(workflow_name: str, agent_name: str) -> bool:
     """Boolean helper to check if an agent is registered for structured outputs."""
     load_workflow_structured_outputs(workflow_name)
@@ -658,97 +648,6 @@ def get_structured_output_model_fields(workflow_name: str, agent_name: str) -> d
         except Exception:
             return {}
 
-def build_dynamic_models(spec_models: list[dict[str, Any]], existing_models: dict[str, type]) -> dict[str, type[BaseModel]]:
-    """Build dynamic models from runtime specifications."""
-    if not spec_models:
-        return {}
-    
-    # Convert spec to YAjsonML-like format for reuse of existing logic
-    models_config = {}
-    for spec in spec_models:
-        if not isinstance(spec, dict):
-            continue
-        model_name = spec.get('model_name')
-        fields_spec = spec.get('fields', [])
-        
-        if not model_name or not isinstance(fields_spec, list):
-            continue
-        
-        # Convert fields spec to json format
-        fields = {}
-        for field_spec in fields_spec:
-            if not isinstance(field_spec, dict):
-                continue
-            fname = field_spec.get('name')
-            ftype = field_spec.get('type')
-            if not fname or not ftype:
-                continue
-            fdesc = field_spec.get('description')
-            field_def: dict[str, Any] = {'type': ftype}
-            if fdesc:
-                field_def['description'] = fdesc
-            if 'items' in field_spec:
-                field_def['items'] = field_spec['items']
-            fields[fname] = field_def
-        
-        models_config[model_name] = {
-            'type': 'model',
-            'fields': fields
-        }
-    
-    # Build models using existing logic, combining with existing models.
-    # Dynamic runtime models share the one exact acceptance contract.
-    combined_models = existing_models.copy()
-    new_models = build_models_from_config(
-        models_config, exact_model_ids=frozenset(models_config)
-    )
-    combined_models.update(new_models)
-    
-    return new_models
-
-
-def create_pydantic_model_from_schema(schema: dict[str, Any]) -> type:
-    """Create a Pydantic BaseModel class from a simple schema dict.
-
-    Expected schema format::
-
-        {
-            "name": "MyModel",
-            "fields": [
-                {"name": "field_name", "type": "str", "description": "..."},
-                ...
-            ]
-        }
-
-    Supported type strings: str, int, float, bool, list, dict.
-    Unknown types fall back to Any.
-    """
-
-    from pydantic import create_model as pydantic_create_model
-
-    _TYPE_MAP: dict[str, Any] = {
-        "str": str,
-        "int": int,
-        "float": float,
-        "bool": bool,
-        "list": list,
-        "dict": dict,
-    }
-
-    model_name: str = schema.get("name", "DynamicModel")
-    fields_spec = schema.get("fields", [])
-
-    field_definitions: dict[str, Any] = {}
-    for field in fields_spec:
-        fname = field.get("name")
-        if not fname:
-            continue
-        ftype = _TYPE_MAP.get(str(field.get("type", "str")), Any)
-        field_definitions[fname] = (ftype, ...)
-
-    model_cls = pydantic_create_model(model_name, **field_definitions)
-    return model_cls
-
 
 async def get_llm_for_workflow(
     workflow_name: str,
@@ -758,6 +657,7 @@ async def get_llm_for_workflow(
     extra_config: dict | None = None,
 ) -> tuple:
     """Create LLM config for an agent with optional structured response model."""
+    from ..llm_config import get_llm_config
     
     try:
         structured_registry = get_structured_outputs_for_workflow(workflow_name)

@@ -384,8 +384,6 @@ async def _workflow_model_options(
                 if selected == current.get("workflow_model"):
                     return {"models": options, "default": default, "selected": selected, "locked": False}
                 transport = runtime_app.simple_transport
-                if transport and transport._input_request_registries.get(chat_id):
-                    raise HTTPException(409, "Finish the current workflow interaction before changing models.")
                 live = transport.get_live_ag2_workflow_run(chat_id) if transport else None
                 checkpoint = await model_change_checkpoint(MongoAG2KnowledgeStore(app_id=app_id, chat_id=chat_id), workflow_name)
                 started = await runtime_app.persistence_manager.chat_has_resumable_run(chat_id, app_id, workflow_name)
@@ -401,7 +399,6 @@ async def _workflow_model_options(
                         "status": 0,
                         "run_build_binding.refinement_model": None,
                         "workflow_run_model": None,
-                        "workflow_ui_state.pending_input_request": None,
                     },
                     {"$set": {"workflow_model": selected, "workflow_model_rebind_pending": started}},
                 )

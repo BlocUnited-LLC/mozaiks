@@ -134,7 +134,6 @@ from mozaiksai.core.semantics.workflow_interface_materialization import (
 )
 
 PAGE_SCHEMA_FAMILY: Literal["app_ui_page_schema"] = "app_ui_page_schema"
-PAGE_BYTES_SCHEMA_VERSION: Literal["mozaiks.page_bytes.v1"] = "mozaiks.page_bytes.v1"
 
 #: The single accepted deterministic implementation identity for the
 #: ``page_schema_executor`` materializer in this slice. An ImplementationBinding
@@ -1353,7 +1352,6 @@ def compose_bundle(
 
 
 __all__ = [
-    "PAGE_BYTES_SCHEMA_VERSION",
     "PAGE_SCHEMA_FAMILY",
     "PAGE_SCHEMA_RENDERER_IMPLEMENTATION_ID",
     "PAGE_SCHEMA_RENDERER_IMPLEMENTATION_VERSION",

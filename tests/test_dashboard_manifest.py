@@ -11,7 +11,6 @@ from mozaiksai.core.dashboard import (
     DASHBOARD_SCHEMA_VERSION,
     DashboardAction,
     DashboardManifest,
-    build_dashboard_shell_routes,
     build_default_dashboard_manifest,
     load_dashboard_manifest,
     merge_dashboard_manifest_overlay,
@@ -195,23 +194,6 @@ def test_invalid_dashboard_action_targets_are_rejected() -> None:
                 "target": "open_billing_portal",
             }
         )
-
-
-def test_dashboard_shell_routes_are_route_manifest_compatible() -> None:
-    manifest = build_default_dashboard_manifest()
-
-    routes = build_dashboard_shell_routes(manifest, scopes=["app"])
-    by_path = {route["path"]: route for route in routes}
-
-    assert "/apps/:appId/branding" in by_path
-    assert by_path["/apps/:appId/branding"]["component"] == "DashboardPortalPage"
-    assert by_path["/apps/:appId/branding"]["meta"]["dashboard"] == {
-        "surface": "app",
-        "scope": "app",
-        "portal": "branding",
-        "panel_count": 2,
-    }
-    assert by_path["/apps/:appId/branding"]["meta"]["navigation"]["group"] == "app-studio"
 
 
 def test_dashboard_route_alignment_accepts_top_level_and_nested_navigation() -> None:

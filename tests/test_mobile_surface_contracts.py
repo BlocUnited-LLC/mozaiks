@@ -239,13 +239,15 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
     smoke_titles_by_component = {
         "AppsPage": "apps route stays responsive across desktop and mobile widths",
         "WorkspacePerformancePage": "workspace performance route stays responsive across desktop and mobile widths",
+        "WorkspaceRevenuePage": "workspace revenue route stays responsive across desktop and mobile widths",
         "WorkspaceUsagePage": "workspace usage route stays responsive across desktop and mobile widths",
         "WorkspaceIntegrationsPage": "workspace integrations route stays responsive across desktop and mobile widths",
         "WorkspaceAIModelsPage": "workspace AI models route stays responsive across desktop and mobile widths",
         "UserSupportPage": "workspace support route stays responsive across desktop and mobile widths",
         "StudioPage": "app Studio root redirects to manifest default portal",
         "AppOverviewPage": "app overview route stays responsive across desktop and mobile widths",
-        "AppBillingPage": "app Billing shows the selected app's plans and links to its integrations",
+        "AppBrandingPage": "app branding route stays responsive across desktop and mobile widths",
+        "AppBillingPage": "app Subscription shows the selected app's plans and links to its integrations",
         "AppLaunchPage": "app Launch keeps Studio navigation and downloads only the displayed build",
         "AppRevenuePage": "app revenue route stays responsive across desktop and mobile widths",
         "AppUsersPage": "app users analytics route stays responsive across desktop and mobile widths",
@@ -280,19 +282,29 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "AppStudioChrome",
         "CreateAppRedirectPage",
         "RefinementControls",
+        "SettingsRefinement",
+        "PortfolioIntegrations",
         "UserSupportPanel",
         # Sub-components used by route-backed pages (not directly route-backed)
         "CarryForwardReportSummary",
-        "CarryForwardReportPanel",
         "PricingHealthPanel",
         "MetricDetailPanel",
         "GenesisImportReview",
         # Project page parts (DashboardPortalPage) and My Apps' builds in progress (AppsPage)
         "AppProjectPanel",
+        "ProjectDocumentWorkspace",
         "ProjectBuildButton",
+        "SavedBuildRecovery",
         "ReadableDocument",
         "BuildsInProgress",
     }
+    # Exact-version Docs is nested in Project, not another route. Its dedicated
+    # browser proof opens the real Project panel at both supported viewport sizes.
+    document_browser = _read("web_shell/tests/projectDocuments.browser.test.js")
+    assert "for (const width of [390, 1280])" in document_browser
+    assert "Project opens exact historical versions, revises or resumes" in document_browser
+    scripts = json.loads(_read("web_shell/package.json"))["scripts"]
+    assert "tests/projectDocuments.browser.test.js" in scripts["test:ui-contracts"]
 
 
 def test_factory_app_react_files_are_classified() -> None:
@@ -319,22 +331,24 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/AppStudioChrome.jsx",
         "factory_app/app/admin/pages/CreateAppRedirectPage.jsx",
         "factory_app/app/admin/pages/RefinementControls.jsx",
+        "factory_app/app/admin/pages/SettingsRefinement.jsx",
+        "factory_app/app/admin/pages/PortfolioIntegrations.jsx",
         "factory_app/app/admin/pages/UserSupportPanel.jsx",
         # Carry-forward display sub-components (used by route-backed pages)
         "factory_app/app/admin/pages/CarryForwardReportSummary.jsx",
-        "factory_app/app/admin/pages/CarryForwardReportPanel.jsx",
         "factory_app/app/admin/pages/PricingHealthPanel.jsx",
         # Universal metric drill-down drawer, opened from analytics surfaces
         "factory_app/app/admin/pages/MetricDetailPanel.jsx",
         "factory_app/app/admin/pages/GenesisImportReview.jsx",
         # Project page parts and My Apps' builds in progress
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
+        "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
+        "factory_app/app/admin/pages/SavedBuildRecovery.jsx",
         "factory_app/app/admin/pages/ReadableDocument.jsx",
         "factory_app/app/admin/pages/BuildsInProgress.jsx",
         "factory_app/app/ui/components/StudioShared.jsx",
         "factory_app/app/ui/components/HarnessDecisionCard.jsx",
-        "factory_app/app/ui/components/OnboardingTour.jsx",
         "factory_app/app/ui/installOnboardingTour.jsx",
         # ExistingAppDiscovery workflow-owned inline and artifact surfaces
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",

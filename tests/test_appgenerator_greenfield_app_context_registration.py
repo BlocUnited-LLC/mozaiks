@@ -17,7 +17,7 @@ from mozaiksai.core.app_context.store import (
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 from tests.factory_context import factory_context
 
@@ -58,11 +58,11 @@ class _Context:
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self.versions: dict[str, ArtifactVersionDoc] = {}
+        self.versions: dict[str, BuildRecord] = {}
         self.create_calls: list[dict[str, Any]] = []
         self._counter = 0
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         self._counter += 1
         artifact_kind = kwargs["build_family"]
         version_id = (
@@ -71,13 +71,13 @@ class _MemoryArtifactStore:
             else f"av_{artifact_kind}_{self._counter}"
         )
         self.create_calls.append(dict(kwargs))
-        doc = ArtifactVersionDoc(
+        doc = BuildRecord(
             _id=version_id,
             app_id=kwargs["app_id"],
             build_family=artifact_kind,
             build_key=kwargs["build_key"],
             version_number=self._counter,
-            parent_version_id=kwargs.get("parent_version_id"),
+            parent_build_record_id=kwargs.get("parent_build_record_id"),
             lineage_root_id=version_id,
             source_workflow=kwargs.get("source_workflow"),
             source_chat_id=kwargs.get("source_chat_id"),
@@ -97,7 +97,7 @@ class _MemoryArtifactStore:
         *,
         app_id: str,
         build_record_id: str,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         doc = self.versions.get(build_record_id)
         if doc is None or doc.app_id != app_id:
             return None
@@ -109,7 +109,7 @@ class _MemoryArtifactStore:
         app_id: str,
         build_record_id: str,
         commit_metadata: dict[str, Any] | None = None,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         doc = await self.get_build_record(
             app_id=app_id,
             build_record_id=build_record_id,
@@ -131,7 +131,7 @@ class _MemoryArtifactStore:
         lifecycle_status: ArtifactLifecycleStatus | None = None,
         limit: int = 50,
         **_kwargs: Any,
-    ) -> list[ArtifactVersionDoc]:
+    ) -> list[BuildRecord]:
         rows = [doc for doc in self.versions.values() if doc.app_id == app_id]
         if build_family is not None:
             rows = [doc for doc in rows if doc.build_family == build_family]
@@ -141,7 +141,7 @@ class _MemoryArtifactStore:
             rows = [doc for doc in rows if doc.lifecycle_status is lifecycle_status]
         return sorted(rows, key=lambda doc: doc.version_number, reverse=True)[:limit]
 
-    def _supersede_current_siblings(self, target: ArtifactVersionDoc) -> None:
+    def _supersede_current_siblings(self, target: BuildRecord) -> None:
         for doc in self.versions.values():
             if (
                 doc.app_id == target.app_id

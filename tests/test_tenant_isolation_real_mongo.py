@@ -22,10 +22,9 @@ from mozaiksai.core.multitenant import (
 )
 
 RUN_ENV = "MOZAIKS_RUN_REAL_MONGO_TESTS"
-LEGACY_RUN_ENV = "MOZAIKS_RUN_MONGO_INTEGRATION"
 
 pytestmark = pytest.mark.skipif(
-    os.getenv(RUN_ENV) != "1" and os.getenv(LEGACY_RUN_ENV) != "1",
+    os.getenv(RUN_ENV) != "1",
     reason=f"set {RUN_ENV}=1 to run the real-Mongo tenant isolation proof",
 )
 

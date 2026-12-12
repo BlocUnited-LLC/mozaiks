@@ -242,3 +242,32 @@ export function buildComposerArtifactContext(artifactContext) {
 
   return compactContext;
 }
+
+// Project the already-bound review event into a read-only artifact. No tool response is sent.
+export function designPermissionsBreakdownMessage(toolCall) {
+  const payload = toolCall?.payload;
+  const breakdown = payload?.permissions_breakdown;
+  if (toolCall?.workflow_name !== 'DesignDocs' || toolCall.tool_name !== 'save_design_docs_bundle'
+    || !toolCall.tool_call_id || !payload?.review_id || !Array.isArray(payload.checkpoints)
+    || !Array.isArray(breakdown?.features) || !Array.isArray(breakdown?.access)) return null;
+  return {
+    id: `permissions-breakdown-${toolCall.tool_call_id}`,
+    toolCall: {
+      tool_name: toolCall.tool_name,
+      component_type: toolCall.component_type,
+      tool_call_id: `permissions-breakdown-${toolCall.tool_call_id}`,
+      workflow_name: toolCall.workflow_name,
+      display: 'artifact',
+      payload: {
+        review_id: payload.review_id, permissions_breakdown: breakdown,
+        checkpoints: payload.checkpoints, permissions_breakdown_only: true, awaiting_response: false,
+      },
+    },
+  };
+}
+
+export function refreshOpenPermissionsBreakdown(current, review, awaitingResponse) {
+  if (current?.toolCall?.payload?.permissions_breakdown_only !== true
+    || awaitingResponse !== true || review?.response_available === false) return current;
+  return designPermissionsBreakdownMessage(review) ?? current;
+}

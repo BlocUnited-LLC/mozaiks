@@ -801,8 +801,6 @@ def _map_adoption_path(legacy_level: str) -> AdoptionPath:
         return AdoptionPath.OVERLAY
     if legacy_level == "gradual_modernization":
         return AdoptionPath.GRADUAL_MODERNIZATION
-    if legacy_level == "native_migration":
-        return AdoptionPath.GRADUAL_MODERNIZATION
     return AdoptionPath.OBSERVE
 
 

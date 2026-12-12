@@ -54,6 +54,7 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     verified_selected_pack_sources,
 )
 from mozaiksai.core.admin.registry import AdminRegistry
+from mozaiksai.core.app_context.journeys import AppJourneyCatalog
 from mozaiksai.core.runtime.app.asset_manifest import asset_manifest_index
 from mozaiksai.core.runtime.app.auth_contract import (
     APP_AUTH_COMPONENTS,
@@ -82,6 +83,7 @@ from mozaiksai.core.runtime.app.page_schema import (
 from mozaiksai.core.runtime.app.paths import (
     APP_AUTH_CONFIG_PATH,
     APP_DATA_CONTRACT_PATH,
+    APP_JOURNEY_CATALOG_PATH,
     APP_SECURITY_SECRETS_PATH,
     disallowed_legacy_app_paths,
     is_sensitive_app_config_path,
@@ -100,6 +102,7 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_PACK_OUTPUT_PATHS,
+    pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     capability_id_for_feature,
@@ -438,9 +441,8 @@ def _scan_canonical_app_paths(
     if invalid_config_paths:
         errors.append(
             "Generated app bundle contains noncanonical app config files: "
-            f"{invalid_config_paths}. Keep app config limited to config/ai.json, "
-            "config/shell.json, config/asset_manifest.json, config/targets.json, "
-            "and safe integration metadata under config/integrations/. Brownfield "
+            f"{invalid_config_paths}. Use a registered app configuration file "
+            "or safe integration metadata under config/integrations/. Brownfield "
             "descriptors, credential metadata, and build-time prompting context do "
             "not belong under app/config/."
         )
@@ -456,6 +458,28 @@ def _scan_canonical_app_paths(
             "and ui, plus provenance.yaml and explicit deployment files."
         )
     return errors
+
+
+def _scan_app_journey_catalog(files_map: dict[str, str]) -> list[str]:
+    normalized = _normalized_files_map(files_map)
+    raw = normalized.get(APP_JOURNEY_CATALOG_PATH)
+    if raw is None:
+        return []
+    try:
+        catalog = AppJourneyCatalog.from_document(raw)
+    except PydanticValidationError as exc:
+        issue = exc.errors(include_input=False)[0]
+        location = ".".join(str(part) for part in issue["loc"]) or "document"
+        return [f"{APP_JOURNEY_CATALOG_PATH}: {location}: {issue['msg']}"]
+    except ValueError as exc:
+        return [f"{APP_JOURNEY_CATALOG_PATH}: {exc}"]
+    try:
+        manifest = json.loads(normalized.get("app.json", ""))
+    except (TypeError, ValueError):
+        manifest = None
+    if not isinstance(manifest, dict) or manifest.get("appId") != catalog.app_id:
+        return [f"{APP_JOURNEY_CATALOG_PATH}: app_id must match app.json appId"]
+    return []
 
 
 def _scan_security_secret_contract(files_map: dict[str, str]) -> list[str]:
@@ -1194,20 +1218,6 @@ def _scan_mozaiks_cloud_connector_contract(
     return errors
 
 
-def _entitlement_gates_from_module_yaml(path: str, content: str) -> set[str]:
-    parsed, error = _load_yaml_mapping_from_file({path: content}, path)
-    if error or not isinstance(parsed, dict):
-        return set()
-    gates: set[str] = set()
-    for action in parsed.get("actions") or []:
-        if not isinstance(action, dict):
-            continue
-        gate = str(action.get("entitlement_gate") or "").strip()
-        if gate:
-            gates.add(gate)
-    return gates
-
-
 def _entitlement_gate_map_from_module_yaml(path: str, content: str) -> dict[str, str]:
     """Return {action_id: entitlement_gate} for every gated action in module.yaml."""
     parsed, error = _load_yaml_mapping_from_file({path: content}, path)
@@ -1249,14 +1259,6 @@ def _capability_ids_from_subscriptions_config(config: Any) -> set[str]:
                 str(cap).strip() for cap in (plan.capabilities or []) if str(cap).strip()
             )
     return capability_ids
-
-
-def _capability_ids_from_subscriptions_yaml(content: str) -> set[str]:
-    """Extract plan-granted capability_ids from canonical subscriptions parsing."""
-    config, error = _subscriptions_config_from_yaml("config/subscriptions.yaml", content)
-    if error or config is None:
-        return set()
-    return _capability_ids_from_subscriptions_config(config)
 
 
 def _scan_subscription_assignment_storage(files_map: dict[str, str]) -> list[str]:
@@ -1641,7 +1643,7 @@ def _scan_auth_app_contract(
         "auth",
         "authAdapter.js",
     ).read_text(encoding="utf-8")
-    if adapter.strip() != expected.strip():
+    if _normalized_text(adapter).strip() != _normalized_text(expected).strip():
         errors.append(
             "ui/auth/authAdapter.js must use the generated facade for "
             "@mozaiks/chat-ui/auth; regenerate the auth scaffold. "
@@ -1694,15 +1696,20 @@ def _scan_route_manifest_consistency(files_map: dict[str, str]) -> list[str]:
 
 def _scan_reviewed_page_roles(files_map: dict[str, str], context: Any) -> list[str]:
     """Use the same bound DesignDocs review as assembly for full-bundle admission."""
+    page_paths = [
+        path for path in files_map
+        if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
+    ]
     try:
-        pages = [
-            yaml.safe_load(content) for path, content in files_map.items()
-            if path.startswith("ui/pages/") and path.endswith(".yaml") and "/custom/" not in path
-        ]
+        loaded = {path: yaml.safe_load(files_map[path]) for path in [*page_paths, APP_AUTH_CONFIG_PATH] if path in files_map}
+    except Exception as exc:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+        return [f"Reviewed page role restrictions: invalid YAML: {exc!r}"]
+    try:
+        pages = [loaded[path] for path in page_paths]
         manifest = json.loads(files_map.get("ui/route_manifest.json", "{}"))
         routes = manifest.get("pages") or []
         if APP_AUTH_CONFIG_PATH in files_map:
-            contract = validate_app_auth_contract(yaml.safe_load(files_map[APP_AUTH_CONFIG_PATH]))
+            contract = validate_app_auth_contract(loaded[APP_AUTH_CONFIG_PATH])
             # Only the exact shared auth page identities may extend the reviewed
             # app inventory. An arbitrary component at /login is still an app page.
             canonical_auth = {entry["path"]: entry for entry in app_auth_route_entries(contract)}
@@ -2322,6 +2329,7 @@ def scan_app_contracts(files_map: dict[str, str]) -> list[str]:
     errors: list[str] = []
     for scan in (
         _scan_reserved_app_paths,
+        _scan_app_journey_catalog,
         _scan_security_secret_contract,
         _scan_route_manifest_consistency,
         _scan_page_schema_structure,
@@ -2419,6 +2427,42 @@ def _scan_owned_collection_auth(files_map: dict[str, str]) -> list[str]:
     except ValueError as exc:
         return [str(exc)]
     return []
+
+
+def _scan_public_app_page_auth(files_map: dict[str, str], pack_paths: frozenset[str]) -> list[str]:
+    """A page of an app without sign-in that requires sign-in can never open.
+
+    Assembly makes a page that leaves ``meta.requiresAuth`` out (or null)
+    public (``materialize_public_page_auth``); any other value but ``false`` is
+    refused here, because the shell opens a page without sign-in only when it
+    is exactly ``false``. Live run 20 (2026-12-04) shipped a no-sign-in app whose
+    only page required sign-in: the preview was blank and validation passed.
+    Pages a selected pack ships keep their template's meta.
+    """
+    try:
+        if "app.json" not in _normalized_files_map(files_map) or _app_manifest_auth_required(files_map):
+            return []
+    except ValueError:
+        return []  # The auth contract scanner reports a malformed app.json.
+    locked = []
+    for path, content in sorted(files_map.items()):
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in pack_paths:
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
+        meta = page.get("meta") if isinstance(page, dict) else None
+        if isinstance(meta, dict) and "requiresAuth" in meta and meta["requiresAuth"] is not False:
+            locked.append(path)
+    if not locked:
+        return []
+    return [
+        f"{', '.join(locked)}: app.json.authRequired is false, so the app has no sign-in, but these pages "
+        "declare a meta.requiresAuth other than false, so they can never open (a page opens without sign-in "
+        "only when it is exactly false). Set meta.requiresAuth: false on every page of an app without sign-in."
+    ]
 
 
 def _resolved_pack_context(context_variables: Any, resolved_rows: list[dict[str, Any]]) -> Any:
@@ -2706,6 +2750,7 @@ def scan_generated_bundle(
     except ValueError as exc:
         errors.append(str(exc))
     errors.extend(_scan_owned_collection_auth(scannable_files_map))
+    errors.extend(_scan_public_app_page_auth(scannable_files_map, pack_owned_output_paths(persistence_context)))
     errors.extend(_scan_outcome_feedback_contract(scannable_files_map))
     errors.extend(scan_module_persistence(scannable_files_map))
     # Generation also requires the canonical frontend adapter artifact.

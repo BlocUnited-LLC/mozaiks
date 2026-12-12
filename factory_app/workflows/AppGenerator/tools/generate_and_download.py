@@ -34,6 +34,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
 from factory_app.workflows.AppGenerator.tools.deployment_contract import (
     PRODUCTION_DEPLOYMENT_PROFILES,
     generate_deployment_artifacts,
+    merge_dockerignore,
 )
 from factory_app.workflows.AppGenerator.tools.export_app_code import (
     export_app_code_to_github,
@@ -69,6 +70,19 @@ except Exception:  # pragma: no cover
 
 BuilderArtifactStore = None
 
+
+
+def add_deployment_files(files_map: dict[str, str], deployment_files: dict[str, Any]) -> None:
+    """Add the rendered deployment files, keeping an app's own .dockerignore rules.
+
+    An existing .dockerignore is merged rather than replaced: the app's exclusions
+    stay, and the required .env rules end the file so they still win.
+    """
+    rendered = {key: str(value) for key, value in deployment_files.items()}
+    existing_ignore = files_map.get(".dockerignore")
+    if ".dockerignore" in rendered and isinstance(existing_ignore, str) and existing_ignore.strip():
+        rendered[".dockerignore"] = merge_dockerignore(existing_ignore)
+    files_map.update(rendered)
 
 async def _check_workbench_selection(
     context_variables: Any, *, app_id: str, user_id: str | None,
@@ -137,6 +151,34 @@ def _resolve_app_output_dir(*, app_id: Any, build_id: Any) -> Path:
         / _safe_path_segment(build_id, fallback="local-build")
         / "app"
     )
+
+
+def write_bundle_files(app_dir: Path, files: dict[str, str], binary_assets: dict[str, bytes]) -> list[str]:
+    written: list[str] = []
+    for rel_path, content in files.items():
+        safe = _safe_relpath(rel_path)
+        if not safe:
+            continue
+        out_path = app_dir / safe
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(str(content), encoding="utf-8", newline="")
+        written.append(safe)
+    for rel_path, data in binary_assets.items():
+        out_path = app_dir / rel_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+        written.append(rel_path)
+    return written
+
+
+def archive_bundle(app_dir: Path, bundle_name: str, written_paths: list[str]) -> Path:
+    zip_path = app_dir.parent / f"{bundle_name}.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+        for rel_path in written_paths:
+            file_path = app_dir / rel_path
+            if file_path.exists() and file_path.is_file():
+                zipf.write(file_path, arcname=f"{bundle_name}/{rel_path}")
+    return zip_path
 
 
 def _builder_artifact_store():
@@ -516,6 +558,11 @@ async def _register_greenfield_app_context_for_bundle(
     raise_on_contract_error: bool = False,
 ) -> Any | None:
     try:
+        from factory_app.workflows._shared.context_graph.export_context import (
+            app_bundle_context_sources,
+        )
+
+        source_index, additional_refs = await app_bundle_context_sources(app_bundle_artifact, artifact_store)
         registered = await register_greenfield_app_context_version(
             app_bundle_artifact=app_bundle_artifact,
             artifact_store=artifact_store,
@@ -523,9 +570,10 @@ async def _register_greenfield_app_context_for_bundle(
             source_workflow=workflow_name,
             source_chat_id=chat_id,
             make_current=True,
+            **({"source_index": source_index, "additional_artifact_refs": additional_refs} if source_index is not None else {}),
         )
     except (TypeError, ValueError) as exc:
-        if raise_on_contract_error:
+        if raise_on_contract_error or getattr(app_bundle_artifact, "canonical_inputs_version", {}).get("workflow_bundle"):
             raise
         wf_logger = get_workflow_logger(
             workflow_name=workflow_name,
@@ -563,6 +611,7 @@ async def _register_app_bundle_artifact_version(
     written_paths: list[str] | None = None,
     context_variables: Any | None,
     artifact_store: Any | None = None,
+    include_current_theme: bool = True,
 ):
     try:
         import hashlib
@@ -571,7 +620,6 @@ async def _register_app_bundle_artifact_version(
             ArtifactLifecycleStatus,
             ArtifactValidationStatus,
             get_artifact_store,
-            resolve_latest_artifact_version_refs,
         )
         from mozaiksai.core.artifacts.content_store import get_artifact_content_store
     except Exception as exc:  # pragma: no cover
@@ -596,6 +644,9 @@ async def _register_app_bundle_artifact_version(
             if isinstance(validation_result, dict):
                 sandbox_session_id = validation_result.get("sandbox_session_id")
                 sandbox_provider = validation_result.get("sandbox_provider")
+        except ValueError:
+            # An invalid declared parent must not turn a revision into a parentless draft.
+            raise
         except Exception:
             parent_version_id = None
             validation_status_raw = None
@@ -706,11 +757,18 @@ async def _register_app_bundle_artifact_version(
             wf_logger.warning("Content store put_bundle failed; falling back to local path: %s", cs_exc)
 
     artifact_store = artifact_store or get_artifact_store()
-    canonical_inputs_version = await resolve_latest_artifact_version_refs(
-        app_id=str(app_id),
-        artifact_kinds=("design_docs", "subscription_contract", "workflow_bundle", "theme_capture"),
-        artifact_store=artifact_store,
+    from factory_app.workflows._shared.export_inputs import export_input_versions
+
+    canonical_inputs_version = await export_input_versions(
+        context_variables, workflow=workflow_name, app_id=str(app_id), user_id=user_id,
+        artifact_store=artifact_store, additional_families=("theme_capture",) if include_current_theme else (),
     )
+    # A different workflow bundle may become current between acceptance and registration.
+    workflow_check = (acceptance_result or {}).get("workflow_integration") or {}
+    workflow_metadata = workflow_check.get("metadata") or {}
+    workflow_source_id = workflow_metadata.get("source_artifact_version_id")
+    if workflow_check.get("passed") is True and isinstance(workflow_source_id, str) and workflow_source_id:
+        canonical_inputs_version["workflow_bundle"] = workflow_source_id
     if validation_status == ArtifactValidationStatus.PASSED:
         from mozaiksai.core.validation.compilation_inputs import capture_app_compilation_inputs
 
@@ -721,6 +779,10 @@ async def _register_app_bundle_artifact_version(
             bundle_content_metadata["compilation_inputs"] = compilation_inputs
             inputs = compilation_inputs["inputs"]
             for family in ("design_docs", "subscription_contract"):
+                if _context_get(context_variables, f"{family}_artifact_version_id") and (
+                    not inputs.get(family) or inputs[family]["record_id"] != canonical_inputs_version[family]
+                ):
+                    raise ValueError(f"Compilation differs from the pinned {family} export input")
                 canonical_inputs_version.pop(family, None)
                 if inputs.get(family) is not None:
                     canonical_inputs_version[family] = inputs[family]["record_id"]
@@ -897,7 +959,7 @@ async def generate_and_download(
         )
         deployment_files = deployment_contract.get("artifacts") if isinstance(deployment_contract, dict) else {}
         if isinstance(deployment_files, dict):
-            files_map.update({k: str(v) for k, v in deployment_files.items()})
+            add_deployment_files(files_map, deployment_files)
         if context_variables is not None and hasattr(context_variables, "set"):
             try:
                 context_variables.set("deploy_target_spec", deployment_contract.get("deploy_target_spec"))
@@ -971,26 +1033,12 @@ async def generate_and_download(
     )
 
     app_dir = _resolve_app_output_dir(app_id=target_app_id, build_id=build_id)
-    base_dir = app_dir.parent
     app_dir.mkdir(parents=True, exist_ok=True)
 
     if tlog and _log_tool_event:  # type: ignore[truthy-function]
         _log_tool_event(tlog, action="write_files", status="start", file_count=len(files_map) + len(binary_assets))
 
-    written_paths: list[str] = []
-    for rel_path, content in files_map.items():
-        safe = _safe_relpath(rel_path)
-        if not safe:
-            continue
-        out_path = app_dir / safe
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(str(content), encoding="utf-8", newline="")
-        written_paths.append(safe)
-    for rel_path, binary_content in binary_assets.items():
-        out_path = app_dir / rel_path
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(binary_content)
-        written_paths.append(rel_path)
+    written_paths = write_bundle_files(app_dir, files_map, binary_assets)
 
     migration_record = await _persist_pending_schema_migration(
         pending_migration=pending_migration,
@@ -1004,12 +1052,7 @@ async def generate_and_download(
 
     resolved_bundle_path = str(app_dir.resolve())
 
-    zip_path = base_dir / f"{bundle_name}.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for rel_path in written_paths:
-            file_path = app_dir / rel_path
-            if file_path.exists() and file_path.is_file():
-                zipf.write(file_path, arcname=f"{bundle_name}/{rel_path}")
+    zip_path = archive_bundle(app_dir, bundle_name, written_paths)
 
     zip_size = zip_path.stat().st_size
     artifact_version = await _register_app_bundle_artifact_version(

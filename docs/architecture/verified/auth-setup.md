@@ -363,15 +363,15 @@ adapter cache, and startup validation consume that same interpretation:
 - **Unauthenticated operation is allowlisted, not denylisted.** No-auth
   operation — explicit `AUTH_ENABLED=false`, explicit `AUTH_PROVIDER=none`,
   or implicit demo mode — is permitted **only** when the resolved environment
-  is one of the recognized local names `development`, `local`, `test`
-  (`dev` normalizes to `development`), or when no environment is configured
-  at all. Every other explicit value rejects it, fatally, at startup and at
-  provider resolution, independent of `MOZAIKS_STARTUP_CHECKS` mode. That
-  includes known deployments (`production`, `staging`, and the `prod`/`stage`
-  aliases) **and** unknown or regional names such as `prod-us`,
-  `staging-eu`, `production-east`, `preview`, `qa`, or any custom value — an
-  unrecognized environment never inherits development privilege. Unknown
-  environments may still boot normally with authentication configured.
+  is one of the recognized local names `development`, `local`, `test`, or
+  when no environment is configured at all. Every other explicit value rejects
+  it, fatally, at startup and at provider resolution, independent of
+  `MOZAIKS_STARTUP_CHECKS` mode. That includes known deployments
+  (`production`, `staging`) **and** unknown, short, or regional names such as
+  `dev`, `prod`, `prod-us`, `staging-eu`, `production-east`, `preview`, `qa`,
+  or any custom value — an unrecognized environment never inherits
+  development privilege. Unknown environments may still boot normally with
+  authentication configured.
 - Implicit demo mode (`none` without explicit disablement) applies only when
   no auth configuration is present at all. It serves nobody: hosts refuse to
   start in it, whatever `MOZAIKS_STARTUP_CHECKS` says, and a request that
@@ -396,7 +396,7 @@ resolved canonically rather than by precedence alone:
 
 - both values are trimmed first; empty or whitespace-only means *absent*, so a
   blank `ENV` never masks a non-blank `ENVIRONMENT`
-- recognized aliases (`dev`/`prod`/`stage`) normalize before comparison
+- values compare case-insensitively; there are no short-name aliases
 - if both are non-blank and resolve to **different** environments (for example
   `ENV=development` with `ENVIRONMENT=production`), that is a fatal
   configuration error — the runtime refuses to silently choose one
@@ -416,21 +416,18 @@ the configuration startup validated.
 
 An adapter is bound to its snapshot for its whole lifetime, including the
 discovery and JWKS clients it creates lazily on first use. Those clients
-receive the adapter's own URLs and cache TTLs and are constructed with
-environment consultation disabled, so an adapter created under one
+receive the adapter's own URLs and cache TTLs, and `OIDCDiscoveryClient` and
+`JWKSClient` never read the environment, so an adapter created under one
 configuration can never begin validating tokens against another after the
 environment changes. A configuration change produces a *new* adapter; the
-previous one stays internally consistent. Explicit constructor input to
-`OIDCDiscoveryClient` and `JWKSClient` is authoritative and is never
-overridden by live environment or global `AuthConfig`.
+previous one stays internally consistent.
 
 `AUTH_JWKS_CACHE_TTL` (default `3600`) and `AUTH_DISCOVERY_CACHE_TTL`
 (default `86400`) must be integer seconds, zero or greater, where `0` means
 always refetch and is never treated as "unset". Absent, empty, and
 whitespace-only values all normalize to the same canonical default, resolved
 once by `mozaiksai.core.auth.cache_ttl` and reused by configuration
-resolution, the adapter's own config, and `AuthConfig` — the layers can never
-disagree. Malformed values fail startup rather than surfacing later during
+resolution and the adapter's own config — the two can never disagree. Malformed values fail startup rather than surfacing later during
 lazy client construction on a request path. Cache expiry compares elapsed time
 against the TTL rather than adding it to a timestamp, so any accepted value —
 including a very large one — stays valid during real cache use.

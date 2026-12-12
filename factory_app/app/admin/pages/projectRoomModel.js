@@ -25,7 +25,7 @@ export const BUILD_STEPS = [
  * `app_context_version`, `app_intelligence_snapshot`, `app_context_graph`,
  * `source_context_bundle` and `brownfield_registration` are left out.
  */
-export const PROJECT_DOCUMENTS = [
+const PROJECT_DOCUMENTS = [
   { family: 'concept', name: 'Idea & value' },
   { family: 'theme_capture', name: 'Look & feel' },
   { family: 'design_docs', name: 'Design' },
@@ -93,6 +93,19 @@ function newestFirst(left, right) {
 
 export function documentName(family) {
   return DOCUMENT_NAMES[family] || null
+}
+
+export function projectDocumentPath(appId, artifactVersionId) {
+  return `/apps/${encodeURIComponent(appId)}/building?document=${encodeURIComponent(artifactVersionId)}`
+}
+
+export function documentDecisionMatches(pending, descriptor) {
+  const origin = pending?.metadata?.document_origin
+  return Boolean(origin && descriptor?.refinement
+    && origin.build_registry_id === descriptor.refinement.build_registry_id
+    && origin.target_app_id === descriptor.artifact_version.app_id
+    && origin.artifact_version_id === descriptor.artifact_version.id
+    && origin.build_family === descriptor.artifact_version.build_family)
 }
 
 /** Rows of known document families, one per id, newest version first per family. */

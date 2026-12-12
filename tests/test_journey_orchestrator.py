@@ -87,7 +87,7 @@ async def test_missing_transport_connection_is_logged(monkeypatch, caplog):
 _MISSING = object()
 
 
-def _matches(doc, key, expected):  # noqa: ANN001
+def _matches(doc, key, expected):
     """Mongo semantics for the queries the orchestrator issues: dotted paths and field presence."""
     value = doc
     for part in key.split("."):
@@ -102,7 +102,7 @@ class _MemoryCollection:
         self._docs = {}
         self.queries = []
 
-    async def find_one(self, query, projection=None, sort=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None, sort=None):
         self.queries.append(dict(query))
         matches = [doc for doc in self._docs.values() if all(_matches(doc, k, v) for k, v in query.items())]
         for key, direction in reversed(list(sort or [])):
@@ -118,7 +118,9 @@ class _FakePersistenceManager:
     async def _coll(self):
         return self._coll_ref
 
-    async def create_chat_session(self, chat_id, app_id, workflow_name, user_id, extra_fields=None):  # noqa: ANN001
+    async def create_chat_session(
+        self, chat_id, app_id, workflow_name, user_id, extra_fields=None, *, journey_parent_chat_id=None,
+    ):
         self._created += 1
         doc = {
             "_id": chat_id,
@@ -130,9 +132,11 @@ class _FakePersistenceManager:
         }
         if isinstance(extra_fields, dict):
             doc.update(extra_fields)
+        if journey_parent_chat_id is not None:
+            doc["journey_parent_chat_id"] = journey_parent_chat_id
         self._coll_ref._docs[chat_id] = doc
 
-    async def persist_server_owned_session_fields(self, *, chat_id, fields=None, **_):  # noqa: ANN001, ANN003
+    async def persist_server_owned_session_fields(self, *, chat_id, fields=None, **_):
         self._coll_ref._docs[chat_id].update(dict(fields or {}))
 
 
@@ -146,24 +150,24 @@ class _FakeTransport:
     def _get_or_create_persistence_manager(self):
         return self._pm
 
-    async def send_event_to_ui(self, event, chat_id):  # noqa: ANN001
+    async def send_event_to_ui(self, event, chat_id):
         self.sent_events.append((chat_id, event))
 
-    async def _flush_pre_connection_buffers(self, chat_id):  # noqa: ANN001
+    async def _flush_pre_connection_buffers(self, chat_id):
         return None
 
-    async def _run_workflow_background(self, **kwargs):  # noqa: ANN003
+    async def _run_workflow_background(self, **kwargs):
         return kwargs
 
 
 class _FakeSessionRouter:
-    def __init__(self, *, next_workflows=None, next_transition_id=None) -> None:  # noqa: ANN001
+    def __init__(self, *, next_workflows=None, next_transition_id=None) -> None:
         self.annotated = []
         self.bound = []
         self.next_workflows = list(next_workflows or ["DesignDocs"])
         self.next_transition_id = next_transition_id
 
-    async def advance_journey_after_run_complete(self, **kwargs):  # noqa: ANN003
+    async def advance_journey_after_run_complete(self, **kwargs):
         return JourneyAdvanceDecision(
             journey_instance_id="journey_run_1",
             journey_key="build",
@@ -175,16 +179,16 @@ class _FakeSessionRouter:
             completed=False,
         )
 
-    async def route_trigger(self, trigger):  # noqa: ANN001
+    async def route_trigger(self, trigger):
         return RoutingDecision(
             workflow_id=trigger.workflow_id,
             requested_workflow_id=trigger.workflow_id,
         )
 
-    async def annotate_workflow_chat(self, **kwargs):  # noqa: ANN003
+    async def annotate_workflow_chat(self, **kwargs):
         self.annotated.append(kwargs)
 
-    async def bind_workflow_session(self, **kwargs):  # noqa: ANN003
+    async def bind_workflow_session(self, **kwargs):
         self.bound.append(kwargs)
 
 
@@ -203,7 +207,7 @@ async def test_journey_orchestrator_uses_session_router_metadata(monkeypatch):
     fake_router = _FakeSessionRouter()
     orchestrator = JourneyOrchestrator()
 
-    async def _fake_get_transport_conn(chat_id):  # noqa: ANN001
+    async def _fake_get_transport_conn(chat_id):
         return transport.connections.get(chat_id), transport
 
     monkeypatch.setattr(orchestrator, "_get_transport_conn", _fake_get_transport_conn)
@@ -264,7 +268,7 @@ async def test_journey_handoff_failure_is_visible_without_exposing_exception(mon
 async def test_journey_orchestrator_ignores_failed_run_complete(monkeypatch):
     orchestrator = JourneyOrchestrator()
 
-    async def _unexpected_transport_lookup(chat_id):  # noqa: ANN001
+    async def _unexpected_transport_lookup(chat_id):
         raise AssertionError(f"failed run should not advance journey for {chat_id}")
 
     monkeypatch.setattr(orchestrator, "_get_transport_conn", _unexpected_transport_lookup)
@@ -284,7 +288,7 @@ async def test_journey_orchestrator_ignores_failed_run_complete(monkeypatch):
 async def test_journey_orchestrator_ignores_run_complete_without_success_status(monkeypatch):
     orchestrator = JourneyOrchestrator()
 
-    async def _unexpected_transport_lookup(chat_id):  # noqa: ANN001
+    async def _unexpected_transport_lookup(chat_id):
         raise AssertionError(f"ambiguous run should not advance journey for {chat_id}")
 
     monkeypatch.setattr(orchestrator, "_get_transport_conn", _unexpected_transport_lookup)
@@ -304,7 +308,7 @@ async def test_journey_orchestrator_ignores_run_complete_without_success_status(
 async def test_journey_orchestrator_ignores_explicit_incomplete_run(monkeypatch):
     orchestrator = JourneyOrchestrator()
 
-    async def _unexpected_transport_lookup(chat_id):  # noqa: ANN001
+    async def _unexpected_transport_lookup(chat_id):
         raise AssertionError(f"incomplete run should not advance journey for {chat_id}")
 
     monkeypatch.setattr(orchestrator, "_get_transport_conn", _unexpected_transport_lookup)
@@ -347,7 +351,7 @@ async def test_journey_orchestrator_inherits_context_and_applies_launch_provider
 
     provider_module = types.ModuleType("_test_journey_launch_context_provider")
 
-    def _merge(  # noqa: ANN001
+    def _merge(
         context_variables,
         *,
         workflow_id,
@@ -397,7 +401,7 @@ async def test_journey_orchestrator_inherits_context_and_applies_launch_provider
     fake_router = _FakeSessionRouter(next_workflows=["AppGenerator"])
     orchestrator = JourneyOrchestrator()
 
-    async def _fake_get_transport_conn(chat_id):  # noqa: ANN001
+    async def _fake_get_transport_conn(chat_id):
         return transport.connections.get(chat_id), transport
 
     monkeypatch.setattr(orchestrator, "_get_transport_conn", _fake_get_transport_conn)
@@ -582,7 +586,7 @@ _TARGET_SCOPE = "session_router::app_1::user_1::tracker"
 _UNBOUND_SCOPE = "session_router::app_1::user_1"
 
 
-def _theme_child(chat_id, *, status, binding, scope=_TARGET_SCOPE, created_at=0):  # noqa: ANN001
+def _theme_child(chat_id, *, status, binding, scope=_TARGET_SCOPE, created_at=0):
     doc = {
         "_id": chat_id, "app_id": "app_1", "user_id": "user_1", "workflow_name": "ThemeCapture",
         "session_router_session_id": scope, "journey_instance_id": "journey_run_1",
@@ -593,7 +597,7 @@ def _theme_child(chat_id, *, status, binding, scope=_TARGET_SCOPE, created_at=0)
     return doc
 
 
-async def _complete_value_engine(monkeypatch, *, source_binding, children, binding_error=None):  # noqa: ANN001
+async def _complete_value_engine(monkeypatch, *, source_binding, children, binding_error=None):
     """Run the ValueEngine -> ThemeCapture handoff against persisted sibling chats."""
     from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
     from mozaiksai.core.workflow.workflow_manager import workflow_manager
@@ -612,7 +616,7 @@ async def _complete_value_engine(monkeypatch, *, source_binding, children, bindi
 
     binding_requests = []
 
-    async def chat_session_fields(**kwargs):  # noqa: ANN003
+    async def chat_session_fields(**kwargs):
         binding_requests.append(kwargs)
         if binding_error is not None:
             raise binding_error
@@ -627,10 +631,10 @@ async def _complete_value_engine(monkeypatch, *, source_binding, children, bindi
     fake_router = _FakeSessionRouter(next_workflows=["ThemeCapture"])
     orchestrator = JourneyOrchestrator()
 
-    async def connected(chat_id):  # noqa: ANN001
+    async def connected(chat_id):
         return transport.connections.get(chat_id), transport
 
-    async def router_for_chat(**kwargs):  # noqa: ANN003
+    async def router_for_chat(**kwargs):
         return fake_router
 
     activated = []
@@ -667,6 +671,7 @@ async def test_new_build_creates_its_own_child_instead_of_a_prior_builds_complet
     assert [call["chat_id"] for call in result.activated] == [result.switched_to]
     created = result.persistence._coll_ref._docs[result.switched_to]
     assert created["run_build_binding"] == _CURRENT_BINDING
+    assert created["journey_parent_chat_id"] == "chat_source"
     assert created["journey_instance_id"] == "journey_run_1"
     assert created["journey_position"] == 1
     assert [call["source_chat_id"] for call in result.binding_requests] == ["chat_source"]
@@ -702,6 +707,7 @@ async def test_in_progress_child_of_the_same_build_is_reused(monkeypatch):
 
     assert result.errors == []
     assert result.switched_to == "theme_in_progress"
+    assert "journey_parent_chat_id" not in result.persistence._coll_ref._docs[result.switched_to]
     assert [call["chat_id"] for call in result.activated] == ["theme_in_progress"]
     assert result.binding_requests == []
     assert len(result.theme_chats) == 2

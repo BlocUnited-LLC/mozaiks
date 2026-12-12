@@ -190,17 +190,6 @@ class LifecycleToolManager:
         logger.debug("[LIFECYCLE] Loaded %s lifecycle tools for '%s'", total, self.workflow_name)
         self._loaded = True
 
-    def _load_platform_defaults(self) -> None:
-        """Platform defaults are intentionally disabled.
-
-        The runtime emits lifecycle events centrally from the LifecycleToolManager
-        (lightweight tool_call/tool_result/tool_error via tools logging/dispatcher).
-        Historically we loaded a separate `logs/workflow_lifecycle.py` module here,
-        but that file has been removed and lifecycle logging is handled centrally.
-        """
-        logger.debug("[LIFECYCLE] No platform-default lifecycle tools registered (disabled)")
-        return
-
     def _load_tool_function(
         self, base_dir: Path, file_name: str, func_name: str
     ) -> Callable | None:

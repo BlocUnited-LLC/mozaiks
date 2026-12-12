@@ -306,45 +306,6 @@ def mount_declared_routers(app: FastAPI) -> int:
     return mounted
 
 
-async def start_declared_services() -> list[Any]:
-    """Instantiate + start declared services.
-
-    Service contract:
-      - entrypoint resolves to a class (instantiated with no args)
-      - optional `start()` (sync or async)
-      - optional `stop()` (sync or async)
-
-    Returns list of service instances that were started.
-    """
-
-    started: list[Any] = []
-
-    for ext in _iter_declared_extensions():
-        kind = (ext.get("kind") or "").strip().lower()
-        if kind != "startup_service":
-            continue
-
-        entrypoint = ext.get("entrypoint")
-        if not isinstance(entrypoint, str) or not entrypoint.strip():
-            logger.warning("RUNTIME_EXTENSIONS_SKIP_SERVICE: missing entrypoint (module=%s)", ext.get('module'))
-            continue
-
-        try:
-            cls = _load_entrypoint(entrypoint.strip())
-            svc = cls() if callable(cls) and not inspect.iscoroutinefunction(cls) else cls
-            start_fn = getattr(svc, "start", None)
-            if callable(start_fn):
-                res = start_fn()
-                if inspect.isawaitable(res):
-                    await res
-            started.append(svc)
-            logger.info("RUNTIME_EXTENSIONS_SERVICE_STARTED: %s", entrypoint)
-        except Exception as exc:
-            logger.debug("RUNTIME_EXTENSIONS_SERVICE_NOT_STARTED: %s error=%s", entrypoint, exc)
-
-    return started
-
-
 async def stop_services(services: list[Any]) -> None:
     for svc in services or []:
         try:

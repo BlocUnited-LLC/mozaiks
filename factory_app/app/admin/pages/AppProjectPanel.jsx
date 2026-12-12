@@ -1,21 +1,20 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 
 import {
   ActionButton,
-  LinkButton,
   StatusPill,
   StudioInlineEmptyState,
   StudioLoadingState,
   StudioSlideOver,
   SurfaceCard,
 } from '../../ui/components/StudioShared.jsx'
-import { formatDateTimeLabel } from './AppStudioChrome.jsx'
+import SavedBuildRecovery from './SavedBuildRecovery.jsx'
 import ProjectBuildButton from './ProjectBuildButton.jsx'
-import ReadableDocument from './ReadableDocument.jsx'
+import ProjectDocumentWorkspace from './ProjectDocumentWorkspace.jsx'
 import { fetchProjectVersions } from './projectRoomApi.js'
 import {
   buildSteps,
-  documentContent,
   documentName,
   latestDocuments,
   projectAction,
@@ -111,13 +110,13 @@ function StepStrip({ steps }) {
 }
 
 /** One top section: where the build stands, its one button, then the steps. */
-function StatusSection({ status, action, steps }) {
+function StatusSection({ status, action, steps, children }) {
   return (
     <SurfaceCard accent>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-lg font-semibold leading-7 text-foreground">{projectStatusSentence(status, formatDay)}</p>
         <div className="shrink-0">
-          <ProjectBuildButton action={action} />
+          {children || <ProjectBuildButton action={action} />}
         </div>
       </div>
       <div className="mt-5 border-t border-border/50 pt-4">
@@ -149,31 +148,7 @@ function DocumentCard({ document, onOpen }) {
   )
 }
 
-function DocumentView({ document, appId }) {
-  const { version, status, family } = document
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone={status.tone}>{status.label}</StatusPill>
-        <span className="text-xs text-muted-foreground">
-          Version {version.version_number ?? '?'} · {formatDateTimeLabel(versionDate(version))}
-        </span>
-      </div>
-      {family === 'app_bundle' ? (
-        <div className="space-y-3">
-          <p className="text-sm leading-6 text-muted-foreground">
-            The app is a set of files. Open the build review to try it, see its checks, and ask for changes.
-          </p>
-          <LinkButton to={`/apps/${encodeURIComponent(appId || '')}/activity`} size="sm">Open build review</LinkButton>
-        </div>
-      ) : (
-        <ReadableDocument content={documentContent(version)} />
-      )}
-    </div>
-  )
-}
-
-function VersionList({ versions, capped }) {
+function VersionList({ versions, capped, onOpen }) {
   if (versions.length === 0) return null
   return (
     <SurfaceCard>
@@ -186,7 +161,8 @@ function VersionList({ versions, capped }) {
           {versions.map((version) => {
             const status = versionStatus(version)
             return (
-              <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+              <li key={version.id}>
+                <button type="button" onClick={() => onOpen(version.id)} className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md py-2.5 text-left text-sm hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <span className="min-w-0 text-foreground">
                   {documentName(version.build_family)} · Version {version.version_number ?? '?'}
                 </span>
@@ -194,6 +170,7 @@ function VersionList({ versions, capped }) {
                   <span className="text-xs text-muted-foreground">{formatDay(versionDate(version))}</span>
                   <StatusPill tone={status.tone}>{status.label}</StatusPill>
                 </span>
+                </button>
               </li>
             )
           })}
@@ -205,17 +182,29 @@ function VersionList({ versions, capped }) {
 
 /**
  * The app's Project: build status with one button, the build steps, its
- * saved documents, and every version. Read-only.
+ * saved documents, exact versions, and their bounded workflow actions.
  */
 export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode, demoVersions = [] }) {
   const { loading, versions: rows, unknownFamilies, capped, error, retry } = useProjectVersions(buildRegistryId, dataMode, demoVersions)
-  const [openFamily, setOpenFamily] = useState(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const openVersionId = searchParams.get('document')
+  const openVersion = (id) => setSearchParams((current) => {
+    const next = new URLSearchParams(current)
+    if (id) next.set('document', id)
+    else next.delete('document')
+    return next
+  })
   const versions = useMemo(() => projectVersions(rows), [rows])
   const documents = useMemo(() => latestDocuments(versions), [versions])
   const steps = useMemo(() => buildSteps(versions), [versions])
   const status = useMemo(() => projectStatus({ versions, app, unknownFamilies }), [versions, app, unknownFamilies])
   const action = useMemo(() => projectAction({ status, app, appId }), [status, app, appId])
-  const openDocument = documents.find((document) => document.family === openFamily) || null
+  const openDocument = versions.find((version) => version.id === openVersionId) || null
+
+  const run = app?.current_build_run
+  const lifecycle = app?.lifecycle_state || app?.status
+  const mayHaveSavedBuild = (lifecycle === 'building' && run?.active_workflow_id === 'DesignDocs' && !run.artifact_version_id)
+    || (lifecycle === 'review' && run?.active_workflow_id === 'AppGenerator' && Boolean(run.artifact_version_id))
 
   if (loading) return <StudioLoadingState label="Loading the project…" />
 
@@ -231,7 +220,18 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
 
   return (
     <div className="space-y-5">
-      <StatusSection status={status} action={action} steps={steps} />
+      <StatusSection status={status} action={action} steps={steps}>
+        {dataMode === 'live' && mayHaveSavedBuild
+          && app.chat_app_id && app.app_id && buildRegistryId && app.build_registry_id === buildRegistryId
+          && run.phase === 'genesis' && run.build_id && run.active_chat_id && (
+            <SavedBuildRecovery
+              key={JSON.stringify([app.app_id, app.chat_app_id, buildRegistryId, run.build_id, run.active_chat_id, run.artifact_version_id])}
+              app={app} run={run}
+            >
+              <ProjectBuildButton action={action} />
+            </SavedBuildRecovery>
+          )}
+      </StatusSection>
       {unknownFamilies.length > 0 ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm text-warning">Some documents could not be loaded.</p>
@@ -249,21 +249,21 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {documents.map((document) => (
-              <DocumentCard key={document.family} document={document} onOpen={(item) => setOpenFamily(item.family)} />
+              <DocumentCard key={document.family} document={document} onOpen={(item) => openVersion(item.version.id)} />
             ))}
           </div>
         )}
       </section>
 
-      <VersionList versions={versions} capped={capped} />
+      <VersionList versions={versions} capped={capped} onOpen={openVersion} />
 
       <StudioSlideOver
-        open={Boolean(openDocument)}
-        title={openDocument?.name || ''}
-        onClose={() => setOpenFamily(null)}
+        open={Boolean(openVersionId)}
+        title={documentName(openDocument?.build_family) || 'Saved document'}
+        onClose={() => openVersion(null)}
         maxWidthClass="max-w-2xl"
       >
-        {openDocument ? <DocumentView document={openDocument} appId={appId} /> : null}
+        {openVersionId ? <ProjectDocumentWorkspace key={JSON.stringify([appId, openVersionId])} appId={appId} artifactVersionId={openVersionId} demoVersion={dataMode === 'demo' ? openDocument : null} /> : null}
       </StudioSlideOver>
     </div>
   )

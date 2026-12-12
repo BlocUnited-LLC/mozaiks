@@ -262,6 +262,33 @@ def test_authenticated_preview_requires_runtime_oidc_configuration(app_root, mon
         runtime.preview_environment(app_root, preview_url="http://localhost:3000")
 
 
+def test_start_reports_its_configuration_error_through_check(app_root, monkeypatch, tmp_path, capsys):
+    """The 2026-12-04 live run: start exited on a missing VITE_OIDC_AUTHORITY, but check only said not ready."""
+    # The supervisor only runs on Linux; its configuration step is what fails here.
+    monkeypatch.setattr(runtime, "run_runtime", lambda *, app_root, preview_url: runtime.preview_environment(
+        app_root, preview_url=preview_url,
+    ))
+    monkeypatch.setattr(runtime, "_STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(runtime, "_START_ERROR_PATH", tmp_path / "state" / "start-error.txt")
+    monkeypatch.setattr(runtime, "check_ready", lambda **_kwargs: False)
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
+    assert runtime.main() == 1
+
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "start", "--app-root", str(app_root)])
+    with pytest.raises(runtime.PreviewConfigurationError, match="VITE_OIDC_AUTHORITY"):
+        runtime.main()
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
+    assert runtime.main() == runtime.REPORTED_START_ERROR_EXIT
+    assert capsys.readouterr().out.strip() == "Configure preview VITE_OIDC_AUTHORITY for this authenticated app"
+
+    # A later start clears the report before it runs.
+    monkeypatch.setattr(runtime, "run_runtime", lambda **_kwargs: 0)
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "start", "--app-root", str(app_root)])
+    assert runtime.main() == 0
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
+    assert runtime.main() == 1
+
+
 @pytest.mark.parametrize("app_id", [None, "", 123])
 def test_preview_requires_manifest_app_identity(app_root, app_id):
     (app_root / "app.json").write_text(json.dumps({"appId": app_id, "authRequired": True}), encoding="utf-8")

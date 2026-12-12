@@ -694,13 +694,17 @@ def test_existing_recorded_saas_fixture_projects_with_explicit_gaps() -> None:
     assert all(row.source_file != "unknown" for row in result.coverage)
 
 
-def test_data_contract_owner_field_has_known_deferred_coverage() -> None:
+@pytest.mark.parametrize(("key", "value", "leaf"), [
+    ("owner_field", "owner_id", "owner_field"),
+    ("search_fields", ["title"], "search_fields[0]"),
+])
+def test_data_contract_collection_keys_have_known_deferred_coverage(key, value, leaf) -> None:
     source = _corpus_source()
-    source["design_docs"]["data_contract"]["surfaces"][0]["collections"][0]["owner_field"] = "owner_id"
+    source["design_docs"]["data_contract"]["surfaces"][0]["collections"][0][key] = value
 
     result = _project(source)
 
-    path = "design_docs.data_contract.surfaces[0].collections[0].owner_field"
+    path = f"design_docs.data_contract.surfaces[0].collections[0].{leaf}"
     gap = next(gap for gap in result.gaps if gap.source_path == path)
     row = next(row for row in result.coverage if row.source_path == path)
     assert gap.kind is ProjectionGapKind.UNSUPPORTED

@@ -11,6 +11,7 @@ optional module-level hooks the rendered service calls.
 from __future__ import annotations
 
 import ast
+import copy
 import logging
 import re
 from collections.abc import Mapping
@@ -18,8 +19,19 @@ from typing import Any
 
 import yaml
 
-from mozaiksai.core.runtime.app.module_loader import CANONICAL_EVENT_PREFIXES
+from mozaiksai.core.runtime.app.module_loader import (
+    CANONICAL_EVENT_PREFIXES,
+    ModuleDefinition,
+    validate_collection_write_actions,
+)
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, normalize_app_path
+from mozaiksai.core.runtime.app.result_schema import result_object_schema
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    SCOPE_FIELDS,
+    approved_write_request,
+    canonical_write_fields,
+    canonical_write_input_schema,
+)
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
@@ -42,23 +54,31 @@ from mozaiksai.core.workflow.generator_support.data_contract_fields import (
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     CANONICAL_WRITE_EVENT_VERBS,
     CANONICAL_WRITE_OPERATIONS,
+    authored_module_actions,
     canonical_read_action_id,
     canonical_write_action_id,
     canonical_write_event_aliases,
     canonical_write_event_for,
     canonical_write_event_type,
+    canonical_write_operations,
     collection_has_canonical_writes,
     entity_identifier,
+    unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
     parse_rendered_python,
     prune_repository,
     reconcile_emit_literals,
+    source_lines,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _owned_collections,
     _replace_functions,
     close_module_read_actions,
+)
+from mozaiksai.core.workflow.generator_support.module_read_grants import (
+    close_read_grant_events,
+    reviewed_read_grant_actions,
 )
 from mozaiksai.resources import resolve_factory_app_root
 
@@ -72,7 +92,6 @@ _FIELD_TYPES: dict[str, tuple[str | None, str]] = {
     "number": ("number", "float"), "date": ("string", "datetime"), "datetime": ("string", "datetime"),
     "object": (None, "dict[str, Any]"), "array": (None, "list[Any]"),
 }
-_RESERVED_SCOPE_FIELDS = frozenset({"app_id", "tenant_id", "workspace_id", "user_id"})
 _RESTRICTED_SURFACES = frozenset({"internal", "admin_internal"})
 _ANONYMOUS_SURFACES = frozenset({"public", "public_readonly"})
 _AUTHORED_ACCESS_KEYS = frozenset({"handler_method", "input_schema", "output_schema", "permissions", "api_surface"})
@@ -113,7 +132,7 @@ def collection_record_shape(module_id: str, collection: Mapping[str, Any]) -> di
         if is_managed_timestamp(field):
             timestamps[field_name] = field_name
             continue
-        if field_name in {"_id", id_field, owner_field} or field_name in _RESERVED_SCOPE_FIELDS:
+        if field_name in {"_id", id_field, owner_field} or field_name in SCOPE_FIELDS:
             continue
         has_default, default = parse_default(field, location)
         writable.append({
@@ -123,11 +142,13 @@ def collection_record_shape(module_id: str, collection: Mapping[str, Any]) -> di
             "enum": list(field["enum"]) if field.get("enum") else None,
             "nullable": bool(field.get("nullable")),
         })
+    policy = canonical_write_fields(collection)
     return {
         "name": name, "entity": entity, "identifier": identifier, "class_name": _pascal(identifier),
         "constant": identifier.upper(), "fields": fields, "field_names": names,
         "id_field": id_field, "search_by": collection.get("search_by"), "owner_field": owner_field,
-        "timestamps": timestamps, "writable": writable,
+        "timestamps": timestamps, "writable": writable, "read_grant": collection.get("read_grant"),
+        "operations": canonical_write_operations(collection), "write_policy": policy,
         "request_fields": [field for field in writable if field["json_type"] is not None],
     }
 
@@ -156,39 +177,22 @@ def _record_schema(shape: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _request_property(field: dict[str, Any]) -> dict[str, Any]:
-    declaration: dict[str, Any] = {"type": field["json_type"]}
-    if field["enum"]:
-        declaration["enum"] = list(field["enum"])
-    return declaration
-
-
-def _request_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    schema: dict[str, Any] = {"type": "object", "properties": properties, "additionalProperties": False}
-    if required:
-        schema["required"] = required
-    import_closed_contract_schema(schema)
-    return schema
-
-
 def _write_action(shape: dict[str, Any], operation: str) -> dict[str, Any]:
     action_id = canonical_write_action_id(shape["entity"], operation)
     entity, id_field = shape["entity"], shape["id_field"]
-    writable = {field["name"]: _request_property(field) for field in shape["request_fields"]}
+    allowed = [f["name"] for f in _operation_fields(shape, operation) if f["json_type"] is not None]
+    input_schema = canonical_write_input_schema(operation, shape["fields"], allowed if operation != "delete" else [], id_field)
     if operation == "create":
-        input_schema = _request_schema(writable, [field["name"] for field in shape["request_fields"] if field["required"]])
         description = (
             f"Create one {entity} record. The record id ({id_field}), ownership and declared timestamps are "
             "assigned by code; the runtime stamps the authenticated owner."
         )
     elif operation == "update":
-        input_schema = _request_schema({id_field: {"type": "string"}, **writable}, [id_field])
         description = (
             f"Update the declared fields of one {entity} record addressed by {id_field} within the "
             "requesting principal's declared data scope; omitted fields keep their stored values."
         )
     else:
-        input_schema = _request_schema({id_field: {"type": "string"}}, [id_field])
         description = (
             f"Delete one {entity} record addressed by {id_field} within the requesting principal's "
             "declared data scope."
@@ -203,6 +207,14 @@ def _write_action(shape: dict[str, Any], operation: str) -> dict[str, Any]:
         "input_schema": input_schema, "output_schema": output_schema, "permissions": [], "emits": [],
         "entitlement_gate": None, "ask_context_safe": False,
     }
+
+
+def _operation_fields(shape: dict[str, Any], operation: str) -> list[dict[str, Any]]:
+    policy = shape["write_policy"]
+    writable: list[dict[str, Any]] = shape["writable"]
+    if policy is None:
+        return writable
+    return [field for field in writable if field["name"] in policy.get(operation, ())]
 
 
 def _write_collections(module_id: str, plan: dict[str, Any], contract: Any) -> list[dict[str, Any]]:
@@ -362,6 +374,104 @@ def _authored_write(prior: dict[str, Any] | None) -> bool:
     return prior is not None and _AUTHORED_ACCESS_KEYS.issubset(prior)
 
 
+def _request_differences(
+    schema: Mapping[str, Any], accepted: Mapping[str, Any], *, exact: bool, record_id: str | None,
+) -> str:
+    """Name what separates a refused request from the accepted one, so one correction can fix all of it."""
+    return "; ".join(_difference_notes(schema, accepted, exact=exact, record_id=record_id)) or (
+        "its declaration differs from the accepted request"
+    )
+
+
+def _unreadable_request_detail(
+    error: ValueError, declared: Any, accepted: Mapping[str, Any], *, exact: bool, record_id: str | None, where: str,
+) -> str:
+    """Keep a nullable request's other differences visible; they would otherwise surface one retry later."""
+    detail = str(error)
+    if not isinstance(declared, Mapping) or not isinstance(declared.get("properties"), list):
+        return detail
+    relaxed = {**declared, "properties": [
+        {**prop, "nullable": False} if isinstance(prop, Mapping) and prop.get("nullable") is True else prop
+        for prop in declared["properties"]
+    ]}
+    try:
+        readable = _materialize_schema_contract(relaxed, closed_request=True, where=where)
+    except ValueError:
+        return detail
+    notes = _difference_notes(readable, accepted, exact=exact, record_id=record_id)
+    return "; ".join([detail, *notes])
+
+
+def _difference_notes(
+    schema: Mapping[str, Any], accepted: Mapping[str, Any], *, exact: bool, record_id: str | None,
+) -> list[str]:
+    have, want = schema.get("properties", {}), accepted.get("properties", {})
+    have_required, want_required = set(schema.get("required", [])), set(accepted.get("required", []))
+    notes = []
+    if schema.get("type") != "object":
+        notes.append("declare a closed object request")
+    if extra := sorted(set(have) - set(want)):
+        notes.append(f"remove {extra}, which the request does not declare")
+    if record_id and record_id not in have_required:
+        notes.append(f"address the record by the required {record_id!r}")
+    if exact and (missing := sorted(set(want) - set(have) - {record_id})):
+        notes.append(f"add {missing}")
+    if changed := sorted(name for name in set(have) & set(want) if have[name] != want[name]):
+        notes.append(f"restore the declared type and enum of {changed}")
+    if exact and (optional := sorted((have_required & set(want)) - want_required)):
+        notes.append(f"make {optional} optional")
+    if dropped := sorted((want_required & set(have)) - have_required - {record_id}):
+        notes.append(f"keep {dropped} required")
+    return notes
+
+
+def _request_refusal(
+    module_id: str, action_id: str, collection: Mapping[str, Any], accepted: Mapping[str, Any], *, detail: str,
+) -> str:
+    return (
+        f"{module_id}/{action_id}: {detail}. An authored role write uses a closed subset of its canonical request "
+        f"{dict(accepted)}, retaining their types, enums and requiredness and the required record id for "
+        "update/delete. Omit server-supplied fields entirely; do not widen the request contract."
+    )
+
+
+def _adopt_reviewed_request(
+    module_id: str, action_id: str, collection: Mapping[str, Any], action: dict[str, Any],
+    approved: dict[str, Any], record_id: str | None,
+) -> dict[str, Any]:
+    """Write the request a reviewed ``lifecycle.module_writes`` fixes exactly, and return it.
+
+    The module loader admits a canonical write only with this request, so it is
+    not the worker's to author: its decisions are the handler, permissions,
+    api_surface and gate, which are kept. Run 31 (2026-12-05) kept a request
+    missing two fields; runs 36, 56 and 62 spent their one correction, run 62
+    its last attempt, retyping a request the refusal had already spelled out
+    (run 62's nullable image_url). A difference is logged, never raised.
+    """
+    authored = action.get("input_schema") or {}
+    where = f"{module_id}/{action_id}.input_schema"
+    try:
+        request = _materialize_schema_contract(authored, closed_request=True, where=where)
+        # A raw schema the closed contract cannot import (additionalProperties: true, a
+        # nullable union) is as replaceable as any other differing request.
+        imported = import_closed_contract_schema(request)
+    except ValueError as exc:
+        difference = _unreadable_request_detail(
+            exc, authored, approved, exact=True, record_id=record_id, where=where,
+        )
+    else:
+        if imported == import_closed_contract_schema(approved):
+            return request
+        difference = _request_differences(request, approved, exact=True, record_id=record_id)
+    action["input_schema"] = copy.deepcopy(approved)
+    logger.warning(
+        "CANONICAL_WRITE_REQUEST_NORMALIZED: module=%s action=%s took the reviewed "
+        "lifecycle.module_writes request for collection %r (%s)",
+        module_id, action_id, collection["name"], difference,
+    )
+    return copy.deepcopy(approved)
+
+
 def _authored_role_write_contracts(
     module_id: str, collection: dict[str, Any], actions: list[dict[str, Any]],
 ) -> bool:
@@ -369,25 +479,52 @@ def _authored_role_write_contracts(
 
     Required stored fields may be omitted from an authored request when its service
     supplies them. Retained fields keep their canonical type and requiredness;
-    update/delete still address the canonical record id. No new schema dialect or
-    persisted ownership flag is introduced.
+    update/delete still address the canonical record id. A reviewed
+    ``lifecycle.module_writes`` fixes each request exactly instead, as the module
+    loader admits nothing else. No new schema dialect or persisted ownership flag
+    is introduced.
+
+    Every request problem of the collection is refused together. A failed contract
+    task gets one correction: run 36 (2026-12-05) was told only that ``photo_url``
+    could not be nullable, corrected that, and was then refused, with no attempt
+    left, for the ``id`` it had also used in place of the record id ``tool_id``.
     """
     shape = collection_record_shape(module_id, collection)
     existing = {action["id"]: action for action in actions if action.get("id")}
     narrowed = False
     write_ids = []
-    for operation in CANONICAL_WRITE_OPERATIONS:
+    problems: list[str] = []
+    for operation in shape["operations"]:
         expected = _write_action(shape, operation)
         action_id = expected["id"]
         write_ids.append(action_id)
         prior = existing.get(action_id)
         if prior is None or "input_schema" not in prior:
             continue
-        schema = _materialize_schema_contract(
-            prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}.input_schema",
-        )
-        import_closed_contract_schema(schema)
         canonical = expected["input_schema"]
+        record_id = shape["id_field"] if operation != "create" else None
+        approved = approved_write_request(collection, operation)
+        if approved is not None:
+            # A reviewed request is exact, so code writes it (see _adopt_reviewed_request).
+            schema = _adopt_reviewed_request(module_id, action_id, collection, prior, approved, record_id)
+            narrowed |= set(schema.get("properties", {})) != set(canonical["properties"]) or set(
+                schema.get("required", []),
+            ) != set(canonical.get("required", []))
+            continue
+        try:
+            schema = _materialize_schema_contract(
+                prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}.input_schema",
+            )
+            import_closed_contract_schema(schema)
+        except ValueError as exc:
+            problems.append(_request_refusal(
+                module_id, action_id, collection, canonical,
+                detail=_unreadable_request_detail(
+                    exc, prior["input_schema"], canonical, exact=False, record_id=record_id,
+                    where=f"{module_id}/{action_id}.input_schema",
+                ),
+            ))
+            continue
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
         invalid = (
@@ -398,12 +535,14 @@ def _authored_role_write_contracts(
             or (operation != "create" and shape["id_field"] not in required)
         )
         if invalid:
-            raise ValueError(
-                f"{module_id}: authored role write {action_id!r} must use a closed subset of its canonical "
-                "request fields, retaining their types, enums and requiredness and the required record id "
-                "for update/delete. Omit server-supplied fields entirely; do not widen the request contract."
-            )
+            problems.append(_request_refusal(
+                module_id, action_id, collection, canonical,
+                detail=_request_differences(schema, canonical, exact=False, record_id=record_id),
+            ))
+            continue
         narrowed |= set(properties) != set(canonical["properties"]) or required != set(canonical.get("required", []))
+    if problems:
+        raise ValueError("\n".join(problems))
     if narrowed and not all(_authored_write(existing.get(action_id)) for action_id in write_ids):
         raise ValueError(
             f"{module_id}: collection {collection['name']!r} has an authored role write request; explicitly "
@@ -421,7 +560,7 @@ def _uses_authored_writes(
     if collection["tenancy"] != "app_wide":
         return False
     if all(canonical_write_action_id(collection["entity"], operation) in role_permissions
-           for operation in CANONICAL_WRITE_OPERATIONS):
+           for operation in canonical_write_operations(collection)):
         return _authored_role_write_contracts(module_id, collection, actions)
     return bool(_protected_siblings(
         actions, read_ids, module_id=module_id, subscription_contract=subscription_contract,
@@ -442,8 +581,10 @@ def _apply_prior_access(
     if surface in _ANONYMOUS_SURFACES:
         raise ValueError(
             f"{module_id}: canonical write {action_id!r} on collection {collection['name']!r} declares "
-            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Use api_surface null "
-            "for authenticated writes, or declare a separately named custom mutation with that surface."
+            f"api_surface {surface!r}; anonymous canonical writes are never constructed. Keep api_surface null: "
+            "it serves signed-in users, and in an app without sign-in (app.json.authRequired false) every "
+            "visitor reaches it as the anonymous user. Otherwise declare a separately named custom mutation "
+            "with that surface."
         )
     if surface in _RESTRICTED_SURFACES:
         action["api_surface"] = surface  # Authored runtime-only exposure is kept, never widened.
@@ -517,13 +658,30 @@ def _close_manifest_writes(
     stripped: set[str] = set()
     for collection in collections:
         shape = collection_record_shape(module_id, collection)
-        write_ids = [canonical_write_action_id(shape["entity"], operation) for operation in CANONICAL_WRITE_OPERATIONS]
+        operations = shape["operations"]
+        disabled = [canonical_write_action_id(shape["entity"], op) for op in CANONICAL_WRITE_OPERATIONS if op not in operations]
+        if conflicts := sorted(set(existing).intersection(disabled)):
+            raise ValueError(
+                f"{module_id}: remove canonical actions {conflicts} from module.yaml and their generated handlers; "
+                f"the reviewed lifecycle.module_writes for collection {collection['name']!r} allows {list(operations)}"
+            )
+        write_ids = [canonical_write_action_id(shape["entity"], op) for op in operations]
         authored = _uses_authored_writes(
             module_id, collection, actions, read_ids,
             subscription_contract=subscription_contract, role_permissions=role_permissions,
         )
-        for operation, action_id in zip(CANONICAL_WRITE_OPERATIONS, write_ids, strict=True):
+        for operation, action_id in zip(operations, write_ids, strict=True):
             prior = existing.get(action_id)
+            # Authored writes meet the exact reviewed request below, which names every mismatch at once.
+            if (shape["write_policy"] is not None and not authored and prior is not None
+                    and isinstance(prior.get("input_schema"), dict)):
+                request = _materialize_schema_contract(prior["input_schema"], closed_request=True, where=f"{module_id}/{action_id}")
+                allowed = _write_action(shape, operation)["input_schema"]["properties"]
+                if extra := sorted(set(request.get("properties", {})).difference(allowed)):
+                    raise ValueError(
+                        f"{module_id}/{action_id}: remove input fields {extra}; the reviewed "
+                        f"lifecycle.module_writes for {collection['name']!r} admits {sorted(allowed)}"
+                    )
             if prior is not None and prior.get("api_surface") in _ANONYMOUS_SURFACES:
                 _apply_prior_access(module_id, collection, prior, _write_action(shape, operation), granted)
             if action_id not in role_permissions:
@@ -555,8 +713,16 @@ def _close_manifest_writes(
                     f"(declared grants={sorted(granted)!r}); ServiceAgent implements them. Otherwise declare "
                     "per_user or per_workspace tenancy so code constructs owner-scoped writes."
                 )
-            continue  # Authored restricted app-wide writes are preserved as declared.
-        for operation, action_id in zip(CANONICAL_WRITE_OPERATIONS, write_ids, strict=True):
+            # A reviewed lifecycle.module_writes fixes each request exactly; code writes it.
+            for operation, action_id in zip(operations, write_ids, strict=True):
+                approved = approved_write_request(collection, operation)
+                if approved is not None:
+                    _adopt_reviewed_request(
+                        module_id, action_id, collection, existing[action_id], approved,
+                        shape["id_field"] if operation != "create" else None,
+                    )
+            continue  # Authored restricted app-wide writes keep their declared access.
+        for operation, action_id in zip(operations, write_ids, strict=True):
             action = _write_action(shape, operation)
             prior = existing.get(action_id)
             if prior is None:
@@ -570,6 +736,28 @@ def _close_manifest_writes(
             prior.clear()
             prior.update(action)
     _drop_stripped_permission_declarations(module_id, manifest, stripped, companions)
+
+
+def _close_result_actions(manifest: dict[str, Any], schemas: dict[str, dict[str, Any]]) -> None:
+    """The pinned producer owns the internal action's input; record identity stays with the host."""
+    actions = manifest.setdefault("actions", [])
+    for name, schema in schemas.items():
+        existing = [action for action in actions if action.get("id") == name]
+        if not existing:
+            actions.append({
+                "id": name, "handler_method": name, "description": f"Commit the approved {name} workflow result.",
+                "api_surface": "internal", "permissions": [], "emits": [], "input_schema": schema,
+                "output_schema": {"type": "object", "properties": {"accepted": {"type": "boolean"}},
+                                  "required": ["accepted"], "additionalProperties": False},
+            })
+            continue
+        action = existing[0]
+        if (len(existing) != 1 or action.get("api_surface") != "internal" or action.get("permissions")
+                or action.get("emits") or action.get("entitlement_gate") or action.get("ask_context_safe")):
+            raise ValueError(f"{name}: the approved workflow receiver must be one internal action with no grants or events")
+        request = _materialize_schema_contract(action.get("input_schema") or {}, closed_request=True, where=name)
+        if import_closed_contract_schema(result_object_schema(request)) != import_closed_contract_schema(schema):
+            raise ValueError(f"{name}: the receiver input must match the pinned workflow result schema exactly")
 
 
 def _require_declared_design_actions(module_id: str, manifest: dict[str, Any], design_surface_map: Any) -> None:
@@ -680,7 +868,7 @@ def close_module_events(
     """
     canonical: dict[str, tuple[dict[str, Any], str]] = {
         canonical_write_event_type(shape["entity"], operation): (shape, operation)
-        for shape in shapes for operation in CANONICAL_WRITE_OPERATIONS
+        for shape in shapes for operation in shape["operations"]
     }
     action_events = {
         canonical_write_action_id(shape["entity"], operation): event_type
@@ -796,7 +984,7 @@ def close_module_actions(
     payload: Any, *, app_build_plan: Any, data_contract: Any = None, design_surface_map: Any = None,
     subscription_contract: Any = None, declared_auth_scopes: frozenset[str] | None = None,
     companion_files: Mapping[str, str] | None = None, validate_generated_permissions: bool = True,
-    access_policy: Any = None,
+    access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> Any:
     """Return detached output with every canonical write and read declared.
 
@@ -857,7 +1045,7 @@ def close_module_actions(
             module_inputs, app_build_plan=plan, data_contract=contract,
             design_surface_map=design_surface_map, subscription_contract=subscription_contract,
             declared_auth_scopes=granted,
-            access_policy=access_policy,
+            access_policy=access_policy, result_action_schemas=result_action_schemas,
         )
         # A manifest's events companion travels with it: code declares canonical write events.
         changes = {
@@ -880,6 +1068,15 @@ def close_module_actions(
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
     role_permissions = role_grants.get(module_id, {})
+    grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+    declarations = manifest.setdefault("actions", [])
+    for name, grant in grants.items():
+        matches = [action for action in declarations if action.get("id") == name]
+        if len(matches) > 1:
+            raise ValueError(f"{module_id}: duplicate read grant action {name!r}")
+        if not matches:
+            declarations.append({"id": name})
+        grant.close_declaration(matches[0] if matches else declarations[-1])
     apply_module_role_permissions(manifest, role_permissions)
     try:
         _close_manifest_writes(
@@ -919,6 +1116,8 @@ def close_module_actions(
     closed = output["module_contract"]
     from .module_smoke_fixtures import validate_module_fixture_record_identities
 
+    if receiver_schemas := (result_action_schemas or {}).get(module_id):
+        _close_result_actions(closed["module_yaml"], receiver_schemas)
     _require_declared_design_actions(module_id, closed["module_yaml"], design_surface_map)
     _close_user_data_scope(module_id, closed["module_yaml"], plan, contract)
     if validate_generated_permissions:
@@ -926,15 +1125,31 @@ def close_module_actions(
     validate_module_fixture_record_identities(
         module_id, closed.get("fixtures_yaml"), data_contract=contract, manifest=closed["module_yaml"],
     )
+    _require_table_query_on_paged_reads(module_id, closed["module_yaml"], plan)
     events = close_module_events(
         module_id, closed["module_yaml"], closed.get("events_yaml"),
         {key: closed[key] for key in _COMPANION_PATHS if isinstance(closed.get(key), dict)},
         shapes=_built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions),
         aliases=canonical_write_event_aliases(contract), design_surface_map=design_surface_map,
     )
+    close_read_grant_events(grants, closed["module_yaml"]["actions"], events)
     if events is not None or closed.get("events_yaml") is not None:
         closed["events_yaml"] = events
     return output
+
+
+def _require_table_query_on_paged_reads(module_id: str, manifest: dict[str, Any], plan: dict[str, Any]) -> None:
+    """Refuse a planned table's paged read that no table can call, while its contract task can fix it."""
+    from .page_data_bindings import paged_read_query_error, planned_table_bindings
+
+    tables = planned_table_bindings(plan)
+    errors = [
+        f"{module_id}/{action.get('id')}: {error}"
+        for action in manifest.get("actions") or []
+        if (module_id, action.get("id")) in tables and (error := paged_read_query_error(action))
+    ]
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def per_user_collections(module_id: str, plan: dict[str, Any], contract: Any) -> list[dict[str, Any]]:
@@ -960,6 +1175,7 @@ def _close_user_data_scope(module_id: str, manifest: dict[str, Any], plan: dict[
 
 
 _EVENTS_KEY, _EVENTS_PATH = "events_yaml", "contracts/events.yaml"
+_FIXTURES_KEY, _FIXTURES_PATH = "fixtures_yaml", "contracts/fixtures.yaml"
 
 
 def materialize_module_actions(
@@ -967,7 +1183,7 @@ def materialize_module_actions(
     design_surface_map: Any = None, subscription_contract: Any = None,
     declared_auth_scopes: frozenset[str] | None = None,
     pack_owned_manifest_paths: frozenset[str] = frozenset(),
-    access_policy: Any = None,
+    access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, str]:
     """Render closed module manifests and their event companions for an admitted app bundle."""
     changed: dict[str, str] = {}
@@ -998,12 +1214,25 @@ def materialize_module_actions(
             if isinstance(document, dict):
                 bundle[key] = document
                 authored[key] = document
+        # Closure checks every read the observer cannot call by default against
+        # the authored fixtures, so they travel with the manifest. Closure reads
+        # them and never rewrites them (mozaiks#1198 run 43: a contract task's
+        # admitted get fixture was left behind and assembly refused the read).
+        raw_fixtures = files_map.get(f"modules/{module_id}/{_FIXTURES_PATH}")
+        if raw_fixtures is not None:
+            try:
+                fixtures = yaml.safe_load(raw_fixtures)
+            except yaml.YAMLError:
+                fixtures = None  # The companion manifest gate reports unparseable YAML.
+            if isinstance(fixtures, dict):
+                bundle[_FIXTURES_KEY] = fixtures
         closed = close_module_actions(
             {"module_contract": bundle}, app_build_plan=app_build_plan, data_contract=data_contract,
             design_surface_map=design_surface_map, subscription_contract=subscription_contract,
             declared_auth_scopes=granted, companion_files=files_map,
             validate_generated_permissions=path not in pack_owned_manifest_paths,
             access_policy=access_policy,
+            result_action_schemas=result_action_schemas if path not in pack_owned_manifest_paths else None,
         )["module_contract"]
         expanded = closed["module_yaml"]
         for action in expanded.get("actions") or []:
@@ -1015,6 +1244,15 @@ def materialize_module_actions(
                     )
         if expanded != manifest:
             changed[path] = yaml.safe_dump(expanded, sort_keys=False, allow_unicode=True)
+        if any(canonical_write_fields(c) is not None for c in _write_collections(module_id, app_build_plan, data_contract)):
+            validate_collection_write_actions(ModuleDefinition.model_validate(expanded), data_contract)
+            surface = next((row for row in (detach(design_surface_map) or {}).get("surfaces", [])
+                            if row.get("surface_id") == module_id and row.get("owner") == "app"), None)
+            if surface is not None and path not in pack_owned_manifest_paths:
+                receivers = (result_action_schemas or {}).get(module_id, {})
+                approved = {module_id: [*authored_module_actions(surface, data_contract), *receivers]}
+                if issue := unapproved_module_actions_error(module_id, (a["id"] for a in expanded["actions"]), approved):
+                    raise ValueError(issue)
         for key, relative in companion_paths.items():
             document = closed.get(key)
             if not isinstance(document, dict) or (key != _EVENTS_KEY and key not in authored):
@@ -1055,19 +1293,37 @@ def _render_input_classes(shape: dict[str, Any]) -> str:
     create.append(f'    """Writable fields accepted by create_{shape["identifier"]}."""')
     update = [f"class {shape['class_name']}UpdateInput(TypedDict, total=False):"]
     update.append(f'    """Writable fields accepted by update_{shape["identifier"]}."""')
-    for field in shape["writable"]:
+    for field in _operation_fields(shape, "create"):
         create.append(f"    {field['name']}: {_annotation(field)}")
+    for field in _operation_fields(shape, "update"):
         update.append(f"    {field['name']}: {_annotation(field)}")
     if len(create) == 2:
         create.append("    pass")
+    if len(update) == 2:
         update.append("    pass")
     return "\n".join(create) + "\n\n\n" + "\n".join(update) + "\n"
 
 
 def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
     prefix, identifier = shape["constant"], shape["identifier"]
-    writable = tuple(field["name"] for field in shape["writable"])
-    required = tuple(field["name"] for field in shape["writable"] if field["required"])
+    create = tuple(field["name"] for field in _operation_fields(shape, "create"))
+    update = tuple(field["name"] for field in _operation_fields(shape, "update"))
+    writable = tuple(dict.fromkeys((*create, *update)))
+    required = tuple(field["name"] for field in _operation_fields(shape, "create") if field["required"])
+    create_fields = update_fields = hook_fields = f"{prefix}_WRITABLE_FIELDS"
+    operation_constants = create_hook_defaults = ""
+    if shape["write_policy"] is not None:
+        create_fields, update_fields = f"{prefix}_CREATE_FIELDS", f"{prefix}_UPDATE_FIELDS"
+        operation_constants = f"{create_fields} = {create!r}\n{update_fields} = {update!r}\n"
+        hook_fields = f"({create_fields} if operation == 'create' else {update_fields})"
+        create_hook_defaults = (
+            "    if operation == 'create':\n"
+            f"        prepared = {identifier}_create_values(values)\n"
+        )
+        if shape["owner_field"]:
+            create_hook_defaults += (f"        if {prefix}_OWNER_FIELD in values:\n"
+                                     f"            prepared[{prefix}_OWNER_FIELD] = values[{prefix}_OWNER_FIELD]\n")
+        create_hook_defaults += "        return prepared\n"
     defaults = {field["name"]: field["default"] for field in shape["writable"] if field["has_default"]}
     nullable = tuple(field["name"] for field in shape["writable"] if field["nullable"] and not field["has_default"])
     serializer = (
@@ -1093,13 +1349,14 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f"{prefix}_CREATED_AT_FIELD = {shape['timestamps'].get('created_at')!r}\n"
         f"{prefix}_UPDATED_AT_FIELD = {shape['timestamps'].get('updated_at')!r}\n"
         f"{prefix}_WRITABLE_FIELDS = {writable!r}\n"
+        f"{operation_constants}"
         f"{prefix}_REQUIRED_CREATE_FIELDS = {required!r}\n"
         f"{prefix}_DEFAULTS: dict[str, Any] = {defaults!r}\n"
         f"{prefix}_NULLABLE_FIELDS = {nullable!r}\n\n\n"
         f"{serializer}\n\n"
         f"def {identifier}_create_values(values: Mapping[str, Any]) -> dict[str, Any]:\n"
         f'    """Keep declared writable fields; apply defaults and store null for omitted nullable fields."""\n'
-        f"    prepared = {{field: values[field] for field in {prefix}_WRITABLE_FIELDS if field in values}}\n"
+        f"    prepared = {{field: values[field] for field in {create_fields} if field in values}}\n"
         f"    for field, default in {prefix}_DEFAULTS.items():\n"
         f"        prepared.setdefault(field, copy.deepcopy(default))\n"
         f"    for field in {prefix}_NULLABLE_FIELDS:\n"
@@ -1107,7 +1364,7 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f"    return prepared\n\n\n"
         f"def {identifier}_update_changes(values: Mapping[str, Any]) -> dict[str, Any]:\n"
         f'    """Keep only declared writable fields; ids, ownership and timestamps are never client-set."""\n'
-        f"    return {{field: values[field] for field in {prefix}_WRITABLE_FIELDS if field in values}}\n\n\n"
+        f"    return {{field: values[field] for field in {update_fields} if field in values}}\n\n\n"
         f"def {identifier}_hook_values(values: Mapping[str, Any], operation: str) -> dict[str, Any]:\n"
         f'    """Allowlist a write hook result; the id and managed timestamps stay code-owned.\n\n'
         f"    A create hook's owner value is left for the runtime to verify (a foreign owner is\n"
@@ -1115,15 +1372,16 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f'    """\n'
         + (
             # A create hook's owner value reaches the runtime, which rejects a foreign owner (403).
-            f"    allowed = {prefix}_WRITABLE_FIELDS + (({prefix}_OWNER_FIELD,) if operation == 'create' else ())\n"
-            if shape["owner_field"] else f"    allowed = {prefix}_WRITABLE_FIELDS\n"
+            f"    allowed = {hook_fields} + (({prefix}_OWNER_FIELD,) if operation == 'create' else ())\n"
+            if shape["owner_field"] else f"    allowed = {hook_fields}\n"
         )
         + f"    stripped = sorted(key for key in values if key not in allowed)\n"
         f"    if stripped:\n"
         f"        logging.getLogger(__name__).warning(\n"
         f"            'HOOK_OUTPUT_STRIPPED: entity={shape['entity']} operation=%s keys=%s are code-owned', operation, stripped,\n"
         f"        )\n"
-        f"    return {{field: values[field] for field in allowed if field in values}}\n"
+        f"{create_hook_defaults}"
+        "    return {field: values[field] for field in allowed if field in values}\n"
         + (f"\n\n{new_id}" if new_id else "")
     )
 
@@ -1271,6 +1529,55 @@ def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None
             )
 
 
+def _docstring_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    first = node.body[0] if node.body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        return [first]
+    return []
+
+
+def _placeholder_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only an optional docstring plus ``pass`` or ``...``, with at least one of those."""
+    body = node.body[len(_docstring_node(node)):]
+    return bool(body) and all(
+        isinstance(statement, ast.Pass)
+        or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+            and statement.value.value is Ellipsis)
+        for statement in body
+    )
+
+
+def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[str]) -> str:
+    """Give a write hook whose body is only ``pass`` or ``...`` the explicit ``return None`` it already returns.
+
+    A before hook returning None leaves the payload unchanged and an after
+    hook's result is ignored, so behaviour is identical. Generated runtime code
+    may not contain ``pass`` (live run 28a, 2026-12-05, failed on an
+    ``after_create_note`` holding only ``pass``, and its repair was then lost
+    to an unrelated rejection). The hook is kept, so any caller (a direct
+    await, an import from another module, a lookup) still finds it.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source  # Hook validation and the implementation gate report it.
+    lines = source_lines(source)  # The line breaks ast counts; str.splitlines also splits at form feeds.
+    rewritten: list[str] = []
+    for node in reversed(tree.body):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+            continue
+        match = _HOOK_NAME.match(node.name)
+        if match is None or match[3] not in identifiers or not _placeholder_body(node) or node.end_lineno is None:
+            continue
+        node.body = [*_docstring_node(node), ast.Return(value=ast.Constant(value=None))]
+        lines[node.lineno - 1:node.end_lineno] = [ast.unparse(node) + "\n"]
+        rewritten.append(node.name)
+    if not rewritten:
+        return source
+    logger.info("[write hooks] %s: hooks holding only a placeholder now return None: %s", path, sorted(rewritten))
+    return "".join(lines)
+
+
 def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rendered_schemas: str) -> None:
     available = rendered_schema_names(rendered_schemas, path=f"modules/{module_id}/backend/schemas.py")
     for filename in ("handler.py", "service.py", "repo.py"):
@@ -1297,7 +1604,7 @@ def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rende
 # --------------------------------------------------------------------------- implementations
 
 
-def _hook_call(name: str, arguments: str, *, guard: str | None = None) -> str:
+def _hook_call(name: str, arguments: str, *, guard: str | None = None, explicit_inputs: bool = False) -> str:
     """Call an optional hook; a None result leaves the payload unchanged."""
     lines = [
         f"    hook = globals().get({name!r})\n",
@@ -1307,11 +1614,11 @@ def _hook_call(name: str, arguments: str, *, guard: str | None = None) -> str:
         lines.append(f"        await hook({arguments})\n")
     else:
         target, helper, operation = guard.split(":")
-        lines.extend([
-            f"        result = await hook({arguments})\n",
-            "        if result is not None:\n",
-            f"            {target} = schemas.{helper}(result, {operation!r})\n",
-        ])
+        lines.append(f"        result = await hook({arguments})\n")
+        if explicit_inputs:
+            lines.append(f"        {target} = schemas.{helper}({target} if result is None else result, {operation!r})\n")
+        else:
+            lines.extend(["        if result is not None:\n", f"            {target} = schemas.{helper}(result, {operation!r})\n"])
     return "".join(lines)
 
 
@@ -1357,7 +1664,8 @@ def _write_functions(
             "    if missing:\n"
             "        from mozaiksai.core.runtime import ModuleInputValidationError\n"
             "        raise ModuleInputValidationError(f'Missing required fields: {missing}')\n"
-            + _hook_call(f"before_{method}", "ctx, prepared", guard=f"prepared:{identifier}_hook_values:create")
+            + _hook_call(f"before_{method}", "ctx, prepared", guard=f"prepared:{identifier}_hook_values:create",
+                         explicit_inputs=shape["write_policy"] is not None)
             + f"    record = await repo.{method}(ctx, prepared)\n"
             + _hook_call(f"after_{method}", "ctx, record")
             + respond
@@ -1378,7 +1686,7 @@ def _write_functions(
             + (
                 f"    await collection.insert_one(document)\n"
                 f"    record = await collection.find_one({{{id_field!r}: document[{id_field!r}]}})\n"
-                if id_field != "_id" else
+                if id_field != "_id" and not shape["read_grant"] else
                 "    result = await collection.insert_one(document)\n"
                 "    record = await collection.find_one({'_id': result.inserted_id})\n"
             )
@@ -1401,7 +1709,8 @@ def _write_functions(
             f"        raise ModuleInputValidationError('{id_field} is required')\n"
             f"    changes = schemas.{identifier}_update_changes(values)\n"
             f"    record = await repo.{load_method}(ctx, id)\n"
-            + _hook_call(f"before_{method}", "ctx, record, changes", guard=f"changes:{identifier}_hook_values:update")
+            + _hook_call(f"before_{method}", "ctx, record, changes", guard=f"changes:{identifier}_hook_values:update",
+                         explicit_inputs=shape["write_policy"] is not None)
             + f"    record = await repo.{method}(ctx, id, changes)\n"
             + _hook_call(f"after_{method}", "ctx, record, changes")
             + respond
@@ -1419,10 +1728,7 @@ def _write_functions(
             "        result = await collection.update_one(filters, {'$set': update})\n"
             "        if result.matched_count == 0:\n"
             "            raise ModuleRecordNotFoundError('Record not found')\n"
-            "    record = await collection.find_one(filters)\n"
-            "    if record is None:\n"
-            "        raise ModuleRecordNotFoundError('Record not found')\n"
-            "    return record\n"
+            + f"    return await {load_method}(ctx, id)\n"
         )
     else:
         handler = (
@@ -1454,11 +1760,16 @@ def _write_functions(
 
 
 def _load_function(module_id: str, shape: dict[str, Any]) -> str:
-    """Render the repo function that addresses one record by its generated id."""
+    """Load an owner's write target before invoking any mutation hook."""
     id_field = shape["id_field"]
     lookup = "_id_filter(id)" if id_field == "_id" else f"{{{id_field!r}: id}}"
+    scope_import = ""
+    if shape["read_grant"] == "verified_teammate":
+        scope_import = "    from .policy import scoped_query\n"
+        lookup = f"scoped_query(ctx, {lookup}, entity_name={shape['name']!r})"
     return (
         f"async def load_{shape['identifier']}(ctx, id):\n"
+        f"{scope_import}"
         f"    collection = ctx.persistence.collection({module_id!r}, {shape['name']!r})\n"
         f"    record = await collection.find_one({lookup})\n"
         "    if record is None:\n"
@@ -1519,6 +1830,12 @@ def materialize_module_write_implementations(
         emits = {action["id"]: list(action.get("emits") or []) for action in actions}
         read_ids = _canonical_read_ids(module_id, plan, contract)
         functions: list[dict[str, str]] = [{}, {}, {}]
+        grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+        for name, grant in grants.items():
+            if name not in declared:
+                raise ValueError(f"{module_id}: construct {name!r} in module.yaml before its implementation")
+            for layer, source in zip(functions, grant.implementations(module_id, emits[name]), strict=True):
+                layer[name] = source
         write_events: dict[str, str] = {}
         canonical_events: set[str] = set()
         if collections:
@@ -1538,7 +1855,7 @@ def materialize_module_write_implementations(
             if shape["id_field"] == "_id":
                 functions[2]["_id_filter"] = _ID_FILTER
             functions[2][f"load_{shape['identifier']}"] = _load_function(module_id, shape)
-            for operation in CANONICAL_WRITE_OPERATIONS:
+            for operation in shape["operations"]:
                 method = canonical_write_action_id(shape["entity"], operation)
                 if method not in declared:
                     raise ValueError(f"{module_id}: construct {method!r} in module.yaml before its implementation")
@@ -1566,6 +1883,9 @@ def materialize_module_write_implementations(
             sources[target] = _replace_functions(
                 files.get(target, ""), functions[index], path=target, class_name=class_name,
             )
+        service_path = f"modules/{module_id}/backend/service.py"
+        if collections and service_path in sources and (allowed is None or service_path in allowed):
+            sources[service_path] = normalize_placeholder_write_hooks(service_path, sources[service_path], identifiers)
         events_source = files.get(f"modules/{module_id}/contracts/events.yaml")
         events_document = yaml.safe_load(events_source) if events_source else None
         declared_events = {
@@ -1591,18 +1911,6 @@ def materialize_module_write_implementations(
     return changed
 
 
-def canonical_write_shapes(module_id: str, *, app_build_plan: Any, data_contract: Any) -> list[dict[str, Any]]:
-    """Expose resolved record shapes for prompts, docs and tests."""
-    plan = detach(app_build_plan)
-    contract = detach(data_contract)
-    if not isinstance(plan, dict):
-        return []
-    return [
-        collection_record_shape(module_id, collection)
-        for collection in _write_collections(module_id, plan, contract)
-    ]
-
-
 def module_write_implementation_ownership(
     module_id: str, manifest: dict[str, Any], *, app_build_plan: Any, data_contract: Any,
     subscription_contract: Any = None, access_policy: Any = None, design_surface_map: Any = None,
@@ -1621,19 +1929,21 @@ def module_write_implementation_ownership(
     ).get(module_id, {})
     actions = manifest.get("actions") or []
     read_ids = _canonical_read_ids(module_id, plan, contract)
+    result["code_owned"].extend(reviewed_read_grant_actions(
+        module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest,
+    ))
     for collection in _write_collections(module_id, plan, contract):
         authored = _uses_authored_writes(
             module_id, collection, actions, read_ids,
             subscription_contract=subscription_contract, role_permissions=role_permissions,
         )
         result["authored" if authored else "code_owned"].extend(
-            canonical_write_action_id(collection["entity"], operation) for operation in CANONICAL_WRITE_OPERATIONS
+            canonical_write_action_id(collection["entity"], operation) for operation in canonical_write_operations(collection)
         )
     return result
 
 
 __all__ = [
-    "canonical_write_shapes",
     "close_module_actions",
     "code_owned_schema_paths",
     "collection_record_shape",

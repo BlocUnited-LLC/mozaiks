@@ -5,7 +5,7 @@ import inspect
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -27,13 +27,29 @@ from mozaiksai.core.workflow.context.authority import (
 from mozaiksai.core.workflow.pack.config import get_transition, load_global_pack_graph
 from mozaiksai.core.workflow.pack.schema import WorkflowTransition
 
-from .build_binding import BuildIdentity, RefinementModel, RunBuildBinding
+from .build_binding import (
+    BuildIdentity,
+    ExpectedBuildBaseline,
+    RefinementModel,
+    RetryPlanSource,
+    RunBuildBinding,
+)
 from .build_context import revalidate_build_context
 from .model import RoutingDecision, TriggerInput
 from .trigger_routing import TriggerRoutingContribution
 
+if TYPE_CHECKING:
+    from mozaiksai.core.runtime.composition.workflow_result import WorkflowResultGrant
+
 logger = get_core_logger("session_launcher")
 _PERSISTENCE_MANAGER = AG2PersistenceManager()
+
+
+class _SessionOptions(TypedDict, total=False):
+    run_model: RefinementModel
+    workflow_result_grant: WorkflowResultGrant
+    journey_parent_chat_id: str
+    retry_plan_source: RetryPlanSource
 
 
 @dataclass(slots=True)
@@ -235,6 +251,9 @@ async def create_routed_chat_session(
     source_chat_id: str | None = None,
     persistence_manager: Any | None = None,
     run_model: RefinementModel | None = None,
+    workflow_result_grant: WorkflowResultGrant | None = None,
+    journey_parent_chat_id: str | None = None,
+    retry_plan_source: RetryPlanSource | None = None,
 ) -> str:
     persistence = persistence_manager if persistence_manager is not None else _PERSISTENCE_MANAGER
     chat_id = chat_id or str(uuid4())
@@ -268,13 +287,22 @@ async def create_routed_chat_session(
     policy = _context_authority_policy_for_workflow(workflow_id)
     extra_fields = revalidate_build_context(policy, extra_fields, reject_overrides=True)
 
+    options: _SessionOptions = {}
+    if run_model is not None:
+        options["run_model"] = run_model
+    if workflow_result_grant is not None:
+        options["workflow_result_grant"] = workflow_result_grant
+    if journey_parent_chat_id is not None:
+        options["journey_parent_chat_id"] = journey_parent_chat_id
+    if retry_plan_source is not None:
+        options["retry_plan_source"] = retry_plan_source
     await persistence.create_chat_session(
         chat_id=chat_id,
         app_id=app_id,
         workflow_name=workflow_id,
         user_id=user_id,
         extra_fields=extra_fields or None,
-        **({"run_model": run_model} if run_model is not None else {}),
+        **options,
     )
     server_fields = {key: value for key, value in session_fields.items() if key in SERVER_OWNED_SESSION_FIELDS}
     if server_fields:
@@ -332,15 +360,69 @@ async def prepare_routed_workflow_launch(
     source_chat_id: str | None = None,
     routing_contribution: TriggerRoutingContribution | None = None,
     refinement_model: RefinementModel | None = None,
+    chat_id: str | None = None,
+    expected_baseline: ExpectedBuildBaseline | None = None,
 ) -> PreparedWorkflowLaunch:
+    # Reject unsupported individual entry into a parallel phase before host hooks
+    # allocate a build. Fan-out belongs to the existing journey advancement owner.
+    from mozaiksai.core.workflow.pack.config import (
+        get_workflow_sequence,
+        infer_auto_workflow_sequence_for_start,
+        load_global_pack_graph,
+        normalize_step_groups,
+        require_workflow_sequence_member,
+    )
+
     from .router import get_session_router
 
-    chat_id = str(uuid4())
+    pack = load_global_pack_graph()
+    initial_workflow = workflow_id or (routing_contribution.workflow_id if routing_contribution else None)
+    initial_journey = journey_id or (routing_contribution.journey_id if routing_contribution else None)
+    if initial_workflow:
+        # A public trigger label never grants router write authority. Reject
+        # protected caller state before host hooks can allocate a build.
+        validate_context_for_workflow(initial_workflow, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER)
+    if initial_journey and initial_workflow:
+        require_workflow_sequence_member(pack, initial_journey, initial_workflow)
+    if pack is not None and initial_workflow and trigger_source != "run_complete":
+        sequence = (get_workflow_sequence(pack, initial_journey) if initial_journey
+                    else infer_auto_workflow_sequence_for_start(pack, initial_workflow))
+        if sequence is not None and any(initial_workflow in group and len(group) > 1
+                                        for group in normalize_step_groups(sequence.steps, pack=pack)):
+            raise ValueError("Parallel workflow phases require journey advancement before initial allocation")
+    if (initial_journey and initial_workflow and trigger_source in {"page", "action"}
+            and routing_contribution is None and build_registry_id is None and source_chat_id is None):
+        await (session_router or get_session_router()).route_trigger(
+            TriggerInput(
+                app_id=app_id, user_id=user_id, trigger_source=trigger_source, workflow_id=initial_workflow,
+                journey_id=initial_journey, context_variables=dict(context_variables or {}),
+                trigger_payload=dict(trigger_payload or {}),
+            ),
+            persist=False,
+        )
+    chat_id = chat_id or str(uuid4())
     allowed, reason = await get_platform_hooks().call_chat_prereqs(
         app_id, user_id, workflow_id or "", _PERSISTENCE_MANAGER,
     )
     if not allowed:
         raise ValueError(reason or "Chat prerequisites not met")
+    if expected_baseline is not None:
+        if routing_contribution is None or not routing_contribution.require_exact_route:
+            raise ValueError("An exact build selection requires a bounded workflow route")
+        # The existing route phase verifies ownership without allocating a run.
+        fields = await get_platform_hooks().call_chat_session_fields(
+            app_id=app_id, user_id=user_id, workflow_name=workflow_id or "", chat_id=chat_id,
+            phase="route", trigger_source=trigger_source, build_registry_id=build_registry_id,
+        )
+        if not fields.get("target_app_id"):
+            raise ValueError("The selected build target is unavailable")
+        preflight_router = (session_router or get_session_router()).for_target(fields["target_app_id"])
+        await preflight_router.route_trigger(
+            TriggerInput(app_id=app_id, user_id=user_id, trigger_source=trigger_source, workflow_id=workflow_id,
+                         journey_id=journey_id, context_variables=context_variables or {}, trigger_payload=trigger_payload or {}),
+            contribution=routing_contribution, persist=False,
+        )
+    baseline_kwargs: dict[str, Any] = {"expected_baseline": expected_baseline} if expected_baseline is not None else {}
     session_fields = await get_platform_hooks().call_chat_session_fields(
         app_id=app_id,
         user_id=user_id,
@@ -349,6 +431,7 @@ async def prepare_routed_workflow_launch(
         trigger_source=trigger_source,
         build_registry_id=build_registry_id,
         source_chat_id=source_chat_id,
+        **baseline_kwargs,
     )
     router = session_router or get_session_router()
     if session_fields.get("run_build_binding") is not None:
@@ -363,6 +446,7 @@ async def prepare_routed_workflow_launch(
         router = router.for_target(binding.target_app_id)
     elif refinement_model is not None:
         raise ValueError("A model selection requires a registered build session")
+    routing_kwargs: dict[str, Any] = {"contribution": routing_contribution} if routing_contribution is not None else {}
     routing_decision = await router.route_trigger(
         TriggerInput(
             app_id=app_id,
@@ -373,7 +457,7 @@ async def prepare_routed_workflow_launch(
             context_variables=context_variables or {},
             trigger_payload=trigger_payload or {},
         ),
-        **({"contribution": routing_contribution} if routing_contribution is not None else {}),
+        **routing_kwargs,
     )
     resolved_workflow_id = routing_decision.workflow_id
     policy = _context_authority_policy_for_workflow(resolved_workflow_id)
@@ -381,12 +465,13 @@ async def prepare_routed_workflow_launch(
         policy.require_can_write(key, writer_id=CALLER_INPUT_WRITER)
     for key in policy.build_context_keys.intersection(routing_decision.context_seed):
         policy.require_can_write(key, writer_id=TRANSITION_ROUTER_WRITER)
-    if routing_contribution is not None:
-        # A trusted router seed must not upgrade the authority of browser input.
-        validate_context_for_workflow(
-            resolved_workflow_id, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER,
-        )
-    merged_context = {**dict(routing_decision.context_seed), **dict(context_variables or {})}
+    caller_context = validate_context_for_workflow(
+        resolved_workflow_id, dict(context_variables or {}), writer_id=CALLER_INPUT_WRITER,
+    )
+    router_context = validate_context_for_workflow(
+        resolved_workflow_id, dict(routing_decision.context_seed), writer_id=TRANSITION_ROUTER_WRITER,
+    )
+    merged_context = {**caller_context, **router_context}
     merged_context = await apply_launch_context_provider(
         workflow_id=resolved_workflow_id,
         requested_workflow_id=routing_decision.requested_workflow_id,
@@ -397,16 +482,15 @@ async def prepare_routed_workflow_launch(
         trigger_source=trigger_source,
         journey_id=routing_decision.journey_id,
     )
-    launch_writer: ContextWriterId = (
-        TRANSITION_ROUTER_WRITER
-        if trigger_source == "transition" or routing_contribution is not None
-        else CALLER_INPUT_WRITER
-    )
-    validated_context = admit_launch_context(
-        resolved_workflow_id,
-        merged_context,
-        writer_id=launch_writer,
-    )
+    # Provider contributions are trusted router input. Preserve unchanged caller
+    # values under their own writer rather than upgrading them with the seed.
+    caller_values = {key: value for key, value in merged_context.items()
+                     if key in caller_context and key not in router_context and value == caller_context[key]}
+    router_values = {key: value for key, value in merged_context.items() if key not in caller_values}
+    validated_context = {
+        **admit_launch_context(resolved_workflow_id, caller_values, writer_id=CALLER_INPUT_WRITER),
+        **admit_launch_context(resolved_workflow_id, router_values, writer_id=TRANSITION_ROUTER_WRITER),
+    }
     trigger_meta = _build_trigger_meta(
         trigger_source=trigger_source,
         routing_decision=routing_decision,
@@ -428,7 +512,12 @@ async def prepare_routed_workflow_launch(
     )
 
 
-async def launch_prepared_workflow(launch: PreparedWorkflowLaunch) -> WorkflowLaunchResult:
+async def launch_prepared_workflow(
+    launch: PreparedWorkflowLaunch, *, journey_parent_chat_id: str | None = None, retry_plan_source: RetryPlanSource | None = None,
+) -> WorkflowLaunchResult:
+    options: _SessionOptions = {"journey_parent_chat_id": journey_parent_chat_id} if journey_parent_chat_id is not None else {}
+    if retry_plan_source is not None:
+        options["retry_plan_source"] = retry_plan_source
     chat_id = await create_routed_chat_session(
         workflow_id=launch.workflow_id,
         app_id=launch.app_id,
@@ -439,6 +528,7 @@ async def launch_prepared_workflow(launch: PreparedWorkflowLaunch) -> WorkflowLa
         journey_id=launch.journey_id,
         chat_id=launch.chat_id,
         session_fields=launch.session_fields,
+        **options,
     )
     return WorkflowLaunchResult(
         chat_id=chat_id,
@@ -471,6 +561,7 @@ async def launch_routed_workflow(
     build_registry_id: str | None = None,
     source_chat_id: str | None = None,
     refinement_model: RefinementModel | None = None,
+    routing_contribution: TriggerRoutingContribution | None = None,
 ) -> WorkflowLaunchResult:
     launch = await prepare_routed_workflow_launch(
         workflow_id=workflow_id,
@@ -485,6 +576,7 @@ async def launch_routed_workflow(
         build_registry_id=build_registry_id,
         source_chat_id=source_chat_id,
         refinement_model=refinement_model,
+        routing_contribution=routing_contribution,
     )
     return await launch_prepared_workflow(launch)
 
@@ -508,6 +600,7 @@ async def launch_transition(
     # Keep the authenticated execution host separate from the build target used
     # to scope router state and artifact queries.
     host_app_id = app_id
+    caller_context = dict(context_variables or {})
     router = session_router or get_session_router()
     if source_chat_id is not None:
         router = await get_session_router_for_chat(
@@ -534,7 +627,7 @@ async def launch_transition(
         transition_id=transition_id,
         option_id=option_id,
         journey_id=journey_id,
-        context_seed=context_variables or {},
+        context_seed=caller_context,
     )
 
     if resolution.resolution_type == "transition":
@@ -557,12 +650,33 @@ async def launch_transition(
     if route_decision is None:
         raise ValueError("Workflow transition resolution is missing routing decision")
 
+    source_context: dict[str, Any] = {}
+    if source_chat_id is not None:
+        from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+
+        source_document = await router._find_chat_doc(
+            coll=await router._persistence._coll(), app_id=app_id, user_id=user_id, chat_id=source_chat_id,
+        )
+        if source_document is None:
+            raise ValueError("The transition source session is no longer available")
+        source_context = _project_launch_context(source_document, route_decision.workflow_id)
     workflow_launch = await launch_routed_workflow(
         workflow_id=route_decision.requested_workflow_id,
         app_id=host_app_id,
         user_id=user_id,
         trigger_source="transition",
-        context_variables=dict(resolution.context_seed),
+        context_variables=caller_context,
+        routing_contribution=TriggerRoutingContribution(
+            workflow_id=route_decision.workflow_id, journey_id=route_decision.journey_id,
+            context_seed={
+                **source_context,
+                **{key: value for key, value in resolution.context_seed.items()
+                   if key not in caller_context or value != caller_context[key]},
+                **dict(route_decision.context_seed),
+            },
+            explanation=route_decision.explanation, lifecycle_state=route_decision.lifecycle_state,
+            require_exact_route=True,
+        ),
         journey_id=route_decision.journey_id,
         session_router=router,
         build_registry_id=build_registry_id,

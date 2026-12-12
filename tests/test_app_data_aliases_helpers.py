@@ -6,16 +6,15 @@ Covers:
     - None / non-Mapping → empty dict
     - empty contract → empty dict
     - contract with surfaces.collections using data_alias+mongo_collection → alias mapped
-    - collection uses "collection" fallback if no "mongo_collection" → still mapped
+    - collection row with "collection" instead of "mongo_collection" → not read
     - surface entry is non-Mapping → skipped
     - collection entry is non-Mapping → skipped
     - missing alias or collection_name → entry skipped
     - contract with top-level "aliases" entries → alias mapped
-    - alias entry uses "data_alias" key → still mapped
-    - alias entry uses "mongo_collection" → still mapped
+    - alias entry using collection-row keys (data_alias / mongo_collection) → not read
     - alias entry is non-Mapping → skipped
     - contract with "shared_collections" → primary_alias mapped
-    - shared_collections entry with "shared_with" → each alias mapped
+    - shared_collections entry with "shared_with" → each data_alias mapped; "alias" not read
     - shared_collections entry with "read_by" → each alias mapped
     - shared entry with non-Mapping in shared_with → skipped
     - shared entry missing primary_alias → skipped for primary
@@ -74,7 +73,8 @@ class TestAliasesFromDataContract:
         result = aliases_from_data_contract(contract)
         assert result == {"users": "app_users"}
 
-    def test_surfaces_collection_fallback_to_collection_key(self):
+    def test_surfaces_collection_does_not_read_collection_key(self):
+        """A collection row names its literal Mongo collection as mongo_collection."""
         contract = {
             "surfaces": [{
                 "collections": [{
@@ -83,8 +83,7 @@ class TestAliasesFromDataContract:
                 }]
             }]
         }
-        result = aliases_from_data_contract(contract)
-        assert result == {"orders": "app_orders"}
+        assert aliases_from_data_contract(contract) == {}
 
     def test_surfaces_non_mapping_surface_skipped(self):
         contract = {
@@ -127,19 +126,14 @@ class TestAliasesFromDataContract:
         result = aliases_from_data_contract(contract)
         assert result == {"profiles": "app_profiles"}
 
-    def test_aliases_uses_data_alias_key(self):
-        contract = {
-            "aliases": [{"data_alias": "my_alias", "collection": "my_col"}]
-        }
-        result = aliases_from_data_contract(contract)
-        assert result == {"my_alias": "my_col"}
-
-    def test_aliases_uses_mongo_collection_key(self):
-        contract = {
-            "aliases": [{"alias": "things", "mongo_collection": "mongo_things"}]
-        }
-        result = aliases_from_data_contract(contract)
-        assert result == {"things": "mongo_things"}
+    @pytest.mark.parametrize("entry", [
+        {"data_alias": "my_alias", "collection": "my_col"},
+        {"alias": "things", "mongo_collection": "mongo_things"},
+    ])
+    def test_aliases_entry_does_not_read_collection_row_keys(self, entry):
+        """aliases[] entries are alias/collection only; data_alias and
+        mongo_collection belong to surface collection rows."""
+        assert aliases_from_data_contract({"aliases": [entry]}) == {}
 
     def test_aliases_non_mapping_entry_skipped(self):
         contract = {
@@ -181,7 +175,8 @@ class TestAliasesFromDataContract:
         }
         result = aliases_from_data_contract(contract)
         assert result["alias_a"] == "shared_col"
-        assert result["alias_b"] == "shared_col"
+        # shared_with entries name their alias as data_alias only.
+        assert "alias_b" not in result
 
     def test_shared_collections_read_by_entries_mapped(self):
         contract = {
@@ -208,7 +203,7 @@ class TestAliasesFromDataContract:
             "shared_collections": [{
                 "mongo_collection": "col",
                 "primary_alias": "p",
-                "shared_with": ["not_a_dict", {"alias": "valid"}],
+                "shared_with": ["not_a_dict", {"data_alias": "valid"}],
             }]
         }
         result = aliases_from_data_contract(contract)

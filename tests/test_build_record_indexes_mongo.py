@@ -40,23 +40,10 @@ async def records(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_index_upgrade_preserves_records_and_separates_families(records):
+async def test_canonical_indexes_separate_families(records):
     store, database = records
-    await database.ArtifactVersions.create_index(
-        [("app_id", 1), ("artifact_kind", 1), ("artifact_key", 1), ("version_number", -1)],
-        name="av_app_kind_key_version", unique=True,
-    )
-    await database.ArtifactVersionCounters.create_index(
-        [("app_id", 1), ("artifact_kind", 1), ("artifact_key", 1)],
-        name="avc_app_kind_key", unique=True,
-    )
-    preexisting = {"_id": "old-record", "app_id": "app", "artifact_kind": "concept", "artifact_key": "concept", "version_number": 1}
-    await database.ArtifactVersions.insert_one(dict(preexisting))
     await store._ensure_indexes(database)
     await store._ensure_indexes(database)
-    assert await database.ArtifactVersions.find_one({"_id": "old-record"}) == preexisting
-    assert "av_app_kind_key_version" not in await database.ArtifactVersions.index_information()
-    assert "avc_app_kind_key" not in await database.ArtifactVersionCounters.index_information()
 
     created = []
     for app, family, key in [("app", "concept", "concept"), ("app", "design_docs", "design_docs"), ("app", "design_docs", "alternate"), ("other", "concept", "concept")]:
@@ -69,7 +56,7 @@ async def test_index_upgrade_preserves_records_and_separates_families(records):
     duplicate["_id"] = "duplicate"
     with pytest.raises(DuplicateKeyError):
         await database.ArtifactVersions.insert_one(duplicate)
-    assert await database.ArtifactVersions.count_documents({}) == 6
+    assert await database.ArtifactVersions.count_documents({}) == 5
 
 
 @pytest.mark.asyncio
@@ -79,12 +66,3 @@ async def test_existing_canonical_records_do_not_collide_on_missing_retired_fiel
         await store.create_build_record(app_id="app", build_family=family, build_key=family)
     await store._ensure_indexes(database)
     assert await database.ArtifactVersions.count_documents({}) == 2
-
-
-@pytest.mark.asyncio
-async def test_unexpected_operator_index_is_not_dropped(records):
-    store, database = records
-    await database.ArtifactVersions.create_index([("operator_field", 1)], name="av_app_kind_key_version", unique=True)
-    with pytest.raises(RuntimeError, match="unexpected index definition"):
-        await store._ensure_indexes(database)
-    assert "av_app_kind_key_version" in await database.ArtifactVersions.index_information()

@@ -105,18 +105,6 @@ async def test_missing_surfaces_list_fails_validation(tmp_path: Path) -> None:
         await AppLoader.load(str(tmp_path))
 
 
-@pytest.mark.asyncio
-async def test_optional_top_level_entities_list_may_be_absent_when_surfaces_exist(tmp_path: Path) -> None:
-    _write_app(tmp_path)
-    intent = _valid_intent()
-    intent.pop("entities", None)
-    _write_intent(tmp_path, intent)
-
-    result = await AppLoader.load(str(tmp_path))
-
-    assert result.data_entities_by_key[("projects", "Project")]["name"] == "projects"
-
-
 @pytest.mark.parametrize("changes,message", [
     ({"entity": None}, "entity"),
     ({"tenancy": "user"}, "tenancy"),
@@ -131,12 +119,15 @@ def test_present_collection_ownership_is_validated(tmp_path, changes, message):
         load_data_contract(tmp_path)
 
 
-def test_legacy_top_level_entity_metadata_remains_loadable(tmp_path):
+@pytest.mark.parametrize("entities", [[{"module_id": "tasks", "entity_name": "tasks"}], []])
+def test_top_level_entities_fail_closed(tmp_path, entities):
     intent = _valid_intent()
-    intent["entities"] = [{"module_id": "tasks", "entity_name": "tasks"}]
+    intent["entities"] = entities
     _write_intent(tmp_path, intent)
-    assert load_data_contract(tmp_path) == intent
-    assert index_data_contract_by_entity(intent)[("tasks", "tasks")] == intent["entities"][0]
+    with pytest.raises(ValueError, match="data_contract.entities is not supported"):
+        load_data_contract(tmp_path)
+    with pytest.raises(ValueError, match="data_contract.entities is not supported"):
+        index_data_contract_by_entity(intent)
 
 
 def test_load_data_contract_missing_file_returns_none(tmp_path):
@@ -190,7 +181,8 @@ def test_invalid_present_partial_metadata_still_fails_runtime_load(tmp_path, met
         load_data_contract(tmp_path)
 
 
-def test_legacy_entity_name_index_is_metadata_only(tmp_path):
+def test_obsolete_entity_name_row_is_metadata_indexed_by_name(tmp_path):
+    """entity_name is not a collection key: such a row loads as metadata under its name."""
     intent = _valid_intent()
     collection = intent["surfaces"][0]["collections"][0]
     for field in ("entity", "tenancy", "owner_field"):
@@ -198,7 +190,9 @@ def test_legacy_entity_name_index_is_metadata_only(tmp_path):
     collection.update(entity_name="project_metadata", scope="workspace", scope_field="app_id")
     _write_intent(tmp_path, intent)
     assert load_data_contract(tmp_path) == intent
-    assert index_data_contract_by_entity(intent)[("projects", "project_metadata")] == collection
+    index = index_data_contract_by_entity(intent)
+    assert index[("projects", collection["name"])] == collection
+    assert ("projects", "project_metadata") not in index
     assert list(iter_data_contract_collections(intent)) == []
 
 

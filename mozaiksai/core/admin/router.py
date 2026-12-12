@@ -1,6 +1,6 @@
 # ==============================================================================
 # FILE: mozaiksai/core/admin/router.py
-# DESCRIPTION: First-class admin API. All routes require the "admin" role.
+# DESCRIPTION: Admin data requires admin; config projects entitled app panels.
 #              Surfaces data already captured by the runtime — no new storage.
 # ==============================================================================
 from __future__ import annotations
@@ -20,6 +20,8 @@ from mozaiksai.core.admin.paths import resolve_admin_app_root as resolve_admin_a
 from mozaiksai.core.admin.registry import load_admin_registry
 from mozaiksai.core.auth.dependencies import UserPrincipal, require_user
 from mozaiksai.core.data.models import WorkflowStatus
+from mozaiksai.core.runtime.app.auth_contract import AppAuthContract
+from mozaiksai.core.runtime.app.module_permissions import resolve_module_permissions
 
 logger = get_core_logger("admin.router")
 
@@ -322,6 +324,22 @@ async def _require_admin(
     raise HTTPException(status_code=403, detail="Admin access required")
 
 
+def _admin_app_scope(user: UserPrincipal, requested_app_id: str | None) -> str | None:
+    """The app an admin read covers.
+
+    A principal bound to one app (its token carries an app claim) reads that
+    app only: naming another app is refused, and naming none means its own
+    app, never every app. An admin bound to no app, the deployment's
+    operator, may filter by any app or read them all.
+    """
+    requested = str(requested_app_id or "").strip() or None
+    bound = str(getattr(user, "app_id", None) or "").strip() or None
+    if bound and requested and requested != bound:
+        logger.warning("ADMIN_APP_SCOPE_MISMATCH: bound=%s requested=%s", bound, requested)
+        raise HTTPException(status_code=403, detail="app_id does not match the admin's app")
+    return bound or requested
+
+
 # ---------------------------------------------------------------------------
 # Stats — aggregate across persisted chat sessions
 # ---------------------------------------------------------------------------
@@ -332,6 +350,7 @@ async def get_admin_stats(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """Aggregate lifecycle stats. Token metering is served by /api/admin/usage."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         return await _build_persisted_admin_stats(app_id=app_id)
     except Exception as e:
@@ -351,6 +370,7 @@ async def get_admin_runs(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """List current and recent workflow runs, preferring persisted chat sessions."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         return await _build_persisted_admin_runs(app_id=app_id, active_only=active_only, limit=limit)
     except Exception as e:
@@ -376,6 +396,7 @@ async def get_admin_usage(
     from the token wallet ledger — provider-neutral. Returns an empty list
     when the wallet ledger is unavailable or no wallets are configured.
     """
+    app_id = _admin_app_scope(user, app_id)
     try:
         from mozaiksai.core.usage import (
             get_runtime_token_budget_alert_ledger,
@@ -426,6 +447,22 @@ async def get_admin_usage(
         except Exception as wallet_exc:
             logger.debug("[admin] wallet totals unavailable: %s", wallet_exc)
 
+        # The deployment's model provider refusing its account: shown to admins
+        # so they hear of it before their users do. Provider details only when
+        # MOZAIKS_PROVIDER_ALERT_DETAILS is on.
+        provider_alerts: list[dict[str, Any]] = []
+        try:
+            from mozaiksai.core.usage.provider_alerts import (
+                admin_provider_alerts,
+                get_runtime_provider_alert_ledger,
+            )
+
+            provider_alerts = admin_provider_alerts(
+                await get_runtime_provider_alert_ledger().active(app_id=app_id),
+            )
+        except Exception as provider_alert_exc:
+            logger.debug("[admin] provider alerts unavailable: %s", provider_alert_exc)
+
         return {
             **usage,
             "token_budget_alerts": await alert_ledger.query_alerts(
@@ -433,31 +470,12 @@ async def get_admin_usage(
                 user_id=user_id,
                 limit=min(limit, 100),
             ),
+            "provider_alerts": provider_alerts,
             "wallet_totals": wallet_totals,
         }
     except Exception as e:
         logger.warning("[admin] usage query failed: %s", e)
         raise HTTPException(status_code=500, detail="Failed to load runtime usage") from e
-
-
-@router.delete("/usage/orphaned")
-async def purge_orphaned_usage(
-    user: UserPrincipal = Depends(_require_admin),
-):
-    """Delete usage events for apps that no longer exist in the app registry."""
-    try:
-        from mozaiksai.core.core_config import get_mongo_client
-        from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE
-        from mozaiksai.core.usage import get_runtime_usage_ledger
-
-        client = get_mongo_client()
-        app_records = await client[SYSTEM_DATABASE]["AppRegistryRecords"].distinct("app_id")
-        known_app_ids = [str(aid) for aid in app_records if aid]
-        deleted = await get_runtime_usage_ledger().purge_orphaned_usage(known_app_ids=known_app_ids)
-        return {"deleted": deleted, "known_apps": len(known_app_ids)}
-    except Exception as e:
-        logger.warning("[admin] orphaned usage purge failed: %s", e)
-        raise HTTPException(status_code=500, detail="Failed to purge orphaned usage") from e
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +580,7 @@ async def get_admin_sessions(
     user: UserPrincipal = Depends(_require_admin),
 ):
     """List persisted chat sessions from MongoDB (most recent first)."""
+    app_id = _admin_app_scope(user, app_id)
     try:
         from mozaiksai.core.core_config import get_mongo_client
         client = get_mongo_client()
@@ -608,19 +627,69 @@ async def get_admin_sessions(
 # Config — read the framework-owned admin shell config
 # ---------------------------------------------------------------------------
 
-@router.get("/config")
-async def get_admin_config(
-    user: UserPrincipal = Depends(_require_admin),
-):
-    """Return the active admin shell config: registry pages + runtime + module panels."""
+def is_app_admin_path(value: Any) -> bool:
+    """An app-local static portal path, never a Studio or external destination."""
+    if not isinstance(value, str) or not value.startswith("/admin"):
+        return False
+    segments = value.rstrip("/").split("/")
+    return segments[1] == "admin" and all(
+        segment and segment not in {".", ".."}
+        and all(character.isascii() and (character.isalnum() or character in "_~.-") for character in segment)
+        for segment in segments[1:]
+    )
+
+
+def build_admin_config(user: UserPrincipal, *, app: Any) -> dict[str, Any]:
+    """Project metadata for existing app grants; this never grants an admin role."""
+    if not (user.is_authenticated or user.has_local_development_access):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    state = getattr(app, "state", None)
+    loaded_app_id = getattr(state, "loaded_app_id", None)
+    if user.app_id and (not loaded_app_id or user.app_id != loaded_app_id):
+        raise HTTPException(status_code=403, detail="App ID does not match the loaded app")
+    full_admin = is_app_admin(user)
+    if not full_admin and not loaded_app_id:
+        raise HTTPException(status_code=403, detail="App admin access required")
     app_root = _resolve_admin_app_root()
     registry = load_admin_registry(app_root)
-    config = {
-        "pages": [p.model_dump() for p in registry.enabled_pages()],
-        "runtime_panels": list(DEFAULT_RUNTIME_PANELS),
-        "module_panels": _load_module_admin_panels(app_root),
+    pages = [page.model_dump() for page in registry.enabled_pages()]
+    panels = _load_module_admin_panels(app_root)
+    if not full_admin:
+        granted = set(resolve_module_permissions(user, app=app))
+        # Role names in panel contracts refer only to roles declared by this app.
+        contract = getattr(state, "auth_contract", None)
+        declared_roles = {role.id for role in contract.authorization.roles} if isinstance(contract, AppAuthContract) else set()
+        granted.update(declared_roles.intersection(user.roles))
+        panels = [panel for panel in panels if
+            (panel["permissions"] or panel["permissions_any"])
+            and set(panel["permissions"]).issubset(granted)
+            and (not panel["permissions_any"] or granted.intersection(panel["permissions_any"]))]
+        panel_pages = {panel["page"] for panel in panels}
+        pages = [page for page in pages if page["scope"] == "app"
+                 and is_app_admin_path(page["path"]) and page["id"] in panel_pages
+                 and (page["surfaces"] is None or "platform" in page["surfaces"])]
+        page_ids = {page["id"] for page in pages}
+        panels = [panel for panel in panels if panel["page"] in page_ids]
+        if not panels:
+            raise HTTPException(status_code=403, detail="App admin access required")
+    entry = next((page["path"] for page in pages
+                  if page["show_in_navigation"] and is_app_admin_path(page["path"])), None)
+    return {
+        "pages": pages,
+        "runtime_panels": list(DEFAULT_RUNTIME_PANELS) if full_admin else [],
+        "module_panels": panels,
+        "is_admin": full_admin,
+        "entry_path": entry,
     }
-    return config
+
+
+@router.get("/config")
+async def get_admin_config(
+    request: Request,
+    user: UserPrincipal = Depends(require_user),
+):
+    """Return only the portal metadata admitted by the caller's existing app grants."""
+    return build_admin_config(user, app=request.app)
 
 
 # ---------------------------------------------------------------------------

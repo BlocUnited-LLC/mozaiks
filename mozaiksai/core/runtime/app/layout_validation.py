@@ -91,15 +91,6 @@ class LayoutValidationReport(LayoutValidationModel):
         return not self.diagnostics
 
     @property
-    def app_bundle_paths(self) -> tuple[str, ...]:
-        return tuple(
-            item.normalized_path
-            for item in self.classifications
-            if item.status == LayoutClassificationStatus.REGISTERED
-            and item.scope == PathScope.APP_BUNDLE_ROOT
-        )
-
-    @property
     def deployment_paths(self) -> tuple[str, ...]:
         return tuple(
             item.normalized_path

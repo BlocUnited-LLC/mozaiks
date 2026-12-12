@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,7 +15,10 @@ from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import 
     _build_file_contracts_body,
 )
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
-from mozaiksai.core.workflow.generator_support.design_access_policy import access_policy_sha256
+from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    access_policy_sha256,
+    explicit_module_writes,
+)
 from mozaiksai.core.workflow.generator_support.module_role_grants import compiled_role_grants
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     close_module_actions,
@@ -223,6 +227,73 @@ def test_role_permissions_never_admit_anonymous_canonical_writes(surface, author
         close_module_actions(candidate, **_arguments())
 
 
+def _with_module_writes(args):
+    """The same collection with a reviewed lifecycle.module_writes, as DesignDocs approves it."""
+    collection = args["data_contract"]["surfaces"][0]["collections"][0]
+    collection["lifecycle"] = {**(collection.get("lifecycle") or {}), "write_mode": "module_action", "module_writes": [
+        # Like run 31's borrower_user_id, the requester is a listed client field.
+        {"operation": "create", "fields": [*CLIENT_FIELDS, "requester_user_id"]},
+        {"operation": "update", "fields": [name for name in CLIENT_FIELDS if name != "tool_id"]},
+        {"operation": "delete", "fields": []},
+    ]}
+    return args, collection
+
+
+def _approved_requests(candidate, collection):
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    for operation, action_id in zip(("create", "update", "delete"), WRITES, strict=True):
+        _actions(candidate)[action_id]["input_schema"] = approved_write_request(collection, operation)
+    return candidate
+
+
+def test_reviewed_module_writes_fix_an_authored_request_at_the_contract_task(caplog):
+    # Run 31 (2026-12-05) authored create_tool_loan without two fields its reviewed
+    # module_writes listed; the module loader refused it at assembly, where no repair
+    # reaches. The reviewed request is exact, so the contract closure writes it and
+    # keeps the worker's access decisions.
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    action = _actions(candidate)[WRITES[0]]
+    create = action["input_schema"]
+    # The worker treated the requester as server-supplied and left it out.
+    create["properties"].pop("requester_user_id")
+    create["required"] = [name for name in create.get("required", []) if name != "requester_user_id"]
+    access = {key: deepcopy(action.get(key)) for key in ("handler_method", "api_surface")}
+
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
+
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    written = _actions(closed)[WRITES[0]]
+    assert written["input_schema"] == approved_write_request(collection, "create")
+    assert {key: written.get(key) for key in access} == access
+    [record] = [r for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert f"module={MODULE} action={WRITES[0]}" in record.getMessage()
+    assert "'requester_user_id'" in record.getMessage()
+
+
+def test_role_writes_declaring_the_reviewed_requests_close_and_load():
+    # Requests equal to the reviewed module_writes are canonical-equivalent, so these
+    # role writes take the code-owned path; the loader admits what the closure emits.
+    from mozaiksai.core.runtime.app.module_loader import (
+        ModuleDefinition,
+        validate_collection_write_actions,
+    )
+
+    args, collection = _with_module_writes(_arguments())
+    closed = close_module_actions(_approved_requests(_candidate(), collection), **args)
+    assert module_write_implementation_ownership(
+        MODULE, closed["module_contract"]["module_yaml"], **args,
+    )["code_owned"] == list(WRITES)
+
+    manifest = deepcopy(closed["module_contract"]["module_yaml"])
+    for action in manifest["actions"]:
+        action.setdefault("description", action["id"])  # the fixture's custom action omits one
+    validate_collection_write_actions(ModuleDefinition.model_validate(manifest), args["data_contract"])
+
+
 @pytest.mark.parametrize("attack", ["missing_action", "missing_output", "unknown_field", "changed_type", "weaken_required",
                                     "update_missing_id", "delete_missing_id", "open_object", "changed_enum"])
 def test_authored_role_contracts_reject_incomplete_or_widened_requests(attack):
@@ -247,6 +318,89 @@ def test_authored_role_contracts_reject_incomplete_or_widened_requests(attack):
         actions[WRITES[0]]["input_schema"] = {"type": "object", "properties": {}, "additionalProperties": True}
     with pytest.raises(ValueError):
         close_module_actions(candidate, **_arguments())
+
+
+def _rename_request_field(schema, old, new):
+    schema["properties"] = {(new if name == old else name): value for name, value in schema["properties"].items()}
+    schema["required"] = [new if name == old else name for name in schema.get("required", [])]
+
+
+def test_every_differing_reviewed_request_is_written_by_code(caplog):
+    # Run 36 (2026-12-05) declared a nullable create field and addressed update/delete
+    # by `id`, not the record id; run 62 (2026-12-07) repeated a nullable image_url
+    # after being told the exact request. Each reviewed request is now written by code
+    # and its difference logged, instead of spending the task's one correction.
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    actions = _actions(candidate)
+    for operation, name in zip(("create", "update"), WRITES, strict=False):
+        request = approved_write_request(collection, operation)
+        _rename_request_field(request, "borrow_request_id", "id")
+        required = set(request.get("required", [])) | ({"reason"} if operation == "update" else set())
+        typed = _typed({field: prop["type"] for field, prop in request["properties"].items()}, required)
+        next(prop for prop in typed["properties"] if prop["name"] == "reason")["nullable"] = True
+        actions[name]["input_schema"] = typed
+    _rename_request_field(actions[WRITES[2]]["input_schema"], "borrow_request_id", "id")
+
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
+
+    written = _actions(closed)
+    for operation, name in zip(("create", "update", "delete"), WRITES, strict=True):
+        assert written[name]["input_schema"] == approved_write_request(collection, operation)
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == list(WRITES)
+    assert "cannot be nullable" in logged[0] and "cannot be nullable" in logged[1]
+    for line in logged[1:]:
+        assert "remove ['id']" in line
+        assert "address the record by the required 'borrow_request_id'" in line
+
+
+def test_role_write_subset_refusal_names_every_request_problem_at_once():
+    # Without a reviewed module_writes an authored role write may narrow its request,
+    # but every write that leaves the closed subset is still named in one refusal.
+    candidate = _candidate()
+    actions = _actions(candidate)
+    for name in WRITES[1:]:
+        next(prop for prop in actions[name]["input_schema"]["properties"]
+             if prop["name"] == "borrow_request_id")["name"] = "id"
+
+    with pytest.raises(ValueError) as refused:
+        close_module_actions(candidate, **_arguments())
+
+    lines = str(refused.value).splitlines()
+    assert [line.split(":", 1)[0] for line in lines] == [f"{MODULE}/{name}" for name in WRITES[1:]]
+    for line in lines:
+        assert "remove ['id']" in line
+        assert "address the record by the required 'borrow_request_id'" in line
+        assert "closed subset of its canonical request {" in line
+
+
+def test_contract_task_prompt_shows_each_reviewed_write_request():
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    context = {**_reviewed_context(args), "current_build_task": {"capability_pack_id": MODULE}}
+    # The owner reviewed these module_writes, so the review digest covers them.
+    review = context["design_docs_artifact"]["commit_metadata"]["metadata"]["summary_payload"]["access_policy_review"]
+    review["policy_sha256"] = access_policy_sha256(
+        args["access_policy"], module_writes=explicit_module_writes(args["data_contract"]),
+    )
+    body = _build_file_contracts_body(SimpleNamespace(name="ConfigMiddlewareAgent", context_variables=context), {})
+
+    assert f"Reviewed canonical write requests for {MODULE}." in body
+    for operation, name in zip(("create", "update", "delete"), WRITES, strict=True):
+        request = json.dumps(approved_write_request(collection, operation), separators=(",", ":"))
+        assert f"  - {name}: {request}" in body
+    assert '"required":["borrow_request_id"]' in body
+    assert "Canonical update_<entity> and delete_<entity> instead address the record" in body
+
+    plain = {**_reviewed_context(_arguments()), "current_build_task": {"capability_pack_id": MODULE}}  # no module_writes
+    assert "Reviewed canonical write requests" not in _build_file_contracts_body(
+        SimpleNamespace(name="ConfigMiddlewareAgent", context_variables=plain), {},
+    )
 
 
 @pytest.mark.parametrize("stale", [False, True])
@@ -380,3 +534,25 @@ async def test_actual_executor_keeps_identity_and_lifecycle_behind_authored_clos
     assert (await invoke(WRITES[1], {**identity, "reason": "post approval"})).error_code == "RECORD_NOT_FOUND"
     assert (await invoke(WRITES[2], identity)).error_code == "RECORD_NOT_FOUND"
     assert raw.rows == before
+
+
+@pytest.mark.parametrize("raw", [
+    {"additionalProperties": True},
+    {"properties": {"reason": {"type": ["string", "null"]}}},
+], ids=["open-object", "nullable-union"])
+def test_a_raw_request_the_closed_contract_cannot_import_is_replaced_too(raw, caplog):
+    """Codex review of d691b0ddd: an unsupported raw schema raised instead of being replaced."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    args, collection = _with_module_writes(_arguments())
+    candidate = _approved_requests(_candidate(), collection)
+    create = _actions(candidate)[WRITES[0]]["input_schema"]
+    for key, value in raw.items():
+        create[key] = {**create.get(key, {}), **value} if isinstance(value, dict) else value
+
+    with caplog.at_level("WARNING"):
+        closed = close_module_actions(candidate, **args)
+
+    assert _actions(closed)[WRITES[0]]["input_schema"] == approved_write_request(collection, "create")
+    assert any(f"action={WRITES[0]}" in r.getMessage() for r in caplog.records
+               if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage())

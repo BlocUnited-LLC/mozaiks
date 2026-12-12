@@ -28,7 +28,7 @@ app/modules/{name}/
 │   ├── events.yaml          ← domain events this module publishes
 │   ├── reactions.yaml       ← events from other modules this module handles
 │   ├── notifications.yaml   ← notification rules per event
-│   ├── settings.yaml        ← user-configurable settings schema
+│   ├── settings.yaml        ← settings schema; handlers receive the declared defaults
 │   ├── admin.yaml           ← optional feature panels for the framework admin shell
 │   └── profile.yaml         ← optional user profile page panels
 ├── runtime_extensions.yaml  ← only for raw webhook routers or background workers

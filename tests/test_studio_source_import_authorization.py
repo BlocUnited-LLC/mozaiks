@@ -31,9 +31,8 @@ def _principal(provenance: str) -> UserPrincipal:
     )
 
 
-@pytest.mark.parametrize("route", ["app-intelligence/index", "source-import"])
 def test_authenticated_http_request_cannot_enqueue_arbitrary_server_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, route: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("AUTH_PROVIDER", "jwt")
@@ -47,7 +46,7 @@ def test_authenticated_http_request_cannot_enqueue_arbitrary_server_path(
     studio.app.dependency_overrides[studio.require_studio_user] = lambda: _principal("token_validated")
     try:
         response = TestClient(studio.app).post(
-            f"/api/studio/apps/app_1/context/{route}",
+            "/api/studio/apps/app_1/context/source-import",
             json={"source_kind": "local_workspace", "workspace_root": str(tmp_path)},
         )
     finally:
@@ -56,15 +55,10 @@ def test_authenticated_http_request_cannot_enqueue_arbitrary_server_path(
     assert response.status_code == 403
 
 
-@pytest.mark.parametrize(
-    "handler_name",
-    ["index_studio_app_intelligence_context", "import_studio_app_source_context"],
-)
 @pytest.mark.parametrize("authenticated", [True, False])
 def test_http_local_workspace_requires_explicit_local_auth_mode(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
-    handler_name: str,
     authenticated: bool,
 ) -> None:
     monkeypatch.setenv("AUTH_ENABLED", "true" if authenticated else "false")
@@ -79,7 +73,7 @@ def test_http_local_workspace_requires_explicit_local_auth_mode(
 
     monkeypatch.setattr(studio, "_start_studio_app_intelligence_index_job", start_job)
     body = studio.AppIntelligenceIndexRequest(source_kind="local_workspace", workspace_root=str(tmp_path))
-    handler = getattr(studio, handler_name)
+    handler = studio.import_studio_app_source_context
     provenance = "token_validated" if authenticated else "local_development"
     args = ("app_1", body, BackgroundTasks(), _principal(provenance))
 
@@ -93,12 +87,8 @@ def test_http_local_workspace_requires_explicit_local_auth_mode(
         assert started == [str(tmp_path)]
 
 
-@pytest.mark.parametrize(
-    "handler_name",
-    ["index_studio_app_intelligence_context", "import_studio_app_source_context"],
-)
 def test_http_local_workspace_rejects_implicit_demo_mode(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, handler_name: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     monkeypatch.delenv("AUTH_ENABLED", raising=False)
     monkeypatch.delenv("AUTH_PROVIDER", raising=False)
@@ -113,18 +103,14 @@ def test_http_local_workspace_rejects_implicit_demo_mode(
     monkeypatch.setattr(studio, "_start_studio_app_intelligence_index_job", unexpected_job)
     body = studio.AppIntelligenceIndexRequest(source_kind="local_workspace", workspace_root=str(tmp_path))
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(getattr(studio, handler_name)(
+        asyncio.run(studio.import_studio_app_source_context(
             "app_1", body, BackgroundTasks(), _principal("local_development"),
         ))
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.parametrize(
-    "handler_name",
-    ["index_studio_app_intelligence_context", "import_studio_app_source_context"],
-)
 def test_public_visitor_cannot_select_studio_server_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, handler_name: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
     monkeypatch.setenv("AUTH_ENABLED", "false")
     monkeypatch.setenv("AUTH_PROVIDER", "none")
@@ -135,7 +121,7 @@ def test_public_visitor_cannot_select_studio_server_path(
     body = studio.AppIntelligenceIndexRequest(source_kind="local_workspace", workspace_root=str(tmp_path))
 
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(getattr(studio, handler_name)(
+        asyncio.run(studio.import_studio_app_source_context(
             "app_1", body, BackgroundTasks(), _principal("anonymous"),
         ))
 

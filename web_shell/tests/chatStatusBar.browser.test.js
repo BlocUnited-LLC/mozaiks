@@ -28,17 +28,19 @@ test('chat status stays between the feed and composer on desktop and mobile', as
     function Fixture() {
       const [chatStatus, setChatStatus] = useState({ phase: 'working', detail: 'Planner is working', totalTokens: 1248 });
       const [connectionStatus, setConnectionStatus] = useState('connected');
+      const [messages, setMessages] = useState([]);
       const [progress, setProgress] = useState(emptyChatStatusProgress);
       const scope = { mode: 'workflow', chatId: 'chat-1', workflowName: 'AppGenerator' };
       window.setChatStatus = setChatStatus;
       window.setConnectionStatus = setConnectionStatus;
+      window.setMessages = setMessages;
       window.progressEvent = event => setProgress(current => applyChatProgressEvent(current, scope, event));
       window.reconnectProgress = () => {
         setProgress(emptyChatStatusProgress());
         setConnectionStatus('connected');
       };
       return <main style={{ height: '100dvh', maxWidth: 980, margin: '0 auto', padding: 12, display: 'flex', flexDirection: 'column' }}>
-        <ChatInterface messages={[]} onSendMessage={() => {}} loading={true}
+        <ChatInterface messages={messages} onSendMessage={() => {}} loading={true}
           workflowName="AppGenerator" connectionStatus={connectionStatus} chatStatus={{ ...chatStatus, progress: getChatStatusProgress(progress, scope) }}
           conversationMode="workflow" plainContainer={true} />
       </main>;
@@ -167,5 +169,27 @@ test('chat status stays between the feed and composer on desktop and mobile', as
     await page.evaluate(() => window.setChatStatus({ phase: 'idle', detail: '', totalTokens: null }));
     await expect(bar).toContainText('Ready');
     await expect(bar).not.toContainText('Run tokens');
+
+    const log = page.getByRole('log').locator(':scope > .overflow-y-auto');
+    await page.evaluate(() => { document.body.style.paddingBlock = '200px'; window.scrollTo(0, 120); });
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(120);
+    const documentScroll = await page.evaluate(() => [scrollX, scrollY, document.scrollingElement.scrollTop]);
+    await page.evaluate(() => window.setMessages(Array.from({ length: 30 }, (_, index) => ({
+      id: 'saved-' + index, sender: 'assistant', content: 'Saved reply ' + index + ': ' + 'Long saved message. '.repeat(16),
+    }))));
+    await expect.poll(() => log.evaluate(node => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 100)).toBe(true);
+    const bottomGap = () => log.evaluate(node => Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop));
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY, document.scrollingElement.scrollTop]), documentScroll,
+      'following saved replies must not scroll the outer document');
+    const previousHeight = await log.evaluate(node => node.scrollHeight);
+    await page.evaluate(() => window.setMessages(current => [...current, {
+      id: 'appended', sender: 'assistant', content: 'Appended reply: ' + 'More saved text. '.repeat(50),
+    }]));
+    await expect(log).toContainText('Appended reply:');
+    await expect.poll(() => log.evaluate(node => node.scrollHeight)).toBeGreaterThan(previousHeight);
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY, document.scrollingElement.scrollTop]), documentScroll,
+      'auto-follow after appending must scroll only the message log');
   }
 });

@@ -1,4 +1,28 @@
 definitions:
+  app_contract_concept:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Selected concept projections carried from Studio's verified app-contract revision. The source record and concept values stay fixed across its downstream stages.
+    source: {type: state, default: null}
+  subscription_revision_baseline:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact server-admitted selected app catalog and reviewed inputs, relayed only through its bounded subscription revision.
+    source: {type: state, default: null}
+  design_docs_artifact_version_id:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact DesignDocs summary saved for this build and relayed to its downstream workflows.
+    source: {type: state, default: null}
   run_build_binding:
     type: object
     description: Server-verified target and build lineage. Execution app_id remains the host identity.
@@ -124,6 +148,8 @@ definitions:
       default: null
   refinement_request_meta:
     type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
     description: >
       Full typed RefinementRequest payload persisted by the control plane.
       Useful when downstream agents need artifact ids, source surface, or other
@@ -368,6 +394,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: overview}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -380,6 +407,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: api_endpoints}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -393,6 +421,7 @@ definitions:
       type: data_reference
       database_name: mozaiksai
       collection: BuilderConcepts
+      snapshot: {context_key: app_contract_concept, path: blueprint}
       query_template:
         app_id: '{{run_build_binding.target_app_id}}'
       fields:
@@ -404,6 +433,7 @@ definitions:
       Canonical backend design doc from DesignDocs. Human-readable reference for
       workflow/event rationale and API intent.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.backend_design_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -421,6 +451,7 @@ definitions:
       `ui_schema`). Human-readable reference for persistent UI ownership and
       workflow touchpoints.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.experience_spec_document}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -438,6 +469,7 @@ definitions:
       This is the primary machine-readable source for deciding which surfaces
       are workflows versus modules, control-plane concerns, integrations, or UI-only.
     source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_surface_map}
       type: data_reference
       database_name: mozaiksai
       collection: DesignDocuments
@@ -477,8 +509,9 @@ definitions:
       default: null
   subscription_contract_artifact_version_id:
     type: string
-    authority_class: tool_only_information
-    writer_ids: [lifecycle_tool, transition_router]
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
     model_visible: false
     description: Exact saved subscription input relayed to AppGenerator.
     source: {type: state, default: null}
@@ -668,6 +701,33 @@ definitions:
       path: workflows/extended_orchestration/extension_registry.json
       format: json
       default: null
+  workflow_registry:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    description: Runtime-validated registry compiled from typed PackMetadata and the approved workflow plan. Export never reconstructs it from conversation history.
+    source: {type: state, default: null}
+  workflow_registry_feedback:
+    type: string
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    description: Exact pack metadata validation rejection to correct within the declared attempt limit.
+    source: {type: state, default: ''}
+  workflow_registry_outcome:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: blocked}
+  workflow_registry_attempts:
+    type: integer
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: 0}
   workflow_bundle_results:
     type: object
     description: >
@@ -691,7 +751,7 @@ definitions:
   workflow_bundle_validation_status:
     type: string
     description: >
-      Production quality gate status set by generate_and_download. passed means
+      Production quality gate status set before metadata and rechecked by generate_and_download. passed means
       the bundle can be packaged; failed means repair or operator review is needed.
     source:
       type: computed
@@ -710,7 +770,7 @@ definitions:
       default: []
   workflow_bundle_quality_gate:
     type: object
-    description: Full workflow bundle quality gate result from generate_and_download.
+    description: Full workflow bundle quality gate result checked before metadata and export.
     source:
       type: computed
       default: null
@@ -960,6 +1020,7 @@ agents:
     - workflow_bundle_repair_failed_workflows
   PackMetadataAgent:
     variables:
+    - workflow_registry_feedback
     - build_mode
     - revision_scope
     - change_request_id

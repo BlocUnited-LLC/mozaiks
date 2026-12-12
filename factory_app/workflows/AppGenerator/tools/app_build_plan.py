@@ -2,12 +2,17 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, get_args
 
 from pydantic import Field
 
+from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
+    bind_retained_feature_login,
+)
 from mozaiksai.core.runtime.app.auth_contract import AuthMode
+from mozaiksai.core.runtime.app.layout_registry import PathScope, default_app_layout_registry
 from mozaiksai.core.runtime.app.paths import (
     APP_AUTH_CONFIG_PATH,
     APP_PROVENANCE_PATH,
@@ -19,6 +24,7 @@ from mozaiksai.core.runtime.app.paths import (
     normalize_app_path,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
+from mozaiksai.core.workflow.assignment_kinds import AssignmentKind
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
     auth_required_from_strategy,
@@ -30,14 +36,17 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pack_facade_directories,
     pack_owned_output_paths,
+    pack_template_module_directories,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     resolve_subscription_contract,
 )
+from mozaiksai.core.workflow.generator_support.module_revision import bind_revision_read_timestamps
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _page_stem_from_path,
     approved_page_action_ids,
 )
+from mozaiksai.core.workflow.path_ownership import _GLOB_CHARS
 
 try:
     from .managed_monetization_contract import (
@@ -86,6 +95,7 @@ _SERVICE_FOUNDATION_ALLOWED_PREFIXES = (_INTEGRATIONS_PREFIX, _ADAPTERS_PREFIX, 
 _DEPLOYMENT_CONTRACT_ARTIFACT_FILES = frozenset(
     {
         "Dockerfile",
+        ".dockerignore",
         "deployment.manifest.json",
         "docker-compose.yml",
         ".env.example",
@@ -266,6 +276,22 @@ def release_pack_facade_paths(plan: dict[str, Any], context: Any) -> list[str]:
         repairs.extend(_release_owned_paths(
             plan, facade.owns,
             owner="pack-owned", provider=f"the {facade.pack_id} pack owns its facade module {facade.path}/",
+        ))
+    return repairs
+
+
+def release_pack_template_module_paths(plan: dict[str, Any], context: Any) -> list[str]:
+    """A module a selected pack ships complete from templates is never model work.
+
+    Like a facade directory, every path under the module that the pack does not
+    leave to a model or the workspace is released (pack_template_module_directories);
+    a task left with nothing to build is dropped with its dependency edges.
+    """
+    repairs: list[str] = []
+    for module in pack_template_module_directories(context):
+        repairs.extend(_release_owned_paths(
+            plan, module.owns,
+            owner="pack-owned", provider=f"the {module.pack_id} pack ships module {module.path}/ complete from templates",
         ))
     return repairs
 
@@ -1354,18 +1380,26 @@ def _normalize_managed_capability_adapter_task_pack_ids(
     return normalized
 
 
-def _apply_reviewed_page_writes(pages: list[dict[str, Any]], context: Any) -> None:
+def _apply_reviewed_page_writes(
+    pages: list[dict[str, Any]], context: Any, retained_asks: dict[str, list[dict[str, Any]]] | None = None,
+) -> None:
     """Bind canonical, page-callable identities to their reviewed route before dispatch."""
     by_route = resolve_reviewed_page_writes(context)
     inventory = approved_page_action_ids(context) if by_route else {}
     for page in pages:
         page.pop("required_write_actions", None)  # The plan cannot author this projection.
+        page.pop("retained_ask_context", None)
+        page.pop("partial_ask_context", None)
         route = page.get("route", "")
         required = by_route.get(route, [])
         if page.get("ui_surface") != "declarative_page":
             if required:
                 raise ValueError(f"Reviewed writes on {route!r} require its approved declarative_page")
             continue
+        path = planned_page_path(page)
+        retained = (context.get("retained_workflow_page_bindings") or {}).get(path) if context is not None else None
+        if required and retained:
+            required = [*required, *(ref for ref in retained["writes"] if ref not in required)]
         for source in required:
             module, action = source["module_id"], source["action_id"]
             if action not in inventory.get(module, []):
@@ -1374,6 +1408,13 @@ def _apply_reviewed_page_writes(pages: list[dict[str, Any]], context: Any) -> No
                     "Revise the approved DesignDocs action reference."
                 )
         page["required_write_actions"] = required
+        if retained:
+            if "ask_context" in retained:
+                page["retained_ask_context"] = retained["ask_context"]
+                if retained.get("partial_ask_context"):
+                    page["partial_ask_context"] = True
+        elif retained_asks is not None and path in retained_asks:
+            page["retained_ask_context"] = retained_asks[path]
 
 
 def _normalize_page_task_dependencies(
@@ -1693,6 +1734,18 @@ def _validate_user_facing_managed_capability_tasks(
             )
 
 
+@cache
+def _module_contract_paths() -> frozenset[str]:
+    """Module-relative files the layout registry assigns to a module contract task."""
+    prefix = "modules/{module_id}/"
+    return frozenset(
+        family.path_template.removeprefix(prefix)
+        for family in default_app_layout_registry().families
+        if family.path_scope == PathScope.APP_BUNDLE_ROOT and family.path_template.startswith(prefix)
+        and AssignmentKind.MODULE_CONTRACT in family.assignment_kinds
+    )
+
+
 def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_ids: frozenset[str] | None = None) -> None:
     managed_capability_ids = managed_capability_ids or frozenset()
     for task in build_tasks:
@@ -1740,7 +1793,7 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                 "Build task "
                 f"'{task_id}' owns deployment contract artifact path(s): "
                 f"{deployment_artifact_paths}. AppBuildPlan build tasks must not own "
-                "Dockerfile, docker-compose.yml, .env.example, .env.staging.example, "
+                "Dockerfile, .dockerignore, docker-compose.yml, .env.example, .env.staging.example, "
                 ".env.production.example, deployment.manifest.json, "
                 "or .github/workflows/*. Deployment artifacts are emitted by the "
                 "generate_and_download deployment contract renderer through DownloadRequest "
@@ -1847,6 +1900,14 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                     "and optional runtime_extensions.yaml only. Use `data_models` and "
                     "`business_services` tasks for backend Python."
                 )
+            if task_type == "module_contract":
+                # Dispatch path validation owns any unexpanded pattern.
+                unknown = [path for path in owned_paths if _GLOB_CHARS.isdisjoint(path)
+                           and path.replace("\\", "/").removeprefix(module_prefix)
+                           not in _module_contract_paths()]
+                if unknown:
+                    raise ValueError(f"Build task '{task_id}' owns unsupported module contract files {unknown}. "
+                                     "Declare actions in module.yaml and use only typed companion manifests.")
 
             if task_type == "data_models":
                 expected = f"{module_prefix}backend/schemas.py"
@@ -2181,6 +2242,17 @@ def _validate_task_dependencies(
             )
 
 
+def batch_item_for_plan_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Create the dispatch row for a normalized, reviewed plan task."""
+    return {
+        **task,
+        "task_run_mode": True,
+        "current_build_task_id": str(task.get("task_id") or "").strip(),
+        "current_build_task_type": str(task.get("task_type") or "").strip(),
+        "current_build_task": dict(task),
+    }
+
+
 def app_build_plan(
     *,
     AppBuildPlan: Annotated[
@@ -2191,6 +2263,7 @@ def app_build_plan(
         Any | None,
         Field(description="AG2-injected workflow context variables."),
     ] = None,
+    _retained_page_asks: dict[str, list[dict[str, Any]]] | None = None,
 ) -> str:
     if context_variables is not None and hasattr(context_variables, "set"):
         context_variables.set("app_plan_ready", False)
@@ -2211,13 +2284,17 @@ def app_build_plan(
     pages = _normalize_object_list(AppBuildPlan.get("pages"))
     entities = _normalize_object_list(AppBuildPlan.get("entities"))
     roles = _normalize_string_list(AppBuildPlan.get("roles"))
+    bind_retained_feature_login(AppBuildPlan, context_variables)
     auth_strategy = AppBuildPlan.get("auth_strategy")
     auth_required_from_strategy(auth_strategy, roles=roles, field="AppBuildPlan.auth_strategy")
     auth_mode = AppBuildPlan.get("auth_mode")
     if auth_mode is not None and auth_mode not in get_args(AuthMode):
         raise ValueError("AppBuildPlan.auth_mode must use a canonical runtime auth mode")
     if auth_mode is not None and auth_strategy in (None, "public"):
-        raise ValueError("AppBuildPlan.auth_mode requires a sign-in auth_strategy")
+        raise ValueError(
+            "AppBuildPlan.auth_mode requires a sign-in auth_strategy. Public means anonymous access. "
+            "Use the approved sign-in strategy for a private app; name roles only when the design declares them."
+        )
     service_scope = _normalize_string_list(AppBuildPlan.get("service_scope"))
     frontend_scope = _normalize_string_list(AppBuildPlan.get("frontend_scope"))
     theme_preferences = AppBuildPlan.get("theme_preferences")
@@ -2315,6 +2392,7 @@ def app_build_plan(
     for repair in (
         *release_pack_owned_paths(released, pack_selection),
         *release_pack_facade_paths(released, pack_selection),
+        *release_pack_template_module_paths(released, pack_selection),
         *release_subscriptions_config(released),
     ):
         _logger.info("[AppGenerator] plan normalized: %s", repair)
@@ -2325,7 +2403,7 @@ def app_build_plan(
         capability_packs=capability_packs,
         context_variables=context_variables,
     )
-    _apply_reviewed_page_writes(pages, context_variables)
+    _apply_reviewed_page_writes(pages, context_variables, _retained_page_asks)
     managed_capability_ids = frozenset(
         _pack_id_from_descriptor(p)
         for p in capability_packs
@@ -2377,16 +2455,7 @@ def app_build_plan(
         normalized_context = _normalize_context_variables(normalized_task.get("context_variables"))
         if normalized_context is not None:
             normalized_task["context_variables"] = normalized_context
-        task_id = str(normalized_task.get("task_id") or "").strip()
-        task_type = str(normalized_task.get("task_type") or "").strip()
-        item = {
-            **normalized_task,
-            "task_run_mode": True,
-            "current_build_task_id": task_id,
-            "current_build_task_type": task_type,
-            "current_build_task": dict(normalized_task),
-        }
-        task_batch_items.append(item)
+        task_batch_items.append(batch_item_for_plan_task(normalized_task))
         normalized_build_tasks.append(normalized_task)
 
     normalized_plan = {
@@ -2415,6 +2484,7 @@ def app_build_plan(
         "demo_fixture_sets": demo_fixture_sets,
     }
 
+    bind_revision_read_timestamps(normalized_plan, context_variables)
     if context_variables is not None and hasattr(context_variables, "set"):
         try:
             context_variables.set("app_build_plan", normalized_plan)

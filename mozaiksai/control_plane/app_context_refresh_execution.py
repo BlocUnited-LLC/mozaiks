@@ -265,7 +265,7 @@ def _resolve_refresh_workflow_id(workflow_sequence: str) -> str:
 
     workflows = [
         workflow_id
-        for group in normalize_step_groups(sequence.steps)
+        for group in normalize_step_groups(sequence.steps, pack=pack)
         for workflow_id in group
     ]
     if workflows != [EXISTING_APP_DISCOVERY_WORKFLOW]:

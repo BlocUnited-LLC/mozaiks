@@ -12,6 +12,8 @@ Checks performed:
   Secret policy        — any selected app/security/secrets.yaml or explicitly
                          configured manifest must be valid, even in warn mode.
                          Required flags document needs; consumers enforce them.
+  Studio models        — mode-INDEPENDENT hard gate: every MOZAIKS_STUDIO_*
+                         model setting must be valid.
   LLM API key          — selected provider key through the shared app secret
                          resolver, or a MongoDB llm_config document. Ollama
                          needs no API key.
@@ -64,6 +66,10 @@ from mozaiksai.core.secrets import (
     load_secret_contract,
     resolve_secret,
 )
+from mozaiksai.core.session.studio_models import (
+    StudioModelConfigError,
+    validate_studio_model_settings,
+)
 
 logger = logging.getLogger("mozaiksai.startup.validation")
 
@@ -80,7 +86,9 @@ def _startup_mode() -> str:
 def _can_resolve_api_key() -> tuple[bool, str]:
     """Use the AG2 adapter's selected-provider resolution for startup too."""
     api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
-    names = MODEL_API_KEY_ENV_NAMES.get(api_type, MODEL_API_KEY_ENV_NAMES["openai"])
+    names = MODEL_API_KEY_ENV_NAMES.get(api_type)
+    if names is None:
+        raise StartupConfigError("LLM_PRIMARY_API_TYPE selects an unsupported LLM provider")
     if not names:
         return True, "ollama (no API key required)"
     return bool(resolve_model_api_key(api_type)), " / ".join(names)
@@ -121,6 +129,14 @@ async def run_startup_checks(*, _mongo_client: Any = None) -> list[str]:
         load_secret_contract()
     except SecretContractError as exc:
         raise StartupConfigError(f"Secret configuration is invalid: {exc}") from exc
+
+    # An invalid Studio model setting never falls back to the default model.
+    try:
+        validate_studio_model_settings()
+    except StudioModelConfigError as exc:
+        msg = f"Studio model configuration is invalid: {exc}"
+        logger.error("STARTUP_CHECK_FAILED: %s", msg, extra={"check": "studio_models", "mode": mode})
+        raise StartupConfigError(msg) from exc
 
     # ── LLM API key ──────────────────────────────────────────────────────────
     try:

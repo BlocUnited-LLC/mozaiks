@@ -32,16 +32,21 @@ except Exception:  # pragma: no cover - import failures are surfaced by runtime 
 
 REMOVED_PRIMITIVES = {"Badge", "Card", "Stat"}
 SURFACE_PRIMITIVES = {"Panel", "SurfaceCard"}
-COPY_FLAGS = (
-    "placeholder",
-    "lorem",
-    "coming soon",
-    "todo",
-    "tbd",
-    "posture",
-    "handoff",
-    "control room",
-    "kpi wall",
+# Copy that marks an unfinished or leaked-design surface, matched as whole
+# ASCII words, so a match is always one the former substring check also made.
+# TODO and TBD count only as the uppercase markers an author leaves, because
+# "Todo" names a to-do app's records. Ordinary domain words are never flags:
+# live run 42 (mozaiks#1198) was refused for "Monitor tool handoffs" on a
+# tool-lending page, and "posture" is a fitness or security subject.
+_COPY_FLAG_FLAGS = re.IGNORECASE | re.ASCII
+COPY_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("placeholder", re.compile(r"\bplaceholder\b", _COPY_FLAG_FLAGS)),
+    ("lorem", re.compile(r"\blorem\b", _COPY_FLAG_FLAGS)),
+    ("coming soon", re.compile(r"\bcoming soon\b", _COPY_FLAG_FLAGS)),
+    ("todo", re.compile(r"\bTODO\b", re.ASCII)),
+    ("tbd", re.compile(r"\bTBD\b", re.ASCII)),
+    ("control room", re.compile(r"\bcontrol room\b", _COPY_FLAG_FLAGS)),
+    ("kpi wall", re.compile(r"\bkpi wall\b", _COPY_FLAG_FLAGS)),
 )
 FONT_FLAGS = ("rajdhani", "orbitron", "bungee")
 DEEP_IMPORT_FLAGS = (
@@ -666,7 +671,7 @@ def audit_generated_react_files(
                 )
                 break
 
-        matched_copy_flags = [flag for flag in COPY_FLAGS if flag in lower]
+        matched_copy_flags = copy_flags(content)
         if matched_copy_flags:
             warnings.append(
                 f"{filename} contains placeholder/internal copy ({', '.join(sorted(set(matched_copy_flags)))})."
@@ -731,6 +736,11 @@ def _section_children(section: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(raw, list):
             children.extend([item for item in raw if isinstance(item, dict) and item.get("primitive")])
     return children
+
+
+def copy_flags(text: str) -> list[str]:
+    """The unfinished or leaked-design markers in a piece of copy."""
+    return [flag for flag, pattern in COPY_FLAG_PATTERNS if pattern.search(text)]
 
 
 def _strings_from_value(value: Any, *, key_name: str = "") -> Iterable[str]:
@@ -860,8 +870,7 @@ def audit_page_schemas(
             )
 
         for text in _strings_from_value(page):
-            lower = text.lower()
-            matched_copy_flags = [flag for flag in COPY_FLAGS if flag in lower]
+            matched_copy_flags = copy_flags(text)
             if matched_copy_flags:
                 warnings.append(
                     f"{page_path} contains placeholder/internal copy ({', '.join(sorted(set(matched_copy_flags)))})."

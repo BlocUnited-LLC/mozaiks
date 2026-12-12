@@ -1,13 +1,20 @@
 prompt_middleware:
 - agent: DesignPackSelectionAgent
+  function: factory_app.workflows._shared.document_revision.inject_document_revision_context
+- agent: DesignDocsAgent
+  function: factory_app.workflows._shared.document_revision.inject_document_revision_context
+- agent: DesignPackSelectionAgent
   filename: tools/hook_selected_pack_design_context.py
   function: inject_pack_selection_context
+- agent: DesignPackSelectionAgent
+  filename: tools/hook_accepted_module_actions.py
+  function: inject_accepted_module_actions
 - agent: DesignDocsAgent
   filename: tools/hook_save_feedback_directive.py
   function: inject_save_feedback_directive
 - agent: DesignDocsAgent
-  filename: tools/hook_ai_pack_surface_context.py
-  function: inject_ai_pack_surface_context
+  filename: tools/hook_accepted_module_actions.py
+  function: inject_accepted_module_actions
 - agent: DesignDocsAgent
   filename: tools/hook_selected_pack_design_context.py
   function: inject_selected_pack_design_context
@@ -17,10 +24,11 @@ prompt_middleware:
 - agent: DesignDocsAgent
   filename: ../_shared/ui_surface_context.py
   function: inject_ui_surface_context
-# The newest input on a repair turn is the save rejection, not the agent's own
-# rejected bundle. AG2 appends this fresh to each model request and never
-# records it in conversation history.
+# Keep the requested behavior and owner correction visible alongside the latest
+# validation feedback. AG2 refreshes these inputs without adding them to history.
 statusbar_middleware:
 - agent: DesignDocsAgent
   variables:
+  - refinement_request
+  - design_docs_owner_feedback
   - design_docs_save_feedback

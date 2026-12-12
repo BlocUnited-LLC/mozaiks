@@ -7,6 +7,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from mozaiksai.core.app_context.scan_policy import (
     default_context_graph_scan_policy,
     is_excluded_source_directory_path,
@@ -20,9 +22,13 @@ from mozaiksai.core.artifacts.content_store import (
     ContentNotFoundError,
 )
 from mozaiksai.core.artifacts.models import resolve_canonical_bundle_entry
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
+from mozaiksai.core.session.build_binding import BuildIdentity
 
-_LEGACY_MAX_FILE_BYTES = 80_000
+# Files read from a build archive or workspace directory that is not an App
+# Intelligence workspace index keep this cap; workspace-index archives use the
+# context-graph scan policy's larger cap.
+_NON_INDEX_MAX_FILE_BYTES = 80_000
 _IMPORT_EXTENSIONS = (
     "",
     ".js",
@@ -44,7 +50,7 @@ def safe_relpath(raw: Any) -> str | None:
 
 async def load_artifact_workspace(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
     build_record_id: str,
     content_store: ArtifactContentStore | None = None,
@@ -81,7 +87,22 @@ async def load_artifact_workspace(
     canonical_bundle = artifact.build_family == artifact.build_key == "app_bundle" and (
         metadata.get("bundle_name") or any(entry.content_type == "application/zip" for entry in artifact.files_manifest)
     )
-    if require_verified or content_digest or canonical_bundle:
+    canonical_workflow_bundle = artifact.build_family == "workflow_bundle" and (
+        "workflow_integration_metadata" in metadata or "workflow_registry" in metadata or require_verified
+    )
+    if canonical_workflow_bundle:
+        from factory_app.workflows._shared.workflow_integration import canonical_workflow_file_map
+
+        try:
+            workflow_files = canonical_workflow_file_map(artifact)
+            entry = next(item for item in artifact.files_manifest if item.content_type == "application/zip")
+            file_map = {path: content for path, content in workflow_files.items()
+                        if isinstance(content, str) and not _skip_artifact_workspace_path(path)}
+            bundle_digest = f"sha256:{entry.sha256}"
+            source = "verified_artifact_bundle"
+        except (ValueError, OSError, zipfile.BadZipFile):
+            return {"present": False, "reason": "content_digest_unavailable_or_invalid", "build_record_id": artifact.id}
+    elif require_verified or content_digest or canonical_bundle:
         from factory_app.workflows._shared.artifact_bundle import read_artifact_bundle
 
         try:
@@ -150,6 +171,12 @@ async def load_artifact_workspace(
             "workspace_dir": workspace_dir,
         }
 
+    source_build_id = None
+    if bundle_digest is not None and metadata.get("build_id") is not None:
+        try:
+            source_build_id = TypeAdapter(BuildIdentity).validate_python(metadata["build_id"])
+        except ValidationError:
+            pass  # Historical records may lack a canonical producing build ID.
     return {
         "present": True,
         "artifact": artifact,
@@ -164,6 +191,7 @@ async def load_artifact_workspace(
         "provenance": {
             "app_id": artifact.app_id,
             "build_record_id": artifact.id,
+            **({"source_build_id": source_build_id} if source_build_id is not None else {}),
             "build_family": artifact.build_family,
             "build_key": artifact.build_key,
             "bundle_digest": bundle_digest,
@@ -188,7 +216,7 @@ def read_workspace_dir(root: Path, *, coverage: dict[str, bool] | None = None) -
                 continue
             if not file_path.is_file():
                 continue
-            if file_path.stat().st_size > _LEGACY_MAX_FILE_BYTES:
+            if file_path.stat().st_size > _NON_INDEX_MAX_FILE_BYTES:
                 _mark_omitted_source(rel, coverage)
                 continue
             try:
@@ -206,7 +234,7 @@ def _read_from_archive(
     workspace_index: bool = False,
 ) -> dict[str, str]:
     max_file_bytes = (
-        default_context_graph_scan_policy().max_file_bytes if workspace_index else _LEGACY_MAX_FILE_BYTES
+        default_context_graph_scan_policy().max_file_bytes if workspace_index else _NON_INDEX_MAX_FILE_BYTES
     )
     raw_entries: list[tuple[str, str]] = []
     seen_paths: set[str] = set()

@@ -31,6 +31,7 @@ import pytest
 from mozaiksai.control_plane.revision_context import (
     _load_pack,
     _session_summary,
+    assemble_revision_context,
 )
 from mozaiksai.control_plane.schema import LoadedControlPlanePack
 from mozaiksai.control_plane.tools.get_revision_context import get_revision_context
@@ -280,3 +281,39 @@ async def test_non_coding_revision_context_keeps_persisted_planning_payloads_and
     assert result["tracked_build_records"]
     assert "routing" in result and "session" in result and "recent_change_requests" in result
     sessions.load.assert_awaited_once_with(app_id="execution-app", user_id="owner", target_app_id="target-app")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["request_submitted", "scope_requested"])
+async def test_factory_planning_loads_only_target_routing_context(event):
+    from mozaiksai.control_plane.loader import load_refinement_harness
+
+    state = _fake_state(
+        stale_layers={"design_docs": "cr-selected"},
+        revision_history=["unrelated-past-plan" * 50_000],
+    )
+    sessions = SimpleNamespace(load=AsyncMock(return_value=state))
+    change = SimpleNamespace(
+        build_record_id="pinned-build", app_id="target-app", created_by_user_id="owner",
+        classification=_FakeEnum("feature"),
+        raw_user_request="Let my teammate read this note",
+    )
+    store = SimpleNamespace(get_change_request=AsyncMock(return_value=change))
+    result = await assemble_revision_context(
+        context=_revision_context(checkpoint=event, extra={}),
+        session_store=sessions, artifact_store=store,
+        pack_loader=load_refinement_harness, for_planning=True,
+    )
+    assert result["session"]["stale_layers"] == ["design_docs"]
+    assert result["current_build_route"]["build_family"] == "app_bundle"
+    assert result["active_change_request"]["raw_user_request"] == "Let my teammate read this note"
+    assert "tracked_build_records" not in result and len(json.dumps(result).encode()) < 2_000
+    sessions.load.assert_awaited_once_with(app_id="execution-app", user_id="owner", target_app_id="target-app")
+    store.get_change_request.assert_awaited_once_with(app_id="target-app", change_request_id="cr-001")
+
+    change.created_by_user_id = "other-user"
+    result = await assemble_revision_context(
+        context=_revision_context(checkpoint=event), session_store=sessions, artifact_store=store,
+        pack_loader=load_refinement_harness, for_planning=True,
+    )
+    assert "active_change_request" not in result

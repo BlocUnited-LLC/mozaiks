@@ -213,12 +213,12 @@ class _FakeChatColl:
         self._session_exists = session_exists
         self.updates: list[tuple] = []
 
-    async def find_one(self, query, projection=None):  # noqa: ANN001
+    async def find_one(self, query, projection=None):
         if not self._session_exists:
             return None
         return {"_id": query.get("_id"), "workflow_name": None, "user_id": self._user_id}
 
-    async def update_one(self, query, update, **kwargs):  # noqa: ANN001
+    async def update_one(self, query, update, **kwargs):
         self.updates.append((query, update))
 
 

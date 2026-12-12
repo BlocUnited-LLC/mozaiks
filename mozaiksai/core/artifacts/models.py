@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidenceBinding
 from mozaiksai.core.session.build_binding import RefinementModel
 
 
@@ -73,11 +74,7 @@ class ArtifactCommitMetadata(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-# Module-internal alias
-BuildRecordCommitMetadata = ArtifactCommitMetadata
-
-
-class RefinementRequestPayload(BaseModel):
+class RefinementRequestPayload(RefinementEvidenceBinding):
     model_config = ConfigDict(extra="forbid")
 
     request_kind: str = "refinement"
@@ -85,7 +82,6 @@ class RefinementRequestPayload(BaseModel):
     declared_change_class: ChangeClassification | None = None
     build_family: str
     build_key: str | None = None
-    build_record_id: str | None = None
     raw_user_request: str = ""
     source_surface: str | None = None
     app_id: str | None = None
@@ -100,6 +96,8 @@ class ChangeIntentDoc(BaseModel):
 
     change_class: ChangeClassification
     branding_intent: BrandingIntent | None = None
+    requires_workflow_revision: bool = False
+    requires_app_contract_revision: bool = False
     source: str = "declared"
     signals: list[str] = Field(default_factory=list)
     rationale: str
@@ -155,33 +153,6 @@ class BuildRecord(BaseModel):
     created_at: datetime = Field(default_factory=_utc_now)
     updated_at: datetime = Field(default_factory=_utc_now)
 
-    @model_validator(mode="before")
-    @classmethod
-    def _remap_legacy_fields(cls, data: Any) -> Any:
-        """Remap old ArtifactVersionDoc field names from stored MongoDB docs."""
-        if not isinstance(data, dict):
-            return data
-        remapped = dict(data)
-        # parent_version_id -> parent_build_record_id
-        if "parent_version_id" in remapped and "parent_build_record_id" not in remapped:
-            remapped["parent_build_record_id"] = remapped.pop("parent_version_id")
-        else:
-            remapped.pop("parent_version_id", None)
-        # invalidated_by_version_id -> invalidated_by_build_record_id
-        if "invalidated_by_version_id" in remapped and "invalidated_by_build_record_id" not in remapped:
-            remapped["invalidated_by_build_record_id"] = remapped.pop("invalidated_by_version_id")
-        else:
-            remapped.pop("invalidated_by_version_id", None)
-        return remapped
-
-    @property
-    def parent_version_id(self) -> str | None:
-        return self.parent_build_record_id
-
-    @property
-    def invalidated_by_version_id(self) -> str | None:
-        return self.invalidated_by_build_record_id
-
 
 class ChangeRequestDoc(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -213,35 +184,9 @@ class RefinementSessionDoc(BaseModel):
     sandbox_id: str | None = None
     status: RefinementSessionStatus = RefinementSessionStatus.PENDING
     preview_url: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _remap_legacy_fields(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        remapped = dict(data)
-        if "artifact_version_id" in remapped and "build_record_id" not in remapped:
-            remapped["build_record_id"] = remapped.pop("artifact_version_id")
-        else:
-            remapped.pop("artifact_version_id", None)
-        if "result_artifact_version_id" in remapped and "result_build_record_id" not in remapped:
-            remapped["result_build_record_id"] = remapped.pop("result_artifact_version_id")
-        else:
-            remapped.pop("result_artifact_version_id", None)
-        return remapped
-
     metadata: dict[str, Any] = Field(default_factory=dict)
     started_at: datetime = Field(default_factory=_utc_now)
     ended_at: datetime | None = None
-
-    # Prior-api attribute aliases
-    @property
-    def artifact_version_id(self) -> str:
-        return self.build_record_id
-
-    @property
-    def result_artifact_version_id(self) -> str | None:
-        return self.result_build_record_id
 
 
 # --------------------------------------------------------------------------
@@ -375,9 +320,8 @@ def resolve_canonical_bundle_entry(record: BuildRecord) -> BuildRecordFileEntry:
     return entry
 
 
-# Prior-api class aliases -- kept so callers that import the old names still work
-# during the migration period. Remove once all callers are updated.
+# Prior-api status aliases, still imported by callers that open PRs also edit
+# (Studio and the Factory workflow tools). Switch those callers to
+# BuildRecordStatus / BuildRecordValidationStatus and delete these once they land.
 ArtifactLifecycleStatus = BuildRecordStatus
 ArtifactValidationStatus = BuildRecordValidationStatus
-ArtifactFileManifestEntry = BuildRecordFileEntry
-ArtifactVersionDoc = BuildRecord

@@ -110,17 +110,63 @@ rejected rather than converted to a partial revision. The trusted contribution's
 state persistence or chat creation. Unmet dependencies or workflow/journey
 drift reject the retry; dependency checks are not bypassed.
 
-AppGenerator retains its declared InterviewAgent entry and revision prompt.
-Its existing first `before_chat` hook verifies the committed baseline archive
+For a later stage of a refinement, Studio verifies the failed chat against
+the registered build, saved change, and steps in the declared journey. A
+successful automatic handoff records its source in `journey_parent_chat_id`
+when it creates the child chat. The session store keeps that field outside
+workflow context. For older chats, Studio needs an unambiguous history of
+completed prerequisite stages and their saved outputs for the same owner and
+build. The replacement starts at the verified stage. Any workflow plan that
+authorizes a private-record write goes through review again in the new chat.
+
+Repeating the same downstream retry addresses the same replacement chat. Studio
+uses its execution lease and the registry's active-chat claim to finish a launch
+interrupted after the claim, session insert, or router bind. Once publication
+finishes, repeating the request returns the existing chat without resetting its
+review. A later failure in that replacement can be retried from its own chat ID.
+
+When AgentGenerator hands a reviewed workflow to AppGenerator, the workflow
+record and the original app record serve different purposes. The failed app
+stage must identify both. Studio verifies the workflow archive digest, its
+generating session, its approved result plan, and the design and subscription
+records that produced it. The original app stays bound to the change request.
+A reviewed selection of zero workflows produces an empty integration catalog.
+Studio verifies the same owner decision, selection hash and input records, then
+checks that AgentGenerator recorded the empty outcome without an archive or registry.
+A retry can fail before it persists the verified app and workflow references.
+Studio follows up to 16 consecutive failed retries to the attempt that saved
+both references. Each step must match the generated retry ID, owner, build,
+journey and workflow predecessor. Each failure must precede the next launch.
+A conflicting stored reference anywhere on that path prevents admission.
+A workflow export citing a different version of those inputs cannot start an
+app-stage retry.
+
+AppGenerator's first `before_chat` hook verifies the committed baseline archive
 and hydrates `generated_files`; it does not read a mutable workspace fallback.
 Lifecycle hook errors are logged, and assembly repeats the verification and
 rejects missing, changed, retired, or unsupported content. Archive integrity
 is verified by that loader, not by the trigger's record-scope checks.
 
-Each retry gets a fresh chat with default execution state. Saved intent IDs and
-baseline/journey provenance survive a subsequent retry, while generated output,
-validation, counters, messages, and the failed source session are not copied or
-reset. An idle same-build chat does not itself supersede the current binding.
+An AppGenerator stage retry can reuse a technical plan that Factory admitted
+earlier in the same retry chain. Studio identifies the source from the failed
+sessions it created for the same owner, app, build, change and journey. Factory
+reloads the accepted app and reviewed workflow inputs, reviews the original
+planner response again, and compares the resulting plan and task assignments
+with the recorded admission. The reviewed workflow artifact remains the source
+of permission for its private result action. Ordinary retries without a
+qualifying technical plan use the workflow's declared planning entry.
+
+A subsequent owner retry returns to ordinary planning if the previous retry
+received a saved plan but failed before the batch runner recorded its admission.
+When a reused plan reached the runner, its recorded plan and dispatch digests
+must match the original planner session throughout the verified retry chain.
+
+A verified plan starts the declared task batch in the replacement chat. Each
+worker runs fresh under the existing dependency and file-ownership rules.
+Assembly, validation and owner acceptance still apply to the resulting draft.
+Prior worker outputs, execution counters and acceptance receipts stay in the
+run that produced them. An idle chat in the same build preserves the current
+binding.
 
 ## Contract
 
@@ -402,7 +448,7 @@ Rules:
 
 - Use sequences only when completion of one phase should automatically start the next phase.
 - Use one workflow per step for serial execution.
-- Use multiple workflows in one step only when they should run as a parallel phase.
+- Use multiple workflows in one step only when they should run as a parallel phase, with at most eight workflows per phase. Individual initial launch into a parallel phase is rejected before build allocation; enter through a preceding serial workflow and journey advancement.
 - Use `{ "transition": "<id>" }` when a completed workflow should pause on a surfaced checkpoint before the next workflow starts.
 - Use `entrypoints[].sequence` to declare the default journey entered by a route.
 - Use `transitions[].options[].sequence` when a user choice must switch from the route's default journey into a different authored sequence.
@@ -412,6 +458,44 @@ Rules:
 - If `B` depends on `A`, author the sequence as `A` in an earlier step and `B` in a later step.
 - Do not list the same workflow more than once in a sequence.
 - Entry UI belongs to `extension_registry.json -> entrypoints[]` via `transition`. The sequence may include the same transition as its first step so the journey contract remains fully ordered.
+
+Workflows declare cross-workflow values with `workflows[].inputs`, independently
+of phase topology and artifact staleness. Each binding has `name`, a required
+earlier-phase producer `workflow`, and `source: {kind: context, context_key: result}`
+or `source: {kind: artifact, context_key: record_id, artifact_family: research,
+artifact_key: summary}`. Artifact sources resolve an exact persisted JSON summary
+BuildRecord ID and verify its manifest and producer provenance. Context sources
+must be explicitly persisted informational state/computed outputs. Runtime,
+configuration, secret, authorization, routing and quality state cannot be inputs.
+Bindings are bounded to sixteen per consumer, 64 KiB per value and 256 KiB total.
+
+The consumer declares `workflow_inputs` as a persisted object state variable,
+`authority_class: closed_writer_routing_state`, `writer_ids: [transition_router]`,
+and `model_visible: false`. Informational consumer variables use
+`source: {type: data_reference, required: true, snapshot: {context_key: workflow_inputs,
+path: inputs.<binding_name>.value}}` with an explicit supported value type and
+agent exposure. Required snapshots fail before database fallback if the admitted
+root is absent. The router resolves all named completed producers in the same
+owner/app/target/build/journey instance, regardless of completion order. Missing,
+duplicate, conflicting, foreign or mistyped inputs fail before phase advancement.
+Persisted snapshots validate their value checksums and consumer session identity
+on replay.
+
+Private snapshots and router-only context stay on the server during surfaced
+handoffs. Transition events expose only caller-writable context. The transition
+launcher projects approved state from the exact owned source chat and recomputes
+the declared input snapshot; workflow-target resolution remains read-only until
+the final launch. Browser context is always checked as caller input, regardless
+of its trigger label, while registry and router contributions use their declared
+router authority.
+
+The existing SessionStateStore atomically compares the active instance, phase,
+revision and cursor timestamp before advancing. A racing completion or replay
+cannot rewind the cursor or spawn the next phase. The existing JourneyOrchestrator
+still dispatches the bounded phase using native AG2 workflow execution. This is
+not a crash-safe dispatch outbox or durable recovery scheduler; a process failure
+after the phase claim can still require an explicit operator retry. Factory's
+serial DesignDocs build sequence remains unchanged.
 
 ### Brownfield Context Refresh
 

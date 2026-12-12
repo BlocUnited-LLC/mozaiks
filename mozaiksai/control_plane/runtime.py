@@ -9,10 +9,6 @@ from .executor import ControlPlaneToolExecutor
 from .loader import load_selected_refinement_harness
 from .schema import ControlPlaneCheckpointManifest, LoadedControlPlanePack
 
-CONTROL_PLANE_HARNESS_ENTRYPOINT = (
-    "mozaiksai.control_plane.implementations.orchestration_control:OrchestrationControlHarness"
-)
-
 CHECKPOINT_HANDLER_ENTRYPOINTS: dict[str, str] = {
     "request_submitted": "mozaiksai.control_plane.implementations.change_classifier:LLMChangeClassifier",
     "route_requested": "mozaiksai.control_plane.implementations.refinement_router:RefinementTriggerRouteResolver",
@@ -133,30 +129,9 @@ def instantiate_control_plane_handler(entrypoint: str, /, **dependencies: Any) -
     return handler(**kwargs)
 
 
-def build_selected_control_plane_harness(
-    *,
-    pack_loader: Any = load_selected_refinement_harness,
-) -> Any:
-    pack = pack_loader()
-    if not isinstance(pack, LoadedControlPlanePack):
-        pack = LoadedControlPlanePack.model_validate(pack)
-
-    checkpoint_runtime = ControlPlaneCheckpointRuntime(
-        pack_loader=pack_loader,
-        pack=pack,
-        tool_executor=ControlPlaneToolExecutor(pack_loader=pack_loader),
-    )
-    return instantiate_control_plane_handler(
-        CONTROL_PLANE_HARNESS_ENTRYPOINT,
-        checkpoint_runtime=checkpoint_runtime,
-        pack_loader=pack_loader,
-        tool_executor=checkpoint_runtime.tool_executor,
-    )
-
 __all__ = [
     "ControlPlaneCheckpointRuntime",
     "ControlPlaneHandlerResolutionError",
-    "build_selected_control_plane_harness",
     "instantiate_control_plane_handler",
     "resolve_control_plane_handler_entrypoint",
 ]

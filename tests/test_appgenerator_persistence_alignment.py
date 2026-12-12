@@ -218,7 +218,6 @@ def _generated_persistent_module_fixture() -> tuple[dict, dict[str, str]]:
                     {
                         "module_id": "projects",
                         "name": "projects",
-                        "entity_name": "projects",
                         "indexes": [
                             {
                                 "name": "owner_created_at",

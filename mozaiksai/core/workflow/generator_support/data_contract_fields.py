@@ -7,11 +7,18 @@ backstop before rendering canonical writes.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from datetime import date, datetime
 from typing import Any
 
-from mozaiksai.core.workflow.generator_support.module_action_inventory import entity_identifier
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    DATE_FIELD_TYPES,
+    MANAGED_TIMESTAMP_FIELDS,
+    DataContractFieldError,
+    canonical_write_fields,
+    is_managed_timestamp,
+    record_id_field,
+)
 
 # One canonical logical type per storage shape. The DesignDocs structured output
 # literal, the prompt and this list must agree; tests hold them together.
@@ -19,9 +26,6 @@ CANONICAL_FIELD_TYPES: tuple[str, ...] = (
     "string", "boolean", "integer", "number", "date", "datetime", "object", "array",
 )
 STRUCTURED_FIELD_TYPES = frozenset({"object", "array"})
-DATE_FIELD_TYPES = frozenset({"date", "datetime"})
-# Record timestamps canonical writes stamp when declared as date or datetime.
-MANAGED_TIMESTAMP_FIELDS = frozenset({"created_at", "updated_at"})
 # Words that mean exactly one boolean value, however they are cased.
 _BOOLEAN_WORDS = {"true": "true", "false": "false", "yes": "true", "no": "false"}
 
@@ -29,10 +33,6 @@ _PYTHON_KINDS: dict[str, tuple[type, ...]] = {
     "string": (str,), "boolean": (bool,), "integer": (int,), "number": (int, float),
     "date": (str,), "datetime": (str,), "object": (dict,), "array": (list,),
 }
-
-
-class DataContractFieldError(ValueError):
-    """A collection field the design agent must revise; the message lists valid choices."""
 
 
 def field_type(field: Mapping[str, Any], location: str) -> str:
@@ -98,25 +98,87 @@ def _examples(kind: str) -> list[str]:
     }[kind]
 
 
-def record_id_field(collection: Mapping[str, Any], names: list[str]) -> str:
-    """The generated record id is ``<entity>_id`` when declared, else ``id``, else ``_id``.
+def generated_record_key(collection: Mapping[str, Any]) -> str:
+    """The key every record of the collection is guaranteed to carry.
 
-    ``search_by`` is a lookup key and may be a user-entered natural key; it is
-    never overwritten with a generated id. The owner field is stamped by the
-    runtime, so it can never be the generated id either.
+    Canonical create assigns the record id (``record_id_field``: the declared
+    ``<entity>_id``, else ``id``) and update/delete address it. Without a
+    canonical create, a declared id field is written by whoever writes the
+    record (a workflow, an internal action) and may be missing or repeated, so
+    only Mongo ``_id`` is guaranteed.
     """
-    identifier = entity_identifier(str(collection.get("entity") or ""))
-    owner_field = collection.get("owner_field")
-    for candidate in (f"{identifier}_id", "id"):
-        if candidate in names and candidate != owner_field:
-            return candidate
+    lifecycle = collection.get("lifecycle")
+    if isinstance(lifecycle, Mapping) and lifecycle.get("write_mode") == "module_action":
+        operations = canonical_write_fields(collection)
+        if operations is None or "create" in operations:
+            return record_id_field(collection, sorted(field["name"] for field in collection.get("fields") or []))
     return "_id"
 
 
+def _search_by_is_unique(collection: Mapping[str, Any], search_by: str) -> bool:
+    """A unique index keys search_by alone within the scope every read already carries.
+
+    Runtime persistence filters every read by the context app_id, and an owned
+    collection's reads by its owner field unless a read grant widens them (an
+    owned unique key is also compounded with the owner field before it is
+    created). Those keys scope the index; once they are removed, search_by must
+    be the only key left. The owner field counts as search_by only when an index
+    keeps it to one record per owner, as the account split's per-user
+    collections declare.
+    """
+    owner = collection.get("owner_field")
+    scope = {"app_id"} | ({owner} if owner and owner != search_by and not collection.get("read_grant") else set())
+    for index in collection.get("indexes") or []:
+        if not isinstance(index, Mapping) or index.get("unique") is not True:
+            continue
+        keys = [key.get("field") for key in index.get("keys") or [] if isinstance(key, Mapping)]
+        if [key for key in keys if key not in scope] == [search_by]:
+            return True
+    return False
+
+
+def normalize_search_by(collection: MutableMapping[str, Any], location: str) -> list[str]:
+    """Clear a search_by that can match more than one record; return what was cleared.
+
+    The canonical get reads one record by search_by, and runtime smoke probes it
+    that way, so search_by must be the generated record key or a field a unique
+    index makes identify one record. Live run 40 (mozaiks#1198) declared
+    tools.search_by: name. Names repeat, the authored get looked tools up by
+    tool_id, and no repair could reconcile the two. Null is always correct (get
+    reads use the generated record key), so the save records the change rather
+    than sending the design back. Only DesignDocs save calls this: an accepted
+    design keeps compiling exactly as it was saved.
+
+    A collection whose record key cannot be named (an entity such as 'Borrow
+    Request' is not an identifier) is left as it is: this normalization adds no
+    refusal, and the canonical write checks name that defect.
+    """
+    search_by = collection.get("search_by")
+    if search_by is None or _search_by_is_unique(collection, search_by):
+        return []
+    try:
+        record_key = generated_record_key(collection)
+    except DataContractFieldError:
+        return []
+    if search_by == record_key:
+        return []
+    collection["search_by"] = None
+    reason = (
+        "is the owner field and no unique index keeps it to one record per owner"
+        if search_by == collection.get("owner_field") else "is not unique: no unique index keys it alone"
+    )
+    return [f"{location}: search_by {search_by!r} {reason} -> null (get reads look records up by {record_key!r})"]
+
+
 def read_lookup_field(collection: Mapping[str, Any]) -> str:
-    """The canonical get input addresses search_by, then declared id, then Mongo _id."""
+    """The canonical get input addresses search_by, else the generated record key.
+
+    The generated record key is the id canonical create assigns and update/delete
+    address, else Mongo ``_id`` (:func:`generated_record_key`), so a get finds a
+    record by the same key the app already holds.
+    """
     names = {field["name"] for field in collection.get("fields") or []}
-    lookup = collection.get("search_by") or ("id" if "id" in names else "_id")
+    lookup = collection.get("search_by") or generated_record_key(collection)
     if lookup != "_id" and lookup not in names:
         raise DataContractFieldError(
             f"collection {collection.get('name')!r} search_by {lookup!r} must name a declared field"
@@ -165,11 +227,6 @@ def _as_string_default(raw: Any) -> str:
         if isinstance(decoded, str):
             return ""
     return f" and default {json.dumps(raw if isinstance(raw, str) else json.dumps(raw))!r}"
-
-
-def is_managed_timestamp(field: Mapping[str, Any]) -> bool:
-    """A created_at/updated_at date or datetime: canonical writes stamp it, whatever its default."""
-    return field.get("name") in MANAGED_TIMESTAMP_FIELDS and field.get("type") in DATE_FIELD_TYPES
 
 
 def normalize_structured_defaults(collection: Mapping[str, Any], location: str) -> list[str]:
@@ -232,6 +289,7 @@ def validate_collection_fields(collection: Mapping[str, Any], location: str) -> 
     names = [str(field.get("name") or "") for field in fields]
     if len(names) != len(set(names)) or any(not name for name in names):
         raise DataContractFieldError(f"{location}: field names must be nonempty and unique")
+    canonical_write_fields(collection)
     for field in fields:
         kind = field_type(field, location)
         # The enum's shape comes first: a non-string enum makes any default check against it moot.
@@ -263,6 +321,16 @@ def validate_collection_fields(collection: Mapping[str, Any], location: str) -> 
         raise DataContractFieldError(
             f"{location}: search_by {search_by!r} must name a declared field or be null; valid choices={names}"
         )
+    search_fields = collection.get("search_fields")
+    if search_fields is not None:
+        strings = [str(field.get("name")) for field in fields if field.get("type") == "string"]
+        if (not isinstance(search_fields, list) or not search_fields
+                or not all(isinstance(item, str) and item in strings for item in search_fields)
+                or len(set(search_fields)) != len(search_fields)):
+            raise DataContractFieldError(
+                f"{location}: search_fields {search_fields!r} must list distinct declared string fields, "
+                f"or be null to search every string field; valid choices={strings}"
+            )
 
 
 __all__ = [
@@ -271,8 +339,11 @@ __all__ = [
     "DataContractFieldError",
     "MANAGED_TIMESTAMP_FIELDS",
     "STRUCTURED_FIELD_TYPES",
+    "canonical_write_fields",
     "field_type",
+    "generated_record_key",
     "is_managed_timestamp",
+    "normalize_search_by",
     "normalize_structured_defaults",
     "parse_default",
     "read_lookup_field",

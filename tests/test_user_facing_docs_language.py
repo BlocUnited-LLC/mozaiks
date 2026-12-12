@@ -13,8 +13,10 @@ def test_readme_uses_concise_setup_guidance() -> None:
     readme = _read("README.md")
 
     assert "If setup fails, check three things first:" in readme
-    assert "Install the public package from PyPI:" in readme
-    assert "python -m pip install mozaiks" in readme
+    old_install = "python -m pip install 'mozaiks==0.2.0'"
+    assert readme.index("git clone https://github.com/BlocUnited-LLC/mozaiks.git") < readme.index(old_install)
+    assert "in a separate environment only if you" in readme
+    assert "python -m pip install mozaiks" not in readme
     assert 'python -m pip install -e ".[dev]"' in readme
     assert "python -m mozaiks quickstart --dir .\\mozaiks-workspace" in readme
     assert "Docker Desktop is not required" in readme

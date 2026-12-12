@@ -12,7 +12,9 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import site
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -228,7 +231,11 @@ class _CrudRun:
         self.load = SimpleNamespace(modules=[module], subscriptions_config=None)
         self.last_exception_path = None
         self.outcomes: dict[str, tuple] = {}
+        self.fixtures: dict[tuple[str, str], object] = {}
         self._respond = respond
+
+    # The real positive-failure path, so its message is the one the repair agent sees.
+    record_positive_failure = app_runtime_smoke._SmokeRun.record_positive_failure
 
     def principal(self, label):
         return SimpleNamespace(label=label, user_id=f"user-{label}", workspace_id=None, token=label)
@@ -325,6 +332,50 @@ def test_a_missing_record_404_passes_without_a_declared_get_record(monkeypatch):
     assert outcomes["get_missing"][0] is True
     assert outcomes["b_get_isolated"][0] is True
     assert outcomes["a_get"][0] is False
+
+
+def test_a_get_that_misses_a_record_names_the_canonical_get_key(monkeypatch):
+    """Live runs 21-22 (2026-12-04): an authored get looked notes up by note_id while the probe sent the
+    canonical key, and the message only suggested a fixture, which cannot change that key."""
+    outcomes = _get_checks(monkeypatch, RECORD_GET, lambda who, record_id: (404, {}))
+    passed, message, _path = outcomes["a_get"]
+    assert passed is False
+    assert ("The probe sent A's record 'note_id' ('n1') as id: get_notes finds a record by 'note_id' "
+            "because notes declares search_by: note_id. If the implementation looks records up by another "
+            "field, look them up by 'note_id'.") in message
+
+
+_ACTION_WRITTEN = {"write_mode": "module_action"}
+
+
+@pytest.mark.parametrize(("collection", "expected"), [
+    ({"name": "notes", "entity": "Note", "search_by": None, "lifecycle": _ACTION_WRITTEN,
+      "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by 'note_id' because notes declares no search_by, so the get uses the record id its "
+     "canonical create assigns. If the implementation looks records up by another field, look them up by 'note_id'."),
+    ({"name": "notes", "entity": "Note", "lifecycle": _ACTION_WRITTEN, "fields": [{"name": "id"}, {"name": "title"}]},
+     "finds a record by 'id' because notes declares no search_by, so the get uses the record id its canonical "
+     "create assigns."),
+    ({"name": "notes", "entity": "Note", "lifecycle": _ACTION_WRITTEN, "fields": [{"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by, and no canonical create assigns its records a "
+     "generated id, so Mongo '_id' is the key every record carries. If the implementation looks records up by "
+     "another field, look them up by '_id', accepting the string and its ObjectId form."),
+    # A workflow writes these records, so no canonical create assigns note_id and only Mongo '_id' is certain.
+    ({"name": "notes", "entity": "Note", "lifecycle": {"write_mode": "workflow_write"},
+      "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by '_id' because notes declares no search_by, and no canonical create assigns its records a "
+     "generated id, so Mongo '_id' is the key every record carries."),
+    ({"name": "notes", "entity": "Note", "search_by": "title", "fields": [{"name": "note_id"}, {"name": "title"}]},
+     "finds a record by 'title' because notes declares search_by: title."),
+])
+def test_the_canonical_get_key_note_states_the_key_and_its_reason(collection, expected):
+    entity = app_runtime_smoke._Entity(
+        module="notes", entity="Note", id_field="note_id", owner_field=None, tenancy="app_wide",
+        actions={"create": "create_note", "get": "get_notes"}, collection=collection,
+    )
+    note = app_runtime_smoke._canonical_get_key_note(entity, "get_notes", "v1")
+    assert note.startswith(f" The probe sent A's record {entity.lookup_field!r} ('v1') as id: get_notes ")
+    assert expected in note
 
 
 def test_a_get_declaring_the_id_field_returns_the_record_itself(monkeypatch):
@@ -584,6 +635,103 @@ def test_imported_smoke_rejects_existing_staging_path(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "unchanged"
 
 
+@pytest.fixture
+def stock_posts_module(tmp_path):
+    from mozaiksai.resources import resolve_factory_app_root
+
+    template = resolve_factory_app_root() / "build_context/social/templates/modules/user_posts"
+    module = tmp_path / "app/modules/user_posts"
+    shutil.copytree(template, module, ignore=shutil.ignore_patterns("__pycache__"))
+    return module
+
+
+@pytest.mark.parametrize("change", ["file", "extra", "missing"])
+def test_only_host_verified_stock_posts_reaches_observer(tmp_path, stock_posts_module, change):
+    app = tmp_path / "app"
+    proof = app_runtime_smoke._STOCK_USER_POSTS_PROOF
+    (stock_posts_module / "contracts/fixtures.yaml").write_text("fixtures: []\n", encoding="utf-8")
+    app_runtime_smoke._copy_probe_plan(app, tmp_path / "verified")
+    assert (tmp_path / "verified" / proof).is_file()
+    assert not (tmp_path / "verified/modules/user_posts/backend").exists()
+
+    (app / proof).touch()
+    if change == "file":
+        (stock_posts_module / "backend/repo.py").write_text("# changed", encoding="utf-8")
+    elif change == "extra":
+        (stock_posts_module / "backend/helper.py").touch()
+    else:
+        (stock_posts_module / "backend/service.py").unlink()
+    app_runtime_smoke._copy_probe_plan(app, tmp_path / "unverified")
+    assert not (tmp_path / "unverified" / proof).exists()
+
+
+@pytest.mark.parametrize(("status", "code", "changed", "passed"), [
+    (403, "PERMISSION_DENIED", False, True),
+    (403, "OTHER_DENIAL", False, False),
+    (403, "PERMISSION_DENIED", True, False),
+    (200, None, False, False),
+])
+async def test_stock_posts_withheld_checks_http_denial_and_stored_data(
+    tmp_path, stock_posts_module, status, code, changed, passed,
+):
+    app = tmp_path / "app"
+    plan = tmp_path / "plan"
+    app_runtime_smoke._copy_probe_plan(app, plan)
+    run = app_runtime_smoke._SmokeRun(plan, None, "unused", lambda *_args, **_kwargs: None)
+    run.external_probe = True
+    module = SimpleNamespace(
+        name="user_posts", action_api_surface_map={"create_post": "public", "list_posts": "public_readonly"},
+        action_permissions_map={"create_post": ["user_posts.create"], "list_posts": ["user_posts.read"]},
+        action_schemas_map={},
+    )
+    auth = SimpleNamespace(authorization=SimpleNamespace(roles=[SimpleNamespace(id="user", permissions=["messages.read"])]))
+    run.load = SimpleNamespace(modules=[module], auth_contract=auth)
+    run._request = AsyncMock(return_value=(status, {"detail": {"error_code": code}}, str(status)))
+    run._data_snapshot = AsyncMock(side_effect=[{"posts": []}, {"posts": [1] if changed else []}] * 2)
+    entity = app_runtime_smoke._Entity("user_posts", {"name": "posts"}, "Post", "post_id", "author_id", "per_user",
+                                       {"create": "create_post", "list": "list_posts"})
+    await app_runtime_smoke._crud(run, entity)
+    assert [result.passed for result in run.outcomes] == [passed, passed]
+    assert [call.args[:3] for call in run._request.await_args_list] == [
+        ("POST", "user_posts", "create_post"), ("GET", "user_posts", "list_posts"),
+    ]
+    assert all(not call.args[3].extra_scopes for call in run._request.await_args_list)
+
+
+@pytest.mark.parametrize(("operation", "before_status", "after_status", "passed"), [
+    ("delete_post", "published", "deleted", True),
+    ("delete_post", "published", "published", False),
+    ("delete_post", "deleted", "deleted", False),
+    ("delete_post", "published", None, False),
+    ("delete_comment", "published", "deleted", False),
+    ("delete_comment", "published", None, True),
+])
+async def test_stock_posts_checks_granted_deletion_semantics(
+    tmp_path, stock_posts_module, monkeypatch, operation, before_status, after_status, passed,
+):
+    comment = operation == "delete_comment"
+    create = "add_comment" if comment else "create_post"
+    identifier = "comment_id" if comment else "post_id"
+    module = SimpleNamespace(
+        name="user_posts", action_api_surface_map={}, action_entitlement_map={},
+        action_permissions_map={create: ["user_posts.create"], operation: ["user_posts.create"]},
+        action_schemas_map={create: {"output": {"type": "object", "properties": {identifier: {"type": "string"}}}}},
+    )
+    run = app_runtime_smoke._SmokeRun(tmp_path / "app", None, "unused", lambda *_args, **_kwargs: None)
+    role = SimpleNamespace(id="user", permissions=["user_posts.create"])
+    auth = SimpleNamespace(authorization=SimpleNamespace(roles=[role]))
+    run.load = SimpleNamespace(modules=[module], subscriptions_config=None, auth_contract=auth)
+    run.call = AsyncMock(side_effect=[(200, {identifier: "one"}, "200"), (200, {}, "200")])
+    record = {identifier: "one", "status": before_status}
+    remaining = {**record, "status": after_status} if after_status else None
+    monkeypatch.setattr(app_runtime_smoke, "_stored", AsyncMock(side_effect=[record, record, record, remaining]))
+    entity = app_runtime_smoke._Entity("user_posts", {"name": "comments" if comment else "posts"}, "Record",
+                                       identifier, None, "shared", {"create": create, "delete": operation})
+    await app_runtime_smoke._crud(run, entity)
+    assert [result.passed for result in run.outcomes] == [True, passed]
+    assert [call.args[2] for call in run.call.await_args_list] == [create, operation]
+
+
 def test_imported_probe_mount_excludes_app_python(tmp_path):
     app_root = tmp_path / "app"
     files = {
@@ -600,6 +748,50 @@ def test_imported_probe_mount_excludes_app_python(tmp_path):
     assert {path.relative_to(plan_root).as_posix() for path in plan_root.rglob("*") if path.is_file()} == {
         "app.json", "data/contract.json", "modules/tasks/module.yaml",
     }
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX bind-mount mode contract")
+def test_imported_smoke_stages_readable_mounts_under_restrictive_umask(tmp_path):
+    source = tmp_path / "source"
+    files = {
+        "app.json": b"{}",
+        "data/contract.json": b"{}",
+        "modules/books/module.yaml": b"schema_version: mozaiks.module.v1\n",
+        "modules/books/contracts/fixtures.yaml": b"{}",
+        "modules/books/backend/handler.py": b"# observer must not receive app code",
+        "private-notes.txt": b"not a declarative input",
+    }
+    for relative, content in files.items():
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    digests = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+
+    original_umask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as temporary:
+            private_root = Path(temporary)
+            app, plan = private_root / "app", private_root / "plan"
+            app_runtime_smoke._copy_imported_app(source, app, expected_sha256=digests)
+            app_runtime_smoke._copy_probe_plan(app, plan)
+            assert stat.S_IMODE(private_root.stat().st_mode) == 0o700
+            for mount, expected in (
+                (app, files),
+                (plan, {name: content for name, content in files.items()
+                        if not name.endswith((".py", ".txt"))}),
+            ):
+                assert stat.S_IMODE(mount.stat().st_mode) == 0o755
+                actual = {}
+                for path in mount.rglob("*"):
+                    mode = path.lstat().st_mode
+                    if stat.S_ISDIR(mode):
+                        assert stat.S_IMODE(mode) == 0o755
+                    else:
+                        assert stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o644
+                        actual[path.relative_to(mount).as_posix()] = path.read_bytes()
+                assert actual == expected
+    finally:
+        os.umask(original_umask)
 
 
 async def test_contained_server_refuses_recorded_boot_failure(monkeypatch):

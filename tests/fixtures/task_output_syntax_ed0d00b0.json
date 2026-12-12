@@ -1424,7 +1424,6 @@
          "schema_version": "mozaiks.module.v1"
         },
         "notifications_yaml": null,
-        "policy_hooks_yaml": null,
         "profile_yaml": null,
         "python_stubs": [
          {
@@ -2149,7 +2148,6 @@
      "schema_version": "mozaiks.module.v1"
     },
     "notifications_yaml": null,
-    "policy_hooks_yaml": null,
     "profile_yaml": null,
     "python_stubs": [
      {

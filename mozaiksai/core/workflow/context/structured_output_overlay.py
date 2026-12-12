@@ -31,11 +31,6 @@ from ..reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 from .authority import ContextAuthorityError
 from .frozen import detach
 
-#: The documented public auto-tool context key for validated agent output.
-#: The canonical vocabulary lives in ``reserved_context_keys``; this alias is
-#: kept for existing overlay consumers.
-STRUCTURED_OUTPUT_KEY = STRUCTURED_OUTPUT_CONTEXT_KEY
-
 
 class StructuredOutputWriteError(ContextAuthorityError):
     """Raised when anything attempts to mutate the transient runtime projection."""
@@ -43,7 +38,7 @@ class StructuredOutputWriteError(ContextAuthorityError):
 
 def _reject_write(operation: str) -> None:
     raise StructuredOutputWriteError(
-        f"context_variables[{STRUCTURED_OUTPUT_KEY!r}] is a runtime-owned "
+        f"context_variables[{STRUCTURED_OUTPUT_CONTEXT_KEY!r}] is a runtime-owned "
         f"read-only projection of the validated structured output; {operation} "
         "is not allowed. Save selected data under a declared application key "
         "instead."
@@ -62,7 +57,7 @@ class StructuredOutputOverlay:
     # -- reads ---------------------------------------------------------------
 
     def get(self, key: str, default: Any | None = None) -> Any:
-        if key == STRUCTURED_OUTPUT_KEY:
+        if key == STRUCTURED_OUTPUT_CONTEXT_KEY:
             # Deliver the EXACT validated result: plain dict/list, not a frozen
             # view. freeze() rewrote the payload's shape (dict -> mappingproxy,
             # list -> tuple), so every consumer guarding on isinstance(dict) /
@@ -80,7 +75,7 @@ class StructuredOutputOverlay:
         return default
 
     def contains(self, key: str) -> bool:
-        if key == STRUCTURED_OUTPUT_KEY:
+        if key == STRUCTURED_OUTPUT_CONTEXT_KEY:
             return True
         base_contains = getattr(self._base, "contains", None)
         if callable(base_contains):
@@ -106,18 +101,18 @@ class StructuredOutputOverlay:
         return tuple(
             key
             for key in cast(Iterable[str], base_keys())
-            if key != STRUCTURED_OUTPUT_KEY
+            if key != STRUCTURED_OUTPUT_CONTEXT_KEY
         )
 
     # -- writes --------------------------------------------------------------
 
     def set(self, key: str, value: Any) -> None:
-        if key == STRUCTURED_OUTPUT_KEY:
+        if key == STRUCTURED_OUTPUT_CONTEXT_KEY:
             _reject_write("set")
         self._base.set(key, value)
 
     def remove(self, key: str) -> bool:
-        if key == STRUCTURED_OUTPUT_KEY:
+        if key == STRUCTURED_OUTPUT_CONTEXT_KEY:
             _reject_write("delete")
         base_remove = getattr(self._base, "remove", None)
         if callable(base_remove):
@@ -146,7 +141,7 @@ class StructuredOutputOverlay:
     def snapshot(self) -> dict[str, Any]:
         """Durable state only: the runtime projection is never part of a snapshot."""
         data = self._base_snapshot()
-        data.pop(STRUCTURED_OUTPUT_KEY, None)
+        data.pop(STRUCTURED_OUTPUT_CONTEXT_KEY, None)
         return data
 
     def to_dict(self) -> dict[str, Any]:
@@ -161,7 +156,6 @@ class StructuredOutputOverlay:
 
 
 __all__ = [
-    "STRUCTURED_OUTPUT_KEY",
     "StructuredOutputOverlay",
     "StructuredOutputWriteError",
 ]

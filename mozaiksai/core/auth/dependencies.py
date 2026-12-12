@@ -377,31 +377,6 @@ def require_role(role: str) -> Callable:
     return role_checker
 
 
-def require_any_role(roles: list[str]) -> Callable:
-    """
-    Dependency factory that requires any of the specified roles.
-
-    Usage:
-        @app.get("/moderator")
-        async def mod_area(user: UserPrincipal = Depends(require_any_role(["admin", "moderator"]))):
-            ...
-    """
-
-    async def role_checker(
-        request: Request,
-        authorization: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    ) -> UserPrincipal:
-        principal = await require_user(request, authorization)
-        if not principal.has_any_role(roles):
-            raise HTTPException(
-                status_code=403,
-                detail=f"Required roles (any): {roles}",
-            )
-        return principal
-
-    return role_checker
-
-
 async def optional_user(
     request: Request,
     authorization: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),

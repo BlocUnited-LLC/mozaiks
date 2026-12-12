@@ -111,7 +111,6 @@ def _output(events_yaml, *, raw_events_file: bool) -> dict:
             "admin_yaml": None,
             "profile_yaml": None,
             "relationships_yaml": None,
-            "policy_hooks_yaml": None,
             "python_stubs": [],
             "js_stubs": [],
             "runtime_extensions_yaml": None,

@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import stat
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlencode
 
@@ -126,6 +131,98 @@ def build_export_download_url(*, build_registry_id: str, artifact_version_id: st
     )
 
 
+def _stage_completed_workspace(data: bytes, binding: RunBuildBinding) -> str:
+    """Publish an immutable transport archive, never an active app workspace."""
+    from factory_app.workflows._shared.artifact_bundle import APP_BUNDLE_MAX_TOTAL_BYTES
+    from mozaiksai.core.utils.path_containment import (
+        contains_symlink_component,
+        is_link_or_reparse_point,
+    )
+    from mozaiksai.core.workflow.paths import resolve_active_app_root
+
+    if not data or len(data) > APP_BUNDLE_MAX_TOTAL_BYTES:
+        raise ValueError("Completed workspace archive exceeds bundle limits")
+    digest = hashlib.sha256(data).hexdigest()
+    root = Path(os.getenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", "generated") or "generated").expanduser().absolute()
+    relative = PurePosixPath("apps", binding.target_app_id, binding.build_id, "workspace_exports", f"{digest}.zip")
+
+    def contains_link() -> bool:
+        return any(is_link_or_reparse_point(parent) for parent in root.parents) or contains_symlink_component(root, relative.as_posix())
+
+    if contains_link():
+        raise ValueError("Completed workspace staging contains a link or reparse point")
+    target = (root / relative).resolve()
+    if not target.is_relative_to(root.resolve()) or target.is_relative_to(resolve_active_app_root().resolve()):
+        raise ValueError("Completed workspace staging must stay outside the active app")
+
+    def matches_existing() -> bool:
+        if contains_link():
+            raise ValueError("Completed workspace staging contains a link or reparse point")
+        try:
+            metadata = target.lstat()
+        except FileNotFoundError:
+            return False
+        if is_link_or_reparse_point(target) or not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("Completed workspace staging is not a regular archive")
+        with target.open("rb") as existing:
+            if existing.read(len(data) + 1) != data:
+                raise ValueError("Completed workspace staging differs from its content address")
+        return True
+
+    if matches_existing():
+        return str(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=".completed-", suffix=".zip", dir=target.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        if contains_link():
+            raise ValueError("Completed workspace staging contains a link or reparse point")
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            if not matches_existing():
+                raise ValueError("Completed workspace staging disappeared during publication") from None
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(target)
+
+
+async def _completed_workflow_workspace(*, version, context: dict[str, Any], artifact_store) -> str:
+    from factory_app.workflows._shared.artifact_bundle import (
+        APP_BUNDLE_MAX_TOTAL_BYTES,
+        compose_pinned_workflow_workspace,
+    )
+    from mozaiksai.core.artifacts.content_store import read_verified_artifact_bundle
+    from mozaiksai.core.artifacts.models import BuildRecordStatus, BuildRecordValidationStatus
+    from mozaiksai.core.validation.compilation_inputs import (
+        record_build_binding,
+        resolve_pinned_workflow_bundle,
+    )
+
+    binding = record_build_binding(version)
+    expected = RunBuildBinding.model_validate({key: context.get(key) for key in RunBuildBinding.model_fields})
+    if (binding.model_dump(exclude={"refinement_model"}) != expected.model_dump(exclude={"refinement_model"})
+            or version.lifecycle_status not in {BuildRecordStatus.DRAFT, BuildRecordStatus.CURRENT}
+            or version.validation_status != BuildRecordValidationStatus.PASSED
+            or not version.source_workflow or not version.source_chat_id
+            or version.commit_metadata.source_workflow != version.source_workflow
+            or version.commit_metadata.source_chat_id != version.source_chat_id):
+        raise ValueError("Completed workspace must come from this validated build")
+    pinned = await resolve_pinned_workflow_bundle(
+        version, app_id=binding.target_app_id, owner_user_id=context["user_id"],
+        build_registry_id=binding.build_registry_id, artifact_store=artifact_store,
+    )
+    if pinned is None:
+        raise ValueError("Completed workflow workspace has no exact workflow input")
+    app_bytes = await read_verified_artifact_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES)
+    data = await asyncio.to_thread(compose_pinned_workflow_workspace, version, app_bytes, *pinned)
+    return await asyncio.to_thread(_stage_completed_workspace, data, binding)
+
+
 async def get_build_artifacts(*, context: dict[str, Any]) -> dict[str, Any]:
     from mozaiksai.core.artifacts import get_artifact_store
 
@@ -133,17 +230,21 @@ async def get_build_artifacts(*, context: dict[str, Any]) -> dict[str, Any]:
     artifact_id = run.get("artifact_version_id")
     if run.get("build_id") != context["build_id"] or not artifact_id:
         return {}
-    version = await get_artifact_store().get_build_record(
+    artifact_store = get_artifact_store()
+    version = await artifact_store.get_build_record(
         app_id=context["target_app_id"], build_record_id=artifact_id,
     )
-    if version is None:
+    if version is None or version.id != artifact_id or version.app_id != context["target_app_id"]:
         raise ValueError("The registered build artifact is missing")
     metadata = version.commit_metadata.metadata or {}
     if metadata.get("build_id") != context["build_id"] or metadata.get("build_registry_id") != context["build_registry_id"]:
         raise ValueError("The registered artifact does not belong to this build")
+    bundle_path = run.get("bundle_path")
+    if getattr(version, "canonical_inputs_version", {}).get("workflow_bundle") is not None:
+        bundle_path = await _completed_workflow_workspace(version=version, context=context, artifact_store=artifact_store)
     return {
         "artifactVersionId": version.id,
-        "bundlePath": run.get("bundle_path"),
+        "bundlePath": bundle_path,
         "exportDownloadUrl": build_export_download_url(
             build_registry_id=context["build_registry_id"], artifact_version_id=version.id,
         ),
@@ -182,6 +283,7 @@ async def _materialize_local_app_registry_event(
         active_chat_id=context["chat_id"], active_workflow_id=payload["workflowName"],
         current_build_run=run,
         expected_build_id=context["build_id"],
+        **({"expected_artifact_version_id": artifacts["artifactVersionId"]} if artifacts.get("artifactVersionId") else {}),
     )
     if not result.get("success"):
         raise ValueError("Registered build target disappeared during lifecycle update")

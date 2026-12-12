@@ -60,20 +60,6 @@ def test_value_engine_review_component_survives_repeated_reload(factory_manager)
         assert manager.get_ui_tool_record(original["path"]) == original
 
 
-def test_unload_evicts_only_own_ui_metadata(factory_manager):
-    manager = factory_manager
-    original = manager.get_ui_tool_record("save_value_manifest")
-    other_tools = [item for item in manager.iter_ui_tools() if item["workflow_name"] != "ValueEngine"]
-    assert other_tools
-    manager.unload_workflow("valueengine")
-    assert manager.get_ui_tool_record("save_value_manifest") is None
-    assert manager.get_ui_tool_record(original["path"]) is None
-    assert "ValueEngine" not in manager._ui_loaded_workflows
-    assert manager.iter_ui_tools() == other_tools
-    assert manager.reload_workflow("ValueEngine")["status"] == "loaded"
-    assert manager.get_ui_tool_record("save_value_manifest") == original
-
-
 def test_invalid_reload_does_not_retain_ui_metadata(factory_manager, monkeypatch):
     manager = factory_manager
     original = manager.get_ui_tool_record("save_value_manifest")

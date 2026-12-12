@@ -33,8 +33,6 @@ for (const [workflowName, loadModule] of Object.entries(workflowModules)) {
   };
 }
 
-export const getLoadedWorkflows = () => Object.keys(WORKFLOW_REGISTRY);
-
 export const getWorkflow = (workflowName) =>
   WORKFLOW_REGISTRY[workflowName]?.module ?? null;
 
@@ -80,6 +78,3 @@ export const initializeWorkflows = async (registerComponent) => {
     }
   }
 };
-
-const workflowRegistry = { getLoadedWorkflows, getWorkflow, initializeWorkflows };
-export default workflowRegistry;

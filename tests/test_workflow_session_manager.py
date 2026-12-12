@@ -11,11 +11,11 @@ class _MemoryCollection:
     def __init__(self) -> None:
         self._docs: dict[str, dict] = {}
 
-    async def replace_one(self, filter_query, doc, upsert=False):  # noqa: ANN001
+    async def replace_one(self, filter_query, doc, upsert=False):
         _ = upsert
         self._docs[str(filter_query["_id"])] = dict(doc)
 
-    async def update_one(self, filter_query, update):  # noqa: ANN001
+    async def update_one(self, filter_query, update):
         for doc_id, doc in self._docs.items():
             if all(doc.get(key) == value for key, value in filter_query.items()):
                 updated = dict(doc)
@@ -31,7 +31,7 @@ class _MemoryCollection:
                 self._docs[doc_id] = updated
                 return
 
-    async def find_one(self, query):  # noqa: ANN001
+    async def find_one(self, query):
         for doc in self._docs.values():
             if all(doc.get(key) == value for key, value in query.items()):
                 return dict(doc)

@@ -388,8 +388,6 @@ class WebSocketProtocolMixin:
         self,
         chat_id: str,
         ws_id: int | None = None,
-        *,
-        execution_continues: bool = False,
     ) -> None:
         """Clean up connection resources.
 
@@ -398,15 +396,6 @@ class WebSocketProtocolMixin:
         reconnect or React StrictMode's double-invoke), this method returns
         without touching that new connection's resources.  The eviction path
         does *not* supply ``ws_id`` so it always cleans up unconditionally.
-
-        ``execution_continues`` separates socket-scoped state from
-        execution-scoped state. Pending input-request callbacks are keyed by
-        chat, not by socket: a workflow registers one so a user's reply can
-        reach it, and it stays valid across a reconnect because the replacement
-        socket serves the same run. Set this when a new socket is taking the
-        slot over, so evicting the dead one does not disarm the workflow still
-        running behind it. Leave it false on a genuine disconnect, or every
-        abandoned chat leaks its pending callbacks.
         """
         if ws_id is not None:
             current = self.connections.get(chat_id)
@@ -428,15 +417,6 @@ class WebSocketProtocolMixin:
         overflow_counts = getattr(self, "_pre_connection_buffer_overflow_counts", None)
         if isinstance(overflow_counts, dict):
             overflow_counts.pop(chat_id, None)
-
-        # Clear any pending input request callbacks to prevent memory leaks when
-        # the client disconnects mid-workflow while awaiting user input. Keep
-        # them when a replacement socket is taking over: the execution behind
-        # them is still running and still needs a way to receive the answer.
-        if not execution_continues:
-            input_registries = getattr(self, "_input_request_registries", None)
-            if isinstance(input_registries, dict):
-                input_registries.pop(chat_id, None)
 
         await self._stop_heartbeat(chat_id)
         logger.debug("WS_CONN_CLEANUP chat=%s", chat_id)

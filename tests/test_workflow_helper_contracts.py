@@ -23,11 +23,6 @@ Covers:
     - raises ValueError when context_expression references undeclared variable
     - skips task_batches when file does not exist (no error)
 
-  transition_ui_catalog.get_transition_ui_primitives:
-    - returns non-empty tuple
-    - all entries are TransitionUIPrimitive instances
-    - contains expected primitive IDs (LauncherScreen, ConfirmScreen, etc.)
-
   transition_ui_catalog.format_transition_ui_catalog_guidance:
     - returns non-empty string
     - contains LauncherScreen
@@ -43,9 +38,7 @@ from mozaiksai.core.workflow.contract_validation import (
 )
 from mozaiksai.core.workflow.orchestration_utils import _normalize_human_in_the_loop
 from mozaiksai.core.workflow.transition_ui_catalog import (
-    TransitionUIPrimitive,
     format_transition_ui_catalog_guidance,
-    get_transition_ui_primitives,
 )
 
 # ---------------------------------------------------------------------------
@@ -237,36 +230,6 @@ class TestValidateWorkflowContextContract:
             workflow_config=config,
             workflow_path=tmp_path,
         )
-
-
-# ---------------------------------------------------------------------------
-# 4. get_transition_ui_primitives
-# ---------------------------------------------------------------------------
-
-class TestGetTransitionUIPrimitives:
-    def test_returns_non_empty_tuple(self):
-        primitives = get_transition_ui_primitives()
-        assert len(primitives) > 0
-
-    def test_all_are_transition_ui_primitive_instances(self):
-        for entry in get_transition_ui_primitives():
-            assert isinstance(entry, TransitionUIPrimitive)
-
-    def test_contains_launcher_screen(self):
-        ids = {e.primitive_id for e in get_transition_ui_primitives()}
-        assert "LauncherScreen" in ids
-
-    def test_contains_confirm_screen(self):
-        ids = {e.primitive_id for e in get_transition_ui_primitives()}
-        assert "ConfirmScreen" in ids
-
-    def test_contains_transition_choice_panel(self):
-        ids = {e.primitive_id for e in get_transition_ui_primitives()}
-        assert "TransitionChoicePanel" in ids
-
-    def test_all_have_non_empty_import_path(self):
-        for entry in get_transition_ui_primitives():
-            assert entry.import_path
 
 
 # ---------------------------------------------------------------------------

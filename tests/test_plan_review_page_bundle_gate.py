@@ -32,6 +32,7 @@ from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     _owns_only_approved_pages,
     _strip_workspace_app_root,
     review_app_build_plan,
+    validate_plan_dependencies,
 )
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     verify_pack_integrity,
@@ -146,6 +147,32 @@ def test_every_live_draft_is_ready_with_one_approved_page_task(chat, attempt):
     assert not [path for path in owned if path.startswith("app/")]
 
 
+def test_review_dispatches_the_optional_journey_catalog_to_its_page_task():
+    plan = _draft("5cd39d67", "2")
+    page = _task(plan, "pt_page_bundle_billing_portal")
+    page["owned_paths"].append("config/journeys.json")
+    result, context = _review("5cd39d67", plan)
+    assert result["outcome"] == "ready", result
+    items = detach(context.get("app_task_batch_items"))
+    assert [item["task_id"] for item in items if "config/journeys.json" in item["owned_paths"]] == [page["task_id"]]
+
+
+@pytest.mark.parametrize("owner", ["another_page", "module"])
+def test_review_rejects_journey_catalog_ownership_outside_one_page_task(owner):
+    plan = _draft("5cd39d67", "2")
+    page = _task(plan, "pt_page_bundle_billing_portal")
+    if owner == "another_page":
+        page["owned_paths"].append("config/journeys.json")
+        plan["build_tasks"].append({**deepcopy(page), "task_id": "other_journey_task",
+                                    "owned_paths": ["config/journeys.json"]})
+    else:
+        _task(plan, "pt_module_customer_registry")["owned_paths"].append("config/journeys.json")
+    result, context = _review("5cd39d67", plan)
+    assert result["outcome"] == "needs_revision", result
+    assert "config/journeys.json" in result["error"]
+    assert not context.get("app_task_batch_items")
+
+
 @pytest.mark.parametrize("attempt", ["1", "2", "3"])
 def test_the_persistence_serializer_waits_on_no_module_task(attempt):
     _result, context = _review("5cd39d67", _draft("5cd39d67", attempt))
@@ -214,6 +241,18 @@ def test_an_edge_to_a_module_without_persistent_collections_is_kept():
     tasks = {task["task_id"]: task for task in plan["build_tasks"]}
     assert "contract" in tasks["data_models_customer_registry"]["depends_on"]
     assert "contract" not in tasks["data_models_notes"]["depends_on"]
+
+    # The live run of 2026-12-03: the planner also made the collection-less module's
+    # tasks wait on the serializer. Keeping the serializer's edges would be a cycle.
+    tasks["business_services_notes"]["depends_on"] = ["contract", "data_models_notes"]
+    tasks["data_models_notes"]["depends_on"] = ["module_contract_notes"]
+    persistence["depends_on"] = ["module_contract_notes", "data_models_notes", "business_services_notes"]
+
+    repairs = app_plan_review._repair_module_task_dependencies(plan, context)
+
+    assert persistence["depends_on"] == ["module_contract_notes", "data_models_notes"]
+    assert any("dropped reverse edges ['business_services_notes']" in repair for repair in repairs)
+    validate_plan_dependencies(plan, context)
 
 
 def test_pack_pages_are_approved_page_artifacts_and_an_invented_page_is_not():

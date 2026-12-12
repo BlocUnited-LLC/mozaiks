@@ -51,7 +51,7 @@ loose object.
       "collections": [
         {
           "name": "order",
-          "entity_name": "order",
+          "entity": "order",
           "mongo_collection": "orders",
           "data_alias": "orders.lifecycle",
           "scope": "app",
@@ -108,7 +108,8 @@ integration, or UI-only surface.
 
 For module-owned business data, each collection should declare:
 
-- `name` or `entity_name`
+- `name` (the storage name) and `entity` (an entry from the owning surface's
+  `primary_entities`)
 - `mongo_collection` when the literal collection name must be stable
 - `data_alias` when app-data helpers should resolve it by alias
 - `ownership.surface_id` and `ownership.surface_kind`
@@ -116,6 +117,30 @@ For module-owned business data, each collection should declare:
 - `indexes` when runtime startup should plan/apply indexes
 - `lifecycle.write_mode`
 - `lifecycle.migration_policy`
+
+For a module-owned collection, `lifecycle.module_writes` can specify the
+canonical actions and public input fields. For example, this collection allows
+a customer to open an order and update its instructions. A separate approved
+action can populate the review result.
+
+```json
+{
+  "write_mode": "module_action",
+  "migration_policy": "additive_only",
+  "module_writes": [
+    {"operation": "create", "fields": ["description", "instructions"]},
+    {"operation": "update", "fields": ["instructions"]}
+  ]
+}
+```
+
+The compiler supplies the record key on update and delete. The runtime supplies
+ownership, and canonical writes manage declared date timestamps. Omit those
+fields from the lists. Declare delete with an empty field list when the app
+should offer it. An empty `module_writes` list disables all canonical writes.
+An absent or null list keeps the existing create, update and delete defaults.
+Custom actions, their permissions, and workflow result subscriptions retain
+their own explicit contracts.
 
 The index runner only applies indexes declared in
 `surfaces[*].collections[*].indexes`. It validates index names, ordered keys,
@@ -244,7 +269,7 @@ Generation should follow this order:
 3. Module generation derives `backend/repo.py`, `backend/policy.py`, and
    `backend/schemas.py` from the same collection/entity contract.
 4. Runtime app loading validates the JSON shape and indexes collections by
-   `(module_id, entity_name)`.
+   owning surface and `entity` (or `name` when no entity is declared).
 5. Startup index application plans or applies only declared surfaced indexes.
 6. Additive migrations live under `app/data/migrations/{migration_id}.json` and
    are applied in deterministic filename order.

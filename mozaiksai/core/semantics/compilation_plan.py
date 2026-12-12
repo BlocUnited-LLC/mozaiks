@@ -1697,6 +1697,20 @@ def derive_compilation_plan(
             )
             continue
 
+        if row.disposition is ArtifactDisposition.INAPPLICABLE:
+            _add_unit(
+                FamilyInstancePlan(
+                    unit_id=f"{row.kind}/inactive/{row_digest[:12]}",
+                    family_kind=row.kind,
+                    family_identity_digest=row_digest,
+                    disposition=PlanDisposition.INAPPLICABLE,
+                    source_scope=PlanSourceScope.DECLARED,
+                    materializer=row.materializer,
+                    validator=row.validator,
+                )
+            )
+            continue
+
         condition_state = _condition_state(row)
         if condition_state is None:
             known_conditions = {condition.value for condition in ConditionIdentifier}

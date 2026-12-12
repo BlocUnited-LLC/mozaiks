@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mozaiksai.core.runtime.app.layout_registry import build_app_layout_registry
+from mozaiksai.core.runtime.app.layout_registry import AppLayoutRegistry, build_app_layout_registry
 from mozaiksai.core.semantics.canonical import canonical_digest
 from mozaiksai.core.semantics.capabilities import advertised_semantic_compiler_capabilities
 from mozaiksai.core.semantics.compilation_plan import (
@@ -38,6 +38,10 @@ from mozaiksai.core.semantics.refs import (
 from mozaiksai.core.semantics.resolver import (
     ReferenceResolutionError,
     SemanticReferenceResolver,
+)
+from tests.service_package_marker_migration_helpers import (
+    registry_before_runtime_admission,
+    registry_without_families,
 )
 from tests.test_semantic_payload_graph_v2 import _corpus_graph
 
@@ -94,7 +98,17 @@ _OTHER_SCOPE = ExecutionAccessScopeRef(tenant_id="tenant2")
 # The optional module smoke-fixture companion adds exactly one registry row
 # and one reports-module input gap. The row-isolation proof below recovers
 # the preceding hash and preserves all 61 unit bodies and earlier gaps.
-_GOLDEN_PLAN_DIGEST = "da71c10a82922bbf0fce2fd4d570ada3223f3aa398f9b9eda84a25190ee49305"
+_SMOKE_FIXTURE_PLAN_DIGEST = "da71c10a82922bbf0fce2fd4d570ada3223f3aa398f9b9eda84a25190ee49305"
+# Registering the optional app journey catalog adds one app_config input gap
+# to this corpus. The row-isolation proofs pin both sides of each migration.
+_PRE_RUNTIME_ADMISSION_PLAN_DIGEST = "c9f5f661c2e389068461c94d198fd8dfde1667b5801093456e0f1e807555e89a"
+# Three runtime source rows add only inactive catalog units. The scoped
+# migration proof reconstructs the preceding registry, unit bodies and digest.
+_RUNTIME_ADMISSION_PLAN_DIGEST = "8c7f452e1ed528e802ea701d7103e963c680f9ba0158bccff426b35b30ce52ae"
+# The .dockerignore deployment-artifact row moved it: one download-renderer
+# external-handoff unit (the Dockerfile unit's twin) and no new gap. The
+# row-isolation proof below recovers the preceding hash and all 64 prior units.
+_GOLDEN_PLAN_DIGEST = "4767bd8ff0e0e9a90a49a7a856cf8c3651ab02334e11d94554b2089e407d450d"
 
 
 def _registry():
@@ -177,7 +191,11 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
     )
 
     previous = corpus_plan_before_service_package_markers()
-    current = _plan()
+    graph, payloads = _corpus_graph()
+    historical_registry = registry_before_runtime_admission()
+    # The later .dockerignore row adds a unit and carries its own proof.
+    plan_registry = registry_without_families(".dockerignore", registry=historical_registry)
+    current = derive_compilation_plan(graph=graph, payloads=payloads, registry=plan_registry)
     assert previous.plan_digest == "9fe1d96e4c38fb8c6b061333deae1a9095626e4305b3ac8377b10ef0ae2b3737"
     assert len(previous.units) == len(current.units) == 61
     assert [unit.model_dump(mode="json") for unit in current.units] == [
@@ -204,7 +222,7 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
     assert canonical_digest(restored) == previous.plan_digest
 
     before_paths = {row.path_template for row in registry_before_service_package_markers().families}
-    added = [row for row in _registry().families if row.path_template not in before_paths]
+    added = [row for row in historical_registry.families if row.path_template not in before_paths]
     assert {row.path_template for row in added} == POST_BASELINE_FAMILY_PATHS
     marker_rows = [row for row in added if row.path_template in SERVICE_PACKAGE_MARKER_PATHS]
     assert len(marker_rows) == 5
@@ -215,29 +233,121 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
 
 
 def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
-    from mozaiksai.core.runtime.app.layout_registry import AppLayoutRegistry, _stable_digest
-
     path = "modules/{module_id}/contracts/fixtures.yaml"
+    historical_registry = registry_before_runtime_admission()
+    previous = registry_without_families(
+        "config/journeys.json", ".dockerignore", path, registry=historical_registry,
+    )
+    current = registry_without_families(
+        "config/journeys.json", ".dockerignore", registry=historical_registry,
+    )
+    assert len(previous.families) == 132
+    assert len(current.families) == 133
+    _assert_isolated_input_gap(
+        previous, current,
+        previous_digest="fdc88e33746108a99f99db21707f69767e04b043180cf3d5487fe2223cb729be",
+        current_digest=_SMOKE_FIXTURE_PLAN_DIGEST,
+        path=path, family_kind="module_contract", subject="reports",
+    )
+
+
+def test_journey_catalog_row_preserves_existing_units_and_gaps() -> None:
+    path = "config/journeys.json"
+    current = registry_without_families(".dockerignore", registry=registry_before_runtime_admission())
+    previous = registry_without_families(path, registry=current)
+    assert len(previous.families) == 133
+    assert len(current.families) == 134
+    _assert_isolated_input_gap(
+        previous, current,
+        previous_digest=_SMOKE_FIXTURE_PLAN_DIGEST, current_digest=_PRE_RUNTIME_ADMISSION_PLAN_DIGEST,
+        path=path, family_kind="app_config", subject=None,
+    )
+
+
+def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
+    from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
+
+    path = ".dockerignore"
     current_registry = _registry()
-    previous_rows = tuple(
+    previous_registry = registry_without_families(path, registry=current_registry)
+    assert len(previous_registry.families) == 137
+    assert len(current_registry.families) == 138
+    assert tuple(
         row for row in current_registry.families if row.path_template != path
-    )
-    assert len(previous_rows) == 132
-    assert len(current_registry.families) == 133
-    previous_registry = AppLayoutRegistry(
-        families=previous_rows,
-        registry_digest=_stable_digest({
-            "schema_version": current_registry.schema_version,
-            "families": [row.identity_payload for row in previous_rows],
-        }),
-    )
+    ) == previous_registry.families
+    rows = {
+        row.path_template: row.row_digest
+        for row in snapshot_layout_registry(current_registry).rows
+        if row.path_template in {path, "Dockerfile"}
+    }
+    assert rows[path] not in {
+        row.row_digest for row in snapshot_layout_registry(previous_registry).rows
+    }
+    graph, payloads = _corpus_graph()
+    previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=previous_registry)
+    current = derive_compilation_plan(graph=graph, payloads=payloads, registry=current_registry)
+    assert previous.plan_digest == _RUNTIME_ADMISSION_PLAN_DIGEST
+    assert current.plan_digest == _GOLDEN_PLAN_DIGEST
+    assert previous.registry_digest != current.registry_digest
+    # The download renderer owns the file, so the row adds no input gap and
+    # leaves every earlier unit byte-identical.
+    assert current.gaps == previous.gaps
+    assert len(previous.units) == 64
+    assert len(current.units) == 65
+    retained = [unit for unit in current.units if unit.family_identity_digest != rows[path]]
+    assert [unit.model_dump_json() for unit in retained] == [
+        unit.model_dump_json() for unit in previous.units
+    ]
+    assert [unit.unit_digest for unit in retained] == [unit.unit_digest for unit in previous.units]
+    # Its one unit is an external handoff to the download deployment renderer,
+    # identical to the Dockerfile unit apart from its row identity and output.
+    added = [
+        unit.model_dump(mode="json") for unit in current.units
+        if unit.family_identity_digest == rows[path]
+    ]
+    dockerfile = next(
+        unit for unit in current.units if unit.family_identity_digest == rows["Dockerfile"]
+    ).model_dump(mode="json")
+    assert dockerfile["outputs"] == [{"path_scope": "deployment_derived", "path": "Dockerfile"}]
+    assert added == [{
+        **dockerfile,
+        "unit_id": f"app_deployment_artifact/{rows[path][:12]}",
+        "family_identity_digest": rows[path],
+        "outputs": [{"path_scope": "deployment_derived", "path": path}],
+    }]
+    assert added[0]["disposition"] == PlanDisposition.EXTERNAL_HANDOFF.value
+    assert added[0]["materializer"] == "download_deployment_renderer"
+    assert [source["node_id"] for source in added[0]["sources"]] == ["mozaiks.deploy.container"]
+    assert added[0]["assignment_kind"] is None
+    assert added[0]["placeholder_values"] == added[0]["depends_on_units"] == []
+    restored = current.canonical_payload(include_digest=False)
+    restored["registry_digest"] = previous.registry_digest
+    restored["units"] = [unit.identity_payload for unit in retained]
+    assert restored == previous.canonical_payload(include_digest=False)
+    assert canonical_digest(restored) == _RUNTIME_ADMISSION_PLAN_DIGEST
+
+
+def _assert_isolated_input_gap(
+    previous_registry: AppLayoutRegistry,
+    current_registry: AppLayoutRegistry,
+    *,
+    previous_digest: str,
+    current_digest: str,
+    path: str,
+    family_kind: str,
+    subject: str | None,
+) -> None:
+    prior_rows = tuple(row for row in current_registry.families if row.path_template != path)
+    assert prior_rows == previous_registry.families
     graph, payloads = _corpus_graph()
     previous = derive_compilation_plan(
         graph=graph, payloads=payloads, registry=previous_registry,
     )
-    current = _plan()
-    assert previous.plan_digest == "fdc88e33746108a99f99db21707f69767e04b043180cf3d5487fe2223cb729be"
-    assert current.plan_digest == _GOLDEN_PLAN_DIGEST
+    current = derive_compilation_plan(
+        graph=graph, payloads=payloads, registry=current_registry,
+    )
+    assert previous.plan_digest == previous_digest
+    assert current.plan_digest == current_digest
     assert len(previous.units) == len(current.units) == 61
     assert [unit.model_dump(mode="json") for unit in current.units] == [
         unit.model_dump(mode="json") for unit in previous.units
@@ -245,9 +355,9 @@ def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
     assert [gap for gap in current.gaps if gap.path_template != path] == list(previous.gaps)
     assert [gap.model_dump(mode="json") for gap in current.gaps if gap.path_template == path] == [{
         "code": "renderer_input_incomplete",
-        "family_kind": "module_contract",
+        "family_kind": family_kind,
         "path_template": path,
-        "subject": "reports",
+        "subject": subject,
         "adr_slice": 4,
     }]
     restored = current.canonical_payload(include_digest=False)

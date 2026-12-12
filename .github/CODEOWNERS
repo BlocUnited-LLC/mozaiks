@@ -30,7 +30,6 @@
 /mozaiksai/core/multitenant/   @elCaptnCode
 /mozaiksai/core/sandbox/       @elCaptnCode
 /mozaiksai/core/audit/         @elCaptnCode
-/mozaiksai/core/policy_hooks/  @elCaptnCode
 
 # ---------------------------------------------------------------------------
 # Money — entitlement and billing mechanism

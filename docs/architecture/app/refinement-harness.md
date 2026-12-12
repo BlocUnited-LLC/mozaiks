@@ -98,7 +98,8 @@ llm_profiles:
     purpose: Classify refinement requests into the stable change classes.
     expected_behavior: deterministic structured classification
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
       temperature: 0.0
 
   codegen:
@@ -130,7 +131,8 @@ llm_profiles:
     purpose: Select affected contract surfaces.
     expected_behavior: deterministic structured planning
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
 
 contract_surface:
   enabled: true
@@ -343,12 +345,24 @@ content: |
 
   Rules:
   - Stay scoped to the provided file paths.
-  - Return complete updated file content for every changed file in updated_files.
+  - For local changes, return a path and replacements in each updated_files entry.
+    For a single-line value, use its line_number and the old_text and new_text
+    on that line. Address the original file in each replacement.
   - Only edit files that appear in the provided explicit file inputs.
   - Use refinement_context, especially Context Graph scope, to understand nearby files and symbols.
   - Prefer the smallest safe validation strategy.
   - Return JSON only. Do not include markdown fences.
 ```
+
+The private model prompt shows the scoped source once. Each entry in
+`input_files[path]` starts with its 1-based line number and a vertical bar.
+Removing that prefix and joining the entries reproduces the original file,
+including line endings. A line replacement checks the old text within that
+specific line and preserves everything outside the matched value. A multi-line
+replacement checks the exact text across the original file. Missing, repeated,
+or overlapping matches reject the proposal. A custom coding prompt can also
+request a complete file using the existing `path` and `content` fields.
+All candidates undergo the same validation and owner review.
 
 ---
 

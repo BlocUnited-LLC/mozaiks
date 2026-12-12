@@ -20,6 +20,7 @@ from factory_app.workflows._shared.subscription_contract_context import (
     concept_requires_contract,
     selected_feature_gates,
     subscription_assignment_store,
+    subscription_design_context,
     validate_module_contract_updates,
 )
 from mozaiksai.core.artifacts import persist_summary_artifact
@@ -31,6 +32,8 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
 
 logger = logging.getLogger(__name__)
+
+_INCLUDED_USAGE_BASELINE = "subscription_contract_included_usage_baseline"
 
 _PROPRIETARY_TERMS = (
     "".join(("mozaiks", "pay")),
@@ -485,6 +488,58 @@ def _yaml_file_content(config: dict[str, Any]) -> str:
     ))
 
 
+def _customer_ai_usage_wallet(output: dict[str, Any]) -> dict[str, Any] | None:
+    """Use the runtime's token wallet selection for an approved workflow proposal."""
+    config = output.get("subscription_config_file")
+    if not isinstance(config, dict):
+        return None
+    wallets = SubscriptionsConfig.model_validate(config).llm_usage_wallets
+    if len(wallets) != 1:
+        return None
+    wallet = wallets[0]
+    if wallet.usage_meter_id != "ai_tokens" or wallet.scope != "user" or wallet.allow_negative_balance:
+        return None
+    if not any(
+        entry.get("surface_type") == "workflow" and entry.get("wallet_id") == wallet.wallet_id
+        and entry.get("scope") == "user" and entry.get("enforcement") == "commit_actual"
+        for entry in output.get("metering_declarations") or []
+    ):
+        return None
+    return {"wallet_label": wallet.label or wallet.wallet_id}
+
+
+def _included_usage_terms(output: dict[str, Any], *, remove_wallet: bool = False) -> dict[str, Any]:
+    """Pin the reviewed terms, removing only the selected AI wallet and its dependencies."""
+    config = detach(output["subscription_config_file"])
+    metering = output.get("metering_declarations") or []
+    if remove_wallet:
+        wallet = SubscriptionsConfig.model_validate(config).llm_usage_wallets[0]
+        for scope in (config, *config.get("products", [])):
+            owns_wallet = any(
+                entry["wallet_id"] == wallet.wallet_id for entry in scope.get("token_wallets", [])
+            )
+            for key in ("token_wallets", "top_up_products"):
+                if key in scope:
+                    scope[key] = [entry for entry in scope[key] if entry["wallet_id"] != wallet.wallet_id]
+            if owns_wallet and "usage_charge_policies" in scope:
+                scope["usage_charge_policies"] = [
+                    entry for entry in scope["usage_charge_policies"]
+                    if entry["meter_id"] != wallet.usage_meter_id
+                ]
+            for plan in scope.get("plans", []):
+                if "token_allowances" in plan:
+                    plan["token_allowances"] = [
+                        entry for entry in plan["token_allowances"] if entry["wallet_id"] != wallet.wallet_id
+                    ]
+        metering = [entry for entry in metering if entry.get("wallet_id") != wallet.wallet_id]
+        config = _normalize_subscription_config(config)
+    return {
+        "config": config,
+        "metering": metering,
+        "pages": output.get("page_surface_requirements") or [],
+    }
+
+
 def _build_review_payload(
     output: dict[str, Any],
     *,
@@ -643,7 +698,7 @@ async def save_subscription_contract(
     context_variables: Annotated[Any | None, "Runtime context with structured output"] = None,
 ) -> dict[str, Any]:
     output = _extract_output(context_variables)
-    if not isinstance(output, dict):
+    if context_variables is None or not isinstance(output, dict):
         # Without a declared review_status the outcome validator discards the
         # payload as unrecognised and the reason is lost.
         return {
@@ -674,8 +729,9 @@ async def save_subscription_contract(
         output = {**output, "contract_required": True}
 
     try:
-        normalized = normalize_subscription_contract(output, context_variables)
-        validate_module_contract_updates(normalized, context_variables)
+        design_context = await subscription_design_context(context_variables)
+        normalized = normalize_subscription_contract(output, design_context)
+        validate_module_contract_updates(normalized, design_context)
         page_conflict = (
             _page_inventory_conflict(normalized, context_variables) if binding.phase == "genesis" else None
         )
@@ -699,6 +755,39 @@ async def save_subscription_contract(
                 context_variables, required_by_concept, source="concept_monetization_intent",
             )
 
+    included_usage_baseline = _cv_get(context_variables, _INCLUDED_USAGE_BASELINE)
+    if included_usage_baseline is not None and (
+        not normalized["contract_required"]
+        or _included_usage_terms(normalized) != included_usage_baseline
+    ):
+        return _request_changes(
+            context_variables,
+            "Remove only the proposed AI wallet and its dependent charges and allowances. "
+            "Keep the reviewed plans, prices, gates and quotas. To revise those terms, use "
+            "Request Changes on the subscription review.",
+            source="included_usage_preservation",
+        )
+
+    customer_ai_usage = _customer_ai_usage_wallet(normalized) if binding.phase == "genesis" else None
+    plans = (normalized.get("subscription_config_file") or {}).get("plans", [])
+    if not chat_id and (
+        included_usage_baseline is not None
+        or customer_ai_usage
+        or any(plan.get("price") is not None for plan in plans)
+    ):
+        _cv_set(context_variables, "subscription_contract", None)
+        _cv_set(context_variables, "subscription_contract_files", [])
+        _cv_set(context_variables, "subscription_contract_review_status", "blocked")
+        return {
+            "success": False,
+            "review_status": "blocked",
+            "error": (
+                "The customer AI usage choice requires an owner review session."
+                if customer_ai_usage or included_usage_baseline is not None
+                else "A recurring plan price requires an owner review session."
+            ),
+        }
+
     autonomous_no_contract = (
         _cv_get(context_variables, "coding_participation") == "autonomous"
         and output.get("contract_required") is False
@@ -715,6 +804,8 @@ async def save_subscription_contract(
             app_id=str(app_id),
             workflow_name=str(workflow_name or "SubscriptionContractDesigner"),
         )
+        if customer_ai_usage:
+            payload["customer_ai_usage"] = customer_ai_usage
         try:
             response = await use_ui_tool(
                 "save_subscription_contract",
@@ -728,13 +819,36 @@ async def save_subscription_contract(
             raise
         else:
             review_response = dict(response) if isinstance(response, dict) else {"response": response}
+            if customer_ai_usage and review_response.get("customer_ai_usage_choice") == "included":
+                _cv_set(
+                    context_variables, _INCLUDED_USAGE_BASELINE,
+                    _included_usage_terms(normalized, remove_wallet=True),
+                )
+                return _request_changes(
+                    context_variables,
+                    "Include customer AI usage in the plan without a metered AI wallet. "
+                    "Keep unrelated pricing and entitlements unchanged.",
+                    source="review_ui",
+                )
             if not _approved_review_response(response):
+                if (
+                    included_usage_baseline is not None
+                    and review_response.get("action") == "request_changes"
+                    and isinstance(review_response.get("requested_changes"), str)
+                    and review_response["requested_changes"].strip()
+                ):
+                    _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
                 result = _request_changes(
                     context_variables, _review_change_request(response), source="review_ui",
                 )
                 # Keep the user's full response, not only the extracted request.
                 _cv_set(context_variables, "subscription_contract_review_response", review_response)
                 return result
+            if customer_ai_usage and response.get("customer_ai_usage_choice") != "metered":
+                return _request_changes(
+                    context_variables, "Confirm metered AI usage explicitly, or revise the plan to include usage.",
+                    source="review_ui",
+                )
             review_status = "confirmed"
 
     normalized["review_status"] = review_status
@@ -745,6 +859,36 @@ async def save_subscription_contract(
         normalized["review_response"] = review_response
 
     try:
+        design_id_value = design_context.get("design_docs_artifact_version_id")
+        design_id = str(design_id_value) if design_id_value else None
+        from factory_app.workflows._shared.revision_app_source import app_contract_source_inputs
+        from factory_app.workflows._shared.subscription_revision import (
+            subscription_revision_baseline,
+        )
+
+        revision = subscription_revision_baseline(context_variables)
+        app_inputs = await app_contract_source_inputs(context_variables)
+        parent = revision.subscription_record.id if revision else None
+        saved_inputs: dict[str, str] | None = None
+        if revision is not None:
+            saved_inputs = {**revision.subscription_record.canonical_inputs_version, "design_docs": revision.design_record.id}
+        elif app_inputs is not None:
+            from factory_app.workflows._shared.export_inputs import load_pinned_input_record
+            from mozaiksai.core.artifacts import get_artifact_store
+
+            if not design_id:
+                raise ValueError("The revised design must be saved before rebuilding the subscription")
+            design_record = await load_pinned_input_record(
+                artifact_store=get_artifact_store(), family="design_docs", record_id=design_id,
+                app_id=binding.target_app_id, user_id=user_id,
+            )
+            if (not design_record.canonical_inputs_version.get("concept")
+                    or design_record.parent_build_record_id != app_inputs["design_docs"]):
+                raise ValueError("The revised design did not descend from the selected app's design")
+            saved_inputs = {"design_docs": design_id, "concept": design_record.canonical_inputs_version["concept"]}
+            parent = app_inputs.get("subscription_contract")
+        elif design_id is not None:
+            saved_inputs = {"design_docs": design_id}
         artifact = await persist_summary_artifact(
             app_id=str(app_id),
             artifact_kind="subscription_contract",
@@ -754,13 +898,22 @@ async def save_subscription_contract(
             source_chat_id=str(chat_id) if chat_id else None,
             author_user_id=str(user_id) if user_id else None,
             revision_mode=str(build_mode or "").strip().lower() == "revision",
-            input_artifact_kinds=("concept", "design_docs"),
+            input_artifact_kinds=() if revision or app_inputs is not None else (("concept",) if design_id else ("concept", "design_docs")),
+            canonical_inputs_version=saved_inputs,
+            parent_version_id=parent,
+            resolve_current_parent=app_inputs is None,
+            draft_only=revision is not None or app_inputs is not None,
         )
-        _cv_set(context_variables, "subscription_contract_artifact_version_id", artifact.id)
+        if isinstance(context_variables, dict):
+            context_variables["subscription_contract_artifact_version_id"] = artifact.id
+        else:
+            context_variables.set("subscription_contract_artifact_version_id", artifact.id)
     except Exception as exc:
         logger.warning("[SubscriptionContractDesigner] Artifact persistence failed: %s", exc)
         raise
 
+    if included_usage_baseline is not None:
+        _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
     _cv_set(context_variables, "subscription_contract", normalized)
     _cv_set(context_variables, "subscription_contract_files", normalized.get("code_files") or [])
     _cv_set(context_variables, "subscription_contract_review_status", review_status)

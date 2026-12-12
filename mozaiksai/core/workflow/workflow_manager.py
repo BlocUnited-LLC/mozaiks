@@ -578,10 +578,6 @@ class UnifiedWorkflowManager:
         """Get list of all loaded workflow names"""
         return [info.name for info in self._workflows.values() if info.status == "loaded"]
 
-    def list_workflows(self) -> list[str]:
-        """Alias for get_all_workflow_names() — returns all loaded workflow names."""
-        return self.get_all_workflow_names()
-
     # ========================================================================
     # LIFECYCLE MANAGEMENT API
     # ========================================================================
@@ -648,40 +644,14 @@ class UnifiedWorkflowManager:
             )
             return {"error": str(e)}
     
-    def unload_workflow(self, workflow_name: str) -> None:
-        """Unload a workflow (remove from active workflows)"""
-        # Local import: outputs.structured imports this module at import time.
-        from .outputs.structured import invalidate_workflow_structured_outputs
-
-        normalized_name = workflow_name.lower()
-
-        self._invalidate_workflow_ui_tools(workflow_name)
-
-        if normalized_name in self._workflows:
-            del self._workflows[normalized_name]
-
-        if normalized_name in self._config_cache:
-            del self._config_cache[normalized_name]
-
-        invalidate_workflow_structured_outputs(workflow_name)
-        logger.info("Unloaded workflow: %s", workflow_name)
-    
     def get_workflow_info(self, workflow_name: str) -> dict[str, Any] | None:
         """Get complete information about a loaded workflow"""
         normalized_name = workflow_name.lower()
         workflow_info = self._workflows.get(normalized_name)
         return workflow_info.to_dict() if workflow_info else None
     
-    def list_loaded_workflows(self) -> list[str]:
-        """List all currently loaded workflows"""
-        return [info.name for info in self._workflows.values() if info.status == "loaded"]
-    
     def get_ui_tools(self, workflow_name: str) -> dict[str, Any]:
         return {k: v for k, v in getattr(self, '_ui_registry', {}).items() if v.get('workflow_name') == workflow_name}
-
-    # Convenience method (list form) for external callers
-    def get_workflow_tools(self, workflow_name: str):
-        return list(self.get_ui_tools(workflow_name).values())
 
     # ========================================================================
     # VALIDATION API
@@ -804,19 +774,6 @@ class UnifiedWorkflowManager:
             "summary": f"{loaded_count} loaded, {error_count} errors, {tools_loaded_count} with tools"
         }
     
-    def refresh_all(self) -> dict[str, Any]:
-        """Refresh all workflows and return summary"""
-        # Local import: outputs.structured imports this module at import time.
-        from .outputs.structured import invalidate_all_workflow_structured_outputs
-
-        logger.info("Refreshing all workflows...")
-        self._workflows.clear()
-        self._workflow_paths.clear()
-        self._config_cache.clear()
-        invalidate_all_workflow_structured_outputs()
-        self._load_all_workflows()
-        return self.get_status_summary()
-
     # ========================================================================
     # INTERNAL CONFIG LOADING
     # ========================================================================
@@ -1093,9 +1050,6 @@ def get_workflow_transport(workflow_name: str) -> str:
 def workflow_status_summary() -> dict[str, Any]:
     return workflow_manager.workflow_status_summary()
 
-def get_workflow_tools(workflow_name: str):
-    return list(workflow_manager.get_ui_tools(workflow_name).values())
-
 __all__ = [
     "UnifiedWorkflowManager",
     "WorkflowInfo",
@@ -1107,5 +1061,4 @@ __all__ = [
     "get_workflow_handler",
     "get_workflow_transport",
     "workflow_status_summary",
-    "get_workflow_tools",
 ]

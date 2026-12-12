@@ -99,7 +99,7 @@ def test_cli_entry_point_importable() -> None:
 
 def test_factory_app_loader_importable() -> None:
     """App loader is importable from an editable install."""
-    from mozaiksai.core.runtime.app.loader import AppLoader  # noqa: F401
+    from mozaiksai.core.runtime.app.loader import AppLoader
 
     assert AppLoader.__name__ == "AppLoader"
 

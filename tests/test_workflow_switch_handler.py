@@ -53,7 +53,6 @@ class _Transport(WorkflowBridgeMixin):
         }
         self._background_tasks = {}
         self.background_runs: list[dict] = []
-        self._input_request_registries = {}
         self.pm = _PersistenceManager()
         self.errors = []
 
@@ -84,7 +83,7 @@ async def test_switch_workflow_stale_ack_does_not_block_userdriven_autostart(mon
     if saved_state == "read_error":
         native_presence.side_effect = RuntimeError("unavailable")
     if saved_state == "pending_ui":
-        transport.pm.collection.doc["workflow_ui_state"] = {"pending_input_request": {"request_id": "saved"}}
+        transport.pm.collection.doc["workflow_ui_state"] = {"last_artifact": {"tool_call_id": "saved"}}
     monkeypatch.setattr(ag2_orchestration, "get_ag2_adapter", lambda: SimpleNamespace(has_persisted_execution=native_presence))
     active_context = SimpleNamespace(
         workflow_name="ValueEngine",

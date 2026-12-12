@@ -68,48 +68,8 @@ export function hasComponent(name) {
   return registry.has(name);
 }
 
-/**
- * Get all registered component names
- * @returns {string[]}
- */
-export function getRegisteredComponents() {
-  return Array.from(registry.keys());
-}
-
-/**
- * Get component metadata
- * @param {string} name - Component name
- * @returns {Object|null}
- */
-export function getComponentMeta(name) {
-  const entry = registry.get(name);
-  if (!entry) return null;
-
-  const { component, ...meta } = entry;
-  return meta;
-}
-
-/**
- * Unregister a component (useful for hot reload / testing)
- * @param {string} name - Component name
- */
-export function unregisterComponent(name) {
-  registry.delete(name);
-}
-
-/**
- * Clear all registered components (useful for testing)
- */
-export function clearRegistry() {
-  registry.clear();
-}
-
 export default {
   registerComponent,
   getComponent,
   hasComponent,
-  getRegisteredComponents,
-  getComponentMeta,
-  unregisterComponent,
-  clearRegistry
 };

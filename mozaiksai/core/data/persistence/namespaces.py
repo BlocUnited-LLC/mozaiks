@@ -24,6 +24,7 @@ class RuntimeCollections:
     MEDIA_ASSETS = "MediaAssets"
     RUNTIME_USAGE_EVENTS = "RuntimeUsageEvents"
     RUNTIME_TOKEN_BUDGET_ALERTS = "RuntimeTokenBudgetAlerts"
+    RUNTIME_PROVIDER_ALERTS = "RuntimeProviderAlerts"
     RUNTIME_TOKEN_WALLET_BALANCES = "RuntimeTokenWalletBalances"
     RUNTIME_TOKEN_WALLET_ENTRIES = "RuntimeTokenWalletEntries"
     RUNTIME_BILLING_FULFILLMENT_COMMANDS = "RuntimeBillingFulfillmentCommands"
@@ -31,7 +32,6 @@ class RuntimeCollections:
 
 class BuilderCollections:
     CONCEPTS = "BuilderConcepts"
-    BUILD_PLANS = "BuilderBuildPlans"
     DESIGN_DOCUMENTS = "DesignDocuments"
     THEME_CAPTURES = "ThemeCaptures"
     DATA_CONTRACTS = "DataContracts"

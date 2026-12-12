@@ -9,7 +9,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.3.0-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Qnsywad9kp)
 
 [![Studio](https://img.shields.io/badge/Studio-management%20interface-7c3aed)](https://docs.mozaiks.ai/studio/)
@@ -70,20 +70,22 @@ Commands below are shown for Windows PowerShell and for macOS / Linux shells
 
 ### 1. Install
 
-Install the public package from PyPI:
-
-```bash
-python -m pip install mozaiks
-```
-
-Contributors working on the framework should instead use an editable checkout.
+Use an editable source checkout for the current Studio and Factory with Gemini.
 These commands are the same in every shell:
 
 ```bash
 git clone https://github.com/BlocUnited-LLC/mozaiks.git
 cd mozaiks
-python -m pip install -e ".[dev]"
 ```
+
+Follow [Local Setup’s editable install steps](https://docs.mozaiks.ai/local-setup/#manual-editable-setup)
+to create and activate a virtual environment and install the checkout.
+
+The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
+0.2.0 release from October 2026 and predates the Gemini setup below.
+Use `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you need that release.
+Framework contributors can install development
+dependencies with `python -m pip install -e ".[dev]"`.
 
 On macOS and Linux, use `python3` wherever these steps say `python` if your
 system has no `python` command. If pip refuses with an
@@ -114,30 +116,34 @@ For another MongoDB server, replace the local URI with its connection string.
 If you need to start a local database, follow
 [Getting Started](https://docs.mozaiks.ai/getting-started/#2-start-mongodb).
 
-### 3. Set an OpenAI key
+### 3. Set a provider key
 
-Builds call OpenAI today: the runtime builds OpenAI clients only, so set
-`OPENAI_API_KEY`:
+You can open Studio without a key, but set an LLM API key before running builds.
+Studio defaults to Gemini 3.8 Flash when Gemini is available.
+For no-cost testing, use a key from a project shown as **Free Tier** in
+[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
+Google applies the project’s billing tier. The same model can incur charges on a paid project.
 
 **Windows (PowerShell)**
 
 ```powershell
-$env:OPENAI_API_KEY="sk-..."
+$env:GEMINI_API_KEY="your-gemini-api-key"
 ```
 
 **macOS / Linux (bash or zsh)**
 
 ```bash
-export OPENAI_API_KEY="sk-..."
+export GEMINI_API_KEY="your-gemini-api-key"
 ```
 
-Replace `sk-...` with your own key and keep the quotes. In PowerShell, an
+Replace `your-gemini-api-key` with your own key and keep the quotes. In PowerShell, an
 unquoted key is treated as a command and produces "not recognized". Keep the
 key private when sharing terminal output.
 
-The default model is `gpt-5-nano`; set `DEFAULT_LLM_MODEL` to use another
-OpenAI model. Gemini and Anthropic keys are not used for builds yet, and the
-provider you pick in Studio or with `--provider` is recorded for display only.
+To use OpenAI in Studio, configure `OPENAI_API_KEY`. That choice defaults to
+GPT-6 Luna with the
+Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
+for overrides and how they affect unfinished builds.
 
 Variables set this way last only for the current terminal session. Run
 step 4 in the same terminal, or set them again in a new one.
@@ -185,8 +191,8 @@ for examples ranging from a typo fix to a major product rethink.
 
 If setup fails, check three things first: use `python -m mozaiks` if the
 `mozaiks` command is unavailable, make sure `MONGO_URI` points to a reachable
-MongoDB instance, and set an LLM API key before running builds. Builds use
-`OPENAI_API_KEY` only today.
+MongoDB instance, and set the API key for your selected Studio model before
+running builds.
 
 For `[WinError 5] Access is denied`, return to your user folder as shown in
 step 4. Administrator access is not needed. If you see `Setup complete` followed
@@ -244,7 +250,7 @@ for you:
 | Port | Contract | Ships with |
 |---|---|---|
 | `EntitlementPort` | is this capability granted for this scope? | no-op + config-driven adapters |
-| `ArtifactStore` | read/write named artifact blobs | local filesystem + S3 |
+| `ArtifactContentStore` | read/write build bundle bytes | local filesystem + MongoDB GridFS |
 | `AppBackendPort` | runtime to backend request/emit/health | generic HTTP adapter |
 | `SandboxPort` | isolated execution sessions | Docker adapter |
 
@@ -257,10 +263,14 @@ workflows, data contracts - is backed by a strict typed model and validated
 before it becomes active. A contract that cannot be generated repeatably and
 validated deterministically is not treated as a contract.
 
-### Execution that survives a crash
+### Execution boundaries you can reason about
 
-The workflow queue uses leases with fencing tokens, bounded retry, and
-dead-lettering, so a worker dying mid-run does not strand or duplicate work.
+Chat sessions and their messages are stored in MongoDB and survive a restart.
+In-flight runs are held in process memory, so a restart interrupts any run
+active on that instance (see
+[Deploying a New Version](https://github.com/BlocUnited-LLC/mozaiks/blob/main/docs/operations/zero-downtime-deploy.md)).
+With database persistence enabled, a MongoDB lease lets only one instance
+start, resume, or restart a given chat at a time.
 Module dispatch requires an explicit authority object rather than trusting the
 caller. Tenant isolation goes through one canonical scope filter instead of each
 query hand-rolling its own.
@@ -332,19 +342,34 @@ Questions, or want to talk through an approach before writing code? Join us on
 
 ## Contributors Wall
 
-<div align="center">
+Everyone who reports bugs, writes docs, reviews code, or ships fixes helps
+Mozaiks grow. The wall below keeps the original community credits together with
+new contributors whose authored commits are recognized on `main`.
 
-<a href="https://github.com/BlocUnited-LLC/mozaiks/graphs/contributors">
-  <img
-    src="https://contrib.rocks/image?repo=BlocUnited-LLC/mozaiks"
-    alt="Contributors wall for Mozaiks"
-  />
-</a>
+<!-- contributors:auto:start -->
+<p align="center">
+  <a href="https://github.com/aaas72" title="aaas72"><img src="https://github.com/aaas72.png?size=80" width="64" height="64" alt="aaas72" /></a>
+  <a href="https://github.com/aditya226-sharma" title="aditya226-sharma"><img src="https://github.com/aditya226-sharma.png?size=80" width="64" height="64" alt="aditya226-sharma" /></a>
+  <a href="https://github.com/BittuBarnwal7479" title="BittuBarnwal7479"><img src="https://github.com/BittuBarnwal7479.png?size=80" width="64" height="64" alt="BittuBarnwal7479" /></a>
+  <a href="https://github.com/elCaptnCode" title="elCaptnCode"><img src="https://github.com/elCaptnCode.png?size=80" width="64" height="64" alt="elCaptnCode" /></a>
+  <a href="https://github.com/hammadfarooq-ai" title="hammadfarooq-ai"><img src="https://github.com/hammadfarooq-ai.png?size=80" width="64" height="64" alt="hammadfarooq-ai" /></a>
+  <a href="https://github.com/itsnevu" title="itsnevu"><img src="https://github.com/itsnevu.png?size=80" width="64" height="64" alt="itsnevu" /></a>
+  <a href="https://github.com/marklysze" title="marklysze"><img src="https://github.com/marklysze.png?size=80" width="64" height="64" alt="marklysze" /></a>
+  <a href="https://github.com/sarthak-here" title="sarthak-here"><img src="https://github.com/sarthak-here.png?size=80" width="64" height="64" alt="sarthak-here" /></a>
+  <a href="https://github.com/TianHengZhuang" title="TianHengZhuang"><img src="https://github.com/TianHengZhuang.png?size=80" width="64" height="64" alt="TianHengZhuang" /></a>
+  <a href="https://github.com/vidhuUC" title="vidhuUC"><img src="https://github.com/vidhuUC.png?size=80" width="64" height="64" alt="vidhuUC" /></a>
+  <a href="https://github.com/Xayar145" title="Xayar145"><img src="https://github.com/Xayar145.png?size=80" width="64" height="64" alt="Xayar145" /></a>
+  <a href="https://github.com/Youssef-AMARZOU" title="Youssef-AMARZOU"><img src="https://github.com/Youssef-AMARZOU.png?size=80" width="64" height="64" alt="Youssef-AMARZOU" /></a>
+</p>
+<!-- contributors:auto:end -->
 
-Everyone who reports bugs, writes docs, reviews code, or ships fixes belongs on
-this wall.
-
-</div>
+The contributor wall is maintained from GitHub-attributed commits and historical
+credits previously displayed in our public wall. A GitHub Actions workflow
+refreshes the list after merges and reconciles it daily, with changes reviewed
+through a pull request. Reviews, bug reports, and other contributions are valued
+even when they do not produce a commit-linked avatar. See the
+[contributors graph](https://github.com/BlocUnited-LLC/mozaiks/graphs/contributors)
+and [GitHub contributor attribution rules](https://docs.github.com/en/repositories/viewing-activity-and-data-for-your-repository/viewing-a-projects-contributors).
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 

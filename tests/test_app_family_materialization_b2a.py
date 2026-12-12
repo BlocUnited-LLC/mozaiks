@@ -384,9 +384,12 @@ def _materialize(graph, payloads, plan):
 
 
 def test_accepted_b1_registry_census_is_unchanged() -> None:
-    from tests.service_package_marker_migration_helpers import POST_BASELINE_FAMILY_PATHS
+    from tests.service_package_marker_migration_helpers import (
+        POST_BASELINE_FAMILY_PATHS,
+        registry_before_runtime_admission,
+    )
 
-    registry = build_app_layout_registry(())
+    registry = registry_before_runtime_admission()
     # Interface twins and families added after B1 (optional package markers,
     # later config families) have separate addition proofs; this historical
     # census still accounts for every original B1 row.

@@ -295,7 +295,7 @@ Checkpoint context is intentionally staged:
 
 | Checkpoint or workflow | Context provided | Purpose | What is not provided |
 | --- | --- | --- | --- |
-| `request_submitted` refinement classifier | revision context, artifact summary, stale artifact families, AppContext freshness and ownership warnings | classify `patch`, `design`, `feature`, or `core` and choose a workflow sequence | raw source snippets or full graph dumps |
+| `request_submitted` refinement classifier | revision context, artifact summary, AppContext freshness and ownership warnings | classify `patch`, `design`, `feature`, or `core` and choose a workflow sequence | raw source snippets or full graph dumps |
 | `scope_requested` refinement checkpoint | Context Graph catalog, artifact workspace catalog, bounded source search results | choose the narrowest safe file scope | full file contents and edit permission for related files |
 | `contract_surface_requested` refinement checkpoint | contract surface context, Context Graph catalog, bounded source search | map the request to module/page/workflow/config contract surfaces | arbitrary source browsing or code patching |
 | `coding_requested` refinement checkpoint | full editable files, selected file contracts, pinned build lineage, bounded graph and search evidence | produce a bounded patch | persisted planning payloads, full search catalogs, annotation generation requests, or permission to widen scope |
@@ -342,14 +342,15 @@ That index operation creates:
   indexed, whether scan limits were hit, and whether parser fallback or
   sensitive-path skips require operator attention
 
-Studio exposes the same operation through:
+Studio exposes the same operation as a background job through:
 
 ```text
-POST /api/studio/apps/{app_id}/context/app-intelligence/index
+POST /api/studio/apps/{app_id}/context/source-import
 ```
 
-Both the CLI and Studio response include artifact ids, indexed file count,
-`scan_health`, and `health_report`. This gives the Refinement Engine a durable
+with `source_kind: local_workspace`. The CLI response and the completed Studio
+job (reported as `index_job` by `GET /api/studio/apps/{app_id}/context`) include
+artifact ids, indexed file count, `scan_health`, and `health_report`. This gives the Refinement Engine a durable
 `artifact_version_id` and current graph before scoped coding/refinement starts,
 while giving the operator an explicit signal when the graph is missing core
 code coverage.

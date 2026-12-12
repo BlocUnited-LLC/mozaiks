@@ -172,7 +172,7 @@ class _FakeBuildRecordStore:
         )
         return self.created_record
 
-    async def set_validation_status(self, **kwargs):
+    async def set_validation_status_for_build_record(self, **kwargs):
         self.validation_calls.append(dict(kwargs))
         if self.created_record is not None and kwargs.get("build_record_id") == self.created_record.id:
             commit_metadata = kwargs.get("commit_metadata") or {}

@@ -57,10 +57,6 @@ _TRANSITION_UI_PRIMITIVES: tuple[TransitionUIPrimitive, ...] = (
 )
 
 
-def get_transition_ui_primitives() -> tuple[TransitionUIPrimitive, ...]:
-    return _TRANSITION_UI_PRIMITIVES
-
-
 def format_transition_ui_catalog_guidance() -> str:
     lines: list[str] = ["Canonical transition UI primitive catalog:"]
 
@@ -86,5 +82,4 @@ def format_transition_ui_catalog_guidance() -> str:
 __all__ = [
     "TransitionUIPrimitive",
     "format_transition_ui_catalog_guidance",
-    "get_transition_ui_primitives",
 ]

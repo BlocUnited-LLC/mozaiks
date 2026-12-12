@@ -76,9 +76,9 @@ _FALSY_VALUES = frozenset({"false", "0", "no", "off"})
 # Every environment variable the auth subsystem reads, grouped by what it
 # controls. The mode variables select the provider; the per-provider variables
 # are the complete set of inputs that construct and control that provider's
-# adapter (including shared infrastructure it drives, such as JWKS/discovery
-# cache TTLs consumed through AuthConfig). Adapter cache identity is derived
-# from exactly these, so any meaning-bearing change rebuilds the adapter.
+# adapter (including the JWKS/discovery cache TTLs of the clients it creates).
+# Adapter cache identity is derived from exactly these, so any meaning-bearing
+# change rebuilds the adapter.
 # ---------------------------------------------------------------------------
 
 # AUTH_ANON_ACCESS is a mode input: set with no provider configured, it is an
@@ -114,7 +114,7 @@ _JWT_CONFIG_ENV_VARS: tuple[str, ...] = (
     "AUTH_ALGORITHMS",
     "AUTH_CLOCK_SKEW",
     "AUTH_REQUIRED_SCOPE",
-    # Shared validation infrastructure driven by the JWT adapter via AuthConfig.
+    # Cache TTLs of the JWT adapter's own discovery and JWKS clients.
     "AUTH_JWKS_CACHE_TTL",
     "AUTH_DISCOVERY_CACHE_TTL",
 )
@@ -270,10 +270,6 @@ class _AdapterRegistration:
     constructor_mode: ConstructorMode
     config_identity: str | Callable[[], str] | None = None
 
-    @property
-    def accepts_settings(self) -> bool:
-        return self.constructor_mode == "settings_keyword"
-
     def identity_token(self) -> str | None:
         """Return the provider-declared identity, or None when uncacheable.
 
@@ -290,7 +286,7 @@ class _AdapterRegistration:
                 produced = self.config_identity()
             except AuthError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - reported as AuthError
+            except Exception as exc:
                 raise AuthError(
                     f"Auth adapter config_identity callable raised {type(exc).__name__}: "
                     f"{exc}. The identity must be produced deterministically.",
@@ -915,12 +911,6 @@ def _register(
     )
 
 
-def list_adapters() -> list[str]:
-    """List all registered adapter names."""
-    _ensure_builtin_adapters()
-    return list(_adapter_registry.keys())
-
-
 def _ensure_builtin_adapters() -> None:
     """Ensure every built-in adapter is registered.
 
@@ -980,7 +970,7 @@ def _build_adapter(
             adapter = registration.adapter_class(settings=settings)  # type: ignore[call-arg]
         else:
             adapter = registration.adapter_class()
-    except Exception as e:  # noqa: BLE001 - reported as AuthError below
+    except Exception as e:
         logger.error("Failed to instantiate %s adapter: %s", provider, e, exc_info=True)
         raise AuthError(f"Failed to configure {provider} auth: {e}", 500, provider) from e
 
@@ -1050,17 +1040,12 @@ def get_auth_adapter(force_provider: str | None = None) -> AuthAdapter:
     if cached is not None and cached.fingerprint == config.fingerprint:
         return cached.adapter
 
-    # Configuration changed (or first resolution): rebuild coherently. The
-    # AuthConfig value cache is refreshed first so any shared infrastructure
-    # the adapter drives reads the same configuration generation.
-    from mozaiksai.core.auth.config import clear_auth_config_cache
-
+    # Configuration changed (or first resolution): rebuild coherently.
     if cached is not None:
         logger.info(
             "Auth configuration changed; rebuilding auth adapter (provider=%s)",
             config.provider,
         )
-    clear_auth_config_cache()
     adapter = _build_adapter(config.provider, enabled=config.enabled, settings=config.settings)
 
     if _is_cacheable(config.provider):

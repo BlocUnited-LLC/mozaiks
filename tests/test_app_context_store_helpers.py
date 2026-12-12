@@ -47,14 +47,6 @@ Covers:
     - nested list → flattened
     - non-string/list/dict → []
 
-  _normalize_operation:
-    - "read" → "read"
-    - "reads" → "read"
-    - "write" → "write"
-    - "writes" → "write"
-    - unknown → returned as-is (lowercased)
-    - whitespace stripped
-
   _collect_string_values:
     - dict with matching key → values collected
     - dict with non-matching key → recurses
@@ -114,7 +106,6 @@ from mozaiksai.core.app_context.store import (
     _module_id_from_endpoint,
     _normalize_app_bundle_path,
     _normalize_identifier,
-    _normalize_operation,
     _strings_from_value,
     _surface_id,
 )
@@ -342,33 +333,6 @@ class TestStringsFromValue:
         assert "str_val" in result
         assert "dict_id" in result
         assert len(result) == 2
-
-
-# ---------------------------------------------------------------------------
-# 7. _normalize_operation
-# ---------------------------------------------------------------------------
-
-class TestNormalizeOperation:
-    def test_read_returned(self):
-        assert _normalize_operation("read") == "read"
-
-    def test_reads_normalized_to_read(self):
-        assert _normalize_operation("reads") == "read"
-
-    def test_write_returned(self):
-        assert _normalize_operation("write") == "write"
-
-    def test_writes_normalized_to_write(self):
-        assert _normalize_operation("writes") == "write"
-
-    def test_unknown_lowercased_and_returned(self):
-        assert _normalize_operation("Delete") == "delete"
-
-    def test_whitespace_stripped(self):
-        assert _normalize_operation("  read  ") == "read"
-
-    def test_empty_string_returned_empty(self):
-        assert _normalize_operation("") == ""
 
 
 # ---------------------------------------------------------------------------

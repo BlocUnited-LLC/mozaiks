@@ -23,16 +23,21 @@ from mozaiksai.control_plane import (
 
 
 class _FakeChangeClassifier:
-    def __init__(self, *, change_class: str, rationale: str, branding_intent: str | None = None) -> None:
+    def __init__(
+        self, *, change_class: str, rationale: str, branding_intent: str | None = None,
+        requires_workflow_revision: bool = False, requires_app_contract_revision: bool = False,
+    ) -> None:
         self._result = SimpleNamespace(
             change_class=change_class,
             branding_intent=branding_intent,
+            requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
             rationale=rationale,
             confidence=0.92,
             signals=["test_signal"],
         )
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         return self._result
 
 
@@ -399,9 +404,9 @@ async def test_experience_spec_impact_uses_artifact_version_file_manifest(monkey
     import importlib
 
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
     monkeypatch.setattr(
-        store_mod.ArtifactStore,
+        store_mod.BuildRecordStore,
         "get_build_record",
         AsyncMock(
             return_value=SimpleNamespace(
@@ -1386,12 +1391,12 @@ async def test_integration_impact_never_emits_secret_path_hints() -> None:
 
 
 class _CountingClassifier:
-    """Classifier that tracks call count — used to verify the LLM is not called on stale routes."""
+    """Classifier that tracks how often it is called."""
 
     def __init__(self) -> None:
         self.call_count = 0
 
-    async def classify(self, **kwargs):  # noqa: ANN003
+    async def classify(self, **kwargs):
         self.call_count += 1
         return SimpleNamespace(change_class="patch", rationale="patch", confidence=0.9, signals=[])
 
@@ -1404,85 +1409,12 @@ def _factory_resolver(classifier=None) -> RefinementTriggerRouteResolver:
     )
 
 
-def _patch_artifact_store(monkeypatch: pytest.MonkeyPatch, stale_families: list) -> None:
-    """Patch ArtifactStore via importlib so the reference is stable across test-suite ordering."""
+def _no_saved_build_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report no saved build record, so routing never reaches a database."""
     import importlib
     store_mod = importlib.import_module("mozaiksai.core.artifacts.store")
-    monkeypatch.setattr(store_mod.ArtifactStore, "__init__", lambda self: None)
-    monkeypatch.setattr(store_mod.ArtifactStore, "get_stale_artifact_families", AsyncMock(return_value=stale_families))
-
-
-@pytest.mark.asyncio
-async def test_stale_route_bypasses_llm_and_routes_to_earliest_stale_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When design_docs is stale, route deterministically to DesignDocs via design_revision."""
-    _patch_artifact_store(monkeypatch, ["design_docs"])
-
-    classifier = _CountingClassifier()
-    resolver = _factory_resolver(classifier)
-    request = resolver.request_from_payload(
-        payload={"refinement_request": {"artifact_kind": "app_bundle", "raw_user_request": "Add a dark mode toggle."}},
-        app_id="app_1",
-    )
-
-    assert request is not None
-    decision = await resolver.route(request)
-
-    # LLM must NOT be called — stale routing is deterministic
-    assert classifier.call_count == 0
-    assert decision.workflow_id == "DesignDocs"
-    assert decision.workflow_sequence == "design_revision"
-    assert decision.change_intent.source == "stale_upstream"
-    assert "design_docs" in decision.change_intent.signals
-    assert decision.is_full_restart is False
-    assert decision.impact_set.restart_from == "DesignDocs"
-    assert "DesignDocs" in decision.impact_set.affected_workflows
-
-
-@pytest.mark.asyncio
-async def test_stale_route_prioritizes_concept_over_downstream_families(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When both concept and app_bundle are stale, route to full_rebuild (concept has highest priority)."""
-    _patch_artifact_store(monkeypatch, ["app_bundle", "concept"])
-
-    classifier = _CountingClassifier()
-    resolver = _factory_resolver(classifier)
-    request = resolver.request_from_payload(
-        payload={"refinement_request": {"artifact_kind": "app_bundle", "raw_user_request": "Revamp the whole thing."}},
-        app_id="app_1",
-    )
-
-    assert request is not None
-    decision = await resolver.route(request)
-
-    assert classifier.call_count == 0
-    assert decision.workflow_sequence == "full_rebuild"
-    assert decision.workflow_id == "ValueEngine"
-    assert decision.is_full_restart is True
-    assert decision.change_intent.requires_concept_revision is True
-
-
-@pytest.mark.asyncio
-async def test_stale_route_handles_theme_capture_as_persisted_theme_family(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _patch_artifact_store(monkeypatch, ["theme_capture"])
-
-    classifier = _CountingClassifier()
-    resolver = _factory_resolver(classifier)
-    request = resolver.request_from_payload(
-        payload={"refinement_request": {"artifact_kind": "app_bundle", "raw_user_request": "Replace the dashboard flow."}},
-        app_id="app_1",
-    )
-
-    assert request is not None
-    decision = await resolver.route(request)
-
-    assert classifier.call_count == 0
-    assert decision.workflow_id == "ThemeCapture"
-    assert decision.workflow_sequence == "theme_revision"
-    assert decision.change_intent.source == "stale_upstream"
-    assert "theme_capture" in decision.change_intent.signals
-    assert decision.impact_set.affected_declarative_families == ["theme_capture", "app_bundle"]
-    assert decision.is_full_restart is False
+    monkeypatch.setattr(store_mod.BuildRecordStore, "__init__", lambda self: None)
+    monkeypatch.setattr(store_mod.BuildRecordStore, "get_build_record", AsyncMock(return_value=None))
 
 
 @pytest.mark.asyncio
@@ -1512,7 +1444,7 @@ async def test_branding_intent_routes_through_declared_policy_without_rewriting_
 ) -> None:
     from mozaiksai.core.artifacts.models import ChangeRequestDoc
 
-    _patch_artifact_store(monkeypatch, [])
+    _no_saved_build_record(monkeypatch)
     resolver = _factory_resolver(_FakeChangeClassifier(
         change_class=classified, rationale="Classified semantic intent.", branding_intent=branding,
     ))
@@ -1555,52 +1487,62 @@ async def test_branding_intent_routes_through_declared_policy_without_rewriting_
 
 
 @pytest.mark.asyncio
-async def test_stale_upstream_precedes_branding_intent(monkeypatch) -> None:
-    _patch_artifact_store(monkeypatch, ["design_docs"])
-    classifier = SimpleNamespace(classify=AsyncMock(side_effect=AssertionError("Classifier must not run")))
-    resolver = _factory_resolver(classifier)
+@pytest.mark.parametrize(("classification", "sequence", "first_workflow"), [
+    ("feature", "design_revision", "DesignDocs"),
+    ("design", "design_revision", "DesignDocs"),
+    ("core", "full_rebuild", "ValueEngine"),
+])
+async def test_event_driven_app_request_routes_workflow_and_app_owners(monkeypatch, classification, sequence, first_workflow):
+    _no_saved_build_record(monkeypatch)
+    resolver = _factory_resolver(_FakeChangeClassifier(
+        change_class=classification, rationale="A new event-driven assistant must produce and save its answer.",
+        requires_workflow_revision=True,
+    ))
     request = resolver.request_from_payload(
         payload={"refinement_request": {
-            "build_family": "app_bundle", "build_record_id": "av_exact_baseline",
-            "raw_user_request": "Create a new logo.",
+            "build_family": "app_bundle", "build_record_id": "av_accepted",
+            "raw_user_request": "Suggest a title when I create a note. Leave the suggestion alone when I edit it.",
         }},
-        app_id="studio-owner", target_app_id="target-app",
+        app_id="studio", target_app_id="notes", user_id="owner",
     )
     decision = await resolver.route(request)
-
-    classifier.classify.assert_not_awaited()
-    assert decision.workflow_sequence == "design_revision"
-    assert decision.change_intent.branding_intent is None
-    assert decision.change_intent.source == "stale_upstream"
-    assert decision.refinement_request.build_record_id == "av_exact_baseline"
+    assert decision.workflow_sequence == sequence
+    assert decision.workflow_id == first_workflow
+    assert {"AgentGenerator", "AppGenerator"} <= set(decision.impact_set.affected_workflows)
+    assert {"design_docs", "workflow_bundle", "app_bundle"} <= set(decision.impact_set.affected_declarative_families)
+    assert decision.context_seed["change_intent"]["requires_workflow_revision"] is (classification != "core")
+    assert decision.context_seed["refinement_request_meta"]["build_record_id"] == "av_accepted"
 
 
 @pytest.mark.asyncio
-async def test_stale_route_falls_through_to_llm_when_no_stale_families(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When no stale families exist, the router falls through to normal LLM classification."""
-    _patch_artifact_store(monkeypatch, [])
+@pytest.mark.parametrize(("change_class", "workflow_change", "sequence", "scope"), [
+    ("feature", False, "app_surface_revision", "feature"),
+    ("patch", False, "app_surface_revision", "feature"),
+    ("feature", True, "design_revision", "feature"),
+    ("core", False, "full_rebuild", "core"),
+])
+async def test_new_app_action_contract_reenters_its_design_owner(monkeypatch, change_class, workflow_change, sequence, scope):
+    from mozaiksai.core.artifacts.models import ChangeIntentDoc
 
-    class _PatchClassifier:
-        def __init__(self) -> None:
-            self.call_count = 0
-
-        async def classify(self, **kwargs):  # noqa: ANN003
-            self.call_count += 1
-            return SimpleNamespace(change_class="patch", rationale="scoped patch", confidence=0.9, signals=[])
-
-    patch_classifier = _PatchClassifier()
-    resolver = _factory_resolver(patch_classifier)
-    request = resolver.request_from_payload(
-        payload={"refinement_request": {"artifact_kind": "app_bundle", "raw_user_request": "Fix a typo."}},
-        app_id="app_1",
-    )
-
-    assert request is not None
+    _no_saved_build_record(monkeypatch)
+    resolver = _factory_resolver(_FakeChangeClassifier(
+        change_class=change_class, rationale="A new operation grants a reader access to an owner's private record.",
+        requires_workflow_revision=workflow_change, requires_app_contract_revision=True,
+    ))
+    request = resolver.request_from_payload(payload={"refinement_request": {
+        "build_family": "app_bundle", "build_record_id": "accepted-note-app",
+        "raw_user_request": "Let me share one private note with a teammate who can read it. Only I can change it.",
+    }}, app_id="studio", target_app_id="notes", user_id="owner")
     decision = await resolver.route(request)
-
-    # LLM must be called since no stale families were found
-    assert patch_classifier.call_count == 1
-    assert decision.change_intent.source == "llm"
+    assert decision.workflow_sequence == sequence
+    assert decision.change_class == scope
+    assert decision.context_seed["refinement_request_meta"]["build_record_id"] == "accepted-note-app"
+    stored = ChangeIntentDoc.model_validate(decision.change_intent.model_dump())
+    assert stored.requires_app_contract_revision is (change_class != "core")
+    if sequence == "app_surface_revision":
+        assert decision.workflow_id == "DesignDocs"
+        assert decision.impact_set.affected_declarative_families == ["design_docs", "app_bundle"]
+        assert "AgentGenerator" not in decision.impact_set.affected_workflows
 
 
 # ---------------------------------------------------------------------------

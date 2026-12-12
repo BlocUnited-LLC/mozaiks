@@ -16,6 +16,26 @@ def _read(relative_path: str) -> str:
     return (_workspace() / relative_path).read_text(encoding="utf-8")
 
 
+def test_retained_read_turn_has_a_closed_provider_schema_separate_from_full_module_output():
+    from mozaiksai.core.workflow.outputs.structured import (
+        build_models_from_config,
+        get_provider_response_model,
+    )
+
+    config = yaml.safe_load(_read("factory_app/workflows/AppGenerator/structured_outputs.yaml"))["models"]
+    models = build_models_from_config(config, exact_model_ids=frozenset(config))
+    correction = models["RetainedReadCorrection"]
+    selection = {"candidate_sha256": "abc", "reads": ["summary"]}
+    assert correction.model_validate(selection).model_dump() == selection
+    assert get_provider_response_model(correction).model_validate(selection).model_dump() == selection
+    schema = get_provider_response_model(correction).model_json_schema()
+    assert set(schema["properties"]) == {"candidate_sha256", "reads"}
+    assert "module_contract" not in str(schema) and "code_files" not in str(schema)
+    with pytest.raises(ValueError):
+        correction.model_validate({**selection, "module_contract": {"module_id": "other"}})
+    assert "retain_ask_reads" not in models["ConfigMiddlewareOutput"].model_fields
+
+
 def _read_yaml(relative_path: str):
     return yaml.safe_load(_read(relative_path))
 
@@ -69,6 +89,10 @@ def test_service_guidance_keeps_optional_events_and_expected_errors_explicit() -
     service = next(agent for agent in agents if agent["name"] == "ServiceAgent")
     guidance = "\n".join(section["content"] for section in service["prompt_sections"])
     assert "ModuleInputValidationError" in guidance
+    # The message is what the app's user reads, so the guidance says who it is for.
+    assert "with the error's message as the reason the caller reads" in guidance
+    assert "never put another record's data" in guidance
+    assert "without exposing exception details" not in guidance
     assert "Optional is not nullable" in guidance
     assert "required-only" in guidance
     assert "context.events.publish" not in guidance
@@ -106,8 +130,6 @@ def test_appgenerator_structured_outputs_include_canonical_module_contract_model
         "ModuleProfileManifest",
         "ModuleRelationshipProvider",
         "ModuleRelationshipsManifest",
-        "ModulePolicyHookProvider",
-        "ModulePolicyHooksManifest",
         "ModulePythonStub",
         "ModuleJsStub",
         "DatabaseArtifactFile",
@@ -186,8 +208,6 @@ def test_appgenerator_structured_outputs_include_canonical_module_contract_model
     assert contract_fields["profile_yaml"]["variants"] == ["ModuleProfileManifest", "null"]
     assert "relationships_yaml" in contract_fields
     assert contract_fields["relationships_yaml"]["variants"] == ["ModuleRelationshipsManifest", "null"]
-    assert "policy_hooks_yaml" in contract_fields
-    assert contract_fields["policy_hooks_yaml"]["variants"] == ["ModulePolicyHooksManifest", "null"]
 
     profile_field_types = models["ModuleProfileField"]["fields"]["type"]["values"]
     assert profile_field_types == ["string", "number", "currency", "date", "boolean", "status"]
@@ -203,12 +223,6 @@ def test_appgenerator_structured_outputs_include_canonical_module_contract_model
     relationships_manifest = models["ModuleRelationshipsManifest"]["fields"]
     assert relationships_manifest["schema_version"]["values"] == ["mozaiks.relationships.v1"]
     assert relationships_manifest["providers"]["items"] == "ModuleRelationshipProvider"
-    policy_hook_provider = models["ModulePolicyHookProvider"]["fields"]
-    assert policy_hook_provider["hook_type"]["values"] == ["access", "classification", "decision_input", "custom"]
-    assert policy_hook_provider["resource_types"]["items"] == "str"
-    policy_hooks_manifest = models["ModulePolicyHooksManifest"]["fields"]
-    assert policy_hooks_manifest["schema_version"]["values"] == ["mozaiks.policy_hooks.v1"]
-    assert policy_hooks_manifest["hooks"]["items"] == "ModulePolicyHookProvider"
     assert models["ConfigMiddlewareOutput"]["fields"]["mode"]["values"] == [
         "module_contract_bundle",
         "service_foundation",
@@ -419,7 +433,6 @@ def test_appgenerator_prompts_emit_modules_contract_instead_of_removed_operation
     assert "modules/{pack_name}/contracts/admin.yaml" in module_contract["optional_outputs"]
     assert "modules/{pack_name}/contracts/profile.yaml" in module_contract["optional_outputs"]
     assert "modules/{pack_name}/contracts/relationships.yaml" in module_contract["optional_outputs"]
-    assert "modules/{pack_name}/contracts/policy_hooks.yaml" in module_contract["optional_outputs"]
     assert "backend/handler.py" in module_contract["downstream_backend_defaults"]
     assert "backend/notifications.py" in module_contract["optional_backend_hooks"]
     assert "backend/subscriptions.py" not in module_contract["optional_backend_hooks"]
@@ -435,7 +448,6 @@ def test_appgenerator_prompts_emit_modules_contract_instead_of_removed_operation
         optional_family = archetype["canonical_yaml_family"]["optional"]
         assert "profile.yaml" in optional_family, f"{archetype_name} archetype missing profile.yaml in optional family"
         assert "relationships.yaml" in optional_family, f"{archetype_name} archetype missing relationships.yaml in optional family"
-        assert "policy_hooks.yaml" in optional_family, f"{archetype_name} archetype missing policy_hooks.yaml in optional family"
     assert "Use one of these exact top-level shapes:" in source
     assert "Use one of these exact bounded shapes:" in source
     assert "Exact nested field shapes come from `ConfigMiddlewareOutput`, `ModuleContractBundle`, and `BackendFoundationBundle` in `structured_outputs.yaml`." in source

@@ -31,8 +31,8 @@ def inject_agent_backend_context(agent, messages: list[dict[str, Any]]) -> None:
         websocket_config = detach(context_variables.get("websocket_config"))
         agent_websocket_url = context_variables.get("agent_websocket_url")
         agent_api_url = context_variables.get("agent_api_url")
-        agent_names = context_variables.get("agent_names", [])
-        tool_names = context_variables.get("tool_names", [])
+        agent_names = context_variables.get("available_agents", [])
+        tool_names = context_variables.get("available_tools", [])
         
         # Only proceed if we have agent backend context
         if not any([websocket_config, agent_websocket_url, agent_api_url]):

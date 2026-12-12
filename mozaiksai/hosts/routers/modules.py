@@ -572,7 +572,9 @@ async def _execute_module_action(
         )
 
     detail: dict[str, Any] = {
-        "error": result.error or "Module action failed",
+        # The caller who sent the input reads the module's own reason; the log
+        # line above records only the generic error.
+        "error": result.caller_reason or result.error or "Module action failed",
         "error_code": result.error_code or "EXECUTION_ERROR",
         "module": module_name,
         "action": action_name,

@@ -4,6 +4,9 @@ import importlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import HTTPException
+
+from mozaiksai.core.auth.dependencies import UserPrincipal
 
 admin_router = importlib.import_module("mozaiksai.core.admin.router")
 
@@ -316,7 +319,8 @@ async def test_admin_usage_endpoint_delegates_to_runtime_usage_ledger(monkeypatc
         "mozaiksai.core.usage.get_runtime_token_budget_alert_ledger",
         lambda: _FakeAlertLedger(),
     )
-    async def passthrough_usage(usage):  # noqa: ANN001
+    _no_provider_alerts(monkeypatch)
+    async def passthrough_usage(usage):
         return usage
 
     monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)
@@ -334,8 +338,237 @@ async def test_admin_usage_endpoint_delegates_to_runtime_usage_ledger(monkeypatc
         "limit": 50,
         "totals": {"total_tokens": 123},
         "token_budget_alerts": [{"app_id": "app-1", "user_id": "user-1", "limit": 50}],
+        "provider_alerts": [],
         "wallet_totals": [],
     }
+
+
+class _FakeProviderAlertLedger:
+    def __init__(self, alerts=None, error=None):
+        self.alerts, self.error, self.calls = list(alerts or []), error, []
+
+    async def active(self, *, app_id=None, limit=20, now=None):
+        self.calls.append(app_id)
+        if self.error:
+            raise self.error
+        return self.alerts
+
+
+def _no_provider_alerts(monkeypatch, ledger=None):
+    ledger = ledger or _FakeProviderAlertLedger()
+    monkeypatch.setattr("mozaiksai.core.usage.provider_alerts._global_ledger", ledger)
+    return ledger
+
+
+async def _usage_with_provider_alerts(monkeypatch, ledger, *, app_id="app-1", user=None):
+    class _FakeLedger:
+        async def query_usage(self, *, app_id=None, user_id=None, limit=200):
+            return {"totals": {}}
+
+    class _FakeAlertLedger:
+        async def query_alerts(self, *, app_id=None, user_id=None, limit=100):
+            return []
+
+    async def passthrough_usage(usage):
+        return usage
+
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_usage_ledger", lambda: _FakeLedger())
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_token_budget_alert_ledger", lambda: _FakeAlertLedger())
+    monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)
+    _no_provider_alerts(monkeypatch, ledger)
+    return await admin_router.get_admin_usage(
+        app_id=app_id, user_id=None, limit=50, user=user if user is not None else object(),
+    )
+
+
+_REFUSED = {
+    "app_id": "app-1", "provider": "google", "model": "gemini-3.8-flash", "kind": "billing", "status": 402,
+    "count": 4, "first_seen": datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+    "last_seen": datetime(2026, 12, 7, 12, 5, tzinfo=UTC), "workflow_name": "AppGenerator", "agent_name": "ModuleAgent",
+}
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_tells_admins_the_model_provider_refused_without_naming_it(monkeypatch) -> None:
+    monkeypatch.delenv("MOZAIKS_PROVIDER_ALERT_DETAILS", raising=False)
+    ledger = _FakeProviderAlertLedger([_REFUSED])
+
+    response = await _usage_with_provider_alerts(monkeypatch, ledger)
+
+    assert ledger.calls == ["app-1"]
+    [alert] = response["provider_alerts"]
+    assert (alert["kind"], alert["count"], alert["last_seen"]) == ("billing", 4, "2026-12-07T12:05:00+00:00")
+    assert not {"provider", "provider_label", "model", "status", "action", "console_url"} & set(alert)
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_names_the_provider_and_its_console_when_the_deployment_opts_in(monkeypatch) -> None:
+    monkeypatch.setenv("MOZAIKS_PROVIDER_ALERT_DETAILS", "true")
+
+    response = await _usage_with_provider_alerts(monkeypatch, _FakeProviderAlertLedger([_REFUSED]))
+
+    [alert] = response["provider_alerts"]
+    assert (alert["provider_label"], alert["model"], alert["console_url"]) == (
+        "Google AI Studio", "gemini-3.8-flash", "https://ai.studio/projects",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_admin_bound_to_one_app_sees_only_that_apps_provider_alerts(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    bound = SimpleNamespace(app_id="app-1")
+
+    other = _FakeProviderAlertLedger([_REFUSED])
+    with pytest.raises(HTTPException) as refused:
+        await _usage_with_provider_alerts(monkeypatch, other, app_id="app-2", user=bound)
+    every = _FakeProviderAlertLedger([_REFUSED])
+    asked_for_all = await _usage_with_provider_alerts(monkeypatch, every, app_id=None, user=bound)
+    unbound = _FakeProviderAlertLedger([_REFUSED])
+    await _usage_with_provider_alerts(monkeypatch, unbound, app_id=None)
+
+    assert (refused.value.status_code, other.calls) == (403, [])
+    assert every.calls == ["app-1"] and len(asked_for_all["provider_alerts"]) == 1
+    # The deployment's operator, bound to no app, sees every app's alerts.
+    assert unbound.calls == [None]
+
+
+class _ScopeRecorder:
+    """Records the app scope each admin read reaches its data source with."""
+
+    def __init__(self):
+        self.app_ids: list[str | None] = []
+
+    def chat_sessions(self):
+        recorder = self
+
+        class _Collection(_FakeChatSessionsCollection):
+            def aggregate(self, pipeline):
+                match = pipeline[0].get("$match", {}) if pipeline else {}
+                recorder.app_ids.append(match.get("app_id"))
+                return super().aggregate(pipeline)
+
+            def find(self, query, projection):
+                recorder.app_ids.append(query.get("app_id"))
+                return super().find(query, projection)
+
+        return _Collection()
+
+
+async def _read_every_admin_endpoint(monkeypatch, *, user, app_id):
+    """Call stats, runs, sessions and usage as ``user`` asking for ``app_id``.
+
+    Returns, per endpoint, the app scope its data source saw, or the HTTP
+    status it refused with.
+    """
+    recorder = _ScopeRecorder()
+    collection = recorder.chat_sessions()
+    monkeypatch.setattr(admin_router, "_get_chat_sessions_collection", lambda: collection)
+
+    class _Client(dict):
+        pass
+
+    monkeypatch.setattr(
+        "mozaiksai.core.core_config.get_mongo_client",
+        lambda: _Client(mozaiksai={"ChatSessions": collection}),
+    )
+
+    class _UsageLedger:
+        async def query_usage(self, *, app_id=None, user_id=None, limit=200):
+            recorder.app_ids.append(app_id)
+            return {"totals": {}}
+
+    class _BudgetAlertLedger:
+        async def query_alerts(self, *, app_id=None, user_id=None, limit=100):
+            recorder.app_ids.append(app_id)
+            return []
+
+    class _WalletBalances:
+        def aggregate(self, pipeline):
+            match = pipeline[0].get("$match", {})
+            recorder.app_ids.append(match.get("app_id"))
+
+            class _Result:
+                async def to_list(self, length=None):
+                    return []
+
+            return _Result()
+
+    class _WalletLedger:
+        async def _collections(self):
+            return _WalletBalances(), None
+
+    async def passthrough_usage(usage):
+        return usage
+
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_usage_ledger", lambda: _UsageLedger())
+    monkeypatch.setattr("mozaiksai.core.usage.get_runtime_token_budget_alert_ledger", lambda: _BudgetAlertLedger())
+    monkeypatch.setattr("mozaiksai.core.tokens.wallet.get_token_wallet_ledger", lambda: _WalletLedger())
+    monkeypatch.setattr(admin_router, "_enrich_usage_with_app_registry", passthrough_usage)
+    provider_alerts = _no_provider_alerts(monkeypatch)
+
+    calls = {
+        "stats": lambda: admin_router.get_admin_stats(app_id=app_id, user=user),
+        "runs": lambda: admin_router.get_admin_runs(app_id=app_id, active_only=False, limit=10, user=user),
+        "sessions": lambda: admin_router.get_admin_sessions(app_id=app_id, workflow=None, limit=10, user=user),
+        "usage": lambda: admin_router.get_admin_usage(app_id=app_id, user_id=None, limit=50, user=user),
+    }
+    seen: dict[str, object] = {}
+    for name, call in calls.items():
+        recorder.app_ids.clear()
+        provider_alerts.calls.clear()
+        try:
+            await call()
+        except HTTPException as exc:
+            seen[name] = exc.status_code
+            continue
+        scopes = set(recorder.app_ids) | set(provider_alerts.calls)
+        assert len(scopes) == 1, (name, scopes)
+        seen[name] = scopes.pop()
+    return seen
+
+
+def _admin(app_id: str | None = None) -> UserPrincipal:
+    return UserPrincipal(
+        user_id="admin", email=None, name=None, roles=["admin"], scopes=[], raw_claims={}, app_id=app_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_admin_bound_to_one_app_reads_only_that_app(monkeypatch) -> None:
+    # The token carries an app claim (AUTH_APP_ID_CLAIM / KEYCLOAK_APP_ID_CLAIM).
+    bound = _admin(app_id="app-1")
+    every = ("stats", "runs", "sessions", "usage")
+
+    asked_for_other = await _read_every_admin_endpoint(monkeypatch, user=bound, app_id="app-2")
+    asked_for_none = await _read_every_admin_endpoint(monkeypatch, user=bound, app_id=None)
+    asked_for_own = await _read_every_admin_endpoint(monkeypatch, user=bound, app_id="app-1")
+
+    # Naming another app is refused before any data is read, not turned into
+    # an error payload or a 500.
+    assert asked_for_other == dict.fromkeys(every, 403)
+    # Naming no app means the admin's own app, never every app.
+    assert asked_for_none == dict.fromkeys(every, "app-1")
+    assert asked_for_own == dict.fromkeys(every, "app-1")
+
+
+@pytest.mark.asyncio
+async def test_an_admin_bound_to_no_app_reads_any_app_or_all(monkeypatch) -> None:
+    every = ("stats", "runs", "sessions", "usage")
+
+    # The deployment's operator: no app claim on its token.
+    operator = _admin()
+
+    assert await _read_every_admin_endpoint(monkeypatch, user=operator, app_id="app-2") == dict.fromkeys(every, "app-2")
+    assert await _read_every_admin_endpoint(monkeypatch, user=operator, app_id=None) == dict.fromkeys(every, None)
+
+
+@pytest.mark.asyncio
+async def test_admin_usage_still_loads_when_provider_alerts_cannot(monkeypatch) -> None:
+    response = await _usage_with_provider_alerts(monkeypatch, _FakeProviderAlertLedger(error=RuntimeError("down")))
+
+    assert response["provider_alerts"] == []
+    assert response["totals"] == {}
 
 
 @pytest.mark.asyncio

@@ -200,6 +200,13 @@ Own deployment-time backend configuration, such as:
 - `AUTH_ROLES_CLAIM` — JWT claim name for roles (default: `roles`); a
   top-level claim, so the generic `jwt` provider does not read Keycloak's
   nested `realm_access.roles` without a mapper
+- `KEYCLOAK_APP_ID_CLAIM` and `KEYCLOAK_TENANT_ID_CLAIM` — native `keycloak`
+  provider only: the token claims that carry app and tenant identity
+  (defaults `app_id` and `tenant_id`). A token that carries an app id is
+  accepted only by that app; a token without one is not bound to an app. Add
+  the claim with a hardcoded-claim mapper on the app's client, as Studio's
+  preview registrar does. Do not point it at `azp`: that names the browser
+  client, which for Studio (`mozaiks-studio`) is not its app (`mozaiks-factory`)
 - `VITE_OIDC_AUTHORITY` — frontend: OIDC authority for the browser auth flow
 - `VITE_OIDC_CLIENT_ID` — public browser client registered with the provider
 - `AUTH_ENABLED=false` with `ENV=development` — explicit backend local mode;
@@ -254,12 +261,25 @@ The web shell receives an app-owned `createAuthAdapter()` export. Generated web
 apps use the OIDC PKCE adapter scaffolded from
 `factory_app/build_context/webapp_builder/templates/ui/auth/authAdapter.js`.
 
+Generated bundle validation compares this facade with the shared template after
+normalizing LF, CRLF and CR line endings. Validation does not rewrite candidate
+source or its byte hashes; other code changes remain rejected.
+
 Key points:
 
 - config is declared in `app/config/auth.yaml` and environment variables
 - the adapter uses Authorization Code + PKCE with OIDC discovery
 - login transactions are keyed by OIDC `state`
 - startup user checks must not clear pending PKCE transaction state
+- when the provider returns a refresh token, the adapter renews the session a
+  minute before the access token expires (halfway through a shorter one), and
+  after a reload past expiry. A renewed ID token must name the same subject. A
+  refused or failed renewal ends the session at its own expiry; without a
+  refresh token the session ends at expiry and the person signs in again.
+  Keycloak issues refresh tokens to public clients by default, with
+  five-minute access tokens, so renewal is what keeps Studio and generated
+  apps signed in through a long build or task. The refresh token is kept in
+  the tab's session storage beside the access token
 - Keycloak, hosted identity, Google, Microsoft, GitHub, or other social login
   choices are upstream provider setup, not generated app OAuth code
 

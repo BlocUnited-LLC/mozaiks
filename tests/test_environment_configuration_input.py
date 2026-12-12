@@ -24,4 +24,4 @@ def test_explicit_empty_configuration_does_not_read_ambient_environment(monkeypa
 
 def test_prospective_configuration_rejects_conflicting_authority():
     with pytest.raises(EnvironmentConfigError, match="Conflicting"):
-        resolve_environment(environ={"ENV": "test", "ENVIRONMENT": "prod"})
+        resolve_environment(environ={"ENV": "test", "ENVIRONMENT": "production"})

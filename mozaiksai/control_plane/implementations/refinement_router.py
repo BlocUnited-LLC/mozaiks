@@ -18,6 +18,7 @@ from pydantic import (
 
 from mozaiksai.control_plane.config import RefinementModel
 from mozaiksai.core.artifacts.models import BrandingIntent
+from mozaiksai.core.artifacts.refinement_evidence import RefinementEvidenceBinding
 from mozaiksai.core.session.model import SessionLifecycle, TriggerInput
 from mozaiksai.core.session.trigger_routing import TriggerRoutingContribution
 from mozaiksai.core.usage.context import AuxiliaryUsageContext
@@ -38,26 +39,6 @@ from ..schema import (
 from .change_classifier import get_change_classifier
 
 _logger = logging.getLogger("mozaiksai.control_plane.implementations.refinement_router")
-
-# Topological order for stale-family priority: earliest dependency restarts first.
-_STALE_PRIORITY: list[str] = [
-    "concept",
-    "theme_capture",
-    "design_docs",
-    "subscription_contract",
-    "workflow_bundle",
-    "app_bundle",
-]
-
-# Maps a stale artifact family to the canonical sequence that rebuilds it and its dependents.
-_STALE_SEQUENCE_MAP: dict[str, str] = {
-    "concept": "full_rebuild",
-    "theme_capture": "theme_revision",
-    "design_docs": "design_revision",
-    "subscription_contract": "subscription_revision",
-    "workflow_bundle": "workflow_revision",
-    "app_bundle": "app_revision",
-}
 
 _EXPERIENCE_NAVIGATION_TERMS = (
     "navigation",
@@ -268,7 +249,7 @@ class ArtifactKind(StrEnum):
     CONCEPT = "concept"
 
 
-class RefinementRequest(BaseModel):
+class RefinementRequest(RefinementEvidenceBinding):
     model_config = ConfigDict(extra="forbid")
 
     request_kind: str = "refinement"
@@ -276,7 +257,6 @@ class RefinementRequest(BaseModel):
     declared_change_class: ChangeClass | None = None
     build_family: str
     build_key: str | None = None
-    build_record_id: str | None = None
     raw_user_request: str = ""
     source_surface: str | None = None
     app_id: str | None = None
@@ -291,6 +271,9 @@ class RefinementRequest(BaseModel):
         payload = cast(dict[str, Any], handler(self))
         if self.refinement_model is None:
             payload.pop("refinement_model", None)
+        if not self.build_evidence:
+            payload.pop("build_evidence", None)
+            payload.pop("evidence_approval_id", None)
         return payload
 
     @property
@@ -355,6 +338,8 @@ class RefinementRequest(BaseModel):
                 self.raw_user_request,
             ]
         )
+        if self.build_evidence:
+            seed += f"|{self.evidence_approval_id}|" + "|".join(item.sha256 for item in self.build_evidence)
         digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         return f"ref_{digest}"
 
@@ -364,6 +349,8 @@ class ChangeIntent(BaseModel):
 
     change_class: ChangeClass
     branding_intent: BrandingIntent | None = None
+    requires_workflow_revision: bool = False
+    requires_app_contract_revision: bool = False
     source: str = "llm"
     signals: list[str] = Field(default_factory=list)
     rationale: str
@@ -414,10 +401,27 @@ class ArtifactRoutePolicy:
     feature: ControlPlaneChangeRouteManifest
     core: ControlPlaneChangeRouteManifest
     branding_routes: dict[BrandingIntent, ControlPlaneChangeRouteManifest] = field(default_factory=dict)
+    workflow_revision_route: ControlPlaneChangeRouteManifest | None = None
+    app_contract_revision_route: ControlPlaneChangeRouteManifest | None = None
 
     def route_for(
         self, change_class: ChangeClass, *, branding_intent: BrandingIntent | None = None,
+        requires_workflow_revision: bool = False, requires_app_contract_revision: bool = False,
+        source_inputs: dict[str, str] | None = None,
     ) -> ControlPlaneChangeRouteManifest:
+        # Both generated contracts pin their authorizing design. A new design
+        # invalidates that pair even when its subscription declares no billing.
+        rebuild_dependents = requires_app_contract_revision and bool(
+            {"subscription_contract", "workflow_bundle"}.intersection(source_inputs or {})
+        )
+        if (requires_workflow_revision or rebuild_dependents) and change_class != ChangeClass.CORE:
+            if self.workflow_revision_route is None:
+                raise ValueError("The app refinement pack must declare a workflow_revision_route for this change")
+            return self.workflow_revision_route
+        if requires_app_contract_revision and change_class != ChangeClass.CORE:
+            if self.app_contract_revision_route is None:
+                raise ValueError("The app refinement pack must declare an app_contract_revision_route for this change")
+            return self.app_contract_revision_route
         if (
             change_class in (ChangeClass.PATCH, ChangeClass.DESIGN)
             and branding_intent is not None
@@ -461,6 +465,8 @@ class RefinementTriggerRouteResolver:
             feature=policy.routes.feature,
             core=policy.routes.core,
             branding_routes=policy.branding_routes,
+            workflow_revision_route=policy.workflow_revision_route,
+            app_contract_revision_route=policy.app_contract_revision_route,
         )
 
     def _families_for_route(self, route: ControlPlaneChangeRouteManifest, build_family: str) -> list[str]:
@@ -480,7 +486,7 @@ class RefinementTriggerRouteResolver:
         if sequence is None:
             raise RuntimeError(f"Refinement route references unknown workflow_sequence '{sid}'.")
         workflows: list[str] = []
-        for group in normalize_step_groups(sequence.steps):
+        for group in normalize_step_groups(sequence.steps, pack=pack):
             for workflow_id in group:
                 if workflow_id not in workflows:
                     workflows.append(workflow_id)
@@ -572,9 +578,9 @@ class RefinementTriggerRouteResolver:
         if not request.app_id or not artifact_app_id or not request.build_record_id:
             return []
         try:
-            from mozaiksai.core.artifacts.store import ArtifactStore
+            from mozaiksai.core.artifacts.store import BuildRecordStore
 
-            artifact = await ArtifactStore().get_build_record(
+            artifact = await BuildRecordStore().get_build_record(
                 app_id=artifact_app_id,
                 build_record_id=request.build_record_id,
             )
@@ -1407,87 +1413,6 @@ class RefinementTriggerRouteResolver:
             )
         return self._dedupe_paths(paths)
 
-    async def _stale_route(self, request: RefinementRequest) -> RefinementRoutingDecision | None:
-        """Return a deterministic restart decision if upstream artifacts are stale.
-
-        Bypasses the LLM classifier entirely when stale families are detected —
-        there is no point classifying the user's change request if the upstream
-        artifacts it depends on are already out of date.
-        """
-        artifact_app_id = request.artifact_app_id
-        if not request.app_id or not artifact_app_id:
-            return None
-        try:
-            from mozaiksai.core.artifacts.store import (
-                ArtifactStore,  # local import avoids circular dep
-            )
-            store = ArtifactStore()
-            stale = await store.get_stale_artifact_families(app_id=artifact_app_id)
-        except Exception as exc:
-            _logger.debug("STALE_ARTIFACT_LOOKUP_FAILED app=%s: %s", request.app_id, exc)
-            return None
-        if not stale:
-            return None
-
-        stale_set = set(stale)
-        restart_family = next((f for f in _STALE_PRIORITY if f in stale_set), None)
-        if not restart_family:
-            return None
-
-        sequence_id = _STALE_SEQUENCE_MAP.get(restart_family)
-        if not sequence_id:
-            return None
-
-        affected_workflows = self._sequence_workflows(sequence_id)
-        families = self._sequence_families(sequence_id)
-        workflow_id = affected_workflows[0] if affected_workflows else restart_family
-
-        intent = ChangeIntent(
-            change_class=ChangeClass.DESIGN,
-            source="stale_upstream",
-            signals=sorted(stale_set),
-            rationale=(
-                f"Upstream artifact family '{restart_family}' is stale; "
-                f"rebuilding from {workflow_id} before processing the change request."
-            ),
-            confidence=1.0,
-            requires_concept_revision=(restart_family == "concept"),
-            touches_app_bundle="app_bundle" in families,
-            touches_workflow_bundle="workflow_bundle" in families,
-            touches_design_docs="design_docs" in families,
-            touches_concept="concept" in families,
-        )
-        affected_bundle_paths = await self._affected_bundle_paths_for_impact(
-            request=request,
-            intent=intent,
-            families=families,
-        )
-        impact = ImpactSet(
-            workflow_sequence=sequence_id,
-            affected_workflows=affected_workflows,
-            affected_bundle_paths=affected_bundle_paths,
-            affected_declarative_families=families,
-            requires_replanning=True,
-            requires_rebuild=True,
-            restart_from=workflow_id,
-            scope_summary=(
-                f"Stale upstream detected: rebuilding from '{restart_family}' "
-                f"before applying the requested change."
-            ),
-        )
-        return RefinementRoutingDecision(
-            workflow_id=workflow_id,
-            workflow_sequence=sequence_id,
-            refinement_request=request,
-            change_intent=intent,
-            impact_set=impact,
-            explanation=(
-                f"Stale upstream '{restart_family}' detected for app '{request.app_id}'; "
-                f"routing to {workflow_id} to rebuild before processing the change."
-            ),
-            is_full_restart=(restart_family == "concept"),
-        )
-
     async def _derive_change_intent(self, request: RefinementRequest) -> ChangeIntent:
         classification = await self._classifier.classify(
             build_family=request.build_family,
@@ -1509,13 +1434,30 @@ class RefinementTriggerRouteResolver:
         signals = [str(signal).strip() for signal in classification.signals if str(signal).strip()]
         policy = self._policy_for(request.build_family)
         branding_intent = getattr(classification, "branding_intent", None)
-        if change_class not in (ChangeClass.PATCH, ChangeClass.DESIGN) or branding_intent not in policy.branding_routes:
+        requires_workflow_revision = (
+            getattr(classification, "requires_workflow_revision", False) is True
+            and request.build_family == "app_bundle"
+            and change_class != ChangeClass.CORE
+        )
+        requires_app_contract_revision = (
+            getattr(classification, "requires_app_contract_revision", False) is True
+            and request.build_family == "app_bundle"
+            and change_class != ChangeClass.CORE
+        )
+        if requires_workflow_revision or requires_app_contract_revision:
+            change_class = ChangeClass.FEATURE
+            branding_intent = None
+        elif change_class not in (ChangeClass.PATCH, ChangeClass.DESIGN) or branding_intent not in policy.branding_routes:
             branding_intent = None
         elif branding_intent == "theme_color_patch":
             change_class = ChangeClass.PATCH
         else:
             change_class = ChangeClass.DESIGN
-        route = policy.route_for(change_class, branding_intent=branding_intent)
+        route = policy.route_for(
+            change_class, branding_intent=branding_intent, requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         families = set(self._families_for_route(route, request.build_family))
         label = self._artifact_label(request.build_family, policy)
 
@@ -1555,6 +1497,8 @@ class RefinementTriggerRouteResolver:
         return ChangeIntent(
             change_class=change_class,
             branding_intent=branding_intent,
+            requires_workflow_revision=requires_workflow_revision,
+            requires_app_contract_revision=requires_app_contract_revision,
             source=source,
             signals=signals,
             rationale=rationale,
@@ -1568,7 +1512,12 @@ class RefinementTriggerRouteResolver:
 
     async def _derive_impact_set(self, request: RefinementRequest, intent: ChangeIntent) -> ImpactSet:
         policy = self._policy_for(request.build_family)
-        route = policy.route_for(intent.change_class, branding_intent=intent.branding_intent)
+        route = policy.route_for(
+            intent.change_class, branding_intent=intent.branding_intent,
+            requires_workflow_revision=intent.requires_workflow_revision,
+            requires_app_contract_revision=intent.requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         families = self._families_for_route(route, request.build_family)
         label = self._artifact_label(request.build_family, policy)
         workflow_id = self._route_workflow_id(route)
@@ -1611,7 +1560,12 @@ class RefinementTriggerRouteResolver:
         impact_set: ImpactSet,
     ) -> RefinementRoutingDecision:
         policy = self._policy_for(request.build_family)
-        route = policy.route_for(change_intent.change_class, branding_intent=change_intent.branding_intent)
+        route = policy.route_for(
+            change_intent.change_class, branding_intent=change_intent.branding_intent,
+            requires_workflow_revision=change_intent.requires_workflow_revision,
+            requires_app_contract_revision=change_intent.requires_app_contract_revision,
+            source_inputs=request.extra.get("canonical_inputs_version"),
+        )
         label = self._artifact_label(request.build_family, policy)
         workflow_id = self._route_workflow_id(route)
 
@@ -1785,6 +1739,8 @@ class RefinementTriggerRouteResolver:
             "app_context_required": True,
         }
         context_seed.update(await self._current_app_context_seed(request))
+        if request.build_evidence:
+            context_seed["build_evidence"] = [item.model_dump() for item in request.build_evidence]
         if request.build_record_id:
             context_seed["build_record_id"] = request.build_record_id
             context_seed["artifact_version_id"] = request.build_record_id
@@ -1891,22 +1847,6 @@ class RefinementTriggerRouteResolver:
         return seed
 
     async def route(self, request: RefinementRequest) -> RefinementRoutingDecision:
-        # Stale-upstream check: bypass LLM if upstream artifacts need rebuilding first.
-        stale_decision = await self._stale_route(request)
-        if stale_decision is not None:
-            stale_decision.context_seed = await self._build_context_seed(
-                request=request,
-                change_intent=stale_decision.change_intent,
-                impact_set=stale_decision.impact_set,
-            )
-            _logger.info(
-                "Stale-upstream routing: families=%s -> workflow=%s sequence=%s",
-                stale_decision.change_intent.signals,
-                stale_decision.workflow_id,
-                stale_decision.workflow_sequence,
-            )
-            return stale_decision
-
         change_intent = await self._derive_change_intent(request)
         impact_set = await self._derive_impact_set(request, change_intent)
         decision = self._derive_route(
@@ -2023,22 +1963,4 @@ class RefinementTriggerRouteResolver:
             is_full_restart=decision.is_full_restart,
             lifecycle_state=SessionLifecycle.STALE if decision.is_full_restart else SessionLifecycle.ACTIVE,
         )
-
-    def supported_artifact_kinds(self) -> list[str]:
-        pack = self._load_pack()
-        configured = [artifact.build_family for artifact in pack.manifest.routing.artifacts]
-        return sorted(configured or [ArtifactKind.APP_BUNDLE.value])
-
-    def supported_change_classes(self) -> list[str]:
-        return sorted(change_class.value for change_class in ChangeClass)
-
-
-_resolver: RefinementTriggerRouteResolver | None = None
-
-
-def get_refinement_trigger_route_resolver() -> RefinementTriggerRouteResolver:
-    global _resolver
-    if _resolver is None:
-        _resolver = RefinementTriggerRouteResolver()
-    return _resolver
 

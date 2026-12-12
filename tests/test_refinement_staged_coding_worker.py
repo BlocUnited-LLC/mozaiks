@@ -223,7 +223,7 @@ def test_worker_result_cannot_bypass_scoped_execution(monkeypatch, tmp_path: Pat
     _, plan, staging_result = _stage(tmp_path)
     captured: dict[str, object] = {}
 
-    def _fake_apply(*, plan, staging_result, changes, allow_new_files=False):  # noqa: ANN001
+    def _fake_apply(*, plan, staging_result, changes, allow_new_files=False):
         captured['plan'] = plan
         captured['staging_result'] = staging_result
         captured['changes'] = list(changes)

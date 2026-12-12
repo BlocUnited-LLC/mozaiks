@@ -24,6 +24,11 @@
 .pkg-venv/
 __pycache__/
 *.py[cod]
+# Unprefixed patterns match only at the context root. Bytecode that a host
+# backend or test run writes under the copied packages would otherwise change
+# the COPY layers and force a full rebuild of an unchanged checkout.
+**/__pycache__/
+**/*.py[cod]
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
@@ -49,7 +54,6 @@ mozaiks.egg-info/
 # Local runtime output (never bake local logs into the image)
 logs/logs/
 logs/agent_outputs/
-logs/workflow_converter/
 
 # Secrets and local env files
 .env

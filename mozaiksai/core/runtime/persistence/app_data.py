@@ -97,30 +97,22 @@ def aliases_from_data_contract(contract: Mapping[str, Any] | None) -> dict[str, 
             if not isinstance(collection, Mapping):
                 continue
             alias = str(collection.get("data_alias") or "").strip()
-            collection_name = str(
-                collection.get("mongo_collection")
-                or collection.get("collection")
-                or ""
-            ).strip()
+            collection_name = str(collection.get("mongo_collection") or "").strip()
             if alias and collection_name:
                 aliases[alias] = collection_name
 
     for alias_entry in contract.get("aliases") or []:
         if not isinstance(alias_entry, Mapping):
             continue
-        alias = str(alias_entry.get("alias") or alias_entry.get("data_alias") or "").strip()
-        collection_name = str(
-            alias_entry.get("collection")
-            or alias_entry.get("mongo_collection")
-            or ""
-        ).strip()
+        alias = str(alias_entry.get("alias") or "").strip()
+        collection_name = str(alias_entry.get("collection") or "").strip()
         if alias and collection_name:
             aliases[alias] = collection_name
 
     for shared in contract.get("shared_collections") or []:
         if not isinstance(shared, Mapping):
             continue
-        collection_name = str(shared.get("mongo_collection") or shared.get("collection") or "").strip()
+        collection_name = str(shared.get("mongo_collection") or "").strip()
         primary_alias = str(shared.get("primary_alias") or "").strip()
         if primary_alias and collection_name:
             aliases[primary_alias] = collection_name
@@ -128,7 +120,7 @@ def aliases_from_data_contract(contract: Mapping[str, Any] | None) -> dict[str, 
             for entry in shared.get(field) or []:
                 if not isinstance(entry, Mapping):
                     continue
-                alias = str(entry.get("data_alias") or entry.get("alias") or "").strip()
+                alias = str(entry.get("data_alias") or "").strip()
                 if alias and collection_name:
                     aliases[alias] = collection_name
 

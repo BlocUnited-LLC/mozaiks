@@ -94,14 +94,14 @@ def _run_preservation(tmp_path: Path) -> dict:
     from factory_app.refinement_harness.tools.resolve_carry_forward_preservation import (
         resolve_carry_forward_preservation,
     )
-    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, ArtifactVersionDoc
+    from mozaiksai.core.artifacts.models import ArtifactCommitMetadata, BuildRecord
 
     for rel_path, content in _SAFETY_CRM_FILES.items():
         dest = tmp_path / rel_path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
 
-    doc = ArtifactVersionDoc.model_validate({
+    doc = BuildRecord.model_validate({
         "_id": "av_safety_v1",
         "app_id": "smoke-safety-app",
         "build_family": "app_bundle",

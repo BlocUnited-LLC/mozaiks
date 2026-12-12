@@ -24,7 +24,7 @@ from mozaiksai.core.artifacts.store import BuildRecordStore, get_build_record_st
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from .context_graph import context_graph_file_node_id
-from .indexer import index_file_map, persist_app_context_index
+from .indexer import AppContextIndex, index_file_map, persist_app_context_index
 from .models import (
     AdoptionPath,
     AdoptionPhase,
@@ -232,7 +232,7 @@ def build_greenfield_app_context_from_app_bundle(
         api_endpoints=_greenfield_api_endpoints(normalized_paths, source_ref.source_ref_id),
         pages=_greenfield_pages(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         components=_greenfield_components(normalized_paths, source_ref.source_ref_id),
-        data_entities=_greenfield_data_entities(normalized_paths, source_ref.source_ref_id, manifest_by_path),
+        data_entities=_greenfield_data_entities(normalized_paths, source_ref.source_ref_id),
         modules=_greenfield_modules(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         workflows=_greenfield_workflows(normalized_paths, source_ref.source_ref_id, manifest_by_path),
         integrations=integrations,
@@ -288,6 +288,8 @@ async def register_greenfield_app_context_version(
     source_workflow: str | None = None,
     source_chat_id: str | None = None,
     make_current: bool = True,
+    source_index: AppContextIndex | None = None,
+    additional_artifact_refs: list[ArtifactRef] | None = None,
 ) -> RegisteredAppContextVersion:
     """Persist greenfield app-context artifacts and register a current AppContextVersion."""
     store = artifact_store or get_build_record_store()
@@ -295,8 +297,36 @@ async def register_greenfield_app_context_version(
         app_bundle_artifact=app_bundle_artifact,
         files_manifest=files_manifest,
     )
-    source_file_map = _greenfield_source_file_map_from_artifact(app_bundle_artifact)
-    source_index = (
+    extra_refs = [ArtifactRef.model_validate(ref) for ref in additional_artifact_refs or []]
+    if source_index is not None:
+        if (source_index.app_id != drafts.app_id or source_index.artifact_version_id != str(app_bundle_artifact.id)
+                or source_index.artifact_kind != "app_bundle" or source_index.artifact_key != app_bundle_artifact.build_key
+                or source_index.app_context_graph.app_id != drafts.app_id or source_index.source_corpus.app_id != drafts.app_id):
+            raise ValueError("Source index does not belong to the selected app bundle")
+        declared = {str(app_bundle_artifact.id): ("app_bundle", app_bundle_artifact.build_key)}
+        inputs = getattr(app_bundle_artifact, "canonical_inputs_version", {})
+        for ref in extra_refs:
+            if inputs.get(ref.artifact_kind) != ref.artifact_version_id:
+                raise ValueError("Additional context artifact is not an exact canonical input")
+            if ref.artifact_version_id in declared:
+                raise ValueError("Context artifact versions must be distinct")
+            declared[ref.artifact_version_id] = (ref.artifact_kind, ref.artifact_key)
+            if ref.source_ref_id is not None and not any(
+                source.source_ref_id == ref.source_ref_id
+                and source.metadata.get("artifact_version_id") == ref.artifact_version_id
+                and source.metadata.get("artifact_kind") == ref.artifact_kind
+                for source in source_index.app_context_graph.source_refs
+            ):
+                raise ValueError("Additional context artifact source provenance does not match")
+        for source in source_index.app_context_graph.source_refs:
+            source_version = source.metadata.get("artifact_version_id")
+            if (source_version is None or declared.get(source_version) !=
+                    (source.metadata.get("artifact_kind"), source.metadata.get("artifact_key"))):
+                raise ValueError("Source index contains an undeclared artifact")
+    elif extra_refs:
+        raise ValueError("Additional context artifacts require a verified source index")
+    source_file_map = _greenfield_source_file_map_from_artifact(app_bundle_artifact) if source_index is None else {}
+    source_index = source_index or (
         index_file_map(
             app_id=drafts.app_id,
             artifact_version_id=str(app_bundle_artifact.id),
@@ -344,7 +374,7 @@ async def register_greenfield_app_context_version(
         artifact_key=str(getattr(app_bundle_artifact, "build_key", "app_bundle")),
         artifact_version_id=str(app_bundle_artifact.id),
         lifecycle_status=_lifecycle_value(getattr(app_bundle_artifact, "lifecycle_status", None)),
-        source_ref_id="src_app_bundle",
+        source_ref_id=source_index.source_ref.source_ref_id if source_index is not None else "src_app_bundle",
     )
     context_version = AppContextVersion(
         context_version_id=_surface_id(
@@ -353,9 +383,10 @@ async def register_greenfield_app_context_version(
         ),
         app_id=drafts.app_id,
         mode=AppContextMode.GREENFIELD,
-        source_refs=drafts.application_inventory.source_refs,
+        source_refs=source_index.app_context_graph.source_refs if source_index is not None else drafts.application_inventory.source_refs,
         artifact_refs=[
             app_bundle_ref,
+            *extra_refs,
             *[
                 ArtifactRef(
                     artifact_kind=artifact_kind,
@@ -913,31 +944,8 @@ def _greenfield_api_endpoints(paths: list[str], source_ref_id: str) -> list[Surf
     ]
 
 
-def _greenfield_data_entities(
-    paths: list[str],
-    source_ref_id: str,
-    manifest_by_path: dict[str, dict[str, Any]],
-) -> list[SurfaceRef]:
+def _greenfield_data_entities(paths: list[str], source_ref_id: str) -> list[SurfaceRef]:
     entities: list[SurfaceRef] = []
-    explicit_entities = _data_contract_entities(manifest_by_path)
-    for entity in explicit_entities:
-        entity_id = str(entity.get("entity_id") or "").strip()
-        if not entity_id:
-            continue
-        entities.append(
-            SurfaceRef(
-                surface_id=_surface_id("data", entity_id),
-                kind="data_entity",
-                label=entity_id,
-                location="data/contract.json",
-                source_ref_id=source_ref_id,
-                metadata={
-                    "path": "data/contract.json",
-                    "module_ids": sorted(entity.get("module_ids") or []),
-                    "operations_by_module": entity.get("operations_by_module") or {},
-                },
-            )
-        )
     if "data/contract.json" in paths:
         entities.append(
             SurfaceRef(
@@ -1173,119 +1181,6 @@ def _workflow_metadata(
     if module_ids:
         metadata["module_ids"] = sorted(_normalize_identifier(module_id) for module_id in module_ids)
     return metadata
-
-
-def _data_contract_entities(manifest_by_path: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    data = _load_json_manifest("data/contract.json", manifest_by_path)
-    if not isinstance(data, dict):
-        return []
-
-    entities: dict[str, dict[str, Any]] = {}
-    for item in _explicit_entity_items(data):
-        entity_id = _entity_id(item)
-        if not entity_id:
-            continue
-        record = entities.setdefault(
-            entity_id,
-            {
-                "entity_id": entity_id,
-                "module_ids": set(),
-                "operations_by_module": {},
-            },
-        )
-        module_ids = {
-            _normalize_identifier(module_id)
-            for module_id in _collect_string_values(
-                item,
-                {"module_id", "moduleId", "module", "owner_module", "ownerModule", "modules"},
-            )
-        }
-        operations = _operation_names(item)
-        for module_id in module_ids:
-            record["module_ids"].add(module_id)
-            if operations:
-                record["operations_by_module"][module_id] = sorted(operations)
-
-    for module_id, value in _module_entity_access(data).items():
-        normalized_module_id = _normalize_identifier(module_id)
-        for entity_id, operations in value.items():
-            record = entities.setdefault(
-                entity_id,
-                {
-                    "entity_id": entity_id,
-                    "module_ids": set(),
-                    "operations_by_module": {},
-                },
-            )
-            record["module_ids"].add(normalized_module_id)
-            if operations:
-                record["operations_by_module"][normalized_module_id] = sorted(operations)
-
-    return [
-        {
-            "entity_id": entity_id,
-            "module_ids": sorted(record["module_ids"]),
-            "operations_by_module": dict(sorted(record["operations_by_module"].items())),
-        }
-        for entity_id, record in sorted(entities.items())
-    ]
-
-
-def _explicit_entity_items(data: dict[str, Any]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for key in ("entities", "data_entities", "collections", "models", "tables"):
-        value = data.get(key)
-        if isinstance(value, list):
-            items.extend(item for item in value if isinstance(item, dict))
-        elif isinstance(value, dict):
-            for entity_id, entity_value in value.items():
-                if isinstance(entity_value, dict):
-                    items.append({"entity_id": entity_id, **entity_value})
-                else:
-                    items.append({"entity_id": entity_id})
-    return items
-
-
-def _module_entity_access(data: dict[str, Any]) -> dict[str, dict[str, set[str]]]:
-    access: dict[str, dict[str, set[str]]] = {}
-    modules = data.get("modules")
-    if not isinstance(modules, dict):
-        return access
-    for module_id, module_data in modules.items():
-        if not isinstance(module_data, dict):
-            continue
-        module_access: dict[str, set[str]] = {}
-        for operation_key, operation in (("reads", "read"), ("read", "read"), ("writes", "write"), ("write", "write")):
-            for entity_id in _strings_from_value(module_data.get(operation_key)):
-                module_access.setdefault(_normalize_identifier(entity_id), set()).add(operation)
-        for entity_id in _strings_from_value(module_data.get("entities")):
-            module_access.setdefault(_normalize_identifier(entity_id), set())
-        if module_access:
-            access[str(module_id)] = module_access
-    return access
-
-
-def _entity_id(item: dict[str, Any]) -> str | None:
-    value = _first_string(item, ("entity_id", "entityId", "id", "name", "collection", "table"))
-    return _normalize_identifier(value) if value else None
-
-
-def _operation_names(value: Any) -> set[str]:
-    operations = {_normalize_operation(item) for item in _collect_string_values(value, {"operations", "access"})}
-    for key, operation in (("reads", "read"), ("read", "read"), ("writes", "write"), ("write", "write")):
-        raw = value.get(key) if isinstance(value, dict) else None
-        if raw is True:
-            operations.add(operation)
-    return {operation for operation in operations if operation in {"read", "write"}}
-
-
-def _normalize_operation(value: str) -> str:
-    normalized = str(value or "").strip().lower()
-    if normalized in {"reads", "read"}:
-        return "read"
-    if normalized in {"writes", "write"}:
-        return "write"
-    return normalized
 
 
 def _integration_ids_from_structured_value(value: Any) -> list[str]:
@@ -1700,11 +1595,6 @@ def _add_greenfield_relationship_edges(
         _normalize_identifier(integration.integration_id): f"integration:{integration.integration_id}"
         for integration in inventory.integrations
     }
-    data_node_by_id = {
-        _normalize_identifier(entity.label or entity.surface_id): f"data:{entity.surface_id}"
-        for entity in inventory.data_entities
-        if entity.kind == "data_entity"
-    }
 
     for route in inventory.routes:
         route_node = f"route:{route.surface_id}"
@@ -1799,43 +1689,6 @@ def _add_greenfield_relationship_edges(
                     metadata={"source_path": module.location, "action_id": action_id, "path": action_path},
                 )
             )
-
-    for entity in inventory.data_entities:
-        if entity.kind != "data_entity":
-            continue
-        entity_node = data_node_by_id.get(_normalize_identifier(entity.label or entity.surface_id))
-        if not entity_node:
-            continue
-        operations_by_module = entity.metadata.get("operations_by_module")
-        if not isinstance(operations_by_module, dict):
-            continue
-        for module_id, operations in sorted(operations_by_module.items()):
-            module_node = module_node_by_id.get(_normalize_identifier(module_id))
-            if not module_node:
-                continue
-            operation_values = {str(operation).lower() for operation in operations or []}
-            if "read" in operation_values:
-                add_edge(
-                    _graph_edge(
-                        module_node,
-                        entity_node,
-                        GraphEdgeType.READS,
-                        source_ref_id,
-                        artifact_version_id,
-                        metadata={"source_path": entity.location},
-                    )
-                )
-            if "write" in operation_values:
-                add_edge(
-                    _graph_edge(
-                        module_node,
-                        entity_node,
-                        GraphEdgeType.WRITES,
-                        source_ref_id,
-                        artifact_version_id,
-                        metadata={"source_path": entity.location},
-                    )
-                )
 
     for workflow in inventory.workflows:
         workflow_node = f"workflow:{workflow.surface_id}"

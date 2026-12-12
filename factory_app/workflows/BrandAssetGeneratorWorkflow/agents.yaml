@@ -10,7 +10,6 @@ agents:
       current logo. Only claim an image was created when the run returned one.
       After the user chooses an image, use its asset_id from generated_media_assets
       and call promote_brand_asset with role="logo". Report the tool's result.
-    multimodal_inputs_enabled: true
     image_generation:
       quality: high
       size: "1024x1024"

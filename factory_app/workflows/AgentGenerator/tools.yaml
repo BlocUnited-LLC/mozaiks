@@ -71,6 +71,23 @@ tools:
   auto_tool_call: true
   bind_to_agent: false
 
+- agent: PackMetadataAgent
+  file: pack_metadata.py
+  function: record_pack_metadata
+  description: Validate this turn's typed pack metadata against the approved generated workflows and commit the canonical runtime registry for export.
+  tool_type: Agent_Tool
+  auto_tool_call: true
+  bind_to_agent: false
+  outcome:
+    context_key: workflow_registry_outcome
+    attempts_key: workflow_registry_attempts
+    result_field: outcome
+    values: [ready, invalid, needs_revision, blocked]
+    error_value: blocked
+    max_attempts: 3
+    retry_on: [invalid, needs_revision]
+    retry_without_attempt: [needs_revision]
+
 - agent: DownloadAgent
   file: generate_and_download.py
   function: generate_and_download

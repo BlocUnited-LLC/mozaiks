@@ -60,12 +60,45 @@ async def test_platform_profile_contract_uses_host_defaults_for_local_dev(monkey
         auth_provenance="local_development",
     )
 
-    result = await platform_app.get_current_user_profile(app_id=None, principal=principal)
+    from starlette.requests import Request
+
+    request = Request({"type": "http", "app": platform_app.app})
+    result = await platform_app.get_current_user_profile(request, app_id=None, principal=principal)
 
     assert result["app_id"] == platform_app._resolve_default_app_id()
     assert result["user_id"] == platform_app._DEFAULT_PROFILE_USER_ID
     assert result["username"] == platform_app._DEFAULT_PROFILE_USER_ID
     assert result["display_name"] == platform_app._DEFAULT_PROFILE_USER_ID
+
+
+@pytest.mark.asyncio
+async def test_profile_membership_requires_authenticated_subject_and_app(monkeypatch):
+    from dataclasses import replace
+
+    from mozaiksai.core.auth.dependencies import UserPrincipal
+    from mozaiksai.hosts import platform
+
+    profiles = _Collection()
+
+    async def collection():
+        return profiles
+
+    monkeypatch.setattr(platform, "_account_profile_collection", collection)
+    monkeypatch.setattr(platform, "_resolve_default_app_id", lambda: "app")
+    person = UserPrincipal(
+        user_id="member", email=None, name=None, roles=[], scopes=[], raw_claims={},
+        workspace_id="workspace", tenant_id="tenant", auth_provenance="token_validated",
+    )
+    for actor, app, subject, expected in (
+        (person, "app", "member", {"tenant_id": "tenant", "workspace_id": "workspace"}),
+        (person, "another-app", "member", None),
+        (person, "app", "other", None),
+        (replace(person, auth_provenance="anonymous"), "app", "member", None),
+        (replace(person, workspace_id=None), "app", "member", None),
+    ):
+        result = await platform._ensure_account_profile(actor, app_id=app, user_id=subject)
+        assert "verified_workspace" not in result
+        assert profiles.docs[platform._profile_doc_id(app, subject)]["verified_workspace"] == expected
 
 
 @pytest.mark.asyncio
@@ -795,6 +828,12 @@ async def test_factory_support_page_is_discovered_and_hydrated(monkeypatch) -> N
     assert request.workspace_id == "workspace-from-membership"
     assert request.params == {}
     assert request.authority.permissions == ("workspace_support.read",)
+
+    public = await platform_app.get_profile_pages(
+        request=http_request, user_id="another-user", principal=principal
+    )
+    assert all(page["id"] != "support-tickets" for page in public["pages"])
+    assert len(executor.requests) == 1
     assert scope_calls[0]["requested_scope"]["workspace_id"] is None
     assert scope_calls[0]["principal"] is principal
     assert scope_calls[0]["request"] is http_request

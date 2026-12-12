@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from mozaiksai.control_plane import dry_run
 from mozaiksai.control_plane.artifact_promotion import (
-    accept_staged_refinement_artifact_version,
+    accept_staged_refinement_build_record,
     create_draft_app_bundle_from_staged_refinement,
 )
 from mozaiksai.control_plane.promotion import promote_refinement_staging
@@ -27,9 +27,9 @@ from mozaiksai.control_plane.validation_evidence import ValidationEvidence
 from mozaiksai.control_plane.validation_runner import run_refinement_validations
 from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
-    ArtifactLifecycleStatus,
-    ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
+    BuildRecordStatus,
+    BuildRecordValidationStatus,
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
@@ -126,8 +126,8 @@ def _zip_source_bundle(source_bundle: Path, zip_path: Path) -> list[dict[str, ob
     return manifest
 
 
-def _build_source_version(*, app_id: str, source_zip: Path, files_manifest: list[dict[str, object]]) -> ArtifactVersionDoc:
-    return ArtifactVersionDoc.model_validate(
+def _build_source_version(*, app_id: str, source_zip: Path, files_manifest: list[dict[str, object]]) -> BuildRecord:
+    return BuildRecord.model_validate(
         {
             "_id": "av_source_smoke_1",
             "app_id": app_id,
@@ -136,8 +136,8 @@ def _build_source_version(*, app_id: str, source_zip: Path, files_manifest: list
             "version_number": 1,
             "lineage_root_id": "av_source_smoke_1",
             "canonical_inputs_version": {"concept": "av_concept_smoke_1"},
-            "lifecycle_status": ArtifactLifecycleStatus.CURRENT.value,
-            "validation_status": ArtifactValidationStatus.PASSED.value,
+            "lifecycle_status": BuildRecordStatus.CURRENT.value,
+            "validation_status": BuildRecordValidationStatus.PASSED.value,
             "files_manifest": list(files_manifest),
             "commit_metadata": ArtifactCommitMetadata(
                 message="Source app bundle",
@@ -150,8 +150,8 @@ def _build_source_version(*, app_id: str, source_zip: Path, files_manifest: list
 
 
 class _E2EArtifactStore:
-    def __init__(self, source_version: ArtifactVersionDoc) -> None:
-        self.versions: dict[str, ArtifactVersionDoc] = {source_version.id: source_version}
+    def __init__(self, source_version: BuildRecord) -> None:
+        self.versions: dict[str, BuildRecord] = {source_version.id: source_version}
         self.sessions: list[RefinementSessionDoc] = []
         self.create_calls: list[dict[str, object]] = []
         self.validation_calls: list[dict[str, object]] = []
@@ -164,9 +164,9 @@ class _E2EArtifactStore:
             return None
         return version
 
-    async def create_build_record(self, **kwargs):  # noqa: ANN003
+    async def create_build_record(self, **kwargs):
         self.create_calls.append(dict(kwargs))
-        version = ArtifactVersionDoc.model_validate(
+        version = BuildRecord.model_validate(
             {
                 "_id": "av_draft_smoke_1",
                 "app_id": kwargs["app_id"],
@@ -188,15 +188,15 @@ class _E2EArtifactStore:
         self.versions[version.id] = version
         return version
 
-    async def set_validation_status(self, **kwargs):  # noqa: ANN003
+    async def set_validation_status_for_build_record(self, **kwargs):
         self.validation_calls.append(dict(kwargs))
-        version = self.versions.get(kwargs["artifact_version_id"])
+        version = self.versions.get(kwargs["build_record_id"])
         if version is None:
             return False
         commit_metadata = kwargs.get("commit_metadata") or {}
         validation_status = kwargs["validation_status"]
-        if not isinstance(validation_status, ArtifactValidationStatus):
-            validation_status = ArtifactValidationStatus(validation_status)
+        if not isinstance(validation_status, BuildRecordValidationStatus):
+            validation_status = BuildRecordValidationStatus(validation_status)
         updated = version.model_copy(
             update={
                 "validation_status": validation_status,
@@ -206,7 +206,7 @@ class _E2EArtifactStore:
         self.versions[version.id] = updated
         return True
 
-    async def accept_build_record(self, **kwargs):  # noqa: ANN003
+    async def accept_build_record(self, **kwargs):
         self.accept_calls.append(dict(kwargs))
         version = self.versions.get(kwargs["build_record_id"])
         if version is None:
@@ -217,17 +217,17 @@ class _E2EArtifactStore:
                 and existing.app_id == version.app_id
                 and existing.build_family == version.build_family
                 and existing.build_key == version.build_key
-                and existing.lifecycle_status == ArtifactLifecycleStatus.CURRENT
+                and existing.lifecycle_status == BuildRecordStatus.CURRENT
             ):
                 self.versions[existing_id] = existing.model_copy(
-                    update={"lifecycle_status": ArtifactLifecycleStatus.SUPERSEDED}
+                    update={"lifecycle_status": BuildRecordStatus.SUPERSEDED}
                 )
         commit_metadata = kwargs.get("commit_metadata") or version.commit_metadata
         if not isinstance(commit_metadata, ArtifactCommitMetadata):
             commit_metadata = ArtifactCommitMetadata.model_validate(commit_metadata)
         updated = version.model_copy(
             update={
-                "lifecycle_status": ArtifactLifecycleStatus.CURRENT,
+                "lifecycle_status": BuildRecordStatus.CURRENT,
                 "commit_metadata": commit_metadata,
             }
         )
@@ -242,7 +242,7 @@ class _E2EArtifactStore:
         ]
         return matches[:limit]
 
-    async def update_refinement_session(self, *, app_id: str, session_id: str, **kwargs):  # noqa: ANN003
+    async def update_refinement_session(self, *, app_id: str, session_id: str, **kwargs):
         self.updated_sessions.append({"app_id": app_id, "session_id": session_id, **kwargs})
         for index, session in enumerate(self.sessions):
             if session.id != session_id:
@@ -252,10 +252,10 @@ class _E2EArtifactStore:
             break
         return True
 
-    async def get_change_request(self, **kwargs):  # noqa: ANN003
+    async def get_change_request(self, **kwargs):
         return None
 
-    async def list_change_requests(self, **kwargs):  # noqa: ANN003
+    async def list_change_requests(self, **kwargs):
         return []
 
 
@@ -401,16 +401,16 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
         scoped_result,
         review_record,
         evidence,
-        artifact_store=artifact_store,
+        record_store=artifact_store,
         content_store=content_store,
-        source_artifact_version_id=source_version.id,
+        source_build_record_id=source_version.id,
         generated_artifacts_root=tmp_path / "generated",
         promotion_result=promotion_result,
         run_build_binding=binding,
     )
-    assert draft_result.artifact_kind == "app_bundle"
-    assert draft_result.lifecycle_status == ArtifactLifecycleStatus.DRAFT
-    assert draft_result.parent_version_id == source_version.id
+    assert draft_result.build_family == "app_bundle"
+    assert draft_result.lifecycle_status == BuildRecordStatus.DRAFT
+    assert draft_result.parent_build_record_id == source_version.id
     assert draft_result.metadata["refinement"]["request_id"] == request_id
     assert draft_result.metadata["refinement"]["review"]["status"] == "promotion_ready"
     assert draft_result.metadata["refinement"]["validation_evidence"]["source"] == "refinement_validation_runner"
@@ -440,7 +440,7 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
     monkeypatch.setattr(studio_app, "resolve_app_root", lambda: runtime_root)
     monkeypatch.setenv("MOZAIKS_WORKSPACES_PATH", str(tmp_path / "workspaces"))
     monkeypatch.setattr(studio_app, "_resolve_studio_scope", lambda *args, **kwargs: ("factory", "demo-user"))
-    registry = _AppRegistryServiceDouble(app_id=app_id, artifact_version_id=draft_result.artifact_version_id)
+    registry = _AppRegistryServiceDouble(app_id=app_id, artifact_version_id=draft_result.build_record_id)
     monkeypatch.setattr(studio_app, "_get_app_registry_service", lambda: registry)
     monkeypatch.setattr(
         studio_app,
@@ -458,8 +458,8 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
             {
                 "_id": "rs_smoke_1",
                 "app_id": app_id,
-                "artifact_version_id": draft_result.artifact_version_id,
-                "result_artifact_version_id": draft_result.artifact_version_id,
+                "build_record_id": draft_result.build_record_id,
+                "result_build_record_id": draft_result.build_record_id,
                 "change_request_id": "cr_smoke_1",
                 "provider": "control_plane_coding",
                 "status": RefinementSessionStatus.VALIDATED.value,
@@ -469,7 +469,7 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
     )
 
     draft_review_response = TestClient(studio_app.app).get(
-        f"/api/studio/build/artifacts/{draft_result.artifact_version_id}/review?build_registry_id=appreg_1"
+        f"/api/studio/build/artifacts/{draft_result.build_record_id}/review?build_registry_id=appreg_1"
     )
     # The separate staged-patch helper does not create canonical app archives.
     # Studio cannot display unverified bytes as the candidate under review.
@@ -477,30 +477,30 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
     assert "could not be verified" in draft_review_response.json()["detail"]
 
     draft_promote_response = TestClient(studio_app.app).post(
-        f"/api/studio/build/artifacts/{draft_result.artifact_version_id}/promote?build_registry_id=appreg_1"
+        f"/api/studio/build/artifacts/{draft_result.build_record_id}/promote?build_registry_id=appreg_1"
     )
     assert draft_promote_response.status_code == 409
     assert "current artifact versions" in draft_promote_response.json()["detail"]
 
-    accepted_result = await accept_staged_refinement_artifact_version(
+    accepted_result = await accept_staged_refinement_build_record(
         app_id=app_id,
-        draft_artifact_version_id=draft_result.artifact_version_id,
+        draft_build_record_id=draft_result.build_record_id,
         review_record=review_record,
         request_id=request_id,
-        artifact_store=artifact_store,
+        record_store=artifact_store,
         accepted_by="reviewer_1",
     )
-    assert accepted_result.lifecycle_status == ArtifactLifecycleStatus.CURRENT
+    assert accepted_result.lifecycle_status == BuildRecordStatus.CURRENT
     assert accepted_result.refinement_review_status == "promotion_ready"
     assert accepted_result.metadata["refinement"]["review"]["status"] == "promotion_ready"
     assert accepted_result.metadata["acceptance"]["accepted_by"] == "reviewer_1"
-    accepted_version = artifact_store.versions[accepted_result.artifact_version_id]
-    assert accepted_version.validation_status == ArtifactValidationStatus.PASSED
+    accepted_version = artifact_store.versions[accepted_result.build_record_id]
+    assert accepted_version.validation_status == BuildRecordValidationStatus.PASSED
     assert accepted_version.app_validation_status is None
 
     client = TestClient(studio_app.app)
     promote_response = client.post(
-        f"/api/studio/build/artifacts/{accepted_result.artifact_version_id}/promote?build_registry_id=appreg_1",
+        f"/api/studio/build/artifacts/{accepted_result.build_record_id}/promote?build_registry_id=appreg_1",
     )
     assert promote_response.status_code == 409
     assert promote_response.json() == {
@@ -527,7 +527,7 @@ async def test_accepted_scoped_patch_requires_whole_app_validation_before_activa
         assert saved_files[relative_path] == (source_bundle / relative_path).read_bytes()
     assert (source_bundle / "ui" / "pages" / "dashboard.yaml").read_text(encoding="utf-8") == source_before
     assert (source_bundle / "modules" / "projects" / "backend" / "service.py").read_text(encoding="utf-8") == source_service_before
-    assert artifact_store.versions[accepted_result.artifact_version_id].lifecycle_status == ArtifactLifecycleStatus.CURRENT
-    assert artifact_store.versions[source_version.id].lifecycle_status == ArtifactLifecycleStatus.SUPERSEDED
+    assert artifact_store.versions[accepted_result.build_record_id].lifecycle_status == BuildRecordStatus.CURRENT
+    assert artifact_store.versions[source_version.id].lifecycle_status == BuildRecordStatus.SUPERSEDED
     assert content_store.put_calls
 

@@ -5,7 +5,7 @@ workspace to measure source health before and after code changes. It is
 intentionally opt-in: command execution requires `confirm_execution=True` and
 a trusted injected runner. The default host subprocess does not run repository
 commands in any auth mode until OS isolation is available. After confirmation,
-the Studio and refinement-harness entry points currently return static checks
+the refinement-harness entry point currently returns static checks
 with required commands marked as skipped.
 
 Related documents:
@@ -22,7 +22,6 @@ Validation answers: "Does this source still compile, lint, and test after the
 last staged change?" It feeds into:
 
 - The App Intelligence Plane's `AppContextVersion.validation_summary`
-- Studio's App Intelligence panel health display
 - The refinement harness as a post-edit quality signal
 
 ---
@@ -141,7 +140,7 @@ The default runner marks otherwise runnable commands `skipped` with
 execution. This also applies in no-auth local and open development modes.
 Static fallback checks may run, but required commands remain incomplete, so
 the result cannot be `passed`. A caller-injected runner is an internal Python
-seam, unavailable through Studio requests and workflow tool schemas. Its owner
+seam, unavailable through workflow tool schemas. Its owner
 must provide OS isolation before using it for untrusted source.
 
 ---

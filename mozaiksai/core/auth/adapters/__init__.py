@@ -26,7 +26,6 @@ from mozaiksai.core.auth.adapters.base import (
 from mozaiksai.core.auth.adapters.jwt_adapter import GenericJWTAdapter, JWTAdapterConfig
 from mozaiksai.core.auth.adapters.registry import (
     get_auth_adapter,
-    list_adapters,
     register_adapter,
 )
 
@@ -38,5 +37,4 @@ __all__ = [
     "JWTAdapterConfig",
     "get_auth_adapter",
     "register_adapter",
-    "list_adapters",
 ]

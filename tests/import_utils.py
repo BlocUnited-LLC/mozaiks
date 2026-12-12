@@ -56,6 +56,16 @@ def import_module_directly(module_name: str):
         sys.modules[module_name] = mod
         spec.loader.exec_module(mod)
         loaded = True
+        # A real import binds the submodule onto its parent package; do the
+        # same, or a parent that was already imported never gets the
+        # attribute and a later monkeypatch.setattr("pkg.sub.name", ...)
+        # fails with "has no attribute" in whichever test runs next (seen in
+        # #1225's CI: tests/test_workflow_tool_replies.py after this helper
+        # loaded mozaiksai.core.workflow.llm_config at collection time).
+        parent_name, _, child = module_name.rpartition(".")
+        parent = sys.modules.get(parent_name) if parent_name else None
+        if parent is not None:
+            setattr(parent, child, mod)
     finally:
         # A module whose body raised is half-initialized; leaving it cached
         # would hand that broken object to the next importer.

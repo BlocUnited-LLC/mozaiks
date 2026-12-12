@@ -89,3 +89,39 @@ def test_the_event_variant_carries_a_typed_modal_target(models: dict) -> None:
     assert models["AppEventAction"].model_validate(
         {"action_type": "event", "label": "Refresh", "event_type": "ui.datatable.refresh"}
     ).modal_id is None
+
+@pytest.mark.parametrize('journey_id', [None, 'draft_review'])
+def test_workflow_action_sequence_selection_roundtrips_to_runtime(models: dict, journey_id: str | None) -> None:
+    from mozaiksai.core.runtime.app.page_schema import AppPageAction as RuntimePageAction
+
+    payload = {'action_type': 'workflow', 'label': 'Plan draft', 'workflow_id': 'DraftPlanner'}
+    if journey_id is not None:
+        payload['journey_id'] = journey_id
+    generated = models['AppWorkflowAction'].model_validate(payload)
+    runtime = RuntimePageAction.model_validate(generated.model_dump(mode="json", exclude_none=True))
+    assert generated.journey_id == runtime.journey_id == journey_id
+    assert runtime.model_dump(exclude_none=True) == {
+        **payload, 'requires_selection': False, 'closes_modal': True,
+    }
+    assert 'journey_id' in models['AppWorkflowTouchpoint'].model_fields
+
+
+@pytest.mark.parametrize('journey_id', ['', 'bad sequence', 'x' * 129])
+def test_runtime_workflow_action_rejects_invalid_sequence_identity(journey_id: str) -> None:
+    from mozaiksai.core.runtime.app.page_schema import AppPageAction as RuntimePageAction
+
+    with pytest.raises(pydantic.ValidationError):
+        RuntimePageAction.model_validate({
+            'action_type': 'workflow', 'label': 'Plan draft', 'workflow_id': 'DraftPlanner',
+            'journey_id': journey_id,
+        })
+
+
+def test_sequence_selection_belongs_to_workflow_actions_only(models: dict) -> None:
+    from mozaiksai.core.runtime.app.page_schema import AppPageAction as RuntimePageAction
+
+    payload = {'action_type': 'navigate', 'label': 'Open', 'href': '/drafts', 'journey_id': 'draft_review'}
+    with pytest.raises(pydantic.ValidationError):
+        RuntimePageAction.model_validate(payload)
+    with pytest.raises(pydantic.ValidationError):
+        models['AppNavigateAction'].model_validate(payload)

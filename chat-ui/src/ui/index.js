@@ -2,9 +2,6 @@
  * @mozaiks/chat-ui/ui — web UI primitives layer
  *
  * Web-safe presentational primitives for Studio, app pages, and custom routes.
- * React Native screen components (MessageBubble, ChatScreen, etc.) are in
- * ui/screens/, ui/components/, and ui/navigation/ but are not exported here
- * to keep the web bundle free of react-native dependencies.
  */
 
 export {
@@ -57,3 +54,5 @@ export {
 
 export { default as OnboardingTour } from './components/OnboardingTour.jsx';
 export { parseOnboardingConfigSource } from './lib/onboardingConfig.js';
+
+export { InAppFeedback } from './components/InAppFeedback.jsx';

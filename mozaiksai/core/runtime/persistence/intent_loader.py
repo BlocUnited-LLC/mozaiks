@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from .collection_writes import DataContractFieldError, canonical_write_fields
+
 DataContract = dict[str, Any]
 DataEntityIndex = dict[tuple[str, str], dict[str, Any]]
 _OWNERSHIP_FIELDS = frozenset({"scope", "entity", "tenancy", "owner_field", "fields"})
@@ -39,6 +41,14 @@ def validate_collection_ownership(collection: dict[str, Any], path: str, *, requ
     if (required or "entity" in collection) and not _is_non_empty_string(collection.get("entity")):
         raise DataContractLoadError(f"{path}.entity must name an explicit surface primary_entities entry")
     tenancy = collection.get("tenancy")
+    grant = collection.get("read_grant")
+    if grant is not None and (
+        grant != "verified_teammate" or tenancy != "per_user" or scope != "app"
+        or not _OWNERSHIP_FIELDS.issubset(collection) or not _is_non_empty_string(collection.get("owner_field"))
+    ):
+        raise DataContractLoadError(
+            f"{path}.read_grant requires 'verified_teammate' on a complete app-scoped per_user collection"
+        )
     if (required or "tenancy" in collection) and (not isinstance(tenancy, str) or tenancy not in {"per_user", "per_workspace", "app_wide"}):
         raise DataContractLoadError(
             f"{path}.tenancy must be one of ['per_user', 'per_workspace', 'app_wide']; "
@@ -147,6 +157,14 @@ def iter_data_contract_collections(
             ownership = _require_object(ownership_value, f"{path}.ownership")
             owner_id = ownership.get("surface_id", group_id) if explicit else collection.get("module_id") or ownership.get("surface_id", group_id)
             owner_kind = ownership.get("surface_kind", group_kind)
+            try:
+                writes = canonical_write_fields(collection)
+            except DataContractFieldError as exc:
+                raise DataContractLoadError(f"{path}: {exc}") from exc
+            if writes is not None:
+                if not owner_id or owner_kind != "module":
+                    raise DataContractLoadError(f"{path}.lifecycle.module_writes requires a module-owned collection")
+                validate_collection_ownership(collection, path)
             if not group_id and "ownership" not in collection:
                 if collection.get("tenancy") in {"per_user", "per_workspace"} and collection.get("owner_field"):
                     raise DataContractLoadError(f"{path}.ownership is required for scoped shared collections")
@@ -196,6 +214,9 @@ def index_data_contract_by_entity(contract: DataContract | None) -> DataEntityIn
     """Index runtime metadata; absent ownership metadata retains physical-name keys."""
     if contract is None:
         return {}
+    if "entities" in contract:
+        # Collections are declared only under surfaces; a stray top-level list fails closed.
+        raise DataContractLoadError("data_contract.entities is not supported; declare collections under surfaces")
     index: DataEntityIndex = {}
 
     def add(key: tuple[str, str], collection: dict[str, Any]) -> None:
@@ -207,16 +228,8 @@ def index_data_contract_by_entity(contract: DataContract | None) -> DataEntityIn
             raise DataContractLoadError(f"Duplicate collection identity {key!r} cannot replace ownership metadata")
         index[key] = collection
 
-    for ordinal, value in enumerate(_require_list(contract.get("entities", []), "data_contract.entities")):
-        path = f"data_contract.entities[{ordinal}]"
-        entity = _require_object(value, path)
-        module_id = str(entity.get("module_id") or "").strip()
-        entity_name = str(entity.get("entity_name") or entity.get("name") or "").strip()
-        if not module_id or not entity_name:
-            raise DataContractLoadError(f"{path} requires module_id and entity_name")
-        add((module_id, entity_name), entity)
     for owner_id, _owner_kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
-        name = collection.get("entity") or collection.get("entity_name") or collection.get("name")
+        name = collection.get("entity") or collection.get("name")
         if owner_id and name:
             add((owner_id, str(name)), collection)
     return index

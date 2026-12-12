@@ -9,7 +9,7 @@ from mozaiksai.core.app_context.store import build_greenfield_app_context_from_a
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,11 +66,12 @@ integrations:
             "path": "SampleApp/app/data/contract.json",
             "content": """
 {
-  "entities": [
+  "version": "1",
+  "surfaces": [
     {
-      "entity_id": "project_phase",
-      "module_id": "projects",
-      "operations": ["read", "write"]
+      "surface_id": "projects",
+      "surface_kind": "module",
+      "collections": [{"name": "project_phases", "entity": "ProjectPhase"}]
     }
   ]
 }
@@ -88,8 +89,8 @@ module_ids:
     ]
 
 
-def _app_bundle() -> ArtifactVersionDoc:
-    return ArtifactVersionDoc(
+def _app_bundle() -> BuildRecord:
+    return BuildRecord(
         _id="av_app_bundle_edges",
         app_id="sample_app",
         build_family="app_bundle",
@@ -171,12 +172,12 @@ def test_integration_client_produces_integration_node_and_module_integration_edg
     assert "uses_integration" in _edge_types_between("module:", "integration:")
 
 
-def test_data_contract_produces_data_entity_and_explicit_read_write_edges() -> None:
+def test_data_contract_produces_data_contract_node() -> None:
     graph = _drafts().app_context_graph
 
-    assert any(node.node_type is GraphNodeType.DATA_ENTITY and node.label == "project_phase" for node in graph.nodes)
-    data_edge_types = _edge_types_between("module:", "data:")
-    assert {"reads", "writes"} <= data_edge_types
+    contract = next(node for node in graph.nodes if node.node_id == "data:data_contract")
+    assert contract.node_type is GraphNodeType.DATA_ENTITY
+    assert contract.metadata["path"] == "data/contract.json"
 
 
 def test_workflow_manifest_explicit_module_id_produces_workflow_module_dependency() -> None:

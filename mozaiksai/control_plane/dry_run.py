@@ -525,25 +525,6 @@ def resolve_execution_profiles(
     )
 
 
-def resolve_dry_run_profiles(
-    *,
-    config: ControlPlaneConfig,
-    requires_replanning: bool,
-    change_class: str | None = None,
-) -> RefinementDryRunProfiles:
-    profiles = resolve_execution_profiles(
-        config=config,
-        requires_replanning=requires_replanning,
-        change_class=change_class,
-    )
-    return RefinementDryRunProfiles(
-        classifier=profiles.classifier,
-        planner_or_codegen=profiles.planner_replanner or profiles.codegen,
-        surface_regeneration=profiles.surface_regeneration,
-        reviewer_validator=profiles.reviewer_validator,
-    )
-
-
 def recommend_next_step(
     *,
     change_class: str,
@@ -902,7 +883,6 @@ __all__ = [
     "neutral_manifest",
     "path_has_secret_marker",
     "recommend_next_step",
-    "resolve_dry_run_profiles",
     "resolve_execution_profiles",
     "requires_human_review",
 ]

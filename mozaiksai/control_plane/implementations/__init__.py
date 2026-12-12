@@ -15,7 +15,6 @@ from .refinement_router import (
     RefinementRequest,
     RefinementRoutingDecision,
     RefinementTriggerRouteResolver,
-    get_refinement_trigger_route_resolver,
 )
 from .scope_proposer import ArtifactScopeProposer, get_scope_proposer
 from .structured_coding_provider import StructuredOutputCodingProvider
@@ -42,7 +41,6 @@ __all__ = [
     "get_coding_worker",
     "get_harness_decision_policy",
     "get_orchestration_control_harness",
-    "get_refinement_trigger_route_resolver",
     "get_scope_proposer",
     "record_provider_event",
     "select_coding_provider",

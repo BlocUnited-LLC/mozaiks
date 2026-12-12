@@ -13,7 +13,6 @@ _paths = import_module_directly("mozaiksai.core.workflow.paths")
 _resources = import_module_directly("mozaiksai.resources")
 get_global_pack_graph_path = _config.get_global_pack_graph_path
 load_global_pack_graph = _config.load_global_pack_graph
-list_workflow_sequences = _config.list_workflow_sequences
 DEFAULT_WORKFLOW_REGISTRY_EXTENDS = _config.DEFAULT_WORKFLOW_REGISTRY_EXTENDS
 discover_workflow_paths = _paths.discover_workflow_paths
 resolve_workflow_path = _paths.resolve_workflow_path
@@ -239,15 +238,6 @@ def test_declared_global_workflows_match_physical_workflow_folders(monkeypatch) 
     }
 
     assert declared.issubset(physical)
-
-
-def test_list_workflow_sequences_returns_declared_sequences(monkeypatch) -> None:
-    _use_repo_factory_workflows(monkeypatch)
-    graph = load_global_pack_graph()
-    assert graph is not None
-    assert [item.id for item in list_workflow_sequences(graph)] == [
-        item.id for item in graph.journeys
-    ]
 
 
 def test_workflows_path_rejects_path_lists(monkeypatch, tmp_path: Path) -> None:

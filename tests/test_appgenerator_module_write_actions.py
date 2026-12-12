@@ -174,6 +174,93 @@ def test_entity_names_project_to_canonical_write_ids():
         canonical_write_action_id("Task", "list")
 
 
+def test_explicit_collection_writes_control_generated_actions_and_each_request_shape():
+    contract = _contract()
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+        {"operation": "update", "fields": ["description"]},
+    ]
+    files = _files(contract)
+    manifest = yaml.safe_load(files[MANIFEST])
+    actions = {action["id"]: action["input_schema"] for action in manifest["actions"]}
+    assert set(actions) == {"create_task", "update_task", "get_tasks", "list_tasks"}
+    assert set(actions["create_task"]["properties"]) == {"title", "description"}
+    assert actions["create_task"]["required"] == ["title"]
+    assert set(actions["update_task"]["properties"]) == {"task_id", "description"}
+    assert actions["update_task"]["required"] == ["task_id"]
+    assert all("def delete_task(" not in files[f"{BACKEND}/{name}.py"] for name in ("handler", "service", "repo"))
+    namespace = {}
+    exec(compile(files[SCHEMAS], SCHEMAS, "exec"), namespace)
+    assert namespace["TaskCreateInput"].__annotations__.keys() == {"title", "description"}
+    assert namespace["TaskUpdateInput"].__annotations__.keys() == {"description"}
+    supplied = {"title": "Title", "description": "Edit", "priority": "high", "is_completed": True}
+    assert namespace["task_create_values"](supplied) == {
+        "title": "Title", "description": "Edit", "priority": "normal", "is_completed": False,
+    }
+    assert namespace["task_update_changes"](supplied) == {"description": "Edit"}
+    assert namespace["task_hook_values"](supplied, "update") == {"description": "Edit"}
+    assert namespace["task_hook_values"](supplied, "create") == namespace["task_create_values"](supplied)
+    surface = {"surface_id": MODULE, "surface_kind": "module", "owner": "app", "primary_entities": ["Task"]}
+    assert set(canonical_write_actions_for_surface(surface, contract)) == {"create_task", "update_task"}
+    assert materialize_module_actions(files, app_build_plan=_plan(), data_contract=contract) == {}
+
+
+def test_explicit_empty_collection_writes_leave_only_reads_and_declared_custom_actions():
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = []
+    assert set(_actions(_closed(contract=contract))) == {"get_tasks", "list_tasks"}
+    with pytest.raises(ValueError, match="remove canonical actions.*delete_task"):
+        _closed(_output([{"id": "delete_task", "handler_method": "remove_task"}]), contract)
+
+
+def test_worker_cannot_add_retained_fields_to_an_operation_with_an_explicit_allowlist():
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = [{"operation": "update", "fields": ["description"]}]
+    previous = _actions(_closed())["update_task"]
+    with pytest.raises(ValueError, match="remove input fields.*priority.*lifecycle.module_writes"):
+        _closed(_output([previous]), contract)
+
+
+async def test_explicit_write_limits_hold_after_in_place_service_hooks(tmp_path, monkeypatch):
+    from mozaiksai.core.runtime.composition.module_authority import ModuleDispatchAuthority
+    from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor, ModuleRequest
+
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title"]}, {"operation": "update", "fields": ["description"]},
+    ]
+    hooks = ("async def before_create_task(ctx, values):\n    values['priority'] = 'high'\n"
+             "async def before_update_task(ctx, record, changes):\n    changes['priority'] = 'high'\n")
+    files = _files(contract, {f"{BACKEND}/service.py": hooks})
+    handler, _ = _import_backend(tmp_path, monkeypatch, files, "scoped_hook_backend")
+    actions = handler.TaskManagementHandler()
+    manifest = yaml.safe_load(files[MANIFEST])["actions"]
+    assert "delete_task" not in {a["id"] for a in manifest} and not hasattr(actions, "delete_task")
+    executor = ModuleExecutor()
+    monkeypatch.setattr(executor, "_emit_dispatch_audit", AsyncMock())
+    executor.register(MODULE, actions, action_method_map={a["id"]: a["handler_method"] for a in manifest},
+                      action_schemas={a["id"]: {"input": a["input_schema"], "output": a["output_schema"]} for a in manifest})
+    storage = _RawCollection()
+    ctx = _context(storage, "author")
+    authority = ModuleDispatchAuthority(kind="authenticated_user", permission_mode="enforce", reason="test request", actor_id="author")
+
+    async def run(action, **params):
+        return await executor.execute(ModuleRequest(module=MODULE, action=action, params=params,
+                                                    app_id="app", user_id="author", authority=authority), context=ctx)
+
+    assert (await run("create_task", title="Start", priority="high")).error_code == "INVALID_PARAMS"
+    assert not storage.rows
+    assert (await run("create_task", title="Start")).success
+    assert storage.rows[0]["priority"] == "normal"
+    identity = {"task_id": storage.rows[0]["task_id"]}
+    await ctx.persistence.collection(MODULE, "tasks").update_one(identity, {"$set": {"priority": "low"}})
+    assert (await run("update_task", **identity, description="Changed", priority="high")).error_code == "INVALID_PARAMS"
+    assert (await run("update_task", **identity, description="Changed")).success
+    assert (storage.rows[0]["description"], storage.rows[0]["priority"]) == ("Changed", "low")
+    assert (await run("delete_task", **identity)).error_code == "ACTION_NOT_FOUND"
+
+
 @pytest.mark.parametrize("tenancy", ["per_user", "per_workspace", "app_wide"])
 def test_canonical_writes_are_constructed_from_the_contract(tenancy):
     actions = _actions(_closed(contract=_contract(tenancy)))
@@ -275,8 +362,54 @@ def test_authored_restricted_surfaces_on_owner_scoped_writes_are_kept_not_widene
 @pytest.mark.parametrize("surface", ["public", "public_readonly"])
 def test_anonymous_surfaces_on_canonical_writes_fail_closed(surface):
     output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": surface}])
-    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed"):
+    with pytest.raises(ValueError, match=f"declares api_surface '{surface}'; anonymous canonical writes are never constructed") as error:
         _closed(output, _contract())
+    # Live runs 21-25 (2026-12-04): a no-sign-in app's first plan declared create_note public and lost a
+    # repair round. A deployed AUTH_ANON_ACCESS=public app served a null-surface create to an anonymous visitor.
+    assert ("Keep api_surface null: it serves signed-in users, and in an app without sign-in "
+            "(app.json.authRequired false) every visitor reaches it as the anonymous user.") in str(error.value)
+
+
+@pytest.mark.parametrize("plan_extra, access_policy, refusal", [
+    ({"auth_strategy": "public"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "basic-login"}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "role-based", "roles": ["editor"]}, None, "anonymous canonical writes are never constructed"),
+    ({"auth_mode": "public_self_signup"}, None, "anonymous canonical writes are never constructed"),
+    ({}, {"roles": [{"role_id": "member", "label": "Member", "description": "Member"}], "grants": []},
+     "anonymous canonical writes are never constructed"),
+    ({"auth_strategy": "not-a-strategy"}, None, "auth_strategy must be public, basic-login"),
+])
+def test_an_anonymous_surface_on_an_app_wide_write_is_refused_in_every_app(plan_extra, access_policy, refusal):
+    """F18 is prevented up front ([APP SIGN-IN] for the module author), never by rewriting the surface.
+
+    Whether an app ends up with sign-in also depends on the app manifest and
+    on reusable packs, which the write closure cannot see, so it always refuses.
+    """
+    output = _output([{"id": "create_task", "handler_method": "create_task", "api_surface": "public"}])
+    with pytest.raises(ValueError, match=refusal):
+        close_module_actions(
+            output, app_build_plan={**_plan(), **plan_extra}, data_contract=_contract("app_wide"),
+            access_policy=access_policy,
+        )
+
+
+@pytest.mark.parametrize("plan, contract, policy, expected", [
+    ({"auth_strategy": "public"}, "app_wide", None, True),
+    ({"auth_strategy": None}, None, {"roles": [], "grants": []}, True),
+    ({}, "app_wide", None, False),
+    ({"auth_strategy": "basic-login"}, "app_wide", None, False),
+    ({"auth_strategy": "public", "roles": ["editor"]}, "app_wide", None, False),
+    ({"auth_strategy": "public", "auth_mode": "invite_only"}, "app_wide", None, False),
+    ({"auth_strategy": "public"}, "per_user", None, False),
+    ({"auth_strategy": "public"}, "app_wide", {"roles": [{"role_id": "member"}], "grants": []}, False),
+    ({"auth_strategy": "public"}, "app_wide", ["not", "a", "policy"], False),
+])
+def test_an_app_has_no_sign_in_only_when_every_input_the_auth_scaffold_reads_agrees(plan, contract, policy, expected):
+    from mozaiksai.core.workflow.generator_support.code_files import app_has_no_sign_in
+
+    plan = {**_plan(), **plan} if plan else {}
+    data_contract = None if contract is None else _contract(contract)
+    assert app_has_no_sign_in(plan, data_contract, policy) is expected
 
 
 def test_app_wide_authored_permissions_on_canonical_writes_fail_closed():
@@ -575,6 +708,76 @@ def test_model_authored_canonical_crud_is_replaced_and_hooks_are_kept():
     assert "async def before_create_task" in files[f"{BACKEND}/service.py"]
 
 
+def test_placeholder_hooks_return_none_explicitly_and_real_hooks_are_kept():
+    # Live run 28a (2026-12-05): an after_create hook that only held `pass`
+    # failed the runtime-code gate and its repair was lost. A hook returning
+    # None changes nothing, so the placeholder becomes that explicit return.
+    import ast
+
+    from factory_app.workflows.AppGenerator.tools.app_validation import (
+        _backend_pass_statement_failures,
+    )
+
+    authored = {
+        f"{BACKEND}/service.py": (
+            "async def after_create_task(ctx, record):\n    pass\n\n\n"
+            "async def before_update_task(ctx, record, changes):\n    \"\"\"Nothing to adjust.\"\"\"\n    ...\n\n"
+            "async def after_delete_task(ctx, record): pass\n\n"
+            "async def before_create_task(ctx, values):\n    return {**values, 'title': values['title'].strip()}\n\n"
+            "async def after_update_task(ctx, record, changes):\n    await ctx.emit('task.touched', record)\n\n"
+            "def helper():\n    pass\n"
+        ),
+    }
+    path = f"{BACKEND}/service.py"
+    service = _files(model_files=authored)[path]
+    tree = ast.parse(service)
+    hooks = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
+    for name in ("after_create_task", "before_update_task", "after_delete_task"):
+        last = hooks[name].body[-1]
+        assert isinstance(last, ast.Return) and isinstance(last.value, ast.Constant) and last.value.value is None
+        assert not any(isinstance(node, ast.Pass) for node in ast.walk(hooks[name]))
+    assert ast.get_docstring(hooks["before_update_task"]) == "Nothing to adjust."
+    assert "async def before_create_task" in service and "async def after_update_task" in service
+    assert "def helper():\n    pass" in service  # Only write hooks are the canonical service's to normalize.
+    flagged = [failure["error"] for failure in _backend_pass_statement_failures(path, tree)]
+    assert len(flagged) == 1 and "function 'helper'" in flagged[0]
+
+
+@pytest.mark.parametrize("caller", [
+    "async def notify(ctx, record):\n    return await after_create_task(ctx, record)\n",
+    "async def notify(ctx, record):\n    return await globals().get('after_create_task')(ctx, record)\n",
+])
+def test_a_placeholder_hook_stays_callable_by_any_caller(caller):
+    """Codex review of #1194: removing a no-op hook broke a direct await, an import from another
+    module, and an authored globals().get call. The hook now always stays."""
+    import asyncio
+
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "async def after_create_task(ctx, record):\n    pass\n\n\n" + caller
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert "pass" not in normalized
+    namespace: dict = {}
+    exec(compile(normalized, "service.py", "exec"), namespace)  # noqa: S102 - the test's own fixed source
+    assert asyncio.run(namespace["notify"](None, {"task_id": "t1"})) is None
+    assert normalize_placeholder_write_hooks(f"{BACKEND}/service.py", "x = (", ["task"]) == "x = ("
+
+
+def test_placeholder_hook_rewrite_counts_lines_as_python_does():
+    """Codex review of #1194 at 538cbbc4b: str.splitlines also splits at a form feed in a comment,
+    which shifted the rewrite onto the wrong line and produced an IndentationError."""
+    from mozaiksai.core.workflow.generator_support.module_write_actions import (
+        normalize_placeholder_write_hooks,
+    )
+
+    source = "# notes\f continued\nasync def after_create_task(ctx, record):\n    pass\n\n\nVALUE = 1\n"
+    normalized = normalize_placeholder_write_hooks(f"{BACKEND}/service.py", source, ["task"])
+    assert normalized == "# notes\f continued\nasync def after_create_task(ctx, record):\n    return None\n\n\nVALUE = 1\n"
+    compile(normalized, "service.py", "exec")
+
+
 class _Cursor:
     def __init__(self, rows):
         self.rows = deepcopy(rows)
@@ -777,6 +980,54 @@ async def test_generated_writes_scope_stamp_and_hook_through_the_real_adapter(tm
     assert [row["task_id"] for row in (await handler.list_tasks(user_a))["items"]] == [second["item"]["task_id"]]
     with pytest.raises(PersistenceScopeError):
         await user_b.persistence.collection(MODULE, "tasks").insert_one({owner: "a", "task_id": "forged"})
+
+
+@pytest.mark.asyncio
+async def test_shared_reads_reach_the_runtime_filter_but_mutation_hooks_load_only_the_owner_record(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    files = _files(contract)
+    handler_module, service = _import_backend(tmp_path, monkeypatch, files, "shared_tasks")
+    handler = handler_module.TaskManagementHandler()
+    record = {"task_id": "row", "user_id": "author", "title": "Shared"}
+    collection = SimpleNamespace(
+        find_one=AsyncMock(side_effect=lambda query: record if query == {"task_id": "row"} else None),
+        count=AsyncMock(return_value=1), aggregate=AsyncMock(return_value=[record]),
+    )
+    ctx = SimpleNamespace(persistence=SimpleNamespace(
+        app_id="app", principal=PersistencePrincipal(user_id="reader"),
+        collection=lambda module, name: collection,
+    ))
+    assert (await handler.get_tasks(ctx, id="row"))["item"]["title"] == "Shared"
+    assert (await handler.list_tasks(ctx))["items"][0]["title"] == "Shared"
+    collection.count.assert_awaited_once_with({})
+    assert collection.aggregate.await_args.args[0][0] == {"$match": {}}
+    before = AsyncMock()
+    monkeypatch.setattr(service, "before_update_task", before, raising=False)
+    with pytest.raises(ModuleRecordNotFoundError):
+        await handler.update_task(ctx, task_id="row", title="Changed")
+    collection.find_one.assert_awaited_with({"task_id": "row", "user_id": "reader"})
+    before.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shared_and_owned_domain_id_collision_returns_the_written_row(tmp_path, monkeypatch):
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    _import_backend(tmp_path, monkeypatch, _files(contract), "shared_ids")
+    repo = importlib.import_module("shared_ids.repo")
+    raw = _RawCollection()
+    await raw.insert_one({"task_id": "same", "user_id": "teammate", "title": "Shared"})
+    ctx = _context(raw, "owner")
+    scoped = ctx.persistence.collection(MODULE, "tasks")
+    # The grantee's readable view contains both records. The normal mutation
+    # methods on this adapter still scope writes to its authenticated owner.
+    monkeypatch.setattr(scoped, "find_one", raw.find_one)
+    created = await repo.create_task(ctx, {"task_id": "same", "title": "Mine"})
+    assert created["user_id"] == "owner" and created["title"] == "Mine"
+    updated = await repo.update_task(ctx, "same", {"title": "Edited"})
+    assert updated["user_id"] == "owner" and updated["title"] == "Edited"
+    assert raw.rows[0]["title"] == "Shared"
 
 
 @pytest.mark.asyncio
@@ -1271,3 +1522,83 @@ async def test_create_hook_returning_a_foreign_owner_is_rejected_by_the_runtime(
     with pytest.raises(PersistenceScopeError, match="cannot override ownership field 'user_id'"):
         await handler_module.TaskManagementHandler().create_task(_context(raw, "a"), title="One")
     assert raw.rows == []
+
+
+def test_a_restricted_app_wide_write_takes_its_reviewed_request_from_code(caplog):
+    """Run 62 (2026-12-07): a gated create_tool typed an optional image_url as nullable,
+    was told the exact reviewed request, and typed it again with no attempt left. The
+    request a reviewed lifecycle.module_writes fixes is now written by code, keeping
+    the worker's authored access."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    contract = _contract("app_wide")
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+        {"operation": "update", "fields": ["title", "description"]},
+        {"operation": "delete", "fields": []},
+    ]
+    declared = []
+    for name, operation in zip(WRITES, ("create", "update", "delete"), strict=True):
+        request = deepcopy(approved_write_request(collection, operation))
+        typed = {"type": "object", "description": None, "items_type": None, "properties": [
+            {"name": field, "type": spec["type"], "required": field in request.get("required", []),
+             "description": None, "enum_values": spec.get("enum") or [], "items_type": None,
+             # Like run 62's image_url: the optional field typed as nullable.
+             **({"nullable": True} if field == "description" else {})}
+            for field, spec in request["properties"].items()
+        ]}
+        declared.append({
+            "id": name, "description": name, "handler_method": name, "ask_context_safe": False, "emits": [],
+            "api_surface": None, "permissions": [], "input_schema": typed,
+            "output_schema": {"type": "object", "properties": [], "description": None, "items_type": None},
+        })
+    output = _output([{"id": "archive_task", "handler_method": "archive_task", "api_surface": "admin_internal"}, *declared])
+    output["module_contract"]["module_yaml"]["actions"].extend(
+        action for action in _actions(_closed()).values() if action["id"] in {"get_tasks", "list_tasks"}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        closed = _closed(output, contract, subscription_contract=subscription_contract(MODULE, *WRITES))
+
+    actions = _actions(closed)
+    for name, operation in zip(WRITES[:2], ("create", "update"), strict=True):
+        assert actions[name]["input_schema"] == approved_write_request(collection, operation)
+        assert (actions[name]["handler_method"], actions[name]["api_surface"]) == (name, None)  # authored access kept
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == list(WRITES[:2])
+    assert all("cannot be nullable" in line for line in logged)
+
+
+def test_a_restricted_app_wide_write_replaces_a_raw_request_it_cannot_import(caplog):
+    """Codex review of d691b0ddd: the app-wide site also replaces an unsupported raw schema."""
+    from mozaiksai.core.runtime.persistence.collection_writes import approved_write_request
+
+    contract = _contract("app_wide")
+    collection = contract["surfaces"][0]["collections"][0]
+    collection["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+        {"operation": "update", "fields": ["title", "description"]},
+        {"operation": "delete", "fields": []},
+    ]
+    declared = []
+    for name, operation in zip(WRITES, ("create", "update", "delete"), strict=True):
+        request = deepcopy(approved_write_request(collection, operation))
+        if operation == "create":
+            request["additionalProperties"] = True
+        declared.append({
+            "id": name, "description": name, "handler_method": name, "ask_context_safe": False, "emits": [],
+            "api_surface": None, "permissions": [], "input_schema": request,
+            "output_schema": {"type": "object", "properties": [], "description": None, "items_type": None},
+        })
+    output = _output([{"id": "archive_task", "handler_method": "archive_task", "api_surface": "admin_internal"}, *declared])
+    output["module_contract"]["module_yaml"]["actions"].extend(
+        action for action in _actions(_closed()).values() if action["id"] in {"get_tasks", "list_tasks"}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        closed = _closed(output, contract, subscription_contract=subscription_contract(MODULE, *WRITES))
+
+    assert _actions(closed)[WRITES[0]]["input_schema"] == approved_write_request(collection, "create")
+    logged = [r.getMessage() for r in caplog.records if "CANONICAL_WRITE_REQUEST_NORMALIZED" in r.getMessage()]
+    assert [line.split("action=", 1)[1].split(" ", 1)[0] for line in logged] == [WRITES[0]]

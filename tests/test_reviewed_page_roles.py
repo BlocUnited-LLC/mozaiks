@@ -86,6 +86,8 @@ def test_page_only_restriction_is_visible_and_owner_reviewed_before_save(monkeyp
         persistence[2].assert_not_awaited()
         assert "Page /reports: requires a verified role of Member (member)." in payload["checkpoints"]
         assert "Login does not assign roles" in payload["summary"]
+        assert "Login does not assign roles." in payload["permissions_breakdown"]["access"]
+        assert "Member can open reports." in payload["permissions_breakdown"]["access"]
         return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
     ui = AsyncMock(side_effect=approve)
     monkeypatch.setattr(save_design_doc, "use_ui_tool", ui)
@@ -205,6 +207,15 @@ def test_custom_route_uses_existing_single_role_projection_and_rejects_drift():
     with pytest.raises(ValueError, match="multiple roles"):
         validate_design_page_roles({"pages": [{"route": "/reports", "roles": ["member", "reviewer"],
                                               "ui_surface": "custom_react_page"}]}, POLICY)
+
+
+@pytest.mark.parametrize("body", ["!!bool invalid", "!!float ''", "name: X\nroute: !!bool nope"])
+@pytest.mark.parametrize("path", ["ui/pages/reports.yaml", "config/auth.yaml"])
+def test_a_malformed_yaml_tag_is_reported_not_raised(path, body):
+    """PyYAML raises KeyError or IndexError on these tags; the bundle scan must report them, not crash."""
+    files = {"app.json": '{"authRequired":true}', path: body}
+    errors = _scan_reviewed_page_roles(files, _context(["member"]))
+    assert len(errors) == 1 and errors[0].startswith("Reviewed page role restrictions: invalid YAML:"), errors
 
 
 @pytest.mark.parametrize("key", ["roles", "requiredRole"])

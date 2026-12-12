@@ -521,9 +521,27 @@ def test_agentgenerator_preserves_workflow_metering_without_selling_workflow_fea
     assert "OSS runtime token wallet primitives" in agents_text
 
 
+def _designer_reply(output):
+    from mozaiksai.core.workflow.outputs.runtime_validation import validate_agent_structured_output
+    from mozaiksai.core.workflow.outputs.structured import build_models_from_config
+
+    spec = _read_yaml(SUBSCRIPTION_WORKFLOW / "structured_outputs.yaml")
+    models = build_models_from_config(spec["models"], exact_model_ids=frozenset(spec["models"]))
+    registry = {agent: models[model] for agent, model in spec["registry"].items()}
+    return validate_agent_structured_output(
+        agent_name="ContractDesignerAgent", reply=output, structured_registry=registry,
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read_only", [False, True])
-async def test_save_subscription_contract_validates_and_persists_provider_neutral_config(monkeypatch: pytest.MonkeyPatch, read_only: bool) -> None:
+@pytest.mark.parametrize(
+    "price",
+    [None, {"amount_cents": 1800, "currency": "usd", "interval": "month", "display": "Member rate"}],
+)
+async def test_save_subscription_contract_validates_and_persists_provider_neutral_config(
+    monkeypatch: pytest.MonkeyPatch, read_only: bool, price: dict | None,
+) -> None:
     from factory_app.workflows.SubscriptionContractDesigner.tools import (
         save_subscription_contract as module,
     )
@@ -550,6 +568,25 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
         "structured_output": _sample_contract(),
     }
 
+    if price is not None:
+        context["structured_output"]["subscription_config_file"]["plans"][1]["price"] = price
+    if read_only:
+        from tests.factory_export_fixture import summary_record
+
+        payload = {
+            "surface_map": context["design_surface_map"], "experience_spec": {"pages": []},
+            "access_policy_review": {"status": "not_required", "target_app_id": "app_test",
+                                     "build_id": context["run_build_binding"]["build_id"]},
+        }
+        design = summary_record("design_docs", payload, app="app_test", user="user_1")
+        context.update(design_docs_artifact_version_id=design.id, experience_spec=payload["experience_spec"])
+        # Loading another workflow's tools reloads the shared helpers, so a fresh import of
+        # subscription_contract_context can differ from the copy the save tool calls. Patch that copy.
+        monkeypatch.setitem(module.subscription_design_context.__globals__, "get_artifact_store", lambda: SimpleNamespace(
+            get_build_record=AsyncMock(return_value=design)))
+    reply = _designer_reply(context["structured_output"])
+    assert reply.validation_passed, reply.error
+    context["structured_output"] = reply.structured_data
     if read_only:
         from mozaiksai.core.workflow.context.frozen import freeze
         context["structured_output"] = freeze(context["structured_output"])
@@ -572,11 +609,22 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
     assert config.add_on_products[0].add_on_id == "priority_review"
     assert config.add_on_products[0].price is not None
     assert config.add_on_products[0].price.amount_cents == 2500
-    assert config.add_on_products_for_group("services")[0].add_on_id == "priority_review"
     assert config.pricing_catalog is not None
     assert config.pricing_catalog.default_group_id == "platform"
     assert config.pricing_catalog.groups[1].group_id == "ai_usage"
     assert config.usage_charge_policies[0].markup_percent == 35
+    from factory_app.workflows.AppGenerator.tools.materialize_app_config_contracts import (
+        _materialize_subscriptions_yaml,
+    )
+
+    rendered = _materialize_subscriptions_yaml(context_variables=context)
+    assert SubscriptionsConfig.model_validate(yaml.safe_load(rendered)) == config
+    assert config.plans[0].price is None
+    if price is not None:
+        assert config.plans[1].price.model_dump() == price
+        assert review_payload["plans"][1]["price"] == price
+    else:
+        assert config.plans[1].price is None
     assert config.plans[1].token_allowances[0].amount == 250000
     assert config.plans[0].capabilities == ["feature.module.reports.generate_report"]
     assert config.plans[0].usage_limits[0].capability_id == "feature.module.reports.generate_report"
@@ -594,7 +642,9 @@ async def test_save_subscription_contract_validates_and_persists_provider_neutra
 
     assert persisted["artifact_kind"] == "subscription_contract"
     assert persisted["artifact_key"] == "subscription_contract"
-    assert persisted["input_artifact_kinds"] == ("concept", "design_docs")
+    assert context["subscription_contract_artifact_version_id"] == "av_subscription_contract"
+    assert persisted["input_artifact_kinds"] == (("concept",) if read_only else ("concept", "design_docs"))
+    assert persisted["canonical_inputs_version"] == ({"design_docs": context["design_docs_artifact_version_id"]} if read_only else None)
 
 
 @pytest.mark.asyncio
@@ -635,6 +685,50 @@ async def test_save_subscription_contract_blocks_downstream_context_when_review_
     assert context["subscription_contract"] is None
     assert context["subscription_contract_files"] == []
     assert context["subscription_contract_review_status"] == "changes_requested"
+
+
+@pytest.mark.parametrize(
+    "field,value", [("amount_cents", 0), ("currency", "US"), ("interval", "forever"), ("provider_price_id", "private")],
+)
+def test_invalid_recurring_price_is_rejected_before_review(field, value) -> None:
+    from factory_app.workflows.SubscriptionContractDesigner.tools.save_subscription_contract import (
+        normalize_subscription_contract,
+    )
+
+    output = _sample_contract()
+    price = {"amount_cents": 1800, "currency": "usd", "interval": "month", field: value}
+    output["subscription_config_file"]["plans"][1]["price"] = price
+    reply = _designer_reply(output)
+    if field in {"provider_price_id", "interval"}:
+        assert not reply.validation_passed
+        assert field in reply.error
+    else:
+        assert reply.validation_passed
+        with pytest.raises(ValueError, match=field):
+            normalize_subscription_contract(reply.structured_data, {"design_surface_map": _sample_design_surface_map()})
+
+
+@pytest.mark.asyncio
+async def test_priced_contract_cannot_be_saved_without_owner_review(monkeypatch) -> None:
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+
+    output = _sample_contract()
+    output["subscription_config_file"]["plans"][1]["price"] = {"amount_cents": 1800}
+    persist = AsyncMock()
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    context = {
+        **factory_context({"app_id": "app_test"}),
+        "structured_output": output,
+        "design_surface_map": _sample_design_surface_map(),
+        "coding_participation": "autonomous",
+    }
+    result = await module.save_subscription_contract(context)
+    assert result["review_status"] == "blocked"
+    assert context["subscription_contract"] is None
+    assert context["subscription_contract_files"] == []
+    persist.assert_not_awaited()
 
 
 def test_transition_graph_routes_changes_requested_back_to_designer() -> None:
@@ -951,6 +1045,50 @@ def _no_contract_output() -> dict:
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrong_parent", [False, True])
+async def test_app_contract_revision_subscription_uses_selected_concept_design_and_parent(monkeypatch, wrong_parent):
+    from factory_app.workflows._shared import revision_app_source
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core import artifacts
+    from mozaiksai.core.artifacts.models import BuildRecord
+    from tests.factory_export_fixture import draft_inputs
+
+    records, context = draft_inputs(app="app_test", user="user_1")
+    original = {"design_docs": "approved-design", "subscription_contract": "approved-subscription"}
+    source = BuildRecord(id="approved-app", app_id="app_test", build_family="app_bundle", build_key="app_bundle",
+                         version_number=1, lineage_root_id="approved-app", lifecycle_status="current", validation_status="passed",
+                         canonical_inputs_version=original, commit_metadata={"author_user_id": "user_1",
+                         "metadata": {"target_app_id": "app_test", "build_registry_id": "reg"}})
+    records[source.id] = source
+    design = records[context["design_docs_artifact_version_id"]]
+    design.parent_build_record_id = "other-design" if wrong_parent else original["design_docs"]
+    design.canonical_inputs_version = {"concept": "approved-concept"}
+    context.update(user_id="user_1", coding_participation="autonomous", structured_output=_no_contract_output(),
+                   change_intent={"requires_app_contract_revision": True}, workflow_sequence="design_revision",
+                   refinement_request_meta={"build_family": "app_bundle", "build_record_id": source.id,
+                                            "extra": {"canonical_inputs_version": dict(original)}})
+    store = SimpleNamespace(get_build_record=AsyncMock(side_effect=lambda *, app_id, build_record_id: records[build_record_id]))
+    monkeypatch.setattr(artifacts, "get_artifact_store", lambda: store)
+    monkeypatch.setattr(revision_app_source, "get_artifact_store", lambda: store)
+    monkeypatch.setattr(module, "subscription_design_context", AsyncMock(return_value=context))
+    persist = AsyncMock(return_value=SimpleNamespace(id="revised-subscription"))
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    if wrong_parent:
+        with pytest.raises(ValueError, match="did not descend"):
+            await module.save_subscription_contract(context)
+        persist.assert_not_awaited()
+    else:
+        assert (await module.save_subscription_contract(context))["success"]
+        saved = persist.await_args.kwargs
+        assert saved["draft_only"] and saved["resolve_current_parent"] is False
+        assert saved["parent_version_id"] == "approved-subscription"
+        assert saved["input_artifact_kinds"] == ()
+        assert saved["canonical_inputs_version"] == {"concept": "approved-concept", "design_docs": design.id}
+
+
 def _live_designer_context(*, blueprint: dict | None, monetization_enabled: bool, output: dict, chat_id: str | None = "chat_1"):
     """What the tool really receives: a bridge under an overlay, frozen on read."""
     from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
@@ -975,7 +1113,7 @@ def _live_designer_context(*, blueprint: dict | None, monetization_enabled: bool
     return StructuredOutputOverlay(ContextVariablesBridge(data), output)
 
 
-def _live_designer_context_with(extra: dict, **kwargs):  # noqa: ANN001, ANN003
+def _live_designer_context_with(extra: dict, **kwargs):
     """Same as _live_designer_context, with extra declared state seeded."""
     from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
@@ -1011,7 +1149,7 @@ async def test_a_brownfield_path_is_not_forced_to_a_contract(monkeypatch: pytest
     assert result["contract_required"] is False
 
 
-def _refuse_review_and_persistence(monkeypatch: pytest.MonkeyPatch, module) -> None:  # noqa: ANN001
+def _refuse_review_and_persistence(monkeypatch: pytest.MonkeyPatch, module) -> None:
     async def _no_review(*args, **kwargs):
         raise AssertionError("the guard must fire before the review UI is shown")
 

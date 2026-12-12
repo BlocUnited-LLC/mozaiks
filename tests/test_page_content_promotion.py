@@ -100,7 +100,7 @@ def test_unparseable_content_is_passed_through() -> None:
     assert normalize_planned_page_content(broken, path="ui/pages/x.yaml") == broken
 
 
-from mozaiksai.core.workflow.generator_support.page_plan_utils import (  # noqa: E402
+from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     align_page_name_with_file,
 )
 

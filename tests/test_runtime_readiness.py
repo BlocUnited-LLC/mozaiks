@@ -5,8 +5,6 @@ from mozaiksai.core.runtime.readiness import (
     checks_from_readiness_requirements,
     evaluate_readiness_checks,
     evaluate_readiness_requirements,
-    non_false_env,
-    truthy_env,
 )
 
 
@@ -88,7 +86,10 @@ def test_readiness_evaluator_supports_custom_env_validators() -> None:
             )
         ],
         env=_env({"AUTH_ENABLED": "false", "FEATURE_ENABLED": "off"}),
-        validators={"AUTH_ENABLED": non_false_env, "FEATURE_ENABLED": truthy_env},
+        validators={
+            "AUTH_ENABLED": lambda value: value != "false",
+            "FEATURE_ENABLED": lambda value: value == "on",
+        },
     )
 
     check = result["checks"][0]

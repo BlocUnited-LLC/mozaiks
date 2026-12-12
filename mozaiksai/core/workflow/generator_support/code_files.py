@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Any
@@ -37,7 +38,6 @@ _MODULE_CONTRACT_FILENAMES = {
     "events.yaml",
     "fixtures.yaml",
     "notifications.yaml",
-    "policy_hooks.yaml",
     "profile.yaml",
     "relationships.yaml",
     "reactions.yaml",
@@ -50,7 +50,6 @@ _MODULE_CONTRACT_OUTPUT_PATHS = {
     "fixtures_yaml": "contracts/fixtures.yaml",
     "reactions_yaml": "contracts/reactions.yaml",
     "notifications_yaml": "contracts/notifications.yaml",
-    "policy_hooks_yaml": "contracts/policy_hooks.yaml",
     "settings_yaml": "contracts/settings.yaml",
     "admin_yaml": "contracts/admin.yaml",
     "profile_yaml": "contracts/profile.yaml",
@@ -129,6 +128,22 @@ def planned_page_path(page: dict[str, Any]) -> str:
     if page.get("ui_surface") == "custom_react_page":
         return f"ui/pages/custom/{stem}.jsx"
     return f"ui/pages/{stem}.yaml"
+
+
+def page_path_collisions(pages: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Page files that more than one page materializes to, with those pages' routes.
+
+    A page file is named from the last segment of its route, so ``/shifts``
+    and ``/manage/shifts`` are the same file (mozaiks#1198 run 50).
+    """
+    routes: dict[str, list[str]] = {}
+    for page in pages:
+        routes.setdefault(planned_page_path(page), []).append(str(page.get("route") or page.get("name") or ""))
+    return {path: found for path, found in routes.items() if len(found) > 1}
+
+
+def describe_page_path_collisions(collisions: dict[str, list[str]]) -> str:
+    return "; ".join(f"{' and '.join(routes)} both become {path}" for path, routes in sorted(collisions.items()))
 
 
 def _build_custom_route_manifest_json(custom_route_bundle: dict[str, Any]) -> dict[str, Any]:
@@ -415,6 +430,29 @@ def data_contract_requires_auth(data_contract: Any) -> bool:
     )
 
 
+def app_has_no_sign_in(app_build_plan: Any, data_contract: Any, access_policy: Any = None) -> bool:
+    """Whether the approved inputs leave the app without sign-in (app.json.authRequired false).
+
+    Mirrors the auth scaffold's final decision: an auth strategy that needs
+    login, an auth_mode, an owned collection or a role in the reviewed access
+    policy each give the app sign-in. An empty plan, an invalid strategy or an
+    unreadable access policy is never taken as "no sign-in".
+    """
+    plan = app_build_plan
+    if not isinstance(plan, Mapping) or not plan or plan.get("auth_mode") is not None:
+        return False
+    try:
+        if auth_required_from_strategy(
+            plan.get("auth_strategy"), roles=plan.get("roles"), field="app_build_plan.auth_strategy",
+        ):
+            return False
+    except ValueError:
+        return False
+    if access_policy is not None and (not isinstance(access_policy, Mapping) or access_policy.get("roles")):
+        return False
+    return not data_contract_requires_auth(data_contract)
+
+
 def materialize_collection_auth(
     files: dict[str, str], *, data_contract: Any = None,
 ) -> dict[str, str]:
@@ -432,6 +470,51 @@ def materialize_collection_auth(
         return files
     manifest["authRequired"] = True
     return {**files, "app.json": json.dumps(manifest, indent=2, ensure_ascii=False)}
+
+
+def materialize_public_page_auth(
+    files: dict[str, str], *, preserved_paths: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Write ``meta.requiresAuth: false`` on the pages of an app without sign-in that leave it out or null.
+
+    A page requires sign-in unless it says otherwise, and an app without sign-in
+    offers no way to sign in, so such a page could never open (live run 20,
+    2026-12-04: a blank preview that validation passed). Making it public is the
+    only outcome the auth contract leaves. Any other explicit value stays for
+    review to refuse: the shell opens a page without sign-in only when it is
+    exactly ``false``. ``preserved_paths`` keep their bytes: pages a
+    selected pack ships from verified templates, and pages a revision carries
+    unchanged from its baseline. Run after :func:`materialize_collection_auth`.
+    """
+    raw_manifest = files.get("app.json")
+    if not raw_manifest:
+        return files
+    try:
+        manifest = json.loads(raw_manifest)
+    except ValueError:
+        return files  # The auth contract scanner reports a malformed app.json.
+    if not isinstance(manifest, dict) or manifest.get("authRequired") is True:
+        return files
+    updated = dict(files)
+    for path, content in files.items():
+        parts = PurePosixPath(path).parts
+        if len(parts) != 3 or parts[:2] != ("ui", "pages") or not path.endswith(".yaml") or path in preserved_paths:
+            continue
+        try:
+            page = yaml.safe_load(content)
+        except Exception:  # PyYAML constructors raise arbitrary errors on malformed values and tags.
+            continue  # The page schema scanner reports it.
+        if not isinstance(page, dict):
+            continue
+        meta = page.get("meta")
+        if meta is None:
+            meta = page["meta"] = {}
+        if not isinstance(meta, dict) or meta.get("requiresAuth") is not None:
+            continue
+        meta["requiresAuth"] = False
+        updated[path] = yaml.safe_dump(page, sort_keys=False, allow_unicode=True)
+        logger.info("[pages] %s: app has no sign-in, so the page is public (meta.requiresAuth: false)", path)
+    return updated
 
 
 def _schema_members(properties: Any, *, closed_request: bool, leaf: bool) -> dict[str, Any]:
@@ -588,6 +671,21 @@ def _compile_schema_contract(schema: dict[str, Any], *, closed_request: bool) ->
     return result
 
 
+def normalize_generated_reaction_filters(manifest: dict[str, Any]) -> None:
+    """An old typed output may spell an unconditional reaction as an empty list."""
+    for reaction in manifest.get("reactions") or []:
+        if not isinstance(reaction, dict):
+            continue
+        filters = reaction.get("filters")
+        if filters == []:
+            del reaction["filters"]
+        elif filters is not None and filters != {}:
+            raise ValueError(
+                f"Reaction {reaction.get('id')!r} declares filters the event router cannot enforce. "
+                "Use a reviewed event emitted only when the condition holds."
+            )
+
+
 def _materialize_module_contract_file_map(payload: dict[str, Any]) -> dict[str, str]:
     bundle = payload.get("module_contract")
     if not isinstance(bundle, dict):
@@ -630,6 +728,8 @@ def _materialize_module_contract_file_map(payload: dict[str, Any]) -> dict[str, 
                             schema_errors.append(str(exc))
                 if schema_errors:
                     raise ValueError("Invalid module action schemas: " + "; ".join(schema_errors))
+            elif key == "reactions_yaml" and isinstance(value, dict):
+                normalize_generated_reaction_filters(value)
             elif key == "events_yaml" and isinstance(value, dict):
                 event_errors: list[str] = []
                 for event in value.get("events") or []:
@@ -862,6 +962,7 @@ def extract_code_file_entries_from_payload(
 
 _FILE_ENTRY_LANES = ("code_files", "python_files", "database_files", "model_files", "js_files")
 _APP_SCHEMA_JSON_OUTPUTS = {
+    "journeys": "config/journeys.json",
     "theme_config_patch": "brand/theme_config.json",
     "shell_config": "config/shell.json",
     "asset_manifest": "config/asset_manifest.json",

@@ -17,7 +17,7 @@ from mozaiksai.core.artifacts import (
     ArtifactCommitMetadata,
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
     RefinementSessionDoc,
     RefinementSessionStatus,
 )
@@ -49,7 +49,7 @@ def _version(
     refinement_request_id: str | None = None,
     files_manifest: list[dict[str, object]] | None = None,
     commit_metadata_extra: dict[str, object] | None = None,
-) -> ArtifactVersionDoc:
+) -> BuildRecord:
     metadata: dict[str, object] = {
         "artifact_path": str(zip_path), "build_registry_id": "appreg_1",
         "target_app_id": "app_1", "build_id": "build_1", "phase": "refinement",
@@ -64,14 +64,14 @@ def _version(
                 "promotion_allowed": True,
             },
         }
-    return ArtifactVersionDoc.model_validate(
+    return BuildRecord.model_validate(
         {
             "_id": artifact_version_id,
             "app_id": "app_1",
             "build_family": build_family,
             "build_key": "app_bundle",
             "version_number": 2,
-            "parent_version_id": "av_parent_1" if artifact_version_id != "av_parent_1" else None,
+            "parent_build_record_id": "av_parent_1" if artifact_version_id != "av_parent_1" else None,
             "lineage_root_id": "av_parent_1",
             "source_workflow": "AppGenerator",
             "source_chat_id": "chat_1",
@@ -104,8 +104,8 @@ def _session(
         {
             "_id": "rs_1",
             "app_id": "app_1",
-            "artifact_version_id": artifact_version_id,
-            "result_artifact_version_id": artifact_version_id,
+            "build_record_id": artifact_version_id,
+            "result_build_record_id": artifact_version_id,
             "change_request_id": "cr_1",
             "provider": "control_plane_coding",
             "status": status.value,
@@ -116,8 +116,8 @@ def _session(
 
 class _PromoteStore:
     def __init__(
-        self, version: ArtifactVersionDoc, *, sessions: list[RefinementSessionDoc] | None = None,
-        parent_version: ArtifactVersionDoc | None = None,
+        self, version: BuildRecord, *, sessions: list[RefinementSessionDoc] | None = None,
+        parent_version: BuildRecord | None = None,
     ) -> None:
         self.version = version
         self.parent_version = parent_version

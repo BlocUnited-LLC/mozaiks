@@ -15,7 +15,7 @@ from mozaiksai.core.adapters.llm_fallback import MODEL_API_KEY_ENV_NAMES
 def isolate_integration_secrets(monkeypatch, tmp_path):
     names = {name for handles in MODEL_API_KEY_ENV_NAMES.values() for name in handles}
     names.update({"MONGO_URI", "MONGODB_URI", "MONGO_URL", "LLM_PRIMARY_API_TYPE",
-                  "LLM_PRIMARY_MODEL", "DEFAULT_LLM_MODEL", "OPENAI_MODEL_FALLBACK", "LLM_FALLBACK_MODELS"})
+                  "LLM_PRIMARY_MODEL", "DEFAULT_LLM_MODEL", "LLM_FALLBACK_MODELS"})
     for name in tuple(os.environ):
         if name in names or name.endswith("_SECRET_NAME") or name.startswith("AZURE_KEY_VAULT_"):
             monkeypatch.delenv(name)
@@ -110,6 +110,29 @@ def _isolated_runtime_summary(monkeypatch):
     module = _load_studio_summary_module()
     monkeypatch.setattr(module, "get_connector_backend_summary", AsyncMock(return_value={}))
     return module
+
+
+def test_unknown_model_provider_reports_invalid_without_inspecting_model_credentials(monkeypatch):
+    module = _isolated_runtime_summary(monkeypatch)
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "unrecognised")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setattr(module, "inspect_secret_config", Mock(wraps=module.inspect_secret_config))
+    llm = asyncio.run(module.build_integrations_summary())["integrations"]["llm"]
+
+    assert llm["configured"] is False
+    assert llm["source"] == "invalid"
+    assert llm["api_key_env"] is None
+    assert llm["api_key_set"] is False
+    inspected = {call.args[0] for call in module.inspect_secret_config.call_args_list}
+    assert inspected.isdisjoint({"OPENAI_API_KEY", "LLM_PRIMARY_API_KEY"})
+
+
+def test_openai_model_summary_excludes_generic_gemini_default(monkeypatch):
+    module = _isolated_runtime_summary(monkeypatch)
+    monkeypatch.setenv("LLM_PRIMARY_API_TYPE", "openai")
+    monkeypatch.setenv("DEFAULT_LLM_MODEL", "models/gemini-3.8-flash")
+    llm = asyncio.run(module.build_integrations_summary())["integrations"]["llm"]
+    assert llm["primary_model"] is None
 
 
 def test_model_summary_default_and_explicit_primary_match_runtime(monkeypatch):

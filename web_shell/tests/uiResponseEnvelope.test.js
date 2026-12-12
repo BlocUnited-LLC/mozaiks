@@ -865,12 +865,13 @@ test('Request changes keeps the revised inline approval actionable without reloa
       import React,{useCallback,useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import ApprovalCard from ${JSON.stringify(path.resolve(shell,'../chat-ui/src/core/ui/ApprovalCard.js'))};
-      import {buildInlineToolCallMessageFromEvent,upsertInlineToolCallMessage} from ${JSON.stringify(path.resolve(shell,'../chat-ui/src/components/chat/inlineSurfaces.js'))};
+      import {buildInlineToolCallMessageFromEvent,designPermissionsBreakdownMessage,upsertInlineToolCallMessage} from ${JSON.stringify(path.resolve(shell,'../chat-ui/src/components/chat/inlineSurfaces.js'))};
       import {submitToolCallResponse} from ${JSON.stringify(path.resolve(shell,'../chat-ui/src/adapters/uiToolResponse.js'))};
       const UIToolRenderer=({event,onResponse})=><ApprovalCard payload={event.payload} workflowName={event.workflow_name} onResponse={onResponse}/>;
       ${renderer}
       function Fixture(){
         const [messages,setMessages]=useState([]);
+        const [artifact,setArtifact]=useState(null);
         const shouldSuppressHiddenWorkflowMessage=()=>false;
         ${transcriptSanitizer}
         ${transcriptMerge}
@@ -878,11 +879,12 @@ test('Request changes keeps the revised inline approval actionable without reloa
           upsertInlineToolCallMessage(previous,buildInlineToolCallMessageFromEvent(event,'DesignDocs'))));
         return <main>{messages.map(message=><section key={message.id} data-event={message.toolCall.tool_call_id}>
           <ToolCallRenderer ToolRenderer={UIToolRenderer} toolCall={message.toolCall} isCompleted={message.tool_call_completed}
+            onViewPermissionsBreakdown={setArtifact}
             onResponse={async response=>{
               await submitToolCallResponse(message.toolCall.tool_call_id,response);
               setMessages(previous=>previous.map(item=>item.id===message.id?{...item,tool_call_completed:true}:item));
             }}/>
-        </section>)}</main>;
+        </section>)}{artifact && <aside aria-label="Artifact"><UIToolRenderer key={artifact.id} event={artifact.toolCall}/></aside>}</main>;
       }
       createRoot(document.getElementById('root')).render(<Fixture/>);
     `},
@@ -924,5 +926,43 @@ test('Request changes keeps the revised inline approval actionable without reloa
   await expect(revised.getByLabel('Completed',{exact:true})).toBeVisible();
   assert.deepEqual(requests.map(request=>[request.event_id,request.response_data.action]),
     [['original','request_changes'],['revised','approve']]);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 800});
+    const id = 'permissions-' + width;
+    const permissions = {...event(id), tool_name:'save_design_docs_bundle', payload:{
+      review_id:id, title:'Review app permissions',
+      checkpoints:['Internal policy detail'],
+      permissions_breakdown:{features:['Reports'],access:['Reader can read reports.']},
+      actions:[
+        {id:'approve',label:'Approve permissions',approved:true,payload:{review_id:id}},
+        {id:'request_changes',label:'Request changes',approved:false,payload:{review_id:id}},
+      ],
+    }};
+    await page.evaluate(value=>window.deliverReview(value),permissions);
+    const inline = page.locator('[data-event="' + id + '"]');
+    await expect(inline.getByText('Reader can read reports.')).toHaveCount(0);
+    await expect(inline.getByLabel('Requested changes')).toHaveCount(0);
+    const count = requests.length;
+    await inline.getByRole('button',{name:'View breakdown'}).click();
+    const artifact = page.getByRole('complementary',{name:'Artifact'});
+    await expect(artifact.getByText('Reader can read reports.')).toBeVisible();
+    await expect(artifact.getByText('Internal policy detail')).toBeHidden();
+    await expect(artifact.getByRole('button',{name:'Approve permissions'})).toHaveCount(0);
+    await artifact.getByText('Technical details').click();
+    await expect(artifact.getByText('Internal policy detail')).toBeVisible();
+    assert.equal(requests.length,count);
+    if (width === 390) {
+      await inline.getByRole('button',{name:'Request changes'}).click();
+      await expect(inline.getByRole('button',{name:'Send requested changes'})).toBeDisabled();
+      await inline.getByLabel('Requested changes').fill('Keep reader access private.');
+      await inline.getByRole('button',{name:'Send requested changes'}).click();
+    } else {
+      await inline.getByRole('button',{name:'Approve permissions'}).click();
+    }
+    await expect(inline.getByLabel('Completed',{exact:true})).toBeVisible();
+    assert.equal(requests.at(-1).event_id,id);
+    assert.equal(requests.at(-1).response_data.review_id,id);
+    if (width === 390) assert.equal(requests.at(-1).response_data.rationale,'Keep reader access private.');
+  }
   assert.deepEqual(errors,[]);
 });

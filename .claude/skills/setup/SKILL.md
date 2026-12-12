@@ -45,10 +45,11 @@ For this repo, the default local contributor experience is:
 cp .env.example .env  # or Copy-Item on Windows
 ```
 
-Set `OPENAI_API_KEY=sk-...` in `.env`. If $ARGUMENTS contains an API key, use it.
-Also set `LLM_PRIMARY_API_TYPE=openai` and `DEFAULT_LLM_MODEL=gpt-5-nano` in
-`.env`: `.env.example` ships Gemini values for both, but builds call OpenAI only,
-and the runtime would send `gemini-2.0-flash` to OpenAI.
+For Studio's default Gemini choice, set `GEMINI_API_KEY` in `.env`. To use
+OpenAI instead, set `OPENAI_API_KEY` and choose OpenAI when starting the build.
+Studio maps that choice to GPT-6 Luna with the Responses API and medium
+reasoning effort by default. `LLM_PRIMARY_API_TYPE` and `DEFAULT_LLM_MODEL`
+do not configure the Studio picker.
 
 ### 2. Python + Repo Dependencies
 ```bash

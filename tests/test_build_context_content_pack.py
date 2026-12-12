@@ -11,7 +11,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from factory_app.workflows.AppGenerator.tools.app_build_plan import release_pack_owned_paths
+from factory_app.workflows.AppGenerator.tools.app_build_plan import (
+    release_pack_owned_paths,
+    release_pack_template_module_paths,
+)
 from factory_app.workflows.AppGenerator.tools.hook_managed_capabilities_context import (
     inject_managed_capabilities_context,
 )
@@ -147,6 +150,32 @@ def test_content_implementation_is_released_from_model_tasks(rendered):
     }
     revision = {**context, "build_mode": "revision"}
     assert pack_owned_output_paths(revision) == owned - {"modules/content/backend/handler.py"}
+
+
+def test_a_file_beside_the_complete_content_module_is_released():
+    """The 2026-12-03 live run kept a task owning modules/content/runtime_extensions.yaml after the pack's
+    declared files were released; assembly then refused the content module's template closure."""
+    available = {"capability_packs": [{"id": "content", "pack_source_path": str(PACK)}]}
+    context = reviewed_pack_fixture(available, ["content"])
+    plan = {
+        "build_tasks": [
+            {"task_id": "content-contract", "owned_paths": ["modules/content/runtime_extensions.yaml"]},
+            {"task_id": "fixture", "owned_paths": ["modules/content/contracts/fixtures.yaml"]},
+            {"task_id": "notes", "owned_paths": ["modules/notes/module.yaml"], "depends_on": ["content-contract"]},
+        ],
+        "generation_order": ["content-contract", "fixture", "notes"],
+    }
+    repairs = release_pack_template_module_paths(plan, context)
+    assert repairs == [
+        "dropped task 'content-contract': every owned path ['modules/content/runtime_extensions.yaml'] is pack-owned",
+    ]
+    assert plan == {
+        "build_tasks": [
+            {"task_id": "fixture", "owned_paths": ["modules/content/contracts/fixtures.yaml"]},
+            {"task_id": "notes", "owned_paths": ["modules/notes/module.yaml"], "depends_on": []},
+        ],
+        "generation_order": ["fixture", "notes"],
+    }
 
 
 def test_content_declares_public_reads_and_permission_protected_editor_actions(rendered):

@@ -1,16 +1,4 @@
-"""Pytest fixture replay for the live conceptual_replan benchmark.
-
-These tests replay the saved fixture from scripts/smoke_live_conceptual_replan.py.
-They do NOT make live LLM calls. All tests are skipped when the fixture is absent.
-
-Run the benchmark first:
-    python scripts/smoke_live_conceptual_replan.py --save-fixture
-
-Then run these tests:
-    pytest tests/test_live_conceptual_replan_benchmark.py -v
-
-Assertions mirror the 17 required in the smoke script.
-"""
+"""Validate the recorded conceptual replan's routing, plan, and carry-forward report."""
 
 from __future__ import annotations
 
@@ -18,22 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
+from scripts.smoke_live_conceptual_replan import EXPECTED_PRESERVED_PATHS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "live_conceptual_replan_output.json"
 
 _VALID_DECISIONS = {"reuse", "adapt", "regenerate", "drop"}
-_PHASE_7A_ALLOWLIST = {
-    "module.yaml",
-    "contracts/events.yaml",
-    "contracts/reactions.yaml",
-    "contracts/notifications.yaml",
-    "contracts/settings.yaml",
-    "contracts/admin.yaml",
-    "contracts/profile.yaml",
-    "contracts/relationships.yaml",
-}
 _MARKETPLACE_TOKENS = (
     "listing", "listings", "seller", "sellers", "buyer", "buyers",
     "order", "orders", "marketplace", "product", "products",
@@ -42,11 +20,6 @@ _MARKETPLACE_TOKENS = (
 
 
 def _require_fixture() -> dict[str, Any]:
-    if not _FIXTURE_PATH.exists():
-        pytest.skip(
-            f"Fixture not found: {_FIXTURE_PATH.name}. "
-            "Run: python scripts/smoke_live_conceptual_replan.py --save-fixture"
-        )
     return json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 
 
@@ -195,10 +168,7 @@ def test_marketplace_modules_in_plan() -> None:
     in any of these fields (e.g. "no role in the new marketplace concept" in a
     drop decision reason).
     """
-    f = _require_fixture()
-    agent = f.get("appplan_agent") or {}
-    # Mirror the smoke script: check the full plan dict, not just capability_packs
-    plan = agent.get("plan") or agent  # fall back to agent dict if plan not stored
+    plan = _require_fixture()["appplan_agent"]["plan"]
     plan_text = json.dumps(plan).lower()
     assert any(token in plan_text for token in _MARKETPLACE_TOKENS), (
         f"No marketplace tokens found anywhere in the plan. "
@@ -211,19 +181,14 @@ def test_marketplace_modules_in_plan() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_carry_forward_report_exists() -> None:
-    """[12] Phase 7A must have produced a carry_forward_report."""
-    f = _require_fixture()
-    report = _report(f)
-    assert report, "carry_forward_report is absent or empty"
+def test_carry_forward_workspace_was_loaded() -> None:
+    """[12] Phase 7A loaded the prior workspace for this recorded plan."""
+    assert _report(_require_fixture())["workspace_available"] is True
 
 
-def test_preserved_paths_allowlist_only() -> None:
-    """[13] preserved_paths must only contain Phase 7A allowlisted file types."""
-    f = _require_fixture()
-    preserved = _report(f).get("preserved_paths") or []
-    bad = [p for p in preserved if not any(str(p).endswith(a) for a in _PHASE_7A_ALLOWLIST)]
-    assert not bad, f"Non-allowlisted paths in preserved_paths: {bad}"
+def test_preserved_paths_match_the_reused_modules() -> None:
+    """[13] The recorded plan preserved every expected file exactly once."""
+    assert sorted(_report(_require_fixture())["preserved_paths"]) == sorted(EXPECTED_PRESERVED_PATHS)
 
 
 def test_no_backend_python_in_preserved() -> None:

@@ -209,15 +209,6 @@ class SessionRegistry:
         
         return None
     
-    def get_all_workflows(self, ws_id: str) -> list[WorkflowContext]:
-        """
-        Get all workflow contexts (active + paused + completed) for this session.
-        
-        Returns:
-            List of WorkflowContext objects
-        """
-        return self._workflows.get(ws_id, [])
-    
     def complete_workflow(self, ws_id: str, chat_id: str):
         """
         Mark a workflow as completed.

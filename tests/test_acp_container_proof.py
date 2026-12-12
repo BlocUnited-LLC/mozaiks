@@ -211,7 +211,7 @@ async def test_acp_client_adapter_and_terminal_are_confined_to_disposable_contai
         "baseline_file_visible": False,
         "read_only_test_visible": False,
         "host_sentinel_visible": False,
-        "terminal": {"host_secret_visible": False, "outbound_reachable": False},
+        "terminal_advertised": False,
     }
 
     # The same isolated ACP turn must also support repository refinement.

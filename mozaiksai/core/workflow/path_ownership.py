@@ -82,11 +82,6 @@ def normalize_owned_paths(value: Any, *, reject_duplicates: bool = False) -> tup
     return tuple(paths)
 
 
-def path_is_within_owned(path: str, owned_paths: set[str]) -> bool:
-    normalized = normalize_owned_path(path)
-    return any(normalized == owned or normalized.startswith(f"{owned}/") for owned in owned_paths)
-
-
 def detect_owned_path_collisions(owner_paths: dict[str, tuple[str, ...]]) -> PathCollisionReport:
     path_owners: dict[str, list[str]] = {}
     for owner_id, paths in owner_paths.items():
@@ -152,5 +147,4 @@ __all__ = [
     "detect_owned_path_collisions",
     "normalize_owned_path",
     "normalize_owned_paths",
-    "path_is_within_owned",
 ]

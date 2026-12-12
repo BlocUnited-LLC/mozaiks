@@ -263,6 +263,96 @@ def test_schema_repair_preserves_deterministic_scaffolds_and_unrelated_bytes(tmp
             assert admitted[path] == content
 
 
+def test_page_repair_under_its_display_label_replaces_the_assembled_page(tmp_path, monkeypatch):
+    # Live run 28a (2026-12-05): the batch lane names a page after its file
+    # (``notes``) while the repair used the plan's label (``Notes``). Merging by
+    # name kept both, their shared route rejected the repair, and a correct fix
+    # was discarded twice before the build failed.
+    context = _page_repair_context(tmp_path, monkeypatch)
+    files = dict(context.get("generated_files"))
+    assembled = yaml.safe_load(files.pop("ui/pages/Dashboard.yaml"))
+    assembled["name"] = "dashboard"
+    files["ui/pages/dashboard.yaml"] = yaml.safe_dump(assembled)
+    context.set("generated_files", files)
+    context.set("code_files", [])  # No earlier repair overlay: the assembled bundle is the baseline.
+    tasks = [{**task, "owned_paths": ["ui/pages/dashboard.yaml"]} if task["task_id"] == "page" else task
+             for task in context.get("app_task_batch_items")]
+    context.set("app_build_plan", {"build_tasks": tasks})
+    context.set("app_task_batch_items", tasks)
+    context.set("bundle_repair_result", {"active": {
+        **context.get("bundle_repair_result")["active"], "allowed_paths": ["ui/pages/dashboard.yaml"],
+    }})
+
+    repaired = {**_base_page(), "name": "Dashboard", "title": "Repaired dashboard"}
+    result = save_app_schema_module.save_app_schema(
+        manifest={**_base_manifest(), "pages": ["Dashboard"]}, pages=[repaired], context_variables=context,
+    )
+
+    assert "repair rejected" not in result
+    assert context.get("bundle_repair_result")["active"]["status"] == "responded"
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    admitted = admitted_app_file_map(context)
+    page = yaml.safe_load(admitted["ui/pages/dashboard.yaml"])
+    assert page["name"] == "dashboard" and page["title"] == "Repaired dashboard"
+    assert "ui/pages/Dashboard.yaml" not in admitted
+    assert [p["name"] for p in context.get("app_pages")] == ["dashboard"]
+
+
+def _constructed_create_modal() -> dict:
+    from mozaiksai.core.workflow.generator_support.page_binding_construction import _action_modal
+
+    return _action_modal(
+        module_id="requests", action_id="create_request", identifier="request_id", entity="Request", edit=False,
+        action={"input_schema": {"properties": {"summary": {"type": "string"}}, "required": ["summary"]}},
+    )
+
+
+def _repair_beside_assembled_technician_page(tmp_path, monkeypatch, *, payload=None):
+    context = _page_repair_context(tmp_path, monkeypatch)
+    modal = _constructed_create_modal()
+    if payload is not None:
+        modal["config"]["children"][0]["config"]["submit_action"]["payload"] = payload
+    technician = {**_base_page(), "name": "technician", "route": "/technician", "title": "Technician"}
+    technician["sections"] = [*technician["sections"], modal]
+    context.set("generated_files", {**context.get("generated_files"), "ui/pages/technician.yaml": yaml.safe_dump(technician)})
+    result = save_app_schema_module.save_app_schema(
+        manifest={**_base_manifest(), "pages": ["Dashboard", "technician"]},
+        pages=[{**_base_page(), "title": "Repaired dashboard"}], context_variables=context,
+    )
+    return context, technician, result
+
+
+def test_page_repair_keeps_an_assembled_page_whose_constructed_form_posts_key_value_entries(tmp_path, monkeypatch):
+    # Live run 52 (mozaiks#1198): page construction gives a modal form a
+    # key/value list payload, which the runtime page contract accepts and
+    # serves as an object. A repair of one page re-validated every assembled
+    # page and refused another's constructed form ("submit_action.payload must
+    # be an object or null"): a section no agent wrote and the repair could
+    # not edit, so the build failed.
+    assert _constructed_create_modal()["config"]["children"][0]["config"]["submit_action"]["payload"] == [
+        {"key": "summary", "value": "{form.summary}"},
+    ]
+
+    context, technician, result = _repair_beside_assembled_technician_page(tmp_path, monkeypatch)
+
+    assert "repair rejected" not in result, result
+    assert context.get("bundle_repair_result")["active"]["status"] == "responded"
+    from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
+
+    admitted = admitted_app_file_map(context)
+    assert yaml.safe_load(admitted["ui/pages/Dashboard.yaml"])["title"] == "Repaired dashboard"
+    assert yaml.safe_load(admitted["ui/pages/technician.yaml"]) == technician
+
+
+def test_a_page_action_payload_the_runtime_contract_refuses_is_still_refused(tmp_path, monkeypatch):
+    context, _, result = _repair_beside_assembled_technician_page(tmp_path, monkeypatch, payload="everything")
+
+    assert "repair rejected" in result
+    assert "submit_action.payload" in result
+    assert context.get("bundle_repair_result")["active"]["status"] == "rejected"
+
+
 def test_invalid_page_repair_is_rejected_before_context_or_disk_changes(tmp_path, monkeypatch):
     from copy import deepcopy
 
@@ -615,6 +705,66 @@ def test_save_app_schema_writes_app_identity_metadata(monkeypatch, tmp_path: Pat
     assert app_json["description"] == manifest["description"]
     assert app_json["tagline"] == manifest["tagline"]
     assert app_json["value_proposition"] == manifest["value_proposition"]
+
+
+def test_save_app_schema_persists_typed_journeys_and_preserves_catalog_on_omission(monkeypatch, tmp_path):
+    from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    _, registry = load_workflow_structured_outputs("AppGenerator")
+    typed = registry["AppSchemaAgent"].model_validate({
+        "agent_message": "Wrote journey catalog.", "manifest": None, "pages": [],
+        "journeys": [{
+            "journey_id": "open-dashboard", "task": "Find open tickets", "start_route": "/dashboard",
+            "starting_state": "Signed in", "success_criterion": "Can read the open tickets",
+            "audiences": [{"id": "reviewer", "label": "Reviewer", "description": "Checks ticket status."}],
+        }],
+    })
+    inputs = {"manifest": _base_manifest(), "pages": [_base_page()], "context_variables": _module_context()}
+    save_app_schema_module.save_app_schema(**inputs, journeys=typed.model_dump()["journeys"])
+    path = tmp_path / "config/journeys.json"
+    before = path.read_bytes()
+    catalog = json.loads(before)
+    assert catalog["app_id"] == "generated-app"
+    assert catalog["schema_version"] == "mozaiks.app_journeys.v1"
+    assert catalog["journeys"][0]["audiences"][0]["label"] == "Reviewer"
+    save_app_schema_module.save_app_schema(**inputs)
+    assert path.read_bytes() == before
+
+    # A multibyte update must fit the same UTF-8 budget as the stored catalog.
+    with monkeypatch.context() as patch:
+        patch.setattr("mozaiksai.core.app_context.journeys._MAX_CATALOG_BYTES", len(before))
+        bigger = {**catalog["journeys"][0], "task": "🗓" * len(catalog["journeys"][0]["task"])}
+        with pytest.raises(ValueError, match="4 MiB"):
+            save_app_schema_module.save_app_schema(**inputs, journeys=[bigger])
+        assert path.read_bytes() == before
+
+    # A scoped revision updates one journey, preserves the rest and retains
+    # the role panel when the provider emits its default empty audience array.
+    original = {**catalog, "journeys": [*catalog["journeys"], {
+        **catalog["journeys"][0], "journey_id": "reply", "task": "Reply to a ticket",
+    }]}
+    ctx = inputs["context_variables"]
+    ctx.data.update(build_mode="revision", revision_source_artifact_version_id="before",
+                    revision_journey_catalog_source={"source_id": "before", "document": json.dumps(original)})
+    change = {**typed.model_dump()["journeys"][0], "task": "Locate unresolved tickets", "audiences": []}
+    save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    updated = json.loads(path.read_bytes())["journeys"]
+    assert [row["journey_id"] for row in updated] == ["open-dashboard", "reply"]
+    assert updated[0]["audiences"] == original["journeys"][0]["audiences"]
+    assert updated[0]["task"] == change["task"] and updated[1] == original["journeys"][1]
+    saved = path.read_bytes()
+    ctx.data["revision_journey_catalog_source"]["source_id"] = "other-version"
+    with pytest.raises(ValueError, match="verified revision source"):
+        save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    assert path.read_bytes() == saved
+
+    # An explicit full rebuild can replace the complete catalog and remove a panel.
+    ctx.data["workflow_sequence"] = "full_rebuild"
+    save_app_schema_module.save_app_schema(**inputs, journeys=[change])
+    rebuilt = json.loads(path.read_bytes())["journeys"]
+    assert [row["journey_id"] for row in rebuilt] == ["open-dashboard"]
+    assert rebuilt[0]["audiences"] == []
 
 
 def test_save_app_schema_writes_default_ai_config(monkeypatch, tmp_path: Path) -> None:
@@ -1525,31 +1675,3 @@ def test_save_app_schema_propagates_filesystem_failure(monkeypatch, tmp_path: Pa
             pages=[_base_page()],
             context_variables=_Context(),
         )
-
-
-def test_promote_generated_app_copies_allowlisted_artifacts(tmp_path: Path) -> None:
-    source = tmp_path / "generated" / "apps" / "app-1" / "build-1" / "app"
-    target = tmp_path / "active-app"
-    (source / "ui" / "pages").mkdir(parents=True)
-    (source / "brand").mkdir()
-    (source / "config").mkdir()
-    (source / "services" / "integrations").mkdir(parents=True)
-    (source / "app.json").write_text('{"appName": "Demo"}', encoding="utf-8")
-    (source / "provenance.yaml").write_text("schema_version: mozaiks.provenance.v1\n", encoding="utf-8")
-    (source / "ui" / "pages" / "Dashboard.yaml").write_text("name: Dashboard\n", encoding="utf-8")
-    (source / "brand" / "theme_config.json").write_text("{}", encoding="utf-8")
-    (source / "config" / "shell.json").write_text("{}", encoding="utf-8")
-    (source / "services" / "integrations" / "email_client.py").write_text(
-        "class EmailClient: pass\n",
-        encoding="utf-8",
-    )
-
-    result = save_app_schema_module.promote_generated_app(source, target)
-
-    assert result["status"] == "success"
-    assert sorted(result["copied"]) == ["app.json", "brand", "config", "provenance.yaml", "services", "ui"]
-    assert (target / "app.json").exists()
-    assert (target / "provenance.yaml").exists()
-    assert (target / "ui" / "pages" / "Dashboard.yaml").exists()
-    assert (target / "services" / "integrations" / "email_client.py").exists()
-

@@ -175,7 +175,7 @@ class _NoopAuditLogger:
     async def log(self, record: Any) -> None:
         return None
 
-    async def log_module_action(self, **kwargs):  # noqa: ANN003
+    async def log_module_action(self, **kwargs):
         return None
 
 
@@ -195,7 +195,7 @@ class _FakeLLMClient:
         self.calls: list[dict[str, Any]] = []
         self.is_closed = False
 
-    async def post(self, url: str, *, headers=None, json=None):  # noqa: ANN001
+    async def post(self, url: str, *, headers=None, json=None):
         self.calls.append({"url": url, "headers": headers, "json": json})
         return _FakeResponse(
             {
@@ -212,7 +212,7 @@ class _FakeLLMClient:
         self.is_closed = True
 
 
-async def _fake_provider(llm_config=None):  # noqa: ANN001
+async def _fake_provider(llm_config=None):
     return {
         "model": (llm_config or {}).get("model") or "stub-generated-saas-model",
         "api_key": "stub-key",

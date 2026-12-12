@@ -317,12 +317,6 @@ class TestGenericJWTAdapterConfig:
             asyncio.run(adapter.validate_token("   "))
         assert exc_info.value.status_code == 401
 
-    def test_get_jwks_client_raises_when_url_empty(self):
-        adapter = GenericJWTAdapter(config=JWTAdapterConfig(issuer="https://auth.example.com/"))
-        with pytest.raises(AuthError) as exc_info:
-            adapter._get_jwks_client()
-        assert exc_info.value.status_code == 500
-
     def test_default_algorithms(self):
         adapter = GenericJWTAdapter(config=JWTAdapterConfig())
         assert "RS256" in adapter._config.algorithms
@@ -395,25 +389,13 @@ class TestGenericJWTAdapterValidation:
                 return issuer
 
         class _FakeJWKSClient:
-            def __init__(
-                self,
-                *,
-                jwks_url: str,
-                use_discovery: bool,
-                cache_ttl: int | None = None,
-                consult_environment: bool = True,
-                discovery_client=None,
-            ):
+            def __init__(self, *, jwks_url: str, cache_ttl: int):
                 self.jwks_url = jwks_url
                 self.cache_ttl = cache_ttl
-                self.consult_environment = consult_environment
-                self.discovery_client = discovery_client
-                self.use_discovery = use_discovery
 
             async def get_signing_key(self, kid: str):
                 assert kid == "kid-1"
                 assert self.jwks_url == jwks_url
-                assert self.use_discovery is False
                 return public_jwk
 
         monkeypatch.setattr(jwt_adapter_module, "JWKSClient", _FakeJWKSClient)

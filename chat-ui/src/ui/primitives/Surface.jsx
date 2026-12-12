@@ -391,8 +391,8 @@ export function SlideOver({
   );
 }
 
-export function LoadingState({ label, message, className = '' }) {
-  const displayLabel = label ?? message ?? 'Loading...';
+export function LoadingState({ label, className = '' }) {
+  const displayLabel = label ?? 'Loading...';
 
   return (
     <div

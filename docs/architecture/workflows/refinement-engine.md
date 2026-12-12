@@ -525,7 +525,7 @@ Each checkpoint declares:
 - `mode`: `ag2_structured_agent` or `deterministic_handler`
 - `entrypoint`
 - `prompt_id` for AG2 structured-agent checkpoints; null for deterministic handlers
-- `output_contract` for AG2 structured-agent checkpoints; null for deterministic handlers
+- no `output_contract` field: the output contract is derived from `event` through `AG2_CHECKPOINT_OUTPUT_CONTRACTS`
 - optional `tool_ids`
 
 There is no extra user-facing Refinement Engine `components` layer. The pack
@@ -562,7 +562,8 @@ enabled: true
 llm_profiles:
   classifier:
     llm_config:
-      model: gpt-5-nano
+      api_type: google
+      model: gemini-3.8-flash
       temperature: 0.0
   codegen:
     llm_config:
@@ -608,15 +609,13 @@ Current default classifier grounding:
   change-request id as the invalidation reason, once the operation the request
   started has changed the selected build or left its outcome unresolved (an
   inline run that stored an unrejected child whose validation passed, is
-  pending or was skipped, or a workflow run that launched); it also
-  propagates staleness transitively to all downstream artifact families using
-  the declared `artifact_dependency_graph`
+  pending or was skipped, or a workflow run that launched); it marks those
+  records by ID and does not propagate staleness to downstream families
   (see [Artifact Staleness and Routing](../builder/artifact-staleness-and-routing.md))
-- the `get_stale_artifact_families` Refinement Engine tool surfaces that stale set
-  to the classifier at `request_submitted` so routing upgrades to the minimal
-  necessary sequence automatically
-- the first-party factory pack pairs that runtime context with
-  `get_artifact_summary`
+- for classification and scope selection, the first-party pack sends the
+  current session and build route, target lineage from `get_artifact_summary`,
+  and request-matched app intelligence. Saved plans and historical artifact
+  payloads remain available to runtime tools outside those model calls.
 - app-specific packs may add extra tools, but the harness backbone should start
   from runtime-owned revision context rather than builder-only persistence
 - that context is gathered before the model call and passed into the
@@ -658,6 +657,12 @@ Current first-party coding worker path:
 - when it executes successfully, the worker returns concrete `updated_files`,
   validates the merged staged artifact workspace, and can persist a child artifact
   version for the refined bundle
+- for localized changes, the first-party structured coding prompt asks for
+  exact replacements within the verified editable files. A literal that appears
+  once in the original file needs only its old and new text. Repeated values can
+  be addressed by source line number and the expected old text. The provider
+  materializes the complete candidate from the original source. Existing
+  custom prompts can still supply complete files to the same validation path.
 - persisted child artifact versions enter Studio review as `draft`
 - app candidates pass both the existing explicit-file acceptance gate and the
   operator-selected app build validator. Source-index checks and parent evidence
@@ -679,9 +684,12 @@ Current first-party coding worker path:
   as an AG2 workflow
 - explicit file scope can now come from persisted artifact-bundle workbenches,
   not only from an in-flight workflow surface
-- when explicit file scope is missing, the default scope selector uses
-  `get_artifact_workspace_catalog` plus routing metadata to choose the
-  narrowest safe files before the worker runs
+- when explicit file scope is missing, the selector gets the workspace catalog,
+  ranked graph paths and symbols, bounded source matches, and the dependency
+  agent's directed edges from the selected build. The proposal is checked against
+  the workspace before the editor receives any files. Requests that add a
+  capability can enter contract-surface or workflow planning through the existing
+  feature route.
 - the selected refinement harness now also declares `policies.yaml`, which
   currently bounds inferred scope with:
   - `scope.max_selected_paths`
@@ -706,6 +714,8 @@ Current first-party harness decision layer:
   - a follow-up trigger with `harness_action.action_id=apply_proposed_scope`
     can continue into the coding worker without forcing the user to manually
     reselect files
+  - confirmation uses the model selection stored with the proposal when the
+    client omits it. An explicit change of model requires a new proposal.
 - current first-party `decision_type` values are:
   - `workflow_reentry`
   - `core_restart`
@@ -982,11 +992,11 @@ workspace into a bundle zip, stores it as a draft `app_bundle`
 `ArtifactVersion`, and threads lineage plus refinement metadata into
 `commit_metadata.metadata`. The artifact uses:
 
-- `artifact_kind="app_bundle"`
-- `artifact_key="app_bundle"`
+- `build_family="app_bundle"`
+- `build_key="app_bundle"`
 - `lifecycle_status="draft"`
-- `parent_version_id` pointing at the source/current app bundle version when
-  available
+- `parent_build_record_id` pointing at the source/current app bundle record
+  when available
 
 Patch-ness stays in metadata, not in a separate artifact kind. The staged
 refinement snapshot carries:
@@ -1003,11 +1013,11 @@ refinement snapshot carries:
 - promotion policy decisions
 
 The staged bundle is still not current until the staged-refinement acceptance
-helper calls `ArtifactStore.accept_artifact_version(...)`. For staged
+helper calls `BuildRecordStore.accept_build_record(...)`. For staged
 refinement drafts, the guarded path is
-`accept_staged_refinement_artifact_version(...)`, which verifies
+`accept_staged_refinement_build_record(...)`, which verifies
 `promotion_ready` + `promotion_allowed=true` before calling
-`ArtifactStore.accept_artifact_version(...)`. Acceptance marks the draft
+`BuildRecordStore.accept_build_record(...)`. Acceptance marks the draft
 `app_bundle` CURRENT and records safe audit metadata, but it still does not
 restore the runnable root.
 
@@ -1380,20 +1390,20 @@ Minimum records:
 
 - `change_request_id`
 - `app_id`
-- `artifact_kind`
-- `artifact_version_id`
+- `build_family`
+- `build_record_id`
 - `raw_user_request`
 - `classification`
 - `scope`
 - `router_decision`
 - `created_at`
 
-### `ArtifactVersion`
+### `BuildRecord`
 
-- `artifact_version_id`
+- `build_record_id`
 - `app_id`
-- `artifact_kind`
-- `parent_version_id`
+- `build_family`
+- `parent_build_record_id`
 - `source_workflow`
 - `canonical_inputs_version`
 - `files_manifest`
@@ -1403,7 +1413,7 @@ Minimum records:
 ### `RefinementSession`
 
 - `session_id`
-- `artifact_version_id`
+- `build_record_id`
 - `sandbox_id`
 - `change_request_id`
 - `status`
@@ -1495,10 +1505,9 @@ from mozaiksai.control_plane import (
     ArtifactKind,    # Enum: app_bundle | workflow_bundle | design_docs | experience_spec | concept
     RefinementRequest,
     RefinementTriggerRouteResolver,
-    get_refinement_trigger_route_resolver,
 )
 
-resolver = get_refinement_trigger_route_resolver()  # module-level singleton
+resolver = RefinementTriggerRouteResolver()
 
 decision = await resolver.route(RefinementRequest(
     artifact_kind=ArtifactKind.APP_BUNDLE,
@@ -1613,7 +1622,7 @@ routing is determined and `_build_context_seed()` runs.
    `file_map`.
 3. Calls `extract_module_inventory(file_map)` to produce a structured
    `ModuleInventoryEntry` list.
-4. Returns `{ modules, count, source_artifact_version_id, warnings }`.
+4. Returns `{ modules, count, source_build_record_id, warnings }`.
 
 **What it does NOT do:**
 
@@ -1866,8 +1875,7 @@ LLM config for the launched workflow session.
 
 **What does not change:**
 
-- The classifier uses `llm_profile: classifier` (deterministic,
-  `gpt-5-nano`). Unchanged.
+- This phase kept the classifier on its existing `llm_profile: classifier`.
 - The coding worker uses `llm_profile: codegen`. Unchanged.
 - Tool permissions do not change — no ShellTool or write tools are added to
   planning agents via this signal.
@@ -2029,7 +2037,6 @@ refinement harness tool, which makes it available to the LLM as a tool result.
 | --- | --- | --- |
 | `current_artifact` | Latest artifact for the targeted kind, from session refs or artifact store | What the agent is modifying |
 | `tracked_artifacts` | All artifact kinds declared in the harness routing config + session refs | Prior build outputs the agent can reference |
-| `stale_families` | `get_stale_artifact_families()` | Which artifact families need regeneration |
 | `session` | Current `SessionState` | Journey step, app_id, user_id, run count |
 | `routing` | Pack routing config | Available change classes, default artifact kind |
 | `change_request` | Most recent `ChangeRequestDoc` | User intent and classification already applied |
@@ -2138,7 +2145,7 @@ The factory returns a process-wide singleton.
 
 ### Metadata contract
 
-`ArtifactVersionDoc.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
+`BuildRecord.commit_metadata.metadata` is a `dict[str, Any]`.  Phase D
 adds two optional keys when a non-local content backend is used:
 
 | Key | Type | Set by | Description |
@@ -2279,7 +2286,7 @@ generation, the generated output wins and the path is recorded in
 |---|---|---|
 | `generated_files` | `assemble_app_tasks` | Flat `{filename: content}` map of all generated output. Read by the resolver for conflict detection. |
 | `carry_forward_additions` | `resolve_carry_forward_preservation` | Preserved files not already in `generated_files`. Merged by `generate_and_download` with generated-wins semantics. |
-| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `ArtifactVersionDoc.commit_metadata.metadata` by `generate_and_download`. |
+| `carry_forward_report` | `resolve_carry_forward_preservation` | Structured report of preserved paths, conflicts, skipped paths, warnings. Saved into `BuildRecord.commit_metadata.metadata` by `generate_and_download`. |
 
 #### `carry_forward_report` shape
 
@@ -2316,8 +2323,6 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | `factory_app/workflows/AppGenerator/tools.yaml` | `AssemblyAgent` entry, `auto_tool_call: true` |
 | `factory_app/workflows/AppGenerator/tools/assemble_app_tasks.py` | Writes `generated_files` to context on both schema and task batch paths |
 | `factory_app/workflows/AppGenerator/tools/generate_and_download.py` | Merges `carry_forward_additions`; saves `carry_forward_report` to artifact metadata |
-| `factory_app/app/admin/pages/CarryForwardReportPanel.jsx` | Studio app overview — full audit panel from `commit_metadata.metadata.carry_forward_report` |
-| `factory_app/app/admin/pages/AppOverviewPage.jsx` | Mounts `CarryForwardReportPanel` when the latest artifact contains a `carry_forward_report` |
 | `factory_app/app/admin/pages/CarryForwardReportSummary.jsx` | Compact collapsible carry-forward summary for build review entries |
 | `factory_app/app/admin/pages/AppBuildReviewPage.jsx` | Build Review page — artifact versions, validation state, staged output, and inline `CarryForwardReportSummary` per entry |
 
@@ -2326,7 +2331,7 @@ that have no `conceptual_replan` carry-forward context are unaffected.
 | Test file | Coverage |
 |---|---|
 | `tests/test_carry_forward_preservation.py` | 28 tests — Phase 7A resolver logic, allowlist enforcement, context key writes |
-| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `ArtifactVersionDoc.commit_metadata.metadata` and Studio build history `model_dump()` |
+| `tests/test_carry_forward_report_persistence.py` | 12 tests — full persistence path from context to `BuildRecord.commit_metadata.metadata` and Studio build history `model_dump()` |
 
 Run:
 ```bash
@@ -2335,18 +2340,14 @@ python -m pytest tests/test_carry_forward_preservation.py tests/test_carry_forwa
 
 #### Studio operator display
 
-`carry_forward_report` is surfaced in two Studio locations:
-
-**App Overview (`AppOverviewPage`):** Full audit panel (`CarryForwardReportPanel`) below the
-build and runtime panels. Hidden when no report is present.
-
-**Build Review (`AppBuildReviewPage`, `/apps/:appId/activity`):** Compact collapsible
-`CarryForwardReportSummary` inline in each artifact version entry. All entries in the
-history list that carry a report show it; entries without a report show a
-"No carry-forward preservation" notice. Both components read
+`carry_forward_report` is surfaced in Studio Build Review (`AppBuildReviewPage`,
+`/apps/:appId/activity`) as a compact collapsible `CarryForwardReportSummary`
+inline in each artifact version entry. All entries in the history list that
+carry a report show it; entries without a report show a
+"No carry-forward preservation" notice. The component reads
 `artifact.commit_metadata.metadata.carry_forward_report` — no schema or API change required.
 
-Both surfaces display:
+The summary displays:
 
 - Reused, adapted, regenerated, and dropped module lists
 - Preserved declarative contract count
@@ -2357,11 +2358,11 @@ Both surfaces display:
 **Operator-facing guarantees:**
 
 - The report is an audit trail only — it does not affect build behavior.
-- Backend Python source is never carried forward in Phase 7A.  Both components
-  explicitly state this.
+- Backend Python source is never carried forward in Phase 7A.  The summary
+  explicitly states this.
 - Paths containing "secret", "credential", or "password" are redacted in
   the display (belt-and-suspenders; the resolver already filters them out).
-- Both components return null when no report is present; callers do not need
+- The summary returns null when no report is present; callers do not need
   to guard before rendering.
 
 **Remaining future work:** Phase 7B — semantic adaptation merging for modules
@@ -2415,39 +2416,29 @@ router's. This is current truthful behavior, documented by the smoke.
 **What is stubbed:**
 
 - Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore` — returns a synthetic CRM artifact doc pointing to the temp dir
+- `BuildRecordStore` — returns a synthetic CRM build record pointing to the temp dir
 - `carry_forward_decisions` — fixture (settings/notifications=reuse, contacts/pipeline=drop)
 
-**Distinction from full live LLM benchmark:** this smoke does not call any
-language model. It validates the routing, context seeding, auto-extraction, and
-preservation pipeline deterministically. For live AppPlanAgent quality
-validation, see the live benchmark below.
+## Offline Factory planning replays
 
----
+Both developer commands require an explicit replay flag and output limit. They
+use the checked plans, the installed OpenAI Responses client and an in-memory
+HTTP transport. The requests use `gpt-6-luna` with medium reasoning. Replay
+reads the original recordings without modifying them and works without an API key.
 
-## Live LLM Conceptual Replan Benchmark
+```bash
+python scripts/smoke_appplan_persistent_projects.py --replay --max-output-tokens 8192
+python scripts/smoke_live_conceptual_replan.py --replay --max-output-tokens 8192
+```
 
-A single-agent live benchmark that validates end-to-end AppPlanAgent reasoning
-for a conceptual_replan scenario using a real OpenAI model.
-
-**What is live:**
-
-- `RefinementTriggerRouteResolver` with real refinement harness (routing deterministic, no LLM)
-- `AppPlanAgent` called directly via OpenAI with conceptual_replan context injected
-- `resolve_carry_forward_preservation` Phase 7A with the LLM's actual `carry_forward_decisions`
-
-**What is stubbed:**
-
-- Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `ArtifactStore.get_artifact_version` — synthetic CRM artifact + temp dir
-
-This is a single-agent benchmark, not a full `ValueEngine → AppGenerator` workflow sequence run.
-
-**Scenario:** CRM → Marketplace pivot. Prior modules: contacts, pipeline, settings, notifications.
-The LLM must not blindly reuse all candidates — domain-generic modules (settings, notifications)
-should be reused; CRM-specific modules (contacts, pipeline) should be dropped or regenerated.
-
-**17 required assertions:**
+The persistent-projects replay applies the current Factory prompt hooks and
+validates the checked plan against the approved data contract and persistence
+rules. The CRM-to-marketplace replay builds a request from the current
+AppPlanAgent role, runs the refinement router with a deterministic classifier,
+and applies the recorded decisions to a temporary CRM workspace through
+`resolve_carry_forward_preservation`. Its 17 checks cover the route, the
+recorded plan and the files the current preservation code retains. The replay also
+compares the generated workspace with the expected file contents.
 
 | # | Assertion |
 |---|-----------|
@@ -2461,33 +2452,21 @@ should be reused; CRM-specific modules (contacts, pipeline) should be dropped or
 | 8 | `notifications` → `reuse` or `adapt` (domain-generic) |
 | 9 | `contacts` → `drop` or `regenerate` (CRM-specific) |
 | 10 | `pipeline` → `drop` or `regenerate` (CRM-specific) |
-| 11 | Marketplace-oriented modules appear in capability_packs |
-| 12 | `carry_forward_report` exists (Phase 7A ran) |
-| 13 | `preserved_paths` only Phase 7A allowlisted files |
+| 11 | The serialized plan includes marketplace-oriented terms |
+| 12 | Phase 7A loaded the prior CRM workspace |
+| 13 | The report lists exactly the six expected files from settings and notifications |
 | 14 | No backend Python in `preserved_paths` |
 | 15 | No `runtime_extensions.yaml` in `preserved_paths` |
 | 16 | No custom React in `preserved_paths` |
 | 17 | `carry_forward_report` shape valid |
 
-**Running the live benchmark:**
+The former direct, single-agent model-quality benchmark is retired. For live
+Factory build or revision acceptance, use the isolated Studio journey with its
+approved model, explicit spending limits and receipt reconciliation. Both replay
+commands print the operator guide's path with `--help`. To inspect the gateway
+and driver options, run
 
 ```bash
-# Requires OPENAI_API_KEY (funded account)
-python scripts/smoke_live_conceptual_replan.py
-python scripts/smoke_live_conceptual_replan.py --save-fixture
-python scripts/smoke_live_conceptual_replan.py --model gpt-5-nano
+python scripts/journey_provider_meter.py serve --help
+python scripts/live_journey_driver.py --help
 ```
-
-**Running the fixture replay tests (no API key required):**
-
-```bash
-python -m pytest tests/test_live_conceptual_replan_benchmark.py -v
-```
-
-**Common failure modes:**
-
-- `carry_forward_decisions is NoneType` — model ignored the requirement; check prompt injection
-- `settings not in carry_forward_decisions` — model renamed the module_id; prompt must list exact IDs
-- `contacts decision=reuse` — model blindly reused; check carry_forward_classification hints in prompt
-- `preserved_paths contains backend Python` — Phase 7A allowlist is too permissive; inspect `_PHASE_7A_MODULE_ALLOWLIST`
-- `OPENAI_API_KEY quota exceeded` — fund the account or use a different API key

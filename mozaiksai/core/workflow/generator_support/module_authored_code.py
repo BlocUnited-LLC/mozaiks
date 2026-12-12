@@ -67,10 +67,22 @@ def syntax_error_diagnostic(path: str, source: str, exc: SyntaxError | ValueErro
     if not isinstance(exc, SyntaxError) or exc.lineno is None:
         return f"{path}: {exc}"
     lines = source_lines(source)
-    offending = (lines[exc.lineno - 1] if 0 < exc.lineno <= len(lines) else (exc.text or "")).strip()
+    line = lines[exc.lineno - 1] if 0 < exc.lineno <= len(lines) else (exc.text or "")
+    offending = line.strip()
     if len(offending) > _QUOTED_LINE_LIMIT:
         offending = offending[:_QUOTED_LINE_LIMIT] + " ..."
     message = f"{path}:{exc.lineno}: {exc.msg}"
+    if (
+        exc.msg == "unexpected character after line continuation character"
+        and exc.offset is not None
+        and exc.offset >= 2
+        and line[exc.offset - 2:exc.offset] == r"\n"
+    ):
+        message += (
+            "; escaped source newline at a Python statement boundary. "
+            "Return multiline Python in content and serialize it as JSON once. "
+            "Preserve escapes inside Python string literals."
+        )
     return f"{message}\n    {offending}" if offending else message
 
 

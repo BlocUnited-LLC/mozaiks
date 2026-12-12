@@ -1,8 +1,6 @@
 import json
 import logging
 import os
-import re
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,6 +20,7 @@ from factory_app.workflows._shared.generated_ui_contract import (
 )
 from factory_app.workflows._shared.hook_utils import merge_config_mapping as _deep_merge_dicts
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows.AppGenerator.tools.app_journey_catalog import render_app_journey_catalog
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     _assembled_data_contract,
     extract_code_file_map_from_payload,
@@ -41,6 +40,7 @@ from mozaiksai.core.runtime.app.page_schema import (
     PageSchemaValidationError,
     validate_page_schema,
 )
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.runtime.app.provenance import (
     build_default_app_provenance,
     dump_app_provenance_yaml,
@@ -60,6 +60,7 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     validate_custom_page_files,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    reviewed_page_read_grants,
     validate_page_role_preservation,
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
@@ -84,11 +85,13 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _normalize_custom_route_bundle,
     _strip_none,
     _to_plain,
+    align_page_name_with_file,
     compile_page_data_sources,
     materialize_modal_targets,
     module_action_index_from_context,
     resolve_modal_action_targets,
     workflow_names_from_context,
+    workflow_sequences_from_context,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     _normalize_page_section as _normalize_page_section,
@@ -101,17 +104,6 @@ from mozaiksai.core.workflow.ui_primitives import (
 )
 
 _logger = logging.getLogger("tools.save_app_schema")
-
-PROMOTABLE_APP_ENTRIES = (
-    "app.json",
-    "provenance.yaml",
-    "ui",
-    "brand",
-    "config",
-    "data",
-    "security",
-    "services",
-)
 
 
 def _repo_root() -> Path:
@@ -160,14 +152,6 @@ def _context_text(context_variables: Any | None, key: str) -> str | None:
         return None
     text = value.strip()
     return text or None
-
-
-def _safe_path_segment(value: Any, *, fallback: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        text = fallback
-    text = re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip(".-")
-    return text or fallback
 
 
 def _resolve_artifact_ids(
@@ -556,13 +540,11 @@ def _validate_action(action: Any, *, path: str) -> None:
     _validate_optional_string(action.get("event_type"), field=f"{path}.event_type")
     _validate_optional_string(action.get("workflow_id"), field=f"{path}.workflow_id")
 
-    payload = action.get("payload")
-    if payload is not None and not isinstance(payload, dict):
-        raise ValueError(f"{path}.payload must be an object or null")
-
-    context_variables = action.get("context_variables")
-    if context_variables is not None and not isinstance(context_variables, dict):
-        raise ValueError(f"{path}.context_variables must be an object or null")
+    # payload and context_variables take the runtime page contract's shapes
+    # (validate_page_schema runs on every page below): an object, or the
+    # key/value entries structured output and page construction write. A
+    # stricter rule here refused constructed forms on assembled pages that no
+    # repair could edit (mozaiks#1198 run 52).
 
     requires_selection = action.get("requires_selection")
     if requires_selection is not None and not isinstance(requires_selection, bool):
@@ -839,6 +821,42 @@ def _validate_page_section(section: dict[str, Any], *, path: str, require_id: bo
     _validate_string_list(section.get("event_triggers"), field=f"{path}.event_triggers")
 
     _validate_section_config(validated[0], section.get("config"), path=f"{path}.config")
+
+
+def _merge_repaired_pages(baseline_files: dict[str, str], page_list: list[Any]) -> list[Any]:
+    """Overlay a repair's pages on the assembled bundle's pages, one page per file.
+
+    Repairs are partial typed outputs, so unchanged pages keep their files and
+    routes. A repaired page replaces the assembled page with the same name, or
+    else the same route, and takes that page's file identity as its name. The
+    batch lane names each page after its file (``notes``), while a repair may
+    use the display label (``Notes``). Matching on the label kept both copies,
+    and their shared route rejected every such repair (live run 28a,
+    2026-12-05: a correct notes.yaml fix was discarded twice).
+    """
+    merged: dict[str, Any] = {}
+    for path, content in baseline_files.items():
+        parts = Path(path).parts
+        if len(parts) == 3 and parts[:2] == ("ui", "pages") and path.endswith(".yaml"):
+            merged[path] = yaml.safe_load(content)
+    assembled = dict(merged)
+    for page in page_list:
+        if not isinstance(page, dict):
+            merged[f"#{len(merged)}"] = page  # Validation below reports the malformed entry.
+            continue
+        match = next((path for path, old in assembled.items()
+                      if isinstance(old, dict) and old.get("name") == page.get("name")), None)
+        if match is None and page.get("route"):
+            match = next((path for path, old in assembled.items()
+                          if isinstance(old, dict) and old.get("route") == page.get("route")), None)
+        if match is None:
+            merged[f"ui/pages/{page.get('name')}.yaml"] = page
+            continue
+        renamed = align_page_name_with_file(page, match)
+        if renamed is not None:
+            _logger.info("[pages] repaired page %r replaces %s and takes its name %r", renamed, match, page["name"])
+        merged[match] = page
+    return list(merged.values())
 
 
 def _validate_manifest_against_pages(
@@ -1329,44 +1347,6 @@ def _persist_to_filesystem(
     return written
 
 
-def _copy_entry(source: Path, target: Path) -> None:
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=True)
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
-
-
-def promote_generated_app(source_dir: str | Path, target_root: str | Path) -> dict[str, Any]:
-    """Explicitly promote a generated app bundle into an active app root."""
-    source = Path(source_dir).resolve()
-    target = Path(target_root).resolve()
-
-    if not source.is_dir():
-        raise ValueError(f"Generated app source_dir does not exist: {source}")
-    if source == target or source in target.parents:
-        raise ValueError("target_root must not be the generated source_dir or inside it")
-
-    copied: list[str] = []
-    target.mkdir(parents=True, exist_ok=True)
-    for entry in PROMOTABLE_APP_ENTRIES:
-        src = source / entry
-        if not src.exists():
-            continue
-        _copy_entry(src, target / entry)
-        copied.append(entry)
-
-    if not copied:
-        raise ValueError(f"No promotable app artifacts found in {source}")
-
-    return {
-        "status": "success",
-        "source_dir": str(source),
-        "target_root": str(target),
-        "copied": copied,
-    }
-
-
 def save_app_schema(
     *,
     agent_message: Annotated[
@@ -1393,6 +1373,10 @@ def save_app_schema(
         dict[str, Any] | None,
         Field(description="Optional asset manifest to merge into config/asset_manifest.json. None to skip."),
     ] = None,
+    journeys: Annotated[
+        list[dict[str, Any]] | None,
+        Field(description="Optional complete set of app journeys to save in config/journeys.json."),
+    ] = None,
     custom_route_bundle: Annotated[
         dict[str, Any] | None,
         Field(description="Optional bounded custom full-page React route bundle persisted to ui/route_manifest.json and ui/pages/custom/*.jsx."),
@@ -1414,6 +1398,7 @@ def save_app_schema(
       - brand/theme_config.json (merge)  → theme_config_patch when set
       - config/shell.json (merge)        → shell_config when set
       - config/asset_manifest.json       → asset_manifest when set
+      - config/journeys.json             → journeys when set, scoped to this build target
       - data/contract.json                 → approved DesignDocs data_contract from context, compiled
                                            as assembly compiles it (verified pack contributions,
                                            subscription assignment stores); not written when the
@@ -1462,17 +1447,19 @@ def save_app_schema(
             )
         page_list = [page for page in typed_pages if page not in pack_pages]
         modules = module_action_index_from_context(context_variables)
-        workflows = workflow_names_from_context(context_variables)
+        workflows = workflow_names_from_context(context_variables, for_page_launch=True)
+        sequences = workflow_sequences_from_context(context_variables)
         data_contract = detach(_context_get(context_variables, "data_contract"))
         surface_map = detach(_context_get(context_variables, "design_surface_map"))
         # Close every page before rejecting so one corrected output fixes them all.
         page_failures: list[str] = []
+        read_grants = reviewed_page_read_grants(context_variables) if page_list else None
         for page in page_list:
             page_path = f"ui/pages/{_page_file_stem(page)}.yaml"
             try:
                 compile_page_data_sources(
-                    page, modules, reject_api_endpoints=True, workflow_names=workflows,
-                    data_contract=data_contract, design_surface_map=surface_map, path=page_path,
+                    page, modules, reject_api_endpoints=True, workflow_names=workflows, workflow_sequences=sequences,
+                    data_contract=data_contract, design_surface_map=surface_map, read_grants=read_grants, path=page_path,
                 )
             except ValueError as exc:
                 page_failures.append(f"{page_path}: {exc}")
@@ -1484,15 +1471,7 @@ def save_app_schema(
         )
         baseline_files = {**baseline_files, **code_files}
         if baseline_files:
-            # Repairs are partial typed outputs; unchanged pages still own their routes.
-            baseline_pages = {}
-            for path, content in baseline_files.items():
-                parts = Path(path).parts
-                if len(parts) == 3 and parts[:2] == ("ui", "pages") and path.endswith(".yaml"):
-                    page = yaml.safe_load(content)
-                    baseline_pages[page["name"]] = page
-            baseline_pages.update({page["name"]: page for page in page_list})
-            page_list = list(baseline_pages.values())
+            page_list = _merge_repaired_pages(baseline_files, page_list)
             if custom_route_bundle is None:
                 custom_route_bundle = detach(_context_get(context_variables, "app_custom_route_bundle"))
         if page_list and not isinstance(page_list, list):
@@ -1653,6 +1632,15 @@ def save_app_schema(
                 # Only data/contract.json is skipped when the packs fail; auth still follows the approved contract.
                 auth_data_contract=resolved_data_contract,
             )
+            if journeys is not None and APP_JOURNEY_CATALOG_PATH not in pack_paths:
+                current = baseline_files.get(APP_JOURNEY_CATALOG_PATH)
+                if current is None and (output_dir / APP_JOURNEY_CATALOG_PATH).is_file():
+                    current = (output_dir / APP_JOURNEY_CATALOG_PATH).read_bytes()
+                content = render_app_journey_catalog(_to_plain(journeys), context_variables, current=current)
+                journey_path = staging / APP_JOURNEY_CATALOG_PATH
+                journey_path.parent.mkdir(parents=True, exist_ok=True)
+                journey_path.write_text(content, encoding="utf-8")
+                rendered_paths.append(APP_JOURNEY_CATALOG_PATH)
         except OSError as exc:
             raise RuntimeError("Could not write schema files to disk") from exc
         except (TypeError, ValueError) as exc:
@@ -1775,6 +1763,6 @@ def save_app_schema(
     )
 
 
-__all__ = ["save_app_schema", "promote_generated_app"]
+__all__ = ["save_app_schema"]
 
 

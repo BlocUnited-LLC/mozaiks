@@ -54,7 +54,6 @@ from mozaiksai.core.semantics.refs import (
     RefDocumentType,
     RefinementPatchRef,
     SemanticGraphRef,
-    SemanticRefError,
     TaxonomyNamespaceRef,
 )
 from mozaiksai.core.semantics.resolver import (
@@ -90,7 +89,6 @@ __all__ = [
     "SemanticGraphRef",
     "SemanticNode",
     "SemanticNodeKind",
-    "SemanticRefError",
     "SemanticReferenceResolver",
     "TaxonomyNamespaceRef",
     "TaxonomyReference",

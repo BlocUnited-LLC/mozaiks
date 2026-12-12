@@ -768,7 +768,7 @@ async def _materialize_spec(spec: _ArchetypeSpec, tmp_path: Path) -> tuple[dict[
         for key, value in updates.items():
             ctx.set(key, value)
 
-    async def _fake_run(self: Any, request: Any) -> AG2TaskBatchRunnerResult:  # noqa: ARG001
+    async def _fake_run(self: Any, request: Any) -> AG2TaskBatchRunnerResult:
         assert checkpoints[-1]["app_task_batch_results"]["_meta"]["in_flight"][request.task_id]
         task = dict(request.context_variables.get("current_build_task") or {})
         output = _app_task_output(

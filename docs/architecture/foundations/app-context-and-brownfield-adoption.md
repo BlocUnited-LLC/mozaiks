@@ -247,7 +247,7 @@ Every workflow should consume the smallest useful context:
 | `ExistingAppDiscovery` | App Intelligence catalog, compact graph pack, source catalog, repo/API/runtime evidence, retrieval tools |
 | `AppGenerator` | current AppContext summary, App Intelligence catalog, selected artifact/source surfaces |
 | `AgentGenerator` | workflow/module/service/page context from App Intelligence and exact files only when selected |
-| Refinement classifier | revision context, artifact summary, stale families, and AppContext freshness |
+| Refinement classifier | revision context, artifact summary, and AppContext freshness |
 | Refinement scope | App Intelligence, graph catalog, workspace catalog, source search |
 | Refinement coding | selected files, graph scope, exact source reads, related files |
 

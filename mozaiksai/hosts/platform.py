@@ -89,6 +89,7 @@ from mozaiksai.core.session.launcher import (
     validate_context_for_workflow,
 )
 from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
+from mozaiksai.core.workflow.context.authority import CALLER_INPUT_WRITER, ContextAuthorityError
 from mozaiksai.core.workflow.paths import candidate_app_workflows_roots
 from mozaiksai.hosts import runtime as runtime_app
 from mozaiksai.hosts.source_path_policy import authorize_http_workflow_source_paths
@@ -130,7 +131,6 @@ async def add_api_version_header(request: Request, call_next):
 
 _DEFAULT_PROFILE_USER_ID = development_default_user_id()
 _ACCOUNT_PREFERENCES_COLLECTION = "UserPreferences"
-_USER_SETTINGS_COLLECTION = "UserSettings"
 
 
 # Module runtime_extensions.yaml routers are mounted in _platform_startup()
@@ -663,6 +663,7 @@ async def get_shell_config(request: Request, surface: str | None = None):
 
 @app.get("/api/me")
 async def get_current_user_profile(
+    request: Request,
     app_id: str | None = None,
     principal: UserPrincipal = Depends(require_any_auth),
 ):
@@ -673,7 +674,17 @@ async def get_current_user_profile(
     roles = list(principal.roles or [])
     if is_app_admin(principal) and "admin" not in roles:
         roles.append("admin")
-    return {**profile, "roles": roles}
+    from mozaiksai.core.admin.router import build_admin_config
+
+    try:
+        admin_entry = build_admin_config(principal, app=request.app)["entry_path"]
+    except HTTPException:
+        admin_entry = None
+    return {
+        **profile, "roles": roles, "admin_entry": admin_entry,
+        "app_id": resolved_app_id, "tenant_id": principal.tenant_id,
+        "workspace_id": principal.workspace_id, "scopes": list(principal.scopes),
+    }
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -951,123 +962,6 @@ async def update_current_user_preferences(
     return await _load_account_preferences(app_id=resolved_app_id, user_id=user_id)
 
 
-@app.get("/api/me/settings/{module_id}")
-async def get_module_settings_for_user(
-    module_id: str,
-    app_id: str | None = None,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Return the settings schema and resolved values for one module, scoped to the calling user.
-
-    Response shape:
-        {
-            "module_id": "commerce",
-            "settings": [
-                {"id": "commerce.checkout.default_provider", "type": "string",
-                 "scope": "user", "label": "...", "default": "mozaikspay", "value": "mozaikspay"}
-            ]
-        }
-
-    Values are resolved in priority order: declared default → stored user override.
-    Only settings with scope="user" are user-editable from this endpoint.
-    """
-    resolved_app_id, user_id = _resolve_profile_scope(principal, app_id=app_id)
-    module_executor = executor_registry.module_executor
-    if module_executor is None:
-        return {"module_id": module_id, "settings": []}
-
-    defs = module_executor.setting_defs(module_id)
-    defaults = module_executor.resolve_settings(module_id)
-    stored = await _load_user_settings(app_id=resolved_app_id, user_id=user_id, module_id=module_id)
-    resolved = {**defaults, **stored}
-
-    return {
-        "module_id": module_id,
-        "settings": [
-            {
-                "id": d.id,
-                "type": d.type,
-                "scope": d.scope,
-                "label": d.label,
-                "description": d.description,
-                "default": d.default,
-                **({"enum_values": d.enum_values} if d.enum_values is not None else {}),
-                "value": resolved.get(d.id, d.default),
-            }
-            for d in defs
-        ],
-    }
-
-
-@app.put("/api/me/settings/{module_id}")
-async def update_module_settings_for_user(
-    module_id: str,
-    body: dict[str, Any],
-    app_id: str | None = None,
-    principal: UserPrincipal = Depends(require_any_auth),
-):
-    """Update user-scoped settings for one module.
-
-    Only fields whose declared scope is 'user' may be updated via this endpoint.
-    App-scoped settings are read-only from this surface (they belong in /api/admin/settings).
-    Values are validated against the declared type and enum_values before storage.
-    Stored values are merged on top of any previously saved overrides (partial update semantics).
-    """
-    resolved_app_id, user_id = _resolve_profile_scope(principal, app_id=app_id)
-    module_executor = executor_registry.module_executor
-    if module_executor is None:
-        raise HTTPException(status_code=503, detail="Module executor not ready")
-
-    defs = module_executor.setting_defs(module_id)
-    user_defs = {d.id: d for d in defs if d.scope == "user"}
-
-    errors: list[str] = []
-    validated: dict[str, Any] = {}
-    for key, value in body.items():
-        if key not in user_defs:
-            errors.append(f"{key!r}: not a user-scoped setting for module {module_id!r}")
-            continue
-        d = user_defs[key]
-        if d.type == "boolean" and not isinstance(value, bool):
-            errors.append(f"{key!r}: expected boolean")
-        elif d.type == "integer" and not isinstance(value, int):
-            errors.append(f"{key!r}: expected integer")
-        elif d.type == "enum" and d.enum_values and value not in d.enum_values:
-            errors.append(f"{key!r}: must be one of {d.enum_values}")
-        else:
-            validated[key] = value
-
-    if errors:
-        raise HTTPException(status_code=422, detail={"errors": errors})
-
-    # Merge validated overrides on top of any previously stored values, then persist.
-    stored = await _load_user_settings(
-        app_id=resolved_app_id, user_id=user_id, module_id=module_id
-    )
-    merged_stored = {**stored, **validated}
-    await _save_user_settings(
-        app_id=resolved_app_id, user_id=user_id, module_id=module_id, values=merged_stored
-    )
-
-    resolved = {**module_executor.resolve_settings(module_id), **merged_stored}
-    return {
-        "module_id": module_id,
-        "settings": [
-            {
-                "id": d.id,
-                "type": d.type,
-                "scope": d.scope,
-                "label": d.label,
-                "description": d.description,
-                "default": d.default,
-                **({"enum_values": d.enum_values} if d.enum_values is not None else {}),
-                "value": resolved.get(d.id, d.default),
-            }
-            for d in defs
-        ],
-    }
-
-
 def _relationship_result_rows(data: Any) -> list[Any]:
     if isinstance(data, list):
         return data
@@ -1337,6 +1231,8 @@ async def get_profile_tabs(
     )
 
     for tab in raw_tabs:
+        if tab.get("component") == "TokenStatusTab" and subject_user_id != viewer_user_id:
+            continue
         action = tab.get("action")
         tab_out: dict[str, Any] = {**tab, "data": None, "error": None}
 
@@ -1407,13 +1303,13 @@ async def get_profile_tabs(
     # Inject a built-in Tokens tab when the app declares token_wallets in
     # subscriptions.yaml. This is provider-neutral — no MozaiksPay dependency.
     subscriptions = getattr(app.state, "subscriptions_config", None)
-    if subscriptions is not None and getattr(subscriptions, "token_wallets", None):
+    if subject_user_id == viewer_user_id and getattr(subscriptions, "token_wallets", None):
         # Only inject when no module-declared tab already claims the id "tokens".
         if not any(t.get("id") == "tokens" for t in hydrated):
             tokens_data = await _current_user_token_wallet_summary(
                 subscriptions,
                 app_id=resolved_app_id,
-                user_id=subject_user_id or viewer_user_id,
+                user_id=viewer_user_id,
                 tenant_id=str(principal.tenant_id) if principal.tenant_id else None,
                 workspace_id=str(principal.workspace_id) if principal.workspace_id else None,
                 ensure_allowances=False,
@@ -1487,6 +1383,8 @@ async def get_profile_pages(
 
     hydrated: list[dict[str, Any]] = []
     for page in raw_pages:
+        if page.get("visibility") == "owner_only" and subject_user_id != viewer_user_id:
+            continue
         action = page.get("action")
         page_out: dict[str, Any] = {**page, "data": None, "error": None}
 
@@ -1775,52 +1673,6 @@ async def _account_preferences_collection():
     return client["mozaiksai"][_ACCOUNT_PREFERENCES_COLLECTION]
 
 
-async def _user_settings_collection():
-    await persistence_manager.persistence._ensure_client()
-    client = persistence_manager.persistence.client
-    if client is None:
-        raise RuntimeError("Mongo client not initialized")
-    return client["mozaiksai"][_USER_SETTINGS_COLLECTION]
-
-
-def _user_settings_doc_id(app_id: str, user_id: str, module_id: str) -> str:
-    return f"{app_id}:{user_id}:{module_id}"
-
-
-async def _load_user_settings(*, app_id: str, user_id: str, module_id: str) -> dict[str, Any]:
-    """Load stored user-scoped setting overrides for one module. Returns {} when none stored."""
-    try:
-        collection = await _user_settings_collection()
-        doc = await collection.find_one({"_id": _user_settings_doc_id(app_id, user_id, module_id)})
-        return dict(doc.get("values") or {}) if doc else {}
-    except Exception as exc:
-        logger.warning("[user-settings] Could not load settings for %s/%s/%s: %s", app_id, user_id, module_id, exc)
-        return {}
-
-
-async def _save_user_settings(
-    *, app_id: str, user_id: str, module_id: str, values: dict[str, Any]
-) -> None:
-    """Upsert user-scoped setting overrides for one module."""
-    collection = await _user_settings_collection()
-    doc_id = _user_settings_doc_id(app_id, user_id, module_id)
-    now = datetime.now(UTC)
-    await collection.update_one(
-        {"_id": doc_id},
-        {
-            "$setOnInsert": {
-                "_id": doc_id,
-                "app_id": app_id,
-                "user_id": user_id,
-                "module_id": module_id,
-                "created_at": now,
-            },
-            "$set": {"values": values, "updated_at": now},
-        },
-        upsert=True,
-    )
-
-
 def _resolve_profile_scope(
     principal: UserPrincipal,
     *,
@@ -2061,6 +1913,12 @@ async def _ensure_account_profile(
                 "username": username,
                 "roles": list(principal.roles or []),
                 "provider": principal.provider,
+                "verified_workspace": (
+                    {"tenant_id": principal.tenant_id, "workspace_id": principal.workspace_id}
+                    if principal.is_authenticated and principal.user_id == user_id
+                    and app_id == (principal.app_id or _resolve_default_app_id())
+                    and principal.tenant_id and principal.workspace_id else None
+                ),
                 "last_login_at": now,
                 "updated_at": now,
             },
@@ -2128,10 +1986,13 @@ def _load_workflow_capability_routes(app_root: Path) -> dict[str, list[dict[str,
         for trigger in triggers:
             if not isinstance(trigger, dict):
                 continue
+            event_type = str(trigger.get("event") or "").strip() or None
+            family = trigger.get("type")
+            if family != "event" and not (family is None and event_type):
+                continue
             capability_ids = _trigger_capability_ids(trigger)
             if not capability_ids:
                 continue
-            event_type = str(trigger.get("event") or "").strip() or None
             route = {
                 "workflow_id": workflow_id,
                 "event_type": event_type,
@@ -2176,6 +2037,8 @@ async def _invoke_workflow_capability(
         )
         return {
             "status": "unresolved",
+            "success": False,
+            "error_code": "WORKFLOW_CAPABILITY_UNRESOLVED",
             "capability_id": capability_id,
             "event_type": source_event.get("type"),
         }
@@ -2189,6 +2052,22 @@ async def _invoke_workflow_capability(
         str(tenant.get("workspace_id") or source_event.get("workspace_id") or "").strip() or None
     )
     user_id = str(actor.get("id") or source_event.get("user_id") or "system")
+    result_grant = None
+    if (subscription.get("target") or {}).get("result_write") is not None:
+        from mozaiksai.core.runtime.composition.workflow_result import issue_workflow_result_grant
+        from mozaiksai.core.runtime.composition.workflow_trigger_guard import (
+            workflow_trigger_event_identity,
+            workflow_trigger_invocation_id,
+        )
+
+        try:
+            result_grant = issue_workflow_result_grant(
+                app_id=app_id, user_id=user_id, workflow=workflow_id, capability_id=capability_id,
+                invocation_id=workflow_trigger_invocation_id(workflow_trigger_event_identity(source_event), capability_id),
+                chat_id=str(uuid4()), source_event=source_event, subscription=subscription,
+            )
+        except (PermissionError, TypeError, ValueError, KeyError):
+            return {"status": "rejected", "success": False, "error_code": "WORKFLOW_RESULT_SOURCE_UNVERIFIED"}
     if trigger_guard is None:
         trigger_guard = WorkflowTriggerGuard(
             claim_store=None,
@@ -2261,6 +2140,8 @@ async def _invoke_workflow_capability(
             )
         return result
 
+    if result_grant is not None and result_grant.invocation_id != decision.invocation_id:
+        return {"status": "rejected", "success": False, "error_code": "WORKFLOW_RESULT_INVOCATION_MISMATCH"}
     context_seed = _build_workflow_trigger_context(
         capability_id=capability_id,
         source_event=source_event,
@@ -2288,6 +2169,7 @@ async def _invoke_workflow_capability(
             context_variables=context_variables,
             trigger_meta=trigger_meta,
             session_router=None,
+            **({"workflow_result_grant": result_grant, "chat_id": result_grant.chat_id} if result_grant is not None else {}),
         )
     )
 
@@ -2335,15 +2217,16 @@ def _select_workflow_capability_route(
     source_event_type: str,
     routes: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
-    candidates = routes.get(capability_id) or []
-    for route in candidates:
-        event_type = route.get("event_type")
-        if event_type and event_type == source_event_type:
-            return route
-    for route in candidates:
-        if not route.get("event_type"):
-            return route
-    return candidates[0] if candidates else None
+    candidates = routes.get(capability_id, [])
+    matches = [route for route in candidates if route.get("event_type") == source_event_type]
+    if not matches:
+        matches = [route for route in candidates if route.get("event_type") is None]
+    if len(matches) > 1:
+        logger.warning(
+            "WORKFLOW_CAPABILITY_ROUTE_AMBIGUOUS: capability_id=%s event_type=%s workflows=%s",
+            capability_id, source_event_type, [route["workflow_id"] for route in matches],
+        )
+    return matches[0] if len(matches) == 1 else None
 
 
 def _build_workflow_trigger_context(
@@ -2481,7 +2364,10 @@ async def start_chat(
     force_new = str(data.get("force_new", "false")).lower() in {"1", "true", "yes", "on"}
     requested_context = data.get("context_variables") if isinstance(data.get("context_variables"), dict) else {}
     authorize_http_workflow_source_paths(requested_context, principal=principal)
-    context_variables = validate_context_for_workflow(workflow_name, requested_context)
+    try:
+        context_variables = validate_context_for_workflow(workflow_name, requested_context, writer_id=CALLER_INPUT_WRITER)
+    except ContextAuthorityError as exc:
+        raise HTTPException(status_code=400, detail={"code": "CONTEXT_AUTHORITY_REJECTED"}) from exc
     trigger_meta = data.get("trigger_meta") if isinstance(data.get("trigger_meta"), dict) else {}
 
     # Factory build sessions use their existing registry-bound model.

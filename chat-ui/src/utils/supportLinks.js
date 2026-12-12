@@ -1,11 +1,11 @@
-export const SUPPORT_PROFILE_TAB_ID = 'support-tickets';
+const SUPPORT_PROFILE_TAB_ID = 'support-tickets';
 
-export const HUMAN_SUPPORT_CUE = /\b(human|person|operator|support|help\s+desk|real\s+person|talk\s+to\s+someone|speak\s+to\s+someone)\b/i;
+const HUMAN_SUPPORT_CUE = /\b(human|person|operator|support|help\s+desk|real\s+person|talk\s+to\s+someone|speak\s+to\s+someone)\b/i;
 
 export function shouldOfferHumanSupport(text) {
   return HUMAN_SUPPORT_CUE.test(String(text || ''));
 }
-export const SUPPORT_LOG_PREFIX = '⚠️ [mozaiks-support]';
+const SUPPORT_LOG_PREFIX = '⚠️ [mozaiks-support]';
 
 function cleanString(value) {
   const text = String(value || '').trim();

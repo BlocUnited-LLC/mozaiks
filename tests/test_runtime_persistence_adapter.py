@@ -3,7 +3,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from mozaiksai.core.runtime.persistence import ModulePersistenceContext, PersistenceCollection
+from mozaiksai.core.runtime.persistence import (
+    ModulePersistenceContext,
+    PersistenceCollection,
+    ReadGrantCollection,
+)
 from mozaiksai.core.runtime.persistence.naming import scope_filter_for
 
 
@@ -78,6 +82,7 @@ def test_persistence_collection_protocol_can_be_implemented_by_fake_collection()
     collection = FakeCollection()
 
     assert isinstance(collection, PersistenceCollection)
+    assert not isinstance(collection, ReadGrantCollection)
 
 
 def test_module_persistence_context_protocol_can_be_implemented_by_fake_adapter() -> None:

@@ -20,6 +20,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 . "$PSScriptRoot/dev-path-selection.ps1"
+. "$PSScriptRoot/listening-ports.ps1"
 
 $appSelection = Set-DevAppSelection -RepoRoot $RepoRoot -SurfaceName "frontend" -PlatformPath $PlatformPath -AppWorkspacePath $AppWorkspacePath
 Write-Host $appSelection.Message -ForegroundColor DarkCyan
@@ -33,18 +34,8 @@ if ($appSelection.Kind -eq "default") {
 function Get-ListeningProcessInfo {
   param([int]$LocalPort)
 
-  $procIds = @()
-  try {
-    $procIds = Get-NetTCPConnection -State Listen -LocalPort $LocalPort -ErrorAction Stop |
-      Select-Object -ExpandProperty OwningProcess -Unique
-  } catch {
-    $lines = netstat -ano | Select-String ":$LocalPort\s+.*LISTENING"
-    $procIds = $lines | ForEach-Object { ($_ -split '\s+')[-1] } | Sort-Object -Unique
-  }
-
   $results = @()
-  foreach ($procId in $procIds) {
-    if (-not $procId -or $procId -eq 0) { continue }
+  foreach ($procId in (Get-ListeningProcessIds -LocalPort $LocalPort)) {
     try {
       $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $procId"
       $results += [PSCustomObject]@{

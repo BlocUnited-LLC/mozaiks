@@ -3,11 +3,10 @@ from __future__ import annotations
 import zipfile
 from typing import Any
 
-from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.core.app_context.indexer import index_file_map
 from mozaiksai.core.app_context.intelligence import build_app_intelligence_catalog
 from mozaiksai.core.app_context.source_corpus import build_source_corpus_catalog
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from ._artifact_workspace import load_artifact_workspace, safe_relpath
 from ._shared import normalize_context
@@ -16,11 +15,11 @@ from ._shared import normalize_context
 async def load_context_graph_for_tool(
     *,
     context: Any = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     require_verified: bool = False,
 ) -> dict[str, Any]:
     """Index only the requested BuildRecord; never substitute current app state."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     app_id = str(tool_context.artifact_app_id or "").strip()
     build_record_id = str(tool_context.build_record_id or "").strip()
     if not app_id or not build_record_id:
@@ -82,19 +81,6 @@ async def load_context_graph_for_tool(
         "graph": indexed.app_context_graph,
         "warnings": list(indexed.scan_result.warnings),
     }
-
-
-def normalize_graph_context(context: Any) -> ControlPlaneToolContext:
-    """Reject conflicting selectors before alias normalization can erase evidence."""
-    if isinstance(context, dict):
-        for old, canonical in (
-            ("artifact_version_id", "build_record_id"),
-            ("artifact_kind", "build_family"),
-            ("artifact_key", "build_key"),
-        ):
-            if old in context and canonical in context and context[old] != context[canonical]:
-                raise ValueError(f"conflicting_context_selectors:{canonical}")
-    return normalize_context(context)
 
 
 def normalize_selected_paths(value: Any) -> list[str]:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: E402
 import argparse
 import asyncio
 import json
@@ -43,20 +42,6 @@ DEFAULT_WORKFLOW_NAME = "TicketBatchTriageWorkflow"
 DEFAULT_WORKFLOW_CAPABILITY_ID = "ticket-batch-triage-workflow"
 DEFAULT_TRIGGER_EVENT_TYPE = "domain.support_ticket.batch_requested"
 SUPPORT_HANDLER_PATH = "modules/support_tickets/backend/handler.py"
-
-
-class SmokeContext:
-    def __init__(self, initial: dict[str, Any]) -> None:
-        self.data = dict(initial)
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.data.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.data[key] = value
-
-    def to_dict(self) -> dict[str, Any]:
-        return dict(self.data)
 
 
 def _json_safe(value: Any) -> Any:
@@ -276,10 +261,16 @@ sections:
   - id: ticket-create
     primitive: Form
     config:
+      submit_label: Create Ticket
       fields:
         - name: customer_name
           label: Customer
           type: text
+          required: true
+        - name: issue
+          label: Issue
+          type: text
+          required: true
       submit_action:
         label: Create Ticket
         action_type: submit
@@ -287,9 +278,10 @@ sections:
   - id: batch-triage
     primitive: Form
     config:
+      submit_label: Request Triage
       fields:
-        - name: batch_id
-          label: Batch
+        - name: priority
+          label: Priority
           type: text
       submit_action:
         label: Request Triage
@@ -340,6 +332,14 @@ actions:
           type: string
     output_schema:
       type: object
+      required: [item]
+      properties:
+        item:
+          type: object
+          required: [ticket_id]
+          properties:
+            ticket_id:
+              type: string
     emits:
       - domain.support_ticket.created
   - id: request_batch_triage

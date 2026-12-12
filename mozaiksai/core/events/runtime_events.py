@@ -7,10 +7,6 @@ from mozaiksai.core.events.event_serialization import serialize_event_content
 
 RUNTIME_AGENT_OUTPUT_VALIDATED = "runtime.agent_output_validated"
 RUNTIME_PROCESS_COMPLETED = "runtime.process_completed"
-ARTIFACT_EVENT_CREATED = "artifact.created"
-ARTIFACT_EVENT_UPDATED = "artifact.updated"
-ARTIFACT_EVENT_READY = "artifact.ready"
-ARTIFACT_EVENT_DELETED = "artifact.deleted"
 
 
 def build_turn_idempotency_key(chat_id: str, turn_sequence: int) -> str:
@@ -92,57 +88,10 @@ def build_runtime_agent_output_validated_event(
     return payload
 
 
-def build_artifact_lifecycle_event(
-    *,
-    event_type: str,
-    artifact_id: str,
-    artifact_kind: str,
-    chat_id: str,
-    workflow_name: str,
-    app_id: str | None = None,
-    artifact_version_id: str | None = None,
-    files_manifest: Any | None = None,
-    metadata: dict[str, Any] | None = None,
-    source: str = "runtime",
-) -> dict[str, Any]:
-    if event_type not in {
-        ARTIFACT_EVENT_CREATED,
-        ARTIFACT_EVENT_UPDATED,
-        ARTIFACT_EVENT_READY,
-        ARTIFACT_EVENT_DELETED,
-    }:
-        raise ValueError(f"Unsupported artifact lifecycle event type: {event_type}")
-
-    payload: dict[str, Any] = {
-        "kind": event_type,
-        "runtime_event_type": event_type,
-        "artifact_id": artifact_id,
-        "artifact_kind": artifact_kind,
-        "artifact_type": artifact_kind,
-        "chat_id": chat_id,
-        "workflow_name": workflow_name,
-        "source": source,
-    }
-    if app_id:
-        payload["app_id"] = app_id
-    if artifact_version_id:
-        payload["artifact_version_id"] = artifact_version_id
-    if files_manifest is not None:
-        payload["files_manifest"] = serialize_event_content(files_manifest)
-    if metadata:
-        payload["metadata"] = serialize_event_content(metadata)
-    return payload
-
-
 __all__ = [
     "RUNTIME_AGENT_OUTPUT_VALIDATED",
     "RUNTIME_PROCESS_COMPLETED",
-    "ARTIFACT_EVENT_CREATED",
-    "ARTIFACT_EVENT_UPDATED",
-    "ARTIFACT_EVENT_READY",
-    "ARTIFACT_EVENT_DELETED",
     "build_turn_idempotency_key",
     "build_runtime_context_payload",
     "build_runtime_agent_output_validated_event",
-    "build_artifact_lifecycle_event",
 ]

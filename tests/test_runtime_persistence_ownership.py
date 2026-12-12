@@ -169,7 +169,7 @@ async def test_aggregate_only_counts_principals_initial_rows():
     assert raw.calls[0][1] == [{"$match": {
         "app_id": "app-a", "created_by": "user-a",
         "$nor": [{"app_id": {"$type": "array"}}, {"created_by": {"$type": "array"}}],
-    }}, *pipeline]
+    }}, {"$unset": "_mz_workflow_result"}, *pipeline]
     assert len(pipeline) == 1
 
 
@@ -255,14 +255,14 @@ def test_principal_is_readonly_and_copied_scope_cannot_be_changed_by_context_met
 def test_legacy_metadata_cannot_shadow_protected_collection(legacy_first):
     data_contract = contract()
     rows = data_contract["surfaces"][0]["collections"]
-    rows.insert(0 if legacy_first else 1, {"name": "other_tasks", "entity_name": "Task"})
+    rows.insert(0 if legacy_first else 1, {"name": "Task"})
     with pytest.raises(DataContractLoadError, match="cannot replace ownership metadata"):
         index_data_contract_by_entity(data_contract)
 
 
 def test_colliding_physical_names_cannot_change_ownership():
     data_contract = contract()
-    data_contract["surfaces"][0]["collections"].append({"name": "TASKS", "entity_name": "other"})
+    data_contract["surfaces"][0]["collections"].append({"name": "TASKS", "entity": "other"})
     with pytest.raises(DataContractLoadError, match="Conflicting ownership"):
         MongoPersistenceContext(app_id="app-a", client=FakeMongoClient(), data_contract=data_contract)
 

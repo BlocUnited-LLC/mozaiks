@@ -73,7 +73,7 @@ class _Collection:
 class _TestAuthAdapter(BaseAuthAdapter):
     name = "test"
 
-    async def validate_token(self, token: str) -> UserClaims:  # noqa: ARG002
+    async def validate_token(self, token: str) -> UserClaims:
         return UserClaims(
             user_id="user-1",
             email="user-1@generated-saas-plan.local",
@@ -155,7 +155,7 @@ def _write_files(root: Path, files: dict[str, str]) -> None:
 
 
 def _app_builder_runner() -> Any:
-    async def _fake_run(self, request):  # noqa: ANN001, ARG001
+    async def _fake_run(self, request):
         task = dict(request.context_variables.get("current_build_task") or {})
         task_id = str(request.context_variables.get("current_build_task_id") or task.get("task_id") or "")
         task_type = str(request.context_variables.get("current_build_task_type") or task.get("task_type") or "")

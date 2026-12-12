@@ -67,11 +67,598 @@ def _reviewed(context, pack_ids):
     return ContextVariablesBridge(reviewed_pack_fixture(context.snapshot(), pack_ids))
 
 
+def _revision_with_form(source, reachable=False):
+    plan = _plan()
+    plan["build_tasks"] = [task for task in plan["build_tasks"] if task["task_type"] != "page_bundle"]
+    path = "ui/pages/reports.yaml"
+    values = _context().snapshot()
+    collection = values["data_contract"]["surfaces"][0]["collections"][0]
+    collection["lifecycle"] = {"write_mode": "module_action"}
+    section = {
+        "id": "edit-selected", "primitive": "Form", "intent": "Edit the selected report's title",
+        "config_hint": json.dumps({"data_source": {"module_id": "reports", "action_id": source}}) if source else None,
+    }
+    values["experience_spec"]["pages"][0]["sections"] = [section]
+    values.update(build_mode="revision", workflow_sequence="design_revision", revision_source_artifact_version_id="v4")
+    values = reviewed_pack_fixture(values, [])
+    values["design_docs_build_artifact"] = values.pop("design_docs_artifact")
+    ask = [{"module": "reports", "action": "summary", "label": "Current reports", "params": {"view": "current"}}]
+    baseline = {"route": "/reports", "sections": [], "meta": {"ask_context": ask}}
+    plan["pages"][0]["retained_ask_context"] = [{"module": "other", "action": "unreviewed"}]
+    if reachable:
+        baseline["sections"].append({"id": "edit", "primitive": "Form", "config": {
+            "submit_action": {"action_type": "submit", "href": "/api/modules/reports/update_report"},
+        }})
+    values["generated_files"] = {path: yaml.safe_dump(baseline)}
+    return plan, ContextVariablesBridge(values), path, ask
+
+
+@pytest.mark.parametrize(("source", "reachable", "needs_task"), [
+    ("update_report", False, True), ("update_report", True, False),
+    ("list_reports", False, False), ("save_private_result", False, False), (None, False, False),
+])
+def test_revision_schedules_only_missing_reviewed_form_write(source, reachable, needs_task):
+    from factory_app.workflows.AppGenerator.tools.repair_policy import owned_diagnostics
+
+    plan, context, path, ask = _revision_with_form(source, reachable)
+    if needs_task:
+        with pytest.raises(ValueError, match="Missing page_bundle task ownership"):
+            validate_plan_coverage(plan, context)
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    tasks = [task for task in cached["build_tasks"] if task["task_type"] == "page_bundle"]
+    assert len(tasks) == int(needs_task)
+    assert cached["pages"][0]["required_write_actions"] == (
+        [{"module_id": "reports", "action_id": "update_report"}] if source == "update_report" else []
+    )
+    assert cached["pages"][0].get("retained_ask_context") == (ask if needs_task else None)
+    if needs_task:
+        [task] = tasks
+        cached["pages"][0]["retained_ask_context"] = []
+        assert review_app_build_plan(AppBuildPlan=cached, context_variables=context)["outcome"] == "ready"
+        assert detach(context.get("app_build_plan"))["pages"][0]["retained_ask_context"] == ask
+        assert task["owned_paths"] == [path] and task["initial_agent"] == "AppSchemaAgent"
+        assert "meta.ask_context" in task["initial_message"]
+        assert {t["task_id"] for t in cached["build_tasks"] if t["task_type"] == "module_contract"} <= set(task["depends_on"])
+        diagnostic = owned_diagnostics(context, [{"path": path, "error": "The edit control is missing"}])[0]
+        assert diagnostic["owner_agent"] == "AppSchemaAgent" and diagnostic["task_id"] == task["task_id"]
+    validate_plan_coverage(cached, context)
+
+
+def test_reviewed_prefilled_edit_requires_page_work_when_only_an_empty_table_can_open_it():
+    plan, context, path, _ = _revision_with_form("update_report", reachable=True)
+    baseline = yaml.safe_load(context.get("generated_files")[path])
+    form, = baseline["sections"]
+    form["config"]["initial_values_key"] = "selected_row"
+    opener = {"action_type": "event", "event_type": "ui.modal.open", "payload": {"modal_id": "edit"}}
+    baseline["sections"] = [
+        {"id": "reports", "primitive": "ResourceTable", "config": {
+            "api_endpoint": "/api/modules/reports/list_reports", "empty": {"action": opener},
+        }},
+        {"id": "edit", "primitive": "Modal", "config": {"children": [{**form, "id": "form"}]}},
+    ]
+    context.set("generated_files", {path: yaml.safe_dump(baseline)})
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    tasks = detach(context.get("app_build_plan"))["build_tasks"]
+    assert [task["owned_paths"] for task in tasks if task["task_type"] == "page_bundle"] == [[path]]
+
+
 def test_capability_source_uses_canonical_finite_vocabulary():
     schema = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/structured_outputs.yaml").read_text(encoding="utf-8"))
     field = schema["models"]["AppCapabilityPack"]["fields"]["capability_source"]
     assert field["type"] == "literal"
     assert set(field["values"]) == VALID_CAPABILITY_SOURCES | {"host_universal"}
+
+
+def _revision_waiting_for_module():
+    plan, context, path, ask = _revision_with_form("update_report")
+    persistence = {
+        **plan["build_tasks"][0], "task_id": "reports.storage", "task_type": "persistence_contract",
+        "capability_pack_id": None, "surface_id": "data_contract", "initial_agent": "DatabaseAgent",
+        "description": "Serialize the reviewed reports data contract.",
+        "initial_message": "Materialize the approved collection contract.", "owned_paths": ["data/contract.json"],
+    }
+    plan["build_tasks"] = [persistence]
+    plan["generation_order"] = [persistence["task_id"]]
+    event = "domain.reports.created"
+    capability = "reports.summary"
+    plan["event_flows"] = [{"event_type": event, "producing_action": "create_report",
+                            "producer_pack_id": "reports", "workflow_capability_ids": [capability]}]
+    context.set("workflow_integration_metadata", {"source_artifact_version_id": "workflow-v2", "workflows": [{
+        "workflow_name": "ReportSummary", "capability_id": capability, "startup_mode": "BackendOnly",
+        "trigger_events": [{"event_type": event, "capability_id": capability}],
+        "result_write_plans": [{"module_id": "reports", "event_type": event, "agent": "SummaryAgent",
+                                "result_write": {"source_action": "create_report", "action": "save_summary",
+                                                 "record_key": "report_id", "collection": "reports", "fields": ["summary"]}}],
+        "result_output_schema": {"type": "object", "properties": {"summary": {"type": "string"}},
+                                 "required": ["summary"], "additionalProperties": False},
+    }]})
+    context.set("workflow_bundle_artifact_version_id", "workflow-v2")
+    context.set("upstream_workflow_bundle_artifact_version_id", "workflow-v2")
+    context.set("revision_scope", "feature")
+    context.set("change_intent", {"requires_workflow_revision": True})
+    surface_map = detach(context.get("design_surface_map"))
+    surface_map["surfaces"][0].update(owned_mutations=["create_report", "update_report"], owned_pages=["Reports"])
+    context.set("design_surface_map", surface_map)
+    receipt = detach(context.get("design_docs_build_artifact"))
+    receipt["commit_metadata"]["metadata"]["summary_payload"]["surface_map"] = surface_map
+    context.set("design_docs_build_artifact", receipt)
+    return plan, context, path, ask
+
+
+@pytest.mark.asyncio
+async def test_reviewed_section_change_owns_existing_page_even_without_an_executable_design_binding(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, call
+
+    from factory_app.workflows.AppGenerator.tools import app_plan_review
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as restore
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_revision_context as hydration
+    from mozaiksai.core.workflow.generator_support.design_access_policy import access_policy_sha256
+    from mozaiksai.core.workflow.generator_support.page_plan_utils import validate_planned_page
+    from tests.test_document_revision_baseline import _record
+
+    plan, context, path, ask = _revision_with_form(None)
+    data = context.snapshot()
+    app_id = data["run_build_binding"]["target_app_id"]
+    owner = data["user_id"] = "fixture-owner"
+    current_receipt = data["design_docs_build_artifact"]["commit_metadata"]["metadata"]["summary_payload"]
+    previous = deepcopy(current_receipt)
+    changes = [{"primitive": "Modal", "id": "edit-report", "intent": "Edit a report",
+                "config_hint": '{"title": "Edit", "size": "md"}'}]
+    original = previous["experience_spec"]["pages"][0]
+    original["sections"] = [{"primitive": "PageHeader", "intent": "Reports", "config_hint": '{"title":"Reports"}'}]
+    spec = deepcopy(previous["experience_spec"])
+    spec["pages"][0]["sections"] += changes
+    spec["pages"].append({"name": "Archive", "route": "/archive", "ui_surface": "declarative_page",
+                          "sections": [{"primitive": "PageHeader", "intent": "Archive", "config_hint": '{ "title" : "Archive" }'}]})
+    previous["experience_spec"]["pages"].append(deepcopy(spec["pages"][-1]))
+    previous["experience_spec"]["pages"][-1]["sections"][0]["config_hint"] = '{"title":"Archive"}'
+    current_receipt["experience_spec"] = spec
+    current_receipt["access_policy_review"]["policy_sha256"] = access_policy_sha256(current_receipt["access_policy"], spec)
+    parent = _record("design_docs", "prior-design", previous, status="superseded")
+    current = _record("design_docs", "new-design", current_receipt)
+    for record in (parent, current):
+        record.app_id = app_id
+        record.commit_metadata.author_user_id = owner
+    current.parent_build_record_id = parent.id
+    variables = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/context_variables.yaml").read_text(encoding="utf-8"))
+    fields = variables["definitions"]["design_docs_build_artifact"]["source"]["fields"]
+    record_data = current.model_dump(mode="json", by_alias=True)
+    projected = {key: record_data[key] for key in fields}
+    assert "files_manifest" not in projected
+    data.update(revision_scope="feature", change_intent={"requires_app_contract_revision": True},
+                design_docs_build_artifact=projected, experience_spec=spec)
+    app = SimpleNamespace(app_id=app_id, canonical_inputs_version={"design_docs": parent.id})
+    records = {record.id: record for record in (parent, current)}
+    store = SimpleNamespace(get_build_record=AsyncMock(side_effect=lambda *, app_id, build_record_id: records.get(build_record_id)))
+    monkeypatch.setattr(hydration, "get_artifact_store", lambda: store)
+    assert await hydration.changed_revision_page_routes(data, app) == ["/reports"]
+    assert store.get_build_record.await_args_list == [call(app_id=app_id, build_record_id=key) for key in (current.id, parent.id)]
+    projected_summary = projected["commit_metadata"]["metadata"]["summary_payload"]
+    projected_summary["unreviewed_extra"] = 1
+    with pytest.raises(ValueError, match="projection does not match"):
+        await hydration.changed_revision_page_routes(data, app)
+    del projected_summary["unreviewed_extra"]
+    manifest = current.files_manifest[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(manifest, "sha256", "0" * 64)
+        with pytest.raises(ValueError, match="does not match the build record manifest"):
+            await hydration.changed_revision_page_routes(data, app)
+    app.canonical_inputs_version["design_docs"] = "another-design"
+    with pytest.raises(ValueError, match="pinned design"):
+        await hydration.changed_revision_page_routes(data, app)
+    plan["pages"].append({**deepcopy(plan["pages"][0]), "name": "Archive", "route": "/archive"})
+    app.canonical_inputs_version["design_docs"] = parent.id
+    data["revision_changed_page_routes"] = await hydration.changed_revision_page_routes(data, app)
+    context = ContextVariablesBridge(data)
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    [writer] = [task for task in cached["build_tasks"] if task["task_type"] == "page_bundle"]
+    assert writer["initial_agent"] == "AppSchemaAgent" and writer["owned_paths"] == [path]
+    assert cached["pages"][0]["required_write_actions"] == []
+    assert cached["pages"][0]["retained_ask_context"] == ask
+    assert (await restore.hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+
+    immutable_source = detach(context.get("generated_files"))
+    monkeypatch.setattr(restore, "read_bound_revision_files", AsyncMock(return_value=immutable_source))
+    context.set("app_task_batch_items", [])
+    cached["pages"][0]["retained_ask_context"] = []
+    context.set("app_build_plan", cached)
+    assert (await restore.hydrate_app_build_plan_context(context))["status"] == "hydrated"
+    cached = detach(context.get("app_build_plan"))
+    assert cached["pages"][0]["retained_ask_context"] == ask
+    rewritten = {
+        "schema_version": "mozaiks.app_page.v1", "name": "reports", "title": "Reports",
+        "route": "/reports", "page_type": "record_list", "layout": "full-width",
+        "sections": [{"id": "header", "primitive": "PageHeader", "config": {"title": "Reports"}}],
+    }
+    with pytest.raises(ValueError, match="preserve the accepted meta.ask_context"):
+        validate_planned_page(yaml.safe_dump(rewritten), cached["pages"][0], path)
+    rewritten["meta"] = {"ask_context": ask}
+    validate_planned_page(yaml.safe_dump(rewritten), cached["pages"][0], path)
+    cached["build_tasks"].remove(writer)
+    context.set("app_build_plan", cached)
+    context.set("app_task_batch_items", [item for item in detach(context.get("app_task_batch_items"))
+                                         if item["task_id"] != writer["task_id"]])
+    assert (await restore.hydrate_app_build_plan_context(context))["reason"] == "revision_page_plan_requires_review"
+    assert not context.get("app_task_batch_items")
+    monkeypatch.setattr(app_plan_review, "pack_owned_output_paths", lambda _: {path})
+    with pytest.raises(ValueError, match="app-owned planned page"):
+        validate_plan_coverage(cached, context)
+
+
+@pytest.mark.asyncio
+async def test_new_reviewed_action_assigns_its_manifest_and_implementation_before_callers():
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+
+    plan, context, _, _ = _revision_with_form("publish_report")
+    context.set("revision_scope", "feature")
+    surfaces = detach(context.get("design_surface_map"))
+    surfaces["surfaces"][0].update(owned_mutations=["publish_report"], custom_reads=["summary"])
+    context.set("design_surface_map", surfaces)
+    receipt = detach(context.get("design_docs_build_artifact"))
+    receipt["commit_metadata"]["metadata"]["summary_payload"]["surface_map"] = surfaces
+    context.set("design_docs_build_artifact", receipt)
+    context.set("revision_added_module_actions", {"reports": ["publish_report"]})
+    plan["build_tasks"] = [task for task in plan["build_tasks"] if task["task_type"] not in {"module_contract", "business_services"}]
+    plan["generation_order"] = [task["task_id"] for task in plan["build_tasks"]]
+    for task in plan["build_tasks"]:
+        task["depends_on"] = [ref for ref in task["depends_on"] if ref in plan["generation_order"]]
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    by_type = {task["task_type"]: task for task in cached["build_tasks"]}
+    writer = by_type["module_contract"]
+    assert "modules/reports/module.yaml" in writer["owned_paths"]
+    assert "modules/reports/backend/repo.py" in by_type["business_services"]["owned_paths"]
+    assert "modules/reports/backend/schemas.py" in by_type["data_models"]["owned_paths"]
+    assert "publish_report" in writer["initial_message"] and "summary" in writer["initial_message"]
+    assert writer["task_id"] in by_type["business_services"]["depends_on"]
+    assert writer["task_id"] in by_type["page_bundle"]["depends_on"]
+    assert cached["pages"][0]["required_write_actions"] == [{"module_id": "reports", "action_id": "publish_report"}]
+    assert "modules/reports/backend/handler.py" in by_type["business_services"]["owned_paths"]
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "task_batch_items_already_present"
+    cached["build_tasks"].remove(writer)
+    context.set("app_build_plan", cached)
+    assert (await hydrate_app_build_plan_context(context))["reason"] == "revision_module_plan_requires_review"
+    assert not context.get("app_task_batch_items")
+
+
+def test_feature_revision_assigns_missing_result_module_before_the_page():
+    plan, context, path, ask = _revision_waiting_for_module()
+    context.set("revision_result_module_coverage", {
+        "reports": {"module_contract": True, "data_models": True, "business_services": True},
+    })
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    by_kind = {task["task_type"]: task for task in cached["build_tasks"]}
+    contract = by_kind["module_contract"]
+    assert contract["initial_agent"] == "ConfigMiddlewareAgent"
+    assert set(contract["owned_paths"]) >= {
+        "modules/reports/module.yaml", "modules/reports/contracts/events.yaml",
+        "modules/reports/contracts/reactions.yaml",
+    }
+    models, service, page = (by_kind[k] for k in ("data_models", "business_services", "page_bundle"))
+    assert (models["initial_agent"], service["initial_agent"], page["initial_agent"]) == (
+        "ModelAgent", "ServiceAgent", "AppSchemaAgent",
+    )
+    assert "modules/reports/backend/schemas.py" in models["owned_paths"]
+    assert {"modules/reports/backend/service.py", "modules/reports/backend/handler.py"} <= set(service["owned_paths"])
+    assert {contract["task_id"], "reports.storage"} <= set(models["depends_on"])
+    assert {contract["task_id"], models["task_id"], "reports.storage"} <= set(service["depends_on"])
+    assert page["owned_paths"] == [path] and contract["task_id"] in page["depends_on"]
+    assert cached["pages"][0]["retained_ask_context"] == ask
+    paths = [p for task in cached["build_tasks"] for p in task["owned_paths"]]
+    assert len(paths) == len(set(paths))
+    validate_plan_coverage(cached, context)
+    assert review_app_build_plan(AppBuildPlan=cached, context_variables=context)["outcome"] == "ready"
+    assert [(t["task_id"], t["owned_paths"], t["depends_on"]) for t in detach(context.get("app_build_plan"))["build_tasks"]] == [
+        (t["task_id"], t["owned_paths"], t["depends_on"]) for t in cached["build_tasks"]
+    ]
+
+
+def test_model_cannot_request_result_module_workers_from_the_page_plan():
+    plan, context, _, _ = _revision_waiting_for_module()
+    context.set("revision_result_module_coverage", {})
+    plan["revision_result_module_coverage"] = {
+        "reports": {"module_contract": True, "data_models": True, "business_services": True},
+    }
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "needs_revision"
+    assert "revision_result_module_coverage" in result["error"]
+    assert not context.get("app_task_batch_items")
+
+
+def test_revision_with_only_a_missing_result_binding_keeps_existing_backend_files():
+    plan, context, _, _ = _revision_waiting_for_module()
+    context.set("revision_result_module_coverage", {
+        "reports": {"module_contract": True, "data_models": False, "business_services": False},
+    })
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    tasks = detach(context.get("app_task_batch_items"))
+    assert {t["task_type"] for t in tasks} == {"page_bundle", "module_contract", "persistence_contract"}
+    assert not any("/backend/" in p for task in tasks for p in task["owned_paths"])
+
+
+@pytest.mark.parametrize("condition", [
+    "missing_hydration", "foreign_module", "unbound_event", "unrelated_revision",
+    "extra_trigger", "duplicate_trigger", "extra_subscriber",
+])
+def test_incompatible_result_revision_never_dispatches_module_work(condition):
+    plan, context, _, _ = _revision_waiting_for_module()
+    module = "foreign_module" if condition == "foreign_module" else "reports"
+    if condition != "missing_hydration":
+        context.set("revision_result_module_coverage", {
+            module: {"module_contract": True, "data_models": False, "business_services": False},
+        })
+    if condition == "unbound_event":
+        plan["event_flows"][0]["producing_action"] = "update_report"
+    if condition == "extra_trigger":
+        plan["event_flows"].append({**plan["event_flows"][0], "event_type": "domain.reports.updated"})
+    if condition == "duplicate_trigger":
+        plan["event_flows"].append(deepcopy(plan["event_flows"][0]))
+    if condition == "extra_subscriber":
+        plan["event_flows"][0]["workflow_capability_ids"].append("unapproved.workflow")
+    if condition == "unrelated_revision":
+        context.set("workflow_sequence", "app_revision")
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "needs_revision", result
+    assert not context.get("app_plan_ready") and not context.get("app_task_batch_items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", ["missing_owner_with_rows", "missing_owner_without_rows", "malformed_plan", "changed_row", "current"])
+async def test_resumed_result_revision_checks_cached_plan_and_dispatch_rows(stale):
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+
+    plan, context, _, _ = _revision_waiting_for_module()
+    context.set("revision_result_module_coverage", {
+        "reports": {"module_contract": True, "data_models": True, "business_services": True},
+    })
+    assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
+    cached = detach(context.get("app_build_plan"))
+    rows = detach(context.get("app_task_batch_items"))
+    if stale.startswith("missing_owner"):
+        cached["build_tasks"] = [t for t in cached["build_tasks"] if t["task_type"] != "module_contract"]
+        context.set("app_build_plan", cached)
+        if stale == "missing_owner_without_rows":
+            context.set("app_task_batch_items", [])
+    elif stale == "malformed_plan":
+        cached["build_tasks"] = [None]
+        context.set("app_build_plan", cached)
+    elif stale == "changed_row":
+        rows[0]["current_build_task"]["owned_paths"] = ["modules/unrelated/module.yaml"]
+        context.set("app_task_batch_items", rows)
+    result = await hydrate_app_build_plan_context(context)
+    if stale == "current":
+        assert result["reason"] == "task_batch_items_already_present"
+        assert context.get("app_plan_ready")
+    else:
+        assert result["reason"] == "revision_module_plan_requires_review"
+        assert not context.get("app_plan_ready") and not context.get("app_task_batch_items")
+
+
+def _revision_with_page_sharing(change="add"):
+    from mozaiksai.core.workflow.generator_support.design_access_policy import (
+        access_policy_sha256,
+        collection_read_grants,
+    )
+    from mozaiksai.core.workflow.generator_support.module_revision import (
+        retained_workflow_page_bindings,
+    )
+
+    _, context, path, ask = _revision_with_form(None)
+    data = context.snapshot()
+    contract = data["data_contract"]
+    old = deepcopy(contract)
+    # A separate accepted collection has no Factory tenancy or grant declaration.
+    old["surfaces"][0]["collections"].append({"name": "labels", "entity": "Label", "scope": "app"})
+    if change == "already_shared":
+        old["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    contract["surfaces"][0]["collections"][0]["read_grant"] = "verified_teammate"
+    data["design_surface_map"]["surfaces"][0].update(
+        owned_pages=["Reports"], owned_mutations=["grant_report_read"],
+        custom_reads=[] if change == "removed" else ["summary"],
+    )
+    button = {"module_id": "reports", "action_id": "grant_report_read" if change != "other_control" else "update_report"}
+    data["experience_spec"]["pages"][0]["sections"] = [
+        {"id": "share-report", "primitive": "ActionButton", "intent": "Share this report",
+         "config_hint": json.dumps({"data_source": button})},
+    ]
+    data.update(revision_scope="feature", revision_changed_page_routes=["/reports"],
+                change_intent={"requires_app_contract_revision": True}, impact_set={"affected_bundle_paths": ["modules/*/*"]})
+    data = reviewed_pack_fixture(data, [])
+    record = data["design_docs_build_artifact"] = data.pop("design_docs_artifact")
+    summary = record["commit_metadata"]["metadata"]["summary_payload"]
+    summary["access_policy_review"]["policy_sha256"] = access_policy_sha256(
+        summary["access_policy"], summary["experience_spec"], read_grants=collection_read_grants(contract),
+    )
+    action = {"id": "summary", "ask_context_safe": change != "unsafe",
+              "api_surface": "internal" if change == "internal" else "public",
+              "entitlement_gate": "premium" if change == "gated" else None,
+              "permissions": ["restricted"] if change == "restricted" else [],
+              "emits": ["domain.report.changed"] if change == "emits" else []}
+    files = data["generated_files"]
+    files.update({"data/contract.json": json.dumps(old), "modules/reports/module.yaml": yaml.safe_dump({
+        "module": {"id": "reports"}, "actions": [action],
+    })})
+    data["retained_workflow_page_bindings"] = retained_workflow_page_bindings(data, files)
+    return _plan(), ContextVariablesBridge(data), path, ask
+
+
+@pytest.mark.parametrize("change", ["removed", "unsafe", "restricted", "emits", "internal", "gated", "other_control", "already_shared"])
+def test_record_sharing_does_not_restore_an_ineligible_or_unrelated_ask(change):
+    _, context, path, _ = _revision_with_page_sharing(change)
+    assert path not in detach(context.get("retained_workflow_page_bindings"))
+
+
+@pytest.mark.parametrize("extra", ["", "invented", "wrong_owner"])
+def test_reviewed_native_action_paths_and_persistence_serializer(extra):
+    from mozaiksai.core.workflow.generator_support.code_files import materialize_data_contract
+
+    plan, context, _, _ = _revision_with_page_sharing()
+    action = "grant_report_read"
+    context.set("revision_added_module_actions", {"reports": [action]})
+    module = next(t for t in plan["build_tasks"] if t["task_type"] == "module_contract")
+    assert all(t["task_type"] != "persistence_contract" for t in plan["build_tasks"])
+    alias = f"modules/reports/contracts/{action}.yaml"
+    companion = "modules/reports/contracts/settings.yaml"
+    module["owned_paths"].extend([alias, companion])
+    if extra == "invented":
+        module["owned_paths"].append("modules/reports/contracts/unreviewed_read.yaml")
+    if extra == "wrong_owner":
+        next(t for t in plan["build_tasks"] if t["task_type"] == "page_bundle")["owned_paths"].append("data/contract.json")
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    if extra:
+        assert result["outcome"] == "needs_revision", result
+        assert ("unsupported module contract files" if extra == "invented" else "belongs to the persistence_contract") in result["error"]
+        assert not context.get("app_task_batch_items")
+        return
+    assert result["outcome"] == "ready", result
+    cached = detach(context.get("app_build_plan"))
+    tasks = {task["task_type"]: task for task in cached["build_tasks"]}
+    writer = tasks["module_contract"]
+    assert alias not in writer["owned_paths"]
+    assert {companion, "modules/reports/module.yaml"} <= set(writer["owned_paths"])
+    serializer = tasks["persistence_contract"]
+    assert serializer["initial_agent"] == "DatabaseAgent"
+    assert serializer["owned_paths"] == ["data/contract.json"] and not serializer["capability_pack_id"]
+    assert all(serializer["task_id"] in tasks[kind]["depends_on"] for kind in ("data_models", "business_services"))
+    contract = materialize_data_contract({}, data_contract=detach(context.get("data_contract")), owned_paths=serializer["owned_paths"])
+    collection = json.loads(contract["data/contract.json"])["surfaces"][0]["collections"][0]
+    assert collection["read_grant"] == "verified_teammate"
+    writer["owned_paths"].append(alias)
+    with pytest.raises(ValueError, match="Incomplete reviewed module task ownership"):
+        validate_plan_coverage(cached, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_rows", [True, False])
+async def test_reviewed_record_sharing_rebinds_an_explicit_page_task_on_review_and_restore(keep_rows, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as hydration
+
+    plan, context, path, ask = _revision_with_page_sharing()
+    assert any(task["task_type"] == "page_bundle" and path in task["owned_paths"] for task in plan["build_tasks"])
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "ready", result
+    plan = detach(context.get("app_build_plan"))
+    page = plan["pages"][0]
+    assert page["retained_ask_context"] == ask and page["partial_ask_context"]
+    assert page["required_write_actions"] == []  # A partial design hint cannot authorize a write.
+    page.pop("retained_ask_context")
+    context.set("app_build_plan", plan)
+    if not keep_rows:
+        context.set("app_task_batch_items", [])
+    monkeypatch.setattr(hydration, "read_bound_revision_files", AsyncMock(return_value=detach(context.get("generated_files"))))
+    await hydration.hydrate_app_build_plan_context(context)
+    assert detach(context.get("app_build_plan"))["pages"][0]["retained_ask_context"] == ask
+    assert context.get("app_task_batch_items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["indirect", "known_path", "known_path_and_wildcard", "direct_page", "unrelated_workflow", "removed_create",
+                                   "different_page_owner", "mixed_ask", "restricted_ask"])
+async def test_explicit_page_task_retains_only_reviewed_workflow_controls(change, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from factory_app.workflows.AppGenerator.tools.app_build_plan import _apply_reviewed_page_writes
+    from mozaiksai.core.workflow.generator_support import module_revision
+    from mozaiksai.core.workflow.generator_support.page_action_bindings import (
+        planned_page_writes,
+        validate_required_page_writes,
+    )
+
+    plan, ctx, path, ask = _revision_with_form("update_report")
+    ctx = ctx.snapshot()
+    surface = ctx["design_surface_map"]["surfaces"][0]
+    surface.update(owned_mutations=["create_report", "update_report"], owned_pages=["Reports"], custom_reads=["summary"])
+    if change == "removed_create":
+        surface["owned_mutations"].remove("create_report")
+    if change == "different_page_owner":
+        surface["owned_pages"] = ["Other"]
+    ctx["design_docs_build_artifact"]["commit_metadata"]["metadata"]["summary_payload"]["surface_map"] = deepcopy(ctx["design_surface_map"])
+    paths = {"known_path": [path], "known_path_and_wildcard": [path, "ui/pages/*.yaml"]}.get(change, ["ui/pages/*.yaml"])
+    ctx.update(revision_scope="feature", change_intent={"requires_workflow_revision": change != "unrelated_workflow"},
+               impact_set={"affected_bundle_paths": paths})
+    if change == "direct_page":
+        ctx["workflow_sequence"] = "app_revision"
+    monkeypatch.setattr(module_revision, "pinned_result_workflows", lambda context: [{"result_write_plans": [
+        {"module_id": "reports", "result_write": {"source_action": "create_report"}}]}])
+    document = yaml.safe_load(ctx["generated_files"][path])
+    document["sections"].append({"id": "create", "primitive": "Form", "config": {
+        "submit_action": {"action_type": "submit", "href": "/api/modules/reports/create_report"}}})
+    if change == "mixed_ask":
+        document["meta"]["ask_context"].append({"module": "another", "action": "summary"})
+    files = {path: yaml.safe_dump(document), "modules/reports/module.yaml": yaml.safe_dump({
+        "module": {"id": "reports"}, "actions": [{"id": "create_report"},
+        {"id": "summary", "ask_context_safe": True, "permissions": ["restricted"] if change == "restricted_ask" else []}]})}
+    bindings = module_revision.retained_workflow_page_bindings(ctx, files)
+    if change in {"direct_page", "unrelated_workflow", "removed_create", "different_page_owner"}:
+        assert bindings == {}
+        return
+    assert bindings[path]["writes"] == [{"module_id": "reports", "action_id": "create_report"}]
+    if change == "restricted_ask":
+        assert "ask_context" not in bindings[path]
+        return
+    assert bindings[path]["ask_context"] == ask
+    assert bool(bindings[path].get("partial_ask_context")) == (change == "mixed_ask")
+    ctx["retained_workflow_page_bindings"] = bindings
+    page = {**plan["pages"][0], "ui_surface": "declarative_page"}
+    _apply_reviewed_page_writes([page], ctx)
+    assert page["retained_ask_context"] == ask
+    if change == "mixed_ask":
+        from mozaiksai.core.workflow.generator_support.page_plan_utils import validate_planned_page
+
+        minimal = {"schema_version": "mozaiks.app_page.v1", "name": "reports", "title": "Reports",
+                   "route": "/reports", "page_type": "record_list", "layout": "full-width",
+                   "sections": [{"id": "header", "primitive": "PageHeader", "config": {"title": "Reports"}}],
+                   "meta": {"ask_context": document["meta"]["ask_context"]}}
+        validate_planned_page(yaml.safe_dump(minimal), page, path)
+        minimal["meta"]["ask_context"] = deepcopy(ask)
+        validate_planned_page(yaml.safe_dump(minimal), page, path)
+        minimal["meta"]["ask_context"][0]["params"] = {}
+        with pytest.raises(ValueError, match="meta.ask_context"):
+            validate_planned_page(yaml.safe_dump(minimal), page, path)
+    required = planned_page_writes([page])
+    assert required == {"/reports": {"reports/create_report", "reports/update_report"}}
+    with pytest.raises(ValueError, match="update_report"):
+        validate_required_page_writes(files[path], "/reports", required, path, identity_validated=True)
+    read = AsyncMock(return_value={**files, "ui/pages/unrelated.yaml": "private-other-page"})
+    monkeypatch.setattr("factory_app.workflows._shared.revision_app_source.read_bound_revision_files", read)
+    readonly_ctx = ContextVariablesBridge(ctx)
+    prompt = await module_revision.retained_workflow_page_prompt(readonly_ctx, [path, path, "app.json"])
+    rows = json.loads(prompt.split("app data.\n")[1])
+    assert list(rows) == [path] and rows[path]["source"] == files[path]
+    assert rows[path]["retained"]["ask_context"] == ask and rows[path]["truncated"] is False
+    read.assert_awaited_once_with(readonly_ctx)
+    assert not await module_revision.retained_workflow_page_prompt(ctx, ["ui/pages/unrelated.yaml"])
+
+
+@pytest.mark.asyncio
+async def test_rejected_cached_page_projection_discards_dispatch_rows():
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+
+    plan, context, path, _ = _revision_with_form("update_report")
+    context.set("app_build_plan", plan)
+    context.set("app_task_batch_items", [{"task_id": "past-executable-page"}])
+    context.set("retained_workflow_page_bindings", {path: {"writes": [{"module_id": "reports", "action_id": "unknown"}]}})
+    with pytest.raises(ValueError, match="unknown or non-page-callable action"):
+        await hydrate_app_build_plan_context(context)
+    assert not context.get("app_task_batch_items") and not context.get("app_plan_ready")
 
 
 def test_complete_plan_is_cached_without_losing_typed_fields():
@@ -165,6 +752,58 @@ def test_revision_page_output_contract_preserves_page_only_scope_and_is_idempote
     assert result["outcome"] == "ready", result
     accepted = next(item for item in detach(context.get("app_task_batch_items")) if item["task_id"] == task["task_id"])
     assert accepted == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["forged_refs", "removed_mark", "unreviewed"])
+async def test_recover_revision_page_duty_from_immutable_source_or_require_plan_review(state, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from factory_app.workflows.AppGenerator.tools import hydrate_app_build_plan_context as hydration
+
+    plan, context, path, ask = _revision_with_form("update_report")
+    assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
+    approved = detach(context.get("app_build_plan"))
+    source = detach(context.get("generated_files"))
+    read = AsyncMock(return_value=source)
+    monkeypatch.setattr(hydration, "read_bound_revision_files", read)
+    context.set("generated_files", {path: yaml.safe_dump({"route": "/reports", "sections": []})})
+    if state == "removed_mark":
+        approved["pages"][0].pop("retained_ask_context")
+    else:
+        approved["pages"][0]["retained_ask_context"] = [{"module": "other", "action": "wrong"}]
+    context.set("app_build_plan", approved)
+    context.set("app_plan_ready", state != "unreviewed")
+    context.set("app_task_batch_items", [])
+    result = await hydration.hydrate_app_build_plan_context(context)
+    read.assert_awaited_once_with(context)
+    if state == "forged_refs":
+        assert result["status"] == "hydrated"
+        assert detach(context.get("app_build_plan"))["pages"][0]["retained_ask_context"] == ask
+        assert context.get("app_task_batch_items")
+    else:
+        assert result == {"status": "skipped", "reason": "revision_page_plan_requires_review"}
+        assert not context.get("app_plan_ready") and not context.get("app_task_batch_items")
+
+
+@pytest.mark.asyncio
+async def test_authored_plan_cannot_choose_prior_read_timestamp_guarantees():
+    from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+        hydrate_app_build_plan_context,
+    )
+    plan, context, _, _ = _revision_with_form("update_report")
+    plan["revision_optional_updated_at_reads"] = {"other": ["erase"]}
+    context.set("revision_optional_updated_at_reads", {"reports": ["list_reports"]})
+    assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
+    approved = detach(context.get("app_build_plan"))
+    assert approved["revision_optional_updated_at_reads"] == {"reports": ["list_reports"]}
+    approved["revision_optional_updated_at_reads"] = {"other": ["bad"]}
+    context.set("app_build_plan", approved)
+    await hydrate_app_build_plan_context(context)
+    assert detach(context.get("app_build_plan"))["revision_optional_updated_at_reads"] == {"reports": ["list_reports"]}
+    context.set("build_mode", "genesis")
+    await hydrate_app_build_plan_context(context)
+    assert "revision_optional_updated_at_reads" not in context.get("app_build_plan")
 
 
 @pytest.mark.parametrize("replacement", [[], [{"module_id": "reports", "action_id": "erase_all"}]])
@@ -699,6 +1338,72 @@ def test_invalid_plan_clears_prior_work_and_repairs_within_declared_budget():
     assert context.get("app_plan_attempts") == 2
 
 
+def _without_test_image(monkeypatch):
+    monkeypatch.setenv("MOZAIKS_APP_VALIDATION_STRATEGY", "docker")
+    monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+
+
+def test_plan_review_stays_a_pure_validator_without_a_test_image(monkeypatch):
+    # Retry re-admission and planning-only callers use review directly.
+    _without_test_image(monkeypatch)
+    context = _context()
+
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    assert context.get("app_task_batch_items")
+    assert context.get("app_build_failure_message") is None
+
+
+def test_setup_gate_withdraws_a_reviewed_plan_when_docker_validation_lacks_a_test_image(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools.validation_setup_gate import (
+        require_app_validation_setup,
+    )
+
+    _without_test_image(monkeypatch)
+    context = _context()
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    assert context.get("app_task_batch_items")
+
+    result = require_app_validation_setup(context_variables=context)
+
+    assert (result["ok"], result["status"]) == (False, "blocked")
+    assert context.get("app_plan_outcome") == "blocked"
+    assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in context.get("app_build_failure_message")
+    assert context.get("app_plan_ready") is False
+    assert context.get("app_build_plan") is None
+    assert not context.get("app_task_batch_items")
+
+
+@pytest.mark.parametrize(("strategy", "image_id"), [
+    ("docker", "sha256:" + "c" * 64),
+    ("e2b", None),
+    (None, None),
+])
+def test_setup_gate_leaves_a_verifiable_plan_to_dispatch(monkeypatch, strategy, image_id):
+    from factory_app.workflows.AppGenerator.tools.validation_setup_gate import (
+        require_app_validation_setup,
+    )
+
+    for name, value in (("MOZAIKS_APP_VALIDATION_STRATEGY", strategy), ("MOZAIKS_APP_RUNTIME_IMAGE_ID", image_id)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    context = _context()
+    assert review_app_build_plan(AppBuildPlan=_plan(), context_variables=context)["outcome"] == "ready"
+    items = detach(context.get("app_task_batch_items"))
+
+    assert require_app_validation_setup(context_variables=context) == {"status": "ready"}
+    assert context.get("app_plan_outcome") == "ready"
+    assert detach(context.get("app_task_batch_items")) == items
+    assert context.get("app_build_failure_message") is None
+
+
+def test_setup_gate_runs_after_plan_review_in_the_same_turn():
+    tools = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/tools.yaml").read_text(encoding="utf-8"))["tools"]
+    auto_tools = [tool["function"] for tool in tools if tool.get("agent") == "AppPlanAgent" and tool.get("auto_tool_call")]
+    assert auto_tools == ["review_app_build_plan", "require_app_validation_setup"]
+
+
 def test_repair_budget_is_finite():
     review = review_app_build_plan
     context = _context()
@@ -791,6 +1496,21 @@ def test_persistence_serializer_preserves_a_reviewed_pack_association(tmp_path, 
     original = deepcopy(plan)
     assert _label_persistence_tasks(plan, context) == []
     assert plan == original
+
+
+def test_a_serializer_bound_to_a_module_is_told_to_unbind_not_to_delete_itself():
+    """The 2026-12-03 live run labelled its serializer data_contract but bound it to an approved module, and
+    the generic rejection told it to remove the task that writes data/contract.json."""
+    plan, task = _mislabelled_persistence_plan()
+    task.update(surface_id="data_contract", capability_pack_id="reports")
+    context = _context()
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+    assert result["outcome"] == "needs_revision", result
+    message = result["error"]
+    assert "the data/contract.json serializer belongs to no module: 'persist-approved-contract' (capability_pack_id 'reports')" in message
+    assert "capability_pack_id null" in message
+    assert "remove its capability and tasks" not in message
+    assert not context.get("app_task_batch_items")
 
 
 @pytest.mark.parametrize("defect", ["extra_path", "module_task", "capability", "wrong_agent", "no_approved_contract"])

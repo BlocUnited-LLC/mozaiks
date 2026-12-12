@@ -164,8 +164,7 @@ def generate_migration(
     every new collection in the diff. The ``metadata`` field carries the
     human-readable diff for auditing purposes.
 
-    It is NOT applied here — call apply_migration_safe() or pass it to
-    apply_schema_migration() in backend_tools.py.
+    It is NOT applied here — call apply_migration_safe() to apply it.
     """
     now = datetime.now(UTC)
     migration_id = f"m_{now.strftime('%Y%m%d_%H%M%S')}"

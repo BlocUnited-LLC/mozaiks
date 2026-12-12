@@ -4,7 +4,6 @@ Routes:
     GET  /api/transitions/{transition_id}  — fetch a single transition by id
     POST /api/transitions/resolve          — resolve and launch a transition
     GET  /api/session/state                — current session snapshot
-    POST /api/session/decisions/pending    — mark a pending harness decision
     POST /api/session/decisions/resolve    — resolve a pending harness decision
 """
 from __future__ import annotations
@@ -53,42 +52,12 @@ class TransitionResolveRequest(BaseModel):
     refinement_model: RefinementModel | None = None
 
 
-class PendingDecisionActionPayload(BaseModel):
-    action_id: str
-    label: str
-    action_type: str = "run_workflow"
-    workflow_id: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class SessionPendingDecisionRequest(BaseModel):
-    decision_id: str
-    decision_type: str
-    message: str
-    rationale: str
-    confidence: float = 0.0
-    recommended_workflow_id: str | None = None
-    selected_paths: list[str] = Field(default_factory=list)
-    clarification_question: str | None = None
-    change_request_id: str | None = None
-    revision_id: str | None = None
-    requires_confirmation: bool = False
-    trigger_source: str = "refinement"
-    requested_workflow_id: str | None = None
-    journey_id: str | None = None
-    context_variables: dict[str, Any] = Field(default_factory=dict)
-    trigger_payload: dict[str, Any] = Field(default_factory=dict)
-    actions: list[PendingDecisionActionPayload] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    workflow_id: str | None = None
-    chat_id: str | None = None
-
-
 class SessionPendingDecisionResolveRequest(BaseModel):
     decision_id: str
     action_id: str | None = None
     accepted: bool = True
     source_chat_id: BuildIdentity | None = None
+    build_registry_id: BuildIdentity | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -199,89 +168,47 @@ async def resolve_transition_route(
     }
 
 
+async def _selected_session_router(
+    *, app_id: str, user_id: str, source_chat_id: str | None, build_registry_id: str | None,
+):
+    from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
+    from mozaiksai.core.session import get_session_router, get_session_router_for_chat
+
+    if source_chat_id is not None and build_registry_id is not None:
+        raise HTTPException(status_code=400, detail="Choose one workflow session selector")
+    try:
+        if source_chat_id is not None:
+            return await get_session_router_for_chat(app_id=app_id, user_id=user_id, chat_id=source_chat_id)
+        router = get_session_router()
+        if build_registry_id is not None:
+            fields = await get_platform_hooks().call_chat_session_fields(
+                app_id=app_id, user_id=user_id, workflow_name="", chat_id="", phase="route",
+                build_registry_id=build_registry_id,
+            )
+            if not fields.get("target_app_id"):
+                raise ValueError("Registered workflow target is unavailable")
+            router = router.for_target(fields["target_app_id"])
+        return router
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Workflow session is not available") from exc
+
+
 @router.get("/api/session/state")
 async def get_session_state(
     app_id: str | None = Query(default=None),
     user_id: str | None = Query(default=None),
     source_chat_id: BuildIdentity | None = Query(default=None),
+    build_registry_id: BuildIdentity | None = Query(default=None),
     principal: UserPrincipal = Depends(require_user_scope),
 ):
-    from mozaiksai.core.session import get_session_router, get_session_router_for_chat
-
-    scoped_app_id, scoped_user_id = resolve_scope_from_principal(
-        principal,
-        app_id=app_id,
-        user_id=user_id,
+    scoped_app_id, scoped_user_id = resolve_scope_from_principal(principal, app_id=app_id, user_id=user_id)
+    session_router = await _selected_session_router(
+        app_id=scoped_app_id, user_id=scoped_user_id,
+        source_chat_id=source_chat_id, build_registry_id=build_registry_id,
     )
-    session_router = get_session_router()
-    if source_chat_id is not None:
-        try:
-            session_router = await get_session_router_for_chat(
-                app_id=scoped_app_id, user_id=scoped_user_id, chat_id=source_chat_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail="Workflow session is not available") from exc
     snapshot = await session_router.get_session_snapshot(
         app_id=scoped_app_id,
         user_id=scoped_user_id,
-    )
-    return {"session_state": snapshot}
-
-
-@router.post("/api/session/decisions/pending")
-async def mark_session_pending_decision(
-    body: SessionPendingDecisionRequest,
-    principal: UserPrincipal = Depends(require_user_scope),
-):
-    from mozaiksai.core.session import (
-        PendingDecisionAction,
-        PendingHarnessDecision,
-        get_session_router,
-        get_session_router_for_chat,
-    )
-
-    session_router = get_session_router()
-    if body.chat_id is not None:
-        try:
-            session_router = await get_session_router_for_chat(
-                app_id=principal.app_id, user_id=principal.user_id, chat_id=body.chat_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail="Workflow session is not available") from exc
-    snapshot = await session_router.mark_pending_harness_decision(
-        app_id=principal.app_id,
-        user_id=principal.user_id,
-        pending_decision=PendingHarnessDecision(
-            decision_id=body.decision_id,
-            decision_type=body.decision_type,
-            message=body.message,
-            rationale=body.rationale,
-            confidence=body.confidence,
-            recommended_workflow_id=body.recommended_workflow_id,
-            selected_paths=list(body.selected_paths or []),
-            clarification_question=body.clarification_question,
-            change_request_id=body.change_request_id,
-            revision_id=body.revision_id,
-            requires_confirmation=body.requires_confirmation,
-            trigger_source=body.trigger_source,
-            requested_workflow_id=body.requested_workflow_id,
-            journey_id=body.journey_id,
-            context_variables=dict(body.context_variables or {}),
-            trigger_payload=dict(body.trigger_payload or {}),
-            actions=[
-                PendingDecisionAction(
-                    action_id=action.action_id,
-                    label=action.label,
-                    action_type=action.action_type,
-                    workflow_id=action.workflow_id,
-                    metadata=dict(action.metadata or {}),
-                )
-                for action in body.actions
-            ],
-            metadata=dict(body.metadata or {}),
-        ),
-        workflow_id=body.workflow_id,
-        chat_id=body.chat_id,
     )
     return {"session_state": snapshot}
 
@@ -291,19 +218,14 @@ async def resolve_session_pending_decision(
     body: SessionPendingDecisionResolveRequest,
     principal: UserPrincipal = Depends(require_user_scope),
 ):
-    from mozaiksai.core.session import get_session_router, get_session_router_for_chat
-
-    session_router = get_session_router()
-    if body.source_chat_id is not None:
-        try:
-            session_router = await get_session_router_for_chat(
-                app_id=principal.app_id, user_id=principal.user_id, chat_id=body.source_chat_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail="Workflow session is not available") from exc
+    scoped_app_id, scoped_user_id = resolve_scope_from_principal(principal, app_id=None, user_id=None)
+    session_router = await _selected_session_router(
+        app_id=scoped_app_id, user_id=scoped_user_id,
+        source_chat_id=body.source_chat_id, build_registry_id=body.build_registry_id,
+    )
     snapshot = await session_router.resolve_pending_harness_decision(
-        app_id=principal.app_id,
-        user_id=principal.user_id,
+        app_id=scoped_app_id,
+        user_id=scoped_user_id,
         decision_id=body.decision_id,
         action_id=body.action_id,
         accepted=body.accepted,

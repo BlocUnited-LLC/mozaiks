@@ -248,21 +248,10 @@ _WORKFLOW_UI_REALIZATION_IDS: tuple[str, ...] = (
 )
 
 
-def get_workflow_ui_primitives() -> tuple[WorkflowUIPrimitive, ...]:
-    return _WORKFLOW_UI_PRIMITIVES
-
-
 def get_workflow_ui_realization_ids(*, include_shell_builtin: bool = True) -> tuple[str, ...]:
     if include_shell_builtin:
         return _WORKFLOW_UI_REALIZATION_IDS
     return tuple(value for value in _WORKFLOW_UI_REALIZATION_IDS if value != "shell_builtin")
-
-
-def get_workflow_ui_primitive_ids(*, include_shell_status: bool = True) -> tuple[str, ...]:
-    primitives = _WORKFLOW_UI_PRIMITIVES
-    if not include_shell_status:
-        primitives = tuple(entry for entry in primitives if entry.plannable)
-    return tuple(entry.primitive_id for entry in primitives)
 
 
 def get_workflow_renderable_primitives() -> tuple[WorkflowUIPrimitive, ...]:
@@ -287,14 +276,6 @@ def get_workflow_shipped_component_primitives() -> tuple[WorkflowUIPrimitive, ..
 
 def get_workflow_shipped_component_names() -> tuple[str, ...]:
     return tuple(entry.shipped_component for entry in get_workflow_shipped_component_primitives() if entry.shipped_component)
-
-
-def get_workflow_shipped_component_map() -> tuple[tuple[str, str], ...]:
-    return tuple(
-        (entry.primitive_id, entry.shipped_component)
-        for entry in get_workflow_shipped_component_primitives()
-        if entry.shipped_component
-    )
 
 
 def infer_workflow_ui_realization(
@@ -352,44 +333,6 @@ def validate_workflow_ui_realization_ids(
         raise ValueError(
             f"{context} references unsupported workflow UI realizations: {invalid_text}. "
             f"Allowed realizations: {allowed_text}"
-        )
-
-    return normalized
-
-
-def validate_workflow_ui_primitive_ids(
-    values: Iterable[str] | None,
-    *,
-    context: str,
-    include_shell_status: bool = False,
-) -> list[str]:
-    allowed_names = get_workflow_ui_primitive_ids(include_shell_status=include_shell_status)
-    allowed = set(allowed_names)
-    normalized: list[str] = []
-    invalid: list[str] = []
-
-    if values is None:
-        return normalized
-
-    for value in values:
-        if not isinstance(value, str):
-            invalid.append(repr(value))
-            continue
-        primitive_id = value.strip()
-        if not primitive_id:
-            continue
-        if primitive_id not in allowed:
-            invalid.append(primitive_id)
-            continue
-        if primitive_id not in normalized:
-            normalized.append(primitive_id)
-
-    if invalid:
-        allowed_text = ", ".join(allowed_names)
-        invalid_text = ", ".join(invalid)
-        raise ValueError(
-            f"{context} references unsupported workflow UI primitives: {invalid_text}. "
-            f"Allowed primitives: {allowed_text}"
         )
 
     return normalized
@@ -479,14 +422,10 @@ __all__ = [
     "format_workflow_ui_catalog_guidance",
     "get_workflow_renderable_primitive_ids",
     "get_workflow_renderable_primitives",
-    "get_workflow_shipped_component_map",
     "get_workflow_shipped_component_names",
     "get_workflow_shipped_component_primitives",
     "get_workflow_ui_realization_ids",
-    "get_workflow_ui_primitives",
-    "get_workflow_ui_primitive_ids",
     "infer_workflow_ui_realization",
     "validate_workflow_ui_realization_ids",
     "validate_workflow_renderable_primitive_ids",
-    "validate_workflow_ui_primitive_ids",
 ]

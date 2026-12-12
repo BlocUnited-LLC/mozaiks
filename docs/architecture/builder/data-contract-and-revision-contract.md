@@ -36,6 +36,14 @@ workflow re-entry. It is not owned by ordinary workflow-local AG2 handoffs.
 
 ## Current Implementation Boundary
 
+For an app-owned `per_user` collection with `read_grant: verified_teammate`,
+Factory compiles each exact `grant_<entity>_read` or `revoke_<entity>_read`
+mutation listed on the reviewed module surface. Grant accepts the record key
+and `reader_user_id`. Revoke accepts the record key. The signed owner receives
+`{"granted": true}` or `{"revoked": true}` after the native persistence setter
+matches the record. Each associated event carries the record key. The runtime
+owns recipient state and checks workspace membership.
+
 This contract is implemented today as generator guidance, staged app artifacts,
 runtime `ctx.persistence` injection, data contract loading, index application,
 and additive migration application.
@@ -311,19 +319,65 @@ only collection is the right one. Runtime metadata indexes the declared entity;
 repository code resolves that entry's collection `name` before calling
 `ctx.persistence.collection(module_id, collection_name)`.
 
+DesignDocs can restrict a module-owned collection with `lifecycle.module_writes`.
+Each entry enables one canonical operation and names the business fields that
+clients can supply. The list is part of the reviewed data contract. Factory
+projects the same declaration into the action inventory, request schemas and
+generated handlers. During refinement, the accepted app's action schemas are
+the baseline for deciding whether the proposed design widens a write.
+The record key selects a row for an update and is added to the generated action
+schema. A workflow that saves a computed field uses its reviewed internal
+result action. The public update entry lists only the fields a person can edit.
+Each declared operation therefore has exactly one admissible request
+(`approved_write_request`), and the module loader refuses any other. The
+module contract task's prompt lists these requests for its module. Because
+the request is fully determined, the module contract closure writes the
+approved request into any declaration of these writes that differs, keeps the
+worker's handler, permissions, API surface and gate, and logs the difference
+(`CANONICAL_WRITE_REQUEST_NORMALIZED`). A rejected task gets a single
+correction, and runs 36, 56 and 62 of mozaiks#1198 spent it retyping a request
+the refusal had already spelled out.
+When a journey supplies a design ID, SubscriptionContractDesigner resolves that record
+and checks its owner, build, manifest and reviewed fields before offering
+pricing features or saving the contract. Its prompt receives the eligible
+action identifiers. The saved design stays in the artifact store.
+See the [collection lifecycle example](../app/data-contracts.md#surfaces).
+
 Design surfaces declare `custom_reads` beside `owned_mutations` for actions such
 as dashboard summaries. Code supplies canonical entity list/get reads and, for
-every collection whose `lifecycle.write_mode` is `module_action`, the canonical
+every collection whose `lifecycle.write_mode` is `module_action` and whose
+`lifecycle.module_writes` is absent or null, the canonical
 `create_<entity>`, `update_<entity>` and `delete_<entity>` writes. Their ids
 derive from the declared `entity`, so DesignDocs may list them in
 `owned_mutations` or omit them; custom mutations and custom reads remain declared
 design work implemented by ServiceAgent. Canonical create assigns the generated
 record id, which is the declared `<entity>_id` field, else `id`, else Mongo
-`_id`; clients never supply it. `search_by` is the canonical get lookup and may
-be a user-entered natural key, which is never overwritten with a generated id.
-Canonical get resolves `search_by`, then a declared `id`, then Mongo `_id`.
+`_id`; clients never supply it. `search_by` is the canonical get lookup and
+must identify one record. It may name the generated record id, which is the
+same as null, or a user-entered key such as `email`, which is never overwritten
+with a generated id. A user-entered key qualifies only when a unique index keys it
+alone apart from the scope every read already carries: `app_id`, and the owner
+field of an owned collection without a read grant. The owner field itself
+counts only when an index keeps it to one record per owner, as the account
+split's per-user collections declare. DesignDocs save clears any other
+`search_by` to null and records the change in `field_normalizations`; a
+recorded design is compiled as saved and is not re-checked.
+Canonical get resolves `search_by`, then the record id canonical create assigns
+(`<entity>_id`, else `id`), the same key update and delete address. A collection
+without canonical create (workflow- or platform-written) resolves Mongo `_id`,
+because a declared id field there may be missing or repeated.
+`search_fields` names the declared string fields the canonical list search
+matches; null searches every string field. DesignDocs owns it with the rest of
+the contract, so a refinement that changes what a search covers is classified
+as a design change and revisits DesignDocs before AppGenerator.
 List/get responses retain Mongo `_id` as a string when it supplies either the
 generated record identity or the get lookup, alongside the declared fields.
+When a revision introduces a managed `updated_at` timestamp, Factory checks the
+accepted get and list response contracts for that collection. A read that
+previously allowed the timestamp to be absent continues to allow existing
+records without it. Creation and updates record the actual timestamp. A read
+that already required the timestamp keeps that guarantee. Fresh apps follow
+the required fields in their reviewed collection contract.
 Runtime smoke uses the stored lookup value for both the owner's successful get
 and another user's denied get, while updates/deletes use the generated record id.
 Create stamps declared `created_at`/`updated_at` fields; update and delete
@@ -421,6 +475,26 @@ logged warning, and a `data_models` task with nothing left to author completes
 without a worker turn.
 Unique indexes on per-user and per-workspace collections compile to compound
 keys led by the owner field, so keys are unique within one owner's rows.
+On a revision with a reviewed design for the current build, Factory compares
+each page's reviewed write bindings with the controls reachable on its inherited
+page. An absent control gets a page task that owns the affected page and reads
+the module contract. These additive tasks must preserve the accepted page's Ask
+references, parameters and labels. Module validation checks the referenced
+reads against the accepted archive. A separately planned change can revise
+both the page and its read access. Already reachable controls keep their page.
+If a retained plan loses its dispatch rows, Factory checks the accepted archive
+again. A plan with ambiguous page ownership goes back through plan review.
+For an indirect page edit in a workflow feature revision, Factory also retains
+the existing control that triggers the reviewed workflow when its owning module
+and action remain in DesignDocs. On a fresh or resumed chat, AppGenerator
+verifies the source app, resolves its workflow inputs, and derives these
+bindings before restoring executable plan rows. The page worker receives its owned page from
+the accepted archive. Eligible Ask reads still declared by that page's owning
+module retain their parameters and labels. On pages shared by several modules,
+this check applies only to the eligible reads. Each other reference is still
+validated against the assembled app. These rules apply whether the
+affected path is exact or a pattern. A page-only revision, or a revised design
+that removes the page's ownership of the workflow trigger, keeps its own scope.
 Page bindings use the full approved action inventory. Managed facade entries use
 the pack contract's full action set even when DesignDocs names a subset.
 Subscription gate targets are restricted to approved writes and custom reads;
@@ -562,11 +636,14 @@ Default rule:
 
 ## Safe Migration Categories
 
+The runtime executes `ensure_collection` and `ensure_index`. Adding an
+optional field to an existing collection only changes `data/contract.json`.
+Stored documents can omit the field. A required backfill needs its own
+reviewed implementation.
+
 Safe to auto-apply:
 
 - create collection
-- add nullable field
-- add field with deterministic backfill/default
 - add non-conflicting index
 
 Needs explicit review:
@@ -735,8 +812,8 @@ Layer responsibilities:
 Runtime app loading behavior:
 
 - missing `data/contract.json` is allowed for non-persistent apps.
-- valid `data/contract.json` is loaded and indexed by
-  `(module_id, entity_name)`.
+- valid `data/contract.json` is loaded and indexed by owning surface and
+  `entity`.
 - invalid JSON or invalid shape fails app load.
 - declared indexes are applied idempotently and verified against materialized
   Mongo metadata before startup reports readiness.
@@ -938,8 +1015,27 @@ revokes it. Auth-disabled development uses an explicit logged development
 principal rather than treating request scope as authenticated claims.
 Aggregations cannot introduce
 foreign collection rows or write output, and admin permissions do not disable
-ownership. Cross-owner functionality is unavailable through module persistence
-until an explicit declared and auditable runtime access contract is implemented.
+ownership. To let an owner share one original record for reading, an app-owned
+`per_user` collection declares `read_grant: verified_teammate`. Its reviewed
+module action calls `collection.set_read_grantee(record_id, reader_user_id)`
+with the selected teammate's authenticated account ID. The owner can replace the
+reader or pass `None` to revoke access. An absent or null declaration keeps
+the default private behavior. The approved page, action and data contracts still
+govern which operations the app exposes.
+
+When a feature adds sharing to an existing private collection, Factory retains
+an accepted page's Ask reference only if the reviewed page binds that module's
+grant action and the module still declares the read. The accepted read must
+be public, Ask-safe, side-effect free, and free of role or entitlement gates.
+A partial design hint can identify the sharing control for this check. Write
+authority still comes from the reviewed action and data contracts.
+Newly reviewed grant or revoke actions belong in `module.yaml`. The
+`persistence_contract` task serializes the approved `data/contract.json`
+before its module model and service consumers run.
+
+For the corresponding form and selected-record controls, see the
+[AppGenerator assembly contract](appgenerator-output-assembly-contract.md).
+
 When an app declares scoped collections, literal access to those physical
 targets is denied. Unowned aliases use a bounded facade retaining normal
 operations and safe aggregation, without raw database introspection or

@@ -1,5 +1,13 @@
 # Refinement Harness Architecture
 
+Selected Project document revisions use the existing refinement route and
+decision lifecycle. An explicitly selected historical design may branch into a
+new draft only after its owned source and input snapshot are verified and the
+registered current build is unchanged at confirmation and allocation. This
+specific admission does not make other stale or changed proposals confirmable.
+The selected document remains the parent; current input lookups cannot replace
+its captured inputs. See [Saved Document Work](../app/app-dashboard-contract.md#saved-document-work).
+
 This document describes the canonical refinement harness shape for Mozaiks.
 
 The Refinement Engine is the framework layer that sits above workflow-local AG2
@@ -181,6 +189,14 @@ checks cannot produce a validated result. A saved draft identifies reviewable
 work, not a promoted application. Persistence failure cannot emit completion.
 
 Contract-surface regeneration uses that same worker finalizer and audit writer.
+After admitting an app-bundle plan, the worker asks the dependency-graph agent
+once about its affected paths using the Studio run binding. Each surface receives
+the same bounded relationships, source record ID and digest from the verified
+saved build when available. AppGenerator and AgentGenerator use the refinement
+provider recorded in that binding for their graph assessment. The graph specialist and coding worker also receive
+`source_build_id` from that artifact's commit metadata when its producing build
+is known. Older artifacts can still supply their verified digest and edges. Earlier surface edits are reflected in the supplied
+file contents. Only the current surface's admitted paths can be written.
 Generation alone does not emit completion: `surface_result.status=success` is
 returned only after the finalizer validates and saves the draft; incomplete
 validation becomes `partial`, and failure becomes `failed`. Exceptions and
@@ -197,6 +213,10 @@ Its **Review patch** action opens that saved candidate; it does not submit anoth
 coding request. Review, accept, and reject continue through the existing artifact
 lifecycle APIs. A validated coding attempt alone does not certify the entire
 application or replace independent runtime acceptance.
+
+AppReview checks the proposed revision against the most recent message its
+owner submitted in that chat. The transport records that input on the AG2
+stream. Merely opening the review presents the app and waits for the owner.
 
 AppReview revision responses open the same workbench with the original bundle
 and the inline result. They do not start another workflow or automatically
@@ -455,17 +475,15 @@ invalidation that names no change request, or a bound passed. A failed read
 refuses as well.
 
 Only Studio's trigger stales build records today, and it stales the build
-its change request was made from. The invalidation service's other paths
-stale no build record: its downstream family propagation
-(`ArtifactInvalidationService` calling `store.invalidate_artifact_family`)
-filters on `artifact_kind` and `artifact_key`, which a `BuildRecord` never
-stores, so it matches none, and the session refs it reads are looked up under
-the artifact app without a target, where Studio keeps no session. A record
-staled by a change request made from another build therefore cannot arise in
-production now; if it did, it would refuse as above (nothing saved its
-state). If the artifact-store owner makes propagation live, the records it
-stales must be decided by that owner's own evidence of what it staled (a
-dependency on that owner, not a reason to pass such records over here).
+its change request was made from. The invalidation service's only other path
+stales no build record: the session refs it reads are looked up under the
+artifact app without a target, where Studio keeps no session. Nothing
+propagates staleness to downstream families. A record staled by a change
+request made from another build therefore cannot arise in production now; if
+it did, it would refuse as above (nothing saved its state). If that path is
+made live, the records it stales must be decided by that owner's own evidence
+of what it staled (a dependency on that owner, not a reason to pass such
+records over here).
 
 ##### Newer accepted work
 
@@ -559,6 +577,11 @@ Studio verifies the selected app bundle and its available app-bundle parent
 before changing the workspace or registry. The promotion response builds its
 review diff from those same verified bytes, keyed by saved BuildRecord ID;
 an independent review request verifies the archives again.
+Studio looks up a review's change request through the refinement session that
+produced the selected build. When that link or its request record is missing,
+both `change_request` and `review.raw_user_request` are null. The saved build
+workbench displays the linked request alongside that revision's file changes.
+Sibling builds can share a parent while answering different requests.
 
 Checkpoints are triggered by events, not by agent turns. Each checkpoint is a
 discrete unit of work with a declared handler and optional LLM backing.
@@ -649,20 +672,47 @@ The Refinement Engine does not declare `affected_workflows` or
 `affected_declarative_families`. Those are owned by the sequence in
 `extension_registry.json`.
 
-### Staleness-aware classification
+For an existing app, the change classifier sets `requires_workflow_revision`
+when the request needs a new or changed workflow and corresponding app wiring.
+For example, suggesting a title when someone creates a note needs both a
+workflow and a subscription to the create event. The Factory app-bundle policy
+selects its declared `workflow_revision_route`, which starts at DesignDocs
+so an app that previously had no workflow can review the new workflow surface.
+AgentGenerator then works from that design and AppGenerator wires its events
+and actions through the existing design revision sequence. Studio skips
+app-only surface regeneration for that route.
 
-The classifier reads `get_stale_artifact_families` before finalising the change
-class. If an upstream artifact family is stale relative to the target, the
-classifier upgrades the class so the chosen route covers the stale upstream:
+A new business action or a change to which people may read or modify a record
+sets `requires_app_contract_revision`. The app-bundle policy selects
+`app_contract_revision_route` (`app_surface_revision`), retaining the feature
+scope while DesignDocs updates the selected app's contracts. When the selected
+app already pins a subscription or workflow bundle, those artifacts depend on
+the original design. The harness selects the existing `design_revision` sequence
+to regenerate those contracts from the revised design. Their concept inputs
+come from the selected design's saved concept snapshot throughout the journey. AppGenerator
+plans from the revised design against the selected app archive. Existing-action
+presentation and implementation changes can use targeted regeneration. For a
+declarative page, AG2 checks the returned file against the runtime page schema.
+A response containing only sections gets the missing-field diagnostics during
+the worker's bounded correction turn. Studio validates the resulting bundle
+before it can be accepted. A
+request confined to explicit files must be resubmitted without that limit
+before Studio can start a broader design revision. A request that also changes
+an AI workflow uses `workflow_revision_route`.
 
-```
-User wants: app_bundle patch
-But: design_docs is stale
-→ classifier upgrades to "design" so the route runs DesignDocs first
-```
+When the owner retries a failed app-contract revision, Studio compares the
+saved request's input IDs to the selected build and reconstructs the stage's
+inputs from those records. DesignDocs receives the selected design's access
+policy and concept. Downstream stages receive the selected concept and their
+verified predecessor's outputs. Missing records or changed input IDs stop the
+retry before it launches a workflow.
 
-This prevents the factory from re-running AppGenerator on top of stale
-upstream artifacts.
+A change to the approved product concept still starts at ValueEngine.
+
+Stale build records do not change the class or the route. Staleness is
+recorded only on the selected build record, by ID, and is not propagated to
+downstream families (see
+[Artifact Staleness and Routing](../builder/artifact-staleness-and-routing.md)).
 
 ## Ownership Model
 
@@ -729,14 +779,13 @@ factory_app/refinement_harness/
     coding_scope_selection_system.yaml
     contract_surface_selection_system.yaml
   tools/
-    get_artifact_summary.py
     get_artifact_workspace_catalog.py
     get_artifact_workspace_scope.py
+    get_build_record_summary.py
     get_carry_forward_candidates.py
     get_context_graph_catalog.py
     get_context_graph_scope.py
     get_contract_surface_context.py
-    get_stale_artifact_families.py
     read_carry_forward_module_contract.py
     resolve_carry_forward_preservation.py
     _artifact_workspace.py
@@ -973,7 +1022,7 @@ tools:
   - id: get_artifact_summary
     kind: context_tool
     description: Load artifact lineage and version metadata.
-    entrypoint: factory_app.refinement_harness.tools.get_artifact_summary:get_artifact_summary
+    entrypoint: factory_app.refinement_harness.tools.get_build_record_summary:get_build_record_summary
     available_to:
       - request_submitted
       - route_requested
@@ -1092,6 +1141,13 @@ are supplied to generation as read-only context from the same saved snapshot.
 `ui_component` remains a workflow surface and cannot select an app page.
 The `app_config` target uses the request's owner-resolved artifact app identity;
 `app.json` may omit `appId`, but a conflicting declared identity is rejected.
+
+When a saved reaction names a workflow capability, the dependency graph can
+show the module manifest that declares that capability. If the same snapshot
+also contains a unique orchestrator trigger for that event and capability,
+the graph links the reaction to its orchestrator. These file references give
+the coding worker related sources to inspect. Changing a binding across app
+and workflow artifacts requires their respective Factory owners.
 
 Missing, empty, unsafe, ambiguous, dynamic, unknown or out-of-scope targets fail
 before generation. Admission checks every surface, including manually constructed

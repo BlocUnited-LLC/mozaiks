@@ -28,10 +28,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
     AG2TaskBatchRunnerResult,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
-from mozaiksai.core.workflow.assignment_kinds import (
-    AssignmentKind,
-    app_build_assignment_kind_values,
-)
+from mozaiksai.core.workflow.assignment_kinds import AssignmentKind
 from mozaiksai.core.workflow.task_batches import (
     _validate_batch_owned_paths,
     execute_task_batches_for_trigger,
@@ -95,7 +92,6 @@ def test_invalid_type_remediation_and_planner_use_local_vocabulary() -> None:
 
 def test_generic_assignment_and_capability_pack_meanings_remain() -> None:
     assert AssignmentKind.AGENT_BACKEND_INTEGRATION.value == RETIRED
-    assert RETIRED in app_build_assignment_kind_values()
     assert RETIRED not in _ALLOWED_TASK_TYPES
     schemas = yaml.safe_load((ROOT / "factory_app/workflows/AppGenerator/structured_outputs.yaml").read_text(encoding="utf-8"))
     assert set(schemas["models"]["AppBuildTask"]["fields"]["task_type"]["values"]) == _ALLOWED_TASK_TYPES
@@ -186,4 +182,9 @@ async def test_workflow_module_batch_executes_and_assembles_without_interface(mo
         assert files[f"workflows/DocumentAnalysis/{path}"] == content
     assert context["app_build_plan"]["pages"] == fixture()["plan"]["pages"]
     page_output = next(entry["content"] for entry in results["page_bundle"]["code_files"] if entry["filename"] == "ui/pages/documents.yaml")
-    assert files["ui/pages/documents.yaml"] == page_output
+    # The plan declares no sign-in, so assembly opens the page without sign-in (requiresAuth: false)
+    # and changes nothing else in it.
+    assembled = yaml.safe_load(files["ui/pages/documents.yaml"])
+    assert assembled.pop("meta") == {"requiresAuth": False}
+    assert "meta" not in yaml.safe_load(page_output)
+    assert assembled == yaml.safe_load(page_output)

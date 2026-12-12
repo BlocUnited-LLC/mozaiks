@@ -26,21 +26,24 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pydantic import TypeAdapter
-from pymongo import ReturnDocument, UpdateOne
+from pymongo import ReturnDocument
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.core_config import current_mongo_client, get_mongo_client
 from mozaiksai.core.multitenant import build_app_scope_filter, coalesce_app_id, dual_write_app_scope
 from mozaiksai.core.runtime.persistence.distributed_lock import assert_chat_mutable
-from mozaiksai.core.session.build_binding import RefinementModel
+from mozaiksai.core.session.build_binding import BuildIdentity, RefinementModel, RetryPlanSource
 from mozaiksai.core.workflow.outputs.runtime_validation import normalize_json_candidate_text
 
 from ..models import WorkflowStatus, WorkflowUIState
 from .namespaces import SYSTEM_DATABASE, RuntimeCollections
+
+if TYPE_CHECKING:
+    from mozaiksai.core.runtime.composition.workflow_result import WorkflowResultGrant
 
 # Lazy import to avoid circular dependency - see _format_message_for_storage
 
@@ -109,11 +112,6 @@ def extract_last_artifact(chat_doc: Any) -> dict[str, Any] | None:
     return artifact if isinstance(artifact, dict) else None
 
 
-def extract_pending_input_request(chat_doc: Any) -> dict[str, Any] | None:
-    pending = extract_workflow_ui_state(chat_doc).get("pending_input_request")
-    return pending if isinstance(pending, dict) else None
-
-
 def _context_authority_policy_for_workflow(workflow_name: str):
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
     from mozaiksai.core.workflow.workflow_manager import get_workflow_manager
@@ -147,8 +145,11 @@ SERVER_OWNED_SESSION_FIELDS = frozenset({
     "platform_user_email",
     "build_terminal_receipt",
     "run_build_binding",
+    "journey_parent_chat_id",
+    "retry_plan_source",
     "workflow_run_id",
     "workflow_run_model",
+    "workflow_result_grant",
 })
 
 
@@ -226,67 +227,6 @@ class PersistenceManager:
         self._init_lock = asyncio.Lock()
         logger.info("PersistenceManager created (lazy init)")
 
-    async def _backfill_chat_sessions_workflow_ui_state(self, coll: Any) -> None:
-        query = {
-            "$or": [
-                {"workflow_ui_state": {"$exists": False}},
-                {"workflow_ui_state.schema_version": {"$exists": False}},
-                {"last_artifact": {"$exists": True}},
-                {"pending_input_request": {"$exists": True}},
-            ]
-        }
-        projection = {
-            "workflow_ui_state": 1,
-            "last_artifact": 1,
-            "pending_input_request": 1,
-        }
-
-        operations: list[UpdateOne] = []
-        migrated = 0
-        async for doc in coll.find(query, projection):
-            if not isinstance(doc, dict):
-                continue
-            chat_id = doc.get("_id")
-            if not chat_id:
-                continue
-
-            workflow_ui_state = extract_workflow_ui_state(doc)
-            legacy_last_artifact = doc.get("last_artifact")
-            legacy_pending_input = doc.get("pending_input_request")
-
-            if workflow_ui_state.get("last_artifact") is None and isinstance(legacy_last_artifact, dict):
-                workflow_ui_state["last_artifact"] = deepcopy(legacy_last_artifact)
-            if workflow_ui_state.get("pending_input_request") is None and isinstance(legacy_pending_input, dict):
-                workflow_ui_state["pending_input_request"] = deepcopy(legacy_pending_input)
-
-            operations.append(
-                UpdateOne(
-                    {"_id": chat_id},
-                    {
-                        "$set": {"workflow_ui_state": workflow_ui_state},
-                        "$unset": {
-                            "last_artifact": "",
-                            "pending_input_request": "",
-                        },
-                    },
-                )
-            )
-
-            if len(operations) >= 200:
-                await coll.bulk_write(operations, ordered=False)
-                migrated += len(operations)
-                operations = []
-
-        if operations:
-            await coll.bulk_write(operations, ordered=False)
-            migrated += len(operations)
-
-        if migrated > 0:
-            logger.info(
-                "[WORKFLOW_UI_STATE] Migrated %d ChatSessions docs to canonical workflow_ui_state",
-                migrated,
-            )
-
     def _holds_usable_client(self) -> bool:
         # Managers held by module and router singletons outlive a host, and
         # host shutdown closes the process client. A process client this
@@ -360,12 +300,7 @@ class PersistenceManager:
                 general_indexes = await general_coll.list_indexes().to_list(length=None)
                 general_index_names = [idx["name"] for idx in general_indexes]
                 app_user_created_keys = [("app_id", 1), ("user_id", 1), ("created_at", -1)]
-                if "gc_ent_user_created" in general_index_names and "gc_app_user_created" not in general_index_names:
-                    # Rename: drop the old name so the canonical name can be created.
-                    await general_coll.drop_index("gc_ent_user_created")
-                    await general_coll.create_index(app_user_created_keys, name="gc_app_user_created")
-                    logger.debug("Migrated gc_ent_user_created → gc_app_user_created")
-                elif "gc_app_user_created" not in general_index_names and "gc_ent_user_created" not in general_index_names:
+                if "gc_app_user_created" not in general_index_names:
                     await general_coll.create_index(app_user_created_keys, name="gc_app_user_created")
                     logger.debug("Created general chat app/user index")
 
@@ -377,19 +312,9 @@ class PersistenceManager:
                 counter_indexes = await counter_coll.list_indexes().to_list(length=None)
                 counter_names = [idx["name"] for idx in counter_indexes]
                 app_user_counter_keys = [("app_id", 1), ("user_id", 1)]
-                if "gc_counter_ent_user" in counter_names and "gc_counter_app_user" not in counter_names:
-                    # Rename: drop the old name so the canonical name can be created.
-                    await counter_coll.drop_index("gc_counter_ent_user")
-                    await counter_coll.create_index(app_user_counter_keys, name="gc_counter_app_user", unique=True)
-                    logger.debug("Migrated gc_counter_ent_user → gc_counter_app_user")
-                elif "gc_counter_app_user" not in counter_names and "gc_counter_ent_user" not in counter_names:
+                if "gc_counter_app_user" not in counter_names:
                     await counter_coll.create_index(app_user_counter_keys, name="gc_counter_app_user", unique=True)
                     logger.debug("Created general chat counter unique index")
-
-                try:
-                    await self._backfill_chat_sessions_workflow_ui_state(coll)
-                except Exception as migration_err:
-                    logger.warning("Workflow UI-state backfill skipped: %s", migration_err)
             except Exception as e:  # pragma: no cover
                 logger.warning("Index ensure issue: %s", e)
 
@@ -496,10 +421,30 @@ class AG2PersistenceManager:
         *,
         extra_fields: dict[str, Any] | None = None,
         run_model: RefinementModel | None = None,
+        workflow_result_grant: WorkflowResultGrant | None = None,
+        journey_parent_chat_id: str | None = None,
+        retry_plan_source: RetryPlanSource | None = None,
     ) -> None:
         resolved_app_id = coalesce_app_id(app_id=app_id)
         if not resolved_app_id:
             raise ValueError("app_id is required")
+        if journey_parent_chat_id is not None:
+            TypeAdapter(BuildIdentity).validate_python(journey_parent_chat_id)
+            if journey_parent_chat_id == chat_id or not user_id or not workflow_name:
+                raise ValueError("Journey handoff requires a distinct parent and an owned workflow session")
+        if retry_plan_source is not None and (not isinstance(retry_plan_source, RetryPlanSource)
+                or not journey_parent_chat_id or retry_plan_source.chat_id in {chat_id, journey_parent_chat_id}):
+            raise ValueError("Plan reuse requires a distinct source and an owned journey predecessor")
+        grant_document = None
+        if workflow_result_grant is not None:
+            from mozaiksai.core.runtime.composition.workflow_result import WorkflowResultGrant
+
+            if (not isinstance(workflow_result_grant, WorkflowResultGrant)
+                    or workflow_result_grant.workflow != workflow_name or workflow_result_grant.chat_id != chat_id
+                    or workflow_result_grant.subject.app_id != resolved_app_id
+                    or workflow_result_grant.subject.user_id != user_id):
+                raise ValueError("Workflow result authority must match the new session")
+            grant_document = workflow_result_grant.model_dump(mode="json")
         if run_model is not None:
             if not user_id or not workflow_name:
                 raise ValueError("user_id and workflow_name are required when binding a run model")
@@ -512,7 +457,7 @@ class AG2PersistenceManager:
         # mutation, never a silent success.
         if isinstance(extra_fields, dict) and extra_fields:
             injected_server_owned = sorted(
-                k for k in extra_fields if k in SERVER_OWNED_SESSION_FIELDS
+                k for k in extra_fields if isinstance(k, str) and k.split(".", 1)[0] in SERVER_OWNED_SESSION_FIELDS
             )
             if injected_server_owned:
                 logger.warning(
@@ -532,6 +477,15 @@ class AG2PersistenceManager:
             # Scope the duplicate check to this app to maintain tenant isolation.
             existing = await coll.find_one({"_id": chat_id, **build_app_scope_filter(resolved_app_id)})
             if existing:
+                if journey_parent_chat_id is not None and (
+                    existing.get("journey_parent_chat_id") != journey_parent_chat_id
+                    or existing.get("user_id") != user_id or existing.get("workflow_name") != workflow_name
+                ):
+                    raise ValueError("Cannot replace the parent of an existing journey session")
+                if retry_plan_source is not None and existing.get("retry_plan_source") != retry_plan_source.model_dump():
+                    raise ValueError("Cannot replace the plan source of an existing retry")
+                if grant_document is not None and existing.get("workflow_result_grant") != grant_document:
+                    raise ValueError("Cannot attach result authority to an existing session")
                 if run_model is not None and (
                     existing.get("workflow_run_model") != run_model
                     or existing.get("user_id") != user_id
@@ -558,6 +512,12 @@ class AG2PersistenceManager:
                 # Publish the model and session together so a simultaneous list
                 # or websocket request can never observe an unbound run.
                 session_doc["workflow_run_model"] = run_model
+            if grant_document is not None:
+                session_doc["workflow_result_grant"] = grant_document
+            if journey_parent_chat_id is not None:
+                session_doc["journey_parent_chat_id"] = journey_parent_chat_id
+            if retry_plan_source is not None:
+                session_doc["retry_plan_source"] = retry_plan_source.model_dump()
 
             if isinstance(extra_fields, dict) and extra_fields:
                 # Prevent callers from overwriting canonical identifiers/state.
@@ -577,7 +537,6 @@ class AG2PersistenceManager:
                     "workflow_model",
                     "workflow_model_rebind_pending",
                     "last_artifact",
-                    "pending_input_request",
                 }
                 for k, v in list(extra_fields.items()):
                     if not isinstance(k, str) or not k.strip():
@@ -607,6 +566,21 @@ class AG2PersistenceManager:
         except Exception as e:  # pragma: no cover
             logger.error("Failed to create chat session %s: %s", chat_id, e, exc_info=True)
             raise
+
+    async def read_workflow_result_grant(
+        self, *, app_id: str, chat_id: str, workflow: str, user_id: str,
+    ) -> WorkflowResultGrant:
+        """Read an immutable event result binding, never a chat context or trigger hint."""
+        from mozaiksai.core.runtime.composition.workflow_result import WorkflowResultGrant
+
+        coll = await self._coll()
+        doc = await coll.find_one(
+            {"_id": chat_id, "user_id": user_id, "workflow_name": workflow, **build_app_scope_filter(app_id)},
+            {"workflow_result_grant": 1},
+        )
+        if not doc or not isinstance(doc.get("workflow_result_grant"), dict):
+            raise PermissionError("No workflow result was authorized for this session")
+        return WorkflowResultGrant.model_validate(doc["workflow_result_grant"])
 
     async def fetch_chat_session_extra_context(
         self,
@@ -661,6 +635,8 @@ class AG2PersistenceManager:
             "workflow_model",
             "workflow_model_rebind_pending",
             "workflow_run_model",
+            "workflow_result_grant",
+            "journey_parent_chat_id",
             "workflow_name",
             "user_id",
             "status",
@@ -672,7 +648,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         extra: dict[str, Any] = {}
         for k, v in doc.items():
@@ -703,6 +678,14 @@ class AG2PersistenceManager:
         # workflow-declared context: they bypass the declared-variable replay
         # policy (which would drop them as unknown) but are only ever written
         # through the privileged setter, never by workflow context updates.
+        if "workflow_inputs" in extra:
+            from mozaiksai.core.session.workflow_inputs import validate_workflow_inputs_snapshot
+
+            extra["workflow_inputs"] = validate_workflow_inputs_snapshot(
+                extra["workflow_inputs"], workflow_id=clean_workflow_name, app_id=str(resolved_app_id),
+                user_id=str(doc.get("user_id") or ""), journey_instance_id=str(doc.get("journey_instance_id") or ""),
+                journey_key=str(doc.get("journey_key") or ""), binding=doc.get("run_build_binding"),
+            )
         server_owned = {
             key: extra.pop(key) for key in list(extra) if key in SERVER_OWNED_SESSION_FIELDS
         }
@@ -783,7 +766,6 @@ class AG2PersistenceManager:
             "messages",
             "workflow_ui_state",
             "last_artifact",
-            "pending_input_request",
         }
         candidate_updates: dict[str, Any] = {}
         for key, value in variables.items():
@@ -791,7 +773,7 @@ class AG2PersistenceManager:
                 continue
             if key.split(".", 1)[0] in {"workflow_model", "workflow_model_rebind_pending"}:
                 continue
-            if key in SERVER_OWNED_SESSION_FIELDS:
+            if key.split(".", 1)[0] in SERVER_OWNED_SESSION_FIELDS:
                 # Server-owned lifecycle authority fields are never writable
                 # through generic context persistence: a model/tool-authored
                 # context update must not install or replace them. The
@@ -890,6 +872,12 @@ class AG2PersistenceManager:
                 value = RunBuildBinding.model_validate(value).model_dump()
             if key == "workflow_run_model":
                 raise ValueError("A workflow run model can only be bound when its session is created")
+            if key == "workflow_result_grant":
+                raise ValueError("A workflow result grant can only be bound when its session is created")
+            if key == "retry_plan_source":
+                raise ValueError("A retry plan source can only be bound when its session is created")
+            if key == "journey_parent_chat_id":
+                raise ValueError("A journey parent can only be bound when its session is created")
             updates[key] = deepcopy(value)
         if not updates:
             return
@@ -1088,7 +1076,6 @@ class AG2PersistenceManager:
                 # Mongo can return naive datetimes when tz_aware=False; treat them as UTC.
                 created_at = created_at.replace(tzinfo=UTC)
             dur = float((now - created_at).total_seconds()) if isinstance(created_at, datetime) else 0.0
-            # Use dot-path write so unrecognized workflow_ui_state fields are preserved.
             res = await coll.update_one({
                 "_id": chat_id, **build_app_scope_filter(resolved_app_id),
                 "status": int(WorkflowStatus.IN_PROGRESS),
@@ -1098,7 +1085,6 @@ class AG2PersistenceManager:
                     "failed_at" if status is WorkflowStatus.FAILED else "completed_at": now,
                     "last_updated_at": now,
                     "duration_sec": dur,
-                    "workflow_ui_state.pending_input_request": None,
                 },
                 "$inc": {"session_version": 1},
             })
@@ -1281,6 +1267,24 @@ class AG2PersistenceManager:
         stream = self.build_run_stream(chat_id=chat_id, app_id=app_id)
         return list(await stream.history.get_events())
 
+    async def latest_workflow_user_input(self, *, chat_id: str, app_id: str, user_id: str) -> str | None:
+        """Read the owner's most recent transport-admitted message in this workflow chat."""
+        if not chat_id or not app_id or not user_id:
+            return None
+        sessions = await self._coll()
+        event = await sessions.database[RuntimeCollections.AG2_STREAM_EVENTS].find_one(
+            {
+                **build_app_scope_filter(app_id),
+                "stream_id": str(self._run_stream_id(chat_id=chat_id, app_id=app_id)),
+                "event_class": "TextInput",
+                "event_payload.metadata.source": "workflow_user",
+                "event_payload.metadata.user_id": user_id,
+            },
+            {"event_payload.content": 1},
+            sort=[("sequence", -1)],
+        )
+        return event["event_payload"]["content"] if event else None
+
     @staticmethod
     def _is_json_container_text(content: str) -> bool:
         candidate = normalize_json_candidate_text(str(content or ""))
@@ -1361,6 +1365,7 @@ class AG2PersistenceManager:
         content: str,
         agent_name: str | None = None,
         metadata: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> None:
         from types import SimpleNamespace
 
@@ -1391,7 +1396,9 @@ class AG2PersistenceManager:
         stream_context = SimpleNamespace(
             stream=SimpleNamespace(id=self._run_stream_id(chat_id=chat_id, app_id=resolved_app_id))
         )
-        await storage.save_event(event, stream_context)
+        await storage.save_event(
+            event, stream_context, **({"idempotency_key": idempotency_key} if idempotency_key is not None else {}),
+        )
 
     async def append_run_user_message(
         self,
@@ -1566,66 +1573,6 @@ class AG2PersistenceManager:
         result["messages"] = messages[:limit]
         return result
 
-    async def get_user_workflow_statuses(self, *, app_id: str | None = None, user_id: str) -> dict[str, dict[str, Any]]:
-        """Return a mapping of workflow_name -> { chat_id, status } for a given user.
-
-        - Queries `ChatSessions` for the app/user and returns a simple dict
-          suitable for seeding the `workflows` field in the pattern context contract.
-        - `status` is normalized to the canonical strings: `not_started`,
-          `in_progress`, `completed`, `failed`, or `unknown`.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        try:
-            coll = await self._coll()
-            # Deterministic selection: when multiple sessions exist for the same workflow,
-            # we treat the *most recently created* session as canonical (prevents cross-run bleed).
-            cursor = (
-                coll.find(
-                    {"user_id": user_id, **build_app_scope_filter(str(resolved_app_id))},
-                    {"_id": 1, "workflow_name": 1, "status": 1, "created_at": 1},
-                )
-                .sort("created_at", -1)
-                .limit(500)
-            )
-            docs = await cursor.to_list(length=500)
-            result: dict[str, dict[str, Any]] = {}
-            for d in docs:
-                wf = d.get("workflow_name") or d.get("workflow") or "unnamed_workflow"
-                if wf in result:
-                    continue
-                chat_id = d.get("_id")
-                status_int = int(d.get("status", -1))
-                try:
-                    status_name = WorkflowStatus(status_int).name.lower()
-                except Exception:
-                    status_name = "unknown"
-                # normalize to expected minimal set
-                if status_name not in ("not_started", "in_progress", "completed", "failed"):
-                    if status_name == "unknown":
-                        normalized = "unknown"
-                    else:
-                        normalized = "in_progress"
-                else:
-                    normalized = status_name
-
-                result[wf] = {"chat_id": chat_id, "status": normalized}
-            return result
-        except Exception as e:
-            logger.warning("[GET_WORKFLOW_STATUSES] Failed to fetch workflows for app_id=%s user=%s: %s", resolved_app_id, user_id, e)
-            return {}
-
-    async def build_pattern_context_from_user(self, *, app_id: str | None = None, user_id: str) -> dict[str, Any]:
-        """Build the minimal pattern-context payload (app_id, user_id, workflows)
-
-        This helper wraps `get_user_workflow_statuses` and returns the small
-        shape expected by generators per the `PATTERN_CONTEXT_CONTRACT`.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-
 #############################################
     # used for generate_and_download
 #############################################
@@ -1767,21 +1714,6 @@ class AG2PersistenceManager:
             if agent_name:
                 logger.debug("[JSON_PARSE] %s: exception during parse: %s", agent_name, ex)
             return None
-
-    @staticmethod
-    def _normalize_structured_output(agent_name: str | None, payload: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(payload, dict) or not agent_name:
-            return payload
-
-        adjusted = deepcopy(payload)
-
-        try:
-            if agent_name == "ToolsManagerAgent":
-                return adjusted
-        except Exception as normalize_err:
-            logger.debug("[SAVE_EVENT] Structured output normalization skipped agent=%s: %s", agent_name, normalize_err)
-
-        return adjusted
 
     async def gather_latest_agent_jsons(
         self,
@@ -2113,122 +2045,6 @@ class AG2PersistenceManager:
                     event_id, chat_id)
         except Exception as e:
             logger.error("[TOOL_CALL_STATE] Failed to update tool_call state for %s: %s", chat_id, e, exc_info=True)
-
-    # Pending Input Request Persistence ------------------------------------
-    async def save_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-        request_id: str,
-        agent: str,
-        prompt: str,
-        component_type: str | None = None,
-        workflow_name: str | None = None,
-        tool_name: str | None = None,
-        display: str = "composer",
-        interaction_type: str = "input_request",
-        password: bool = False,
-        raw_payload: dict[str, Any] | None = None,
-    ) -> None:
-        """Save pending input request state to the chat document.
-
-        When an input_request is issued, we persist its metadata so that
-        on resume, the UI can be notified that user input is still needed.
-
-        Args:
-            chat_id: Chat session identifier
-            app_id: App identifier
-            request_id: The input request ID
-            agent: The agent that requested input
-            prompt: The prompt text shown to the user
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": {
-                            "request_id": request_id,
-                            "agent": agent,
-                            "prompt": prompt,
-                            "component_type": component_type,
-                            "workflow_name": workflow_name,
-                            "tool_name": tool_name,
-                            "display": display,
-                            "interaction_type": interaction_type,
-                            "password": bool(password),
-                            "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
-                            "created_at": datetime.now(UTC).isoformat(),
-                        },
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Saved pending input request %s for chat %s", request_id, chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to save pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def clear_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> None:
-        """Clear pending input request state from the chat document.
-
-        Called when user provides input or the workflow completes.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            raise ValueError("app_id is required")
-        assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
-        try:
-            coll = await self._coll()
-            await coll.update_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {
-                    "$set": {
-                        "workflow_ui_state.pending_input_request": None,
-                        "last_updated_at": datetime.now(UTC),
-                    },
-                    "$inc": {"session_version": 1},
-                }
-            )
-            logger.debug("[PENDING_INPUT] Cleared pending input request for chat %s", chat_id)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to clear pending input request for %s: %s", chat_id, e, exc_info=True)
-
-    async def get_pending_input_request(
-        self,
-        *,
-        chat_id: str,
-        app_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Get pending input request state from the chat document.
-
-        Returns:
-            The pending input request dict if exists, None otherwise.
-        """
-        resolved_app_id = coalesce_app_id(app_id=app_id)
-        if not resolved_app_id:
-            return None
-        try:
-            coll = await self._coll()
-            doc = await coll.find_one(
-                {"_id": chat_id, **build_app_scope_filter(str(resolved_app_id))},
-                {"workflow_ui_state.pending_input_request": 1}
-            )
-            return extract_pending_input_request(doc)
-        except Exception as e:
-            logger.error("[PENDING_INPUT] Failed to get pending input request for %s: %s", chat_id, e, exc_info=True)
-            return None
 
 
 #############################################

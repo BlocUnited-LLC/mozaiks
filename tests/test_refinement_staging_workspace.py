@@ -53,7 +53,7 @@ def _generated_status() -> str:
     return completed.stdout.strip()
 
 
-def _file_statuses(result) -> dict[str, str]:  # noqa: ANN001
+def _file_statuses(result) -> dict[str, str]:
     return {file.path: file.status for file in result.files}
 
 

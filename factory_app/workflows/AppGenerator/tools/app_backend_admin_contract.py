@@ -9,7 +9,6 @@ from mozaiksai.core.admin.contract import STANDARD_ADMIN_PAGE_IDS
 APP_BACKEND_ADMIN_SCHEMA_VERSION = "mozaiks.admin.app_backend.v1"
 # An app-backend panel names the standard admin page it appears on.
 APP_BACKEND_ADMIN_SECTION_IDS = STANDARD_ADMIN_PAGE_IDS
-APP_BACKEND_ADMIN_LAYOUTS = ("grid", "sidebar", "full-width", "split")
 APP_BACKEND_ADMIN_BUILTIN_PANELS = ("stats", "users", "subscriptions")
 
 
@@ -155,7 +154,6 @@ def validate_app_backend_admin_config(raw: Any) -> AppBackendAdminConfig:
 __all__ = [
     "APP_BACKEND_ADMIN_SCHEMA_VERSION",
     "APP_BACKEND_ADMIN_SECTION_IDS",
-    "APP_BACKEND_ADMIN_LAYOUTS",
     "APP_BACKEND_ADMIN_BUILTIN_PANELS",
     "AppBackendAdminConfig",
     "AppBackendAdminPanel",

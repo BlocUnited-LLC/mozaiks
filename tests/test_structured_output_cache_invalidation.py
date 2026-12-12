@@ -2,9 +2,9 @@
 # FILE: tests/test_structured_output_cache_invalidation.py
 # DESCRIPTION: Structured-output compiled-model caches must be invalidated by
 #              every workflow-manager operation that replaces or removes
-#              workflow configuration (reload_workflow, unload_workflow,
-#              refresh_all), so compiled Pydantic models never outlive the
-#              config they were built from.
+#              workflow configuration (reload_workflow, initialize_workflows),
+#              so compiled Pydantic models never outlive the config they were
+#              built from.
 # ==============================================================================
 
 import json
@@ -112,7 +112,7 @@ def test_initial_load_compiles_and_caches(isolated_manager, tmp_path):
     models, registry = _so.load_workflow_structured_outputs("CacheProbe")
     assert list(models["ProbeOutput"].model_fields) == ["field_a"]
     assert list(registry) == ["ProbeAgent"]
-    assert _so.get_structured_output_agents("CacheProbe") == ["ProbeAgent"]
+    assert _so.agent_has_structured_output("CacheProbe", "ProbeAgent")
     # Second call serves the identical compiled object (cache hit).
     models_again, _ = _so.load_workflow_structured_outputs("CacheProbe")
     assert models_again["ProbeOutput"] is models["ProbeOutput"]
@@ -129,7 +129,8 @@ def test_reload_serves_replacement_models_registry_and_agent_set(isolated_manage
     models_b, registry_b = _so.load_workflow_structured_outputs("CacheProbe")
     assert list(models_b["ProbeOutput"].model_fields) == ["field_b"]
     assert list(registry_b) == ["OtherAgent"]
-    assert _so.get_structured_output_agents("CacheProbe") == ["OtherAgent"]
+    assert _so.agent_has_structured_output("CacheProbe", "OtherAgent")
+    assert not _so.agent_has_structured_output("CacheProbe", "ProbeAgent")
     assert models_b["ProbeOutput"] is not models_a["ProbeOutput"]
 
 
@@ -164,26 +165,6 @@ def test_compiled_schema_is_deterministic_across_cold_compiles(isolated_manager,
     assert schema_first == schema_second
 
 
-def test_unload_invalidates_only_target_workflow(isolated_manager, tmp_path):
-    _write_workflow(tmp_path, "ProbeOne")
-    _write_workflow(tmp_path, "ProbeTwo")
-    _load(isolated_manager, "ProbeOne")
-    _load(isolated_manager, "ProbeTwo")
-    _so.load_workflow_structured_outputs("ProbeOne")
-    models_two, _ = _so.load_workflow_structured_outputs("ProbeTwo")
-
-    isolated_manager.unload_workflow("ProbeOne")
-
-    assert "ProbeOne" not in _so._workflow_models
-    assert "ProbeOne" not in _so._workflow_registries
-    assert "ProbeOne" not in _so._workflow_structured_agents
-    # Untouched workflow keeps the identical compiled object.
-    still_two, _ = _so.load_workflow_structured_outputs("ProbeTwo")
-    assert still_two["ProbeOutput"] is models_two["ProbeOutput"]
-    # Unloaded workflow fails closed on the next load.
-    with pytest.raises(ValueError):
-        _so.load_workflow_structured_outputs("ProbeOne")
-
 
 def test_reload_does_not_evict_other_workflows(isolated_manager, tmp_path):
     _write_workflow(tmp_path, "ProbeOne")
@@ -199,25 +180,6 @@ def test_reload_does_not_evict_other_workflows(isolated_manager, tmp_path):
     still_two, _ = _so.load_workflow_structured_outputs("ProbeTwo")
     assert still_two["ProbeOutput"] is models_two["ProbeOutput"]
 
-
-def test_refresh_all_invalidates_every_workflow(isolated_manager, tmp_path):
-    _write_workflow(tmp_path, "ProbeOne")
-    _write_workflow(tmp_path, "ProbeTwo")
-    _load(isolated_manager, "ProbeOne")
-    _load(isolated_manager, "ProbeTwo")
-    models_one, _ = _so.load_workflow_structured_outputs("ProbeOne")
-    models_two, _ = _so.load_workflow_structured_outputs("ProbeTwo")
-
-    _write_workflow(tmp_path, "ProbeOne", field_name="field_b")
-    _write_workflow(tmp_path, "ProbeTwo", field_name="field_b")
-    isolated_manager.refresh_all()
-
-    fresh_one, _ = _so.load_workflow_structured_outputs("ProbeOne")
-    fresh_two, _ = _so.load_workflow_structured_outputs("ProbeTwo")
-    assert list(fresh_one["ProbeOutput"].model_fields) == ["field_b"]
-    assert list(fresh_two["ProbeOutput"].model_fields) == ["field_b"]
-    assert fresh_one["ProbeOutput"] is not models_one["ProbeOutput"]
-    assert fresh_two["ProbeOutput"] is not models_two["ProbeOutput"]
 
 
 def test_invalidation_is_idempotent(isolated_manager, tmp_path):
@@ -281,7 +243,7 @@ def test_failed_reload_leaves_every_lifecycle_surface_consistent(isolated_manage
     workflow_dir = _write_workflow(tmp_path, "CacheProbe")
     _load(isolated_manager, "CacheProbe")
     _so.load_workflow_structured_outputs("CacheProbe")
-    assert "CacheProbe" in isolated_manager.list_loaded_workflows()
+    assert "CacheProbe" in isolated_manager.get_all_workflow_names()
 
     (workflow_dir / "agents.yaml").write_text("- not\n- a\n- mapping\n", encoding="utf-8")
     info = isolated_manager.reload_workflow("CacheProbe")
@@ -295,7 +257,6 @@ def test_failed_reload_leaves_every_lifecycle_surface_consistent(isolated_manage
     assert workflow_info["status"] == "error"
     assert workflow_info["error"]
     assert workflow_info["config"] == {}
-    assert "CacheProbe" not in isolated_manager.list_loaded_workflows()
     assert "CacheProbe" not in isolated_manager.get_all_workflow_names()
     summary = isolated_manager.get_status_summary()
     assert summary["loaded_workflows"] == 0
@@ -325,7 +286,8 @@ def test_initialize_workflows_root_switch_invalidates_all(isolated_manager, tmp_
     models_b, registry_b = _so.load_workflow_structured_outputs("CacheProbe")
     assert list(models_b["ProbeOutput"].model_fields) == ["field_b"]
     assert list(registry_b) == ["OtherAgent"]
-    assert _so.get_structured_output_agents("CacheProbe") == ["OtherAgent"]
+    assert _so.agent_has_structured_output("CacheProbe", "OtherAgent")
+    assert not _so.agent_has_structured_output("CacheProbe", "ProbeAgent")
     assert models_b["ProbeOutput"] is not probe_cls_a
     schema_b = json.dumps(models_b["ProbeOutput"].model_json_schema(), sort_keys=True)
     assert schema_a != schema_b

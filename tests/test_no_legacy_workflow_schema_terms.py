@@ -5,13 +5,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 LEGACY_WORKFLOW_SCHEMA_TERMS = (
-    # Old filename was contracts/hooks.yaml; policy_hooks.yaml is the
-    # current replacement and must not match this guard.
+    # Retired module hook manifest filename (contracts/hooks.yaml).
     "/hooks.yaml",
     "handoffs.yaml",
     "update_agent_state",
     "hook_agent:",
-    # hook_type: is a valid current field in contracts/policy_hooks.yaml — not a banned term.
     "handoff_rules",
     "handoff_type:",
     "after_work",
@@ -60,6 +58,9 @@ SKIP_FILES = {
     # Quality gate validates that generated bundles do NOT emit stale files
     # by checking for their presence and flagging them as errors.
     "factory_app/workflows/AgentGenerator/tools/workflow_quality_gate.py",
+    # Measured CI seconds keyed by tests/ paths; the guard test named after a
+    # retired term (tests/test_update_agent_state_pattern.py) is listed there.
+    "scripts/ci/test_durations.json",
 }
 
 TEXT_SUFFIXES = {

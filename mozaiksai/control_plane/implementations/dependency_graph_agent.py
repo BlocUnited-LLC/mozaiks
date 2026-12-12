@@ -35,7 +35,7 @@ from mozaiksai.core.app_context.models import (
 from mozaiksai.core.app_context.scan_policy import safe_scan_relpath
 from mozaiksai.core.app_context.source_corpus import classify_source_role
 from mozaiksai.core.artifacts.models import BuildRecordStatus
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 from mozaiksai.core.session.build_binding import RunBuildBinding
 from mozaiksai.core.usage.context import AuxiliaryUsageContext, resolve_auxiliary_usage_context
 from mozaiksai.core.utils.sequences import dedupe_strings
@@ -60,7 +60,7 @@ class DependencyGraphAgent:
         agent_runner: AG2StructuredAgentRunner | None = None,
         config_loader: Any = load_control_plane_config,
         pack_loader: Any = load_selected_refinement_harness,
-        artifact_store: ArtifactStore | None = None,
+        artifact_store: BuildRecordStore | None = None,
     ) -> None:
         self._agent_runner = agent_runner or AG2StructuredAgentRunner()
         self._config_loader = config_loader
@@ -232,6 +232,7 @@ def _build_evidence(
     parse_counts = health.get("parse_coverage") or {}
     evidence = DependencyGraphContext(
         app_id=provenance["app_id"], build_record_id=provenance["build_record_id"],
+        source_build_id=provenance.get("source_build_id"),
         build_family=provenance["build_family"], build_key=provenance["build_key"],
         bundle_digest=provenance["bundle_digest"], graph_hash=graph.graph_hash,
         files=files, dependencies=dependencies,
@@ -255,6 +256,6 @@ def _build_evidence(
 
 def _model_input(evidence: DependencyGraphContext, raw_request: str) -> str:
     return json.dumps(
-        {"request": raw_request[:2000], "evidence": evidence.model_dump(mode="json")},
+        {"request": raw_request[:2000], "evidence": evidence.model_dump(mode="json", exclude_none=True)},
         ensure_ascii=False, separators=(",", ":"),
     )

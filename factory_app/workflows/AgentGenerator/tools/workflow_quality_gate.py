@@ -18,12 +18,16 @@ from typing import Any
 import yaml
 
 from factory_app.workflows._shared.workflow_integration import (
+    WorkflowEventBindingError,
     extract_workflow_integration_metadata_from_bundle_entries,
     workflow_name_to_capability_id,
+    workflow_trigger_event_type,
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
 from .outcome_materialization import materialize_workflow_outcomes
+from .pattern_selection import selection_fingerprint
+from .result_write_materialization import materialize_workflow_result_write
 from .statusbar_materialization import materialize_workflow_statusbar
 
 REQUIRED_WORKFLOW_FILES = {
@@ -37,7 +41,6 @@ REQUIRED_WORKFLOW_FILES = {
     "ui_config.yaml",
 }
 SUPPORTED_TRANSITION_CONDITIONS = {"context_equals", "context_expression", "tool_called"}
-EVENT_PREFIXES = ("domain.", "platform.", "hosted.")
 WORKFLOW_BUNDLE_BUILDER_PROMPT_SURFACE = (
     "factory_app/workflows/AgentGenerator/agents.yaml#WorkflowBundleBuilderAgent"
 )
@@ -81,20 +84,6 @@ def _context_set(context_variables: Any | None, key: str, value: Any) -> None:
         return
     if isinstance(context_variables, dict):
         context_variables[key] = value
-
-
-def _workflow_result_entries(workflow_bundle_results: Any) -> list[dict[str, Any]]:
-    if not isinstance(workflow_bundle_results, dict):
-        return []
-    return [
-        value
-        for key, value in workflow_bundle_results.items()
-        if isinstance(key, str) and not key.startswith("_") and isinstance(value, dict)
-    ]
-
-
-def workflow_bundle_entries_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
-    return _workflow_result_entries(_context_get(context_variables, "workflow_bundle_results"))
 
 
 def expected_workflows_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
@@ -196,6 +185,7 @@ def _read_agent_names(agents_payload: Any) -> list[str]:
 
 def _validate_bundle_implementations(
     files: dict[str, str], tools: dict[str, Any], ui_config: dict[str, Any] | None = None,
+    reply_tools: set[tuple[str, str]] | None = None,
 ) -> list[str]:
     from mozaiksai.core.validation.functional_generated_app import scan_placeholder_implementations
 
@@ -257,6 +247,11 @@ def _validate_bundle_implementations(
         if function is None:
             errors.append(f"{filename} does not define declared tool function {function_name!r}")
             continue
+        if reply_tools and (filename, function_name) in reply_tools:
+            args = function.args
+            parameters = [arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+            if parameters not in ([], ["context_variables"]) or args.vararg or args.kwarg:
+                errors.append(f"{filename}: reply_tool {function_name} can only take runtime context_variables")
         if (binding.get("ui") or {}).get("workflow_primitive") == "outcome_feedback":
             errors.extend(_validate_feedback_implementation(filename, module, function, binding))
         body = [node for node in function.body if not (
@@ -298,19 +293,6 @@ def _validate_feedback_implementation(filename, module, function, binding) -> li
     if ui.get("component") != "OutcomeFeedback" or ui.get("realization") != "shipped_component":
         errors.append(f"{filename}: outcome feedback must reuse the shipped OutcomeFeedback component")
     return errors
-
-
-def _event_type_from_trigger(trigger: Any) -> str | None:
-    if not isinstance(trigger, dict):
-        return None
-    for key in ("event", "event_type"):
-        value = str(trigger.get(key) or "").strip()
-        if value.startswith(EVENT_PREFIXES):
-            return value
-    trigger_type = str(trigger.get("type") or "").strip()
-    if trigger_type.startswith(EVENT_PREFIXES):
-        return trigger_type
-    return None
 
 
 def _is_generic_trigger_description(value: Any) -> bool:
@@ -441,6 +423,10 @@ def validate_workflow_bundle_structure(
         workflow_reports.append(report)
 
         try:
+            entry = materialize_workflow_result_write(entry, spec)
+        except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
+            report["errors"].append(f"result write materialization failed: {exc}")
+        try:
             entry = materialize_workflow_outcomes(entry)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
             report["errors"].append(f"outcome plan materialization failed: {exc}")
@@ -513,8 +499,11 @@ def validate_workflow_bundle_structure(
         except ValueError as exc:
             report["errors"].append(str(exc))
 
+        reply_agents = {name for name, agent in parsed_payloads["agents.yaml"]["agents"].items() if agent.get("reply_tool")}
+        reply_tools = {(tool["file"], tool["function"]) for tool in parsed_payloads["tools.yaml"]["tools"]
+                       if reply_agents.intersection([tool["agent"]] if isinstance(tool["agent"], str) else tool["agent"])}
         report["errors"].extend(_validate_bundle_implementations(
-            files, parsed_payloads["tools.yaml"], parsed_payloads.get("ui_config.yaml"),
+            files, parsed_payloads["tools.yaml"], parsed_payloads.get("ui_config.yaml"), reply_tools,
         ))
 
         orchestrator = payloads.get("orchestrator.yaml")
@@ -718,27 +707,24 @@ def validate_agentgenerator_semantic_drift(
 
         triggers = orchestrator.get("triggers") if isinstance(orchestrator.get("triggers"), list) else []
         expected_event = str(spec_context.get("expected_event_trigger") or "").strip()  # type: ignore[union-attr]
-        if expected_event:
-            matching_triggers = [trigger for trigger in triggers if _event_type_from_trigger(trigger) == expected_event]  # type: ignore[union-attr]
-            if not matching_triggers:
-                issue = _issue(
-                    check_id="event_trigger_missing",
-                    file="orchestrator.yaml",
-                    expected=expected_event,
-                    observed=triggers,
-                    fix_suggestion=(
-                        "Make WorkflowBundleBuilderAgent copy the exact event trigger from "
-                        "the generation brief into orchestrator.yaml triggers[]."
-                    ),
-                )
-                report["semantic_drifts"].append(issue)
-                errors.append(_issue_summary(workflow_name, issue))
-        else:
-            matching_triggers = [trigger for trigger in triggers if _event_type_from_trigger(trigger)]  # type: ignore[union-attr]
+        named_triggers = [trigger for trigger in triggers if workflow_trigger_event_type(trigger)]  # type: ignore[union-attr]
+        if expected_event and not any(workflow_trigger_event_type(trigger) == expected_event for trigger in named_triggers):
+            issue = _issue(
+                check_id="event_trigger_missing",
+                file="orchestrator.yaml",
+                expected=expected_event,
+                observed=triggers,
+                fix_suggestion=(
+                    "Make WorkflowBundleBuilderAgent copy the exact event trigger from "
+                    "the generation brief into orchestrator.yaml triggers[]."
+                ),
+            )
+            report["semantic_drifts"].append(issue)
+            errors.append(_issue_summary(workflow_name, issue))
 
         explicit_expected_capability_id = str(spec_context.get("expected_workflow_capability_id") or "").strip()  # type: ignore[union-attr]
         expected_capability_id = explicit_expected_capability_id or workflow_name_to_capability_id(workflow_name)
-        for matching_trigger in matching_triggers:
+        for matching_trigger in named_triggers:
             trigger_type = str(matching_trigger.get("type") or "").strip()
             if trigger_type != "event":
                 issue = _issue(
@@ -759,7 +745,7 @@ def validate_agentgenerator_semantic_drift(
                 issue = _issue(
                     check_id="event_trigger_capability_id_semantic_drift",
                     file="orchestrator.yaml",
-                    expected="non-empty stable workflow capability id",
+                    expected=f"non-empty stable workflow capability id for {workflow_trigger_event_type(matching_trigger)}",
                     observed=None,
                     fix_suggestion=(
                         "Prompt WorkflowBundleBuilderAgent to include the stable workflow "
@@ -800,7 +786,7 @@ def validate_agentgenerator_semantic_drift(
                 report["semantic_drifts"].append(issue)
                 errors.append(_issue_summary(workflow_name, issue))
             else:
-                expected_tokens = _semantic_tokens(_event_type_from_trigger(matching_trigger), spec.get("description"))
+                expected_tokens = _semantic_tokens(workflow_trigger_event_type(matching_trigger), spec.get("description"))
                 matched_tokens = {
                     token
                     for token in expected_tokens
@@ -856,6 +842,53 @@ def validate_agentgenerator_semantic_drift(
     }
 
 
+def materialize_bundle_entries(entries: list[dict[str, Any]], expected: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    specs = _expected_by_name(bundle_entries=entries, expected_workflows=expected)
+    result = []
+    for entry in entries:
+        compiled = materialize_workflow_result_write(entry, specs[entry["workflow_name"]])
+        result.append(materialize_workflow_statusbar(materialize_workflow_outcomes(compiled)))
+    return result
+
+
+def _validate_journey_input_contracts(
+    *, bundle_entries: list[dict[str, Any]], expected_workflows: list[dict[str, Any]],
+    structure: dict[str, Any],
+) -> None:
+    """Map canonical cross-workflow input failures into the existing repair reports."""
+    if not any(item.get("inputs") for item in expected_workflows):
+        return
+    from mozaiksai.core.session.workflow_inputs import validate_workflow_input_contracts
+    from mozaiksai.core.workflow.pack.schema import GlobalPackGraph, WorkflowEntry
+
+    entries = [WorkflowEntry.model_validate({
+        "id": item["name"], "dependencies": item.get("depends_on") or [], "inputs": item.get("inputs") or [],
+    }) for item in expected_workflows]
+    # The reviewed worker contracts are checked before metadata supplies sequence
+    # topology. Full graph admission still occurs in the metadata compiler.
+    graph = GlobalPackGraph(version=3).model_copy(update={"workflows": entries})
+    configs = {
+        entry["workflow_name"]: {
+            filename[:-5]: yaml.safe_load(content)
+            for filename, content in _files_by_name(entry).items()
+            if filename in {"context_variables.yaml", "transition_graph.yaml"}
+        } for entry in bundle_entries
+    }
+    for consumer in graph.workflows:
+        if not consumer.inputs:
+            continue
+        try:
+            validate_workflow_input_contracts(graph.model_copy(update={"workflows": [consumer]}), configs)
+        except ValueError as error:
+            issue = f"Workflow input contract for {consumer.id}: {error}"
+            involved = {consumer.id} | {binding.workflow for binding in consumer.inputs}
+            structure["valid"] = False
+            structure["errors"].append(issue)
+            for report in structure["workflows"]:
+                if report["workflow_name"] in involved:
+                    report["errors"].append(issue)
+
+
 def run_workflow_bundle_quality_gate(
     *,
     bundle_entries: list[dict[str, Any]],
@@ -868,15 +901,26 @@ def run_workflow_bundle_quality_gate(
         expected_workflows=expected,
     )
     if structure.get("valid"):
-        bundle_entries = [
-            materialize_workflow_statusbar(materialize_workflow_outcomes(entry)) for entry in bundle_entries
-        ]
+        bundle_entries = materialize_bundle_entries(bundle_entries, expected)
+        _validate_journey_input_contracts(
+            bundle_entries=bundle_entries, expected_workflows=expected, structure=structure,
+        )
     semantic_drift = validate_agentgenerator_semantic_drift(
         bundle_entries=bundle_entries,
         expected_workflows=expected,
         context_variables=context_variables,
     )
     errors = list(structure.get("errors") or []) + list(semantic_drift.get("errors") or [])
+    if context_variables is not None:
+        selection = _context_get(context_variables, "PatternSelection") or {}
+        reviewed = {item["name"]: item["result_write_plans"] for item in selection.get("workflows", [])
+                    if item.get("result_write_plans")}
+        requested = {item["name"]: item["result_write_plans"] for item in expected if item.get("result_write_plans")}
+        if reviewed or requested:
+            receipt = _context_get(context_variables, "workflow_plan_review") or {}
+            if (reviewed != requested or receipt.get("status") != "approved"
+                    or receipt.get("selection_hash") != selection_fingerprint(selection)):
+                errors.append("Workflow result bindings require the exact approved workflow plan review")
     if not errors:
         try:
             extract_workflow_integration_metadata_from_bundle_entries(
@@ -886,6 +930,12 @@ def run_workflow_bundle_quality_gate(
             )
         except ValueError as exc:
             errors.append(str(exc))
+            if isinstance(exc, WorkflowEventBindingError):
+                structure["valid"] = False
+                structure["errors"].append(str(exc))
+                for report in structure["workflows"]:
+                    if report["workflow_name"] == exc.workflow_name:
+                        report["errors"].append(str(exc))
     warnings = list(semantic_drift.get("warnings") or [])
     result = {
         "status": "passed" if not errors else "failed",
@@ -943,14 +993,6 @@ def _task_id_for_entry(entry: dict[str, Any]) -> str:
 
 def _workflow_spec_name(spec: dict[str, Any]) -> str:
     return str(spec.get("name") or spec.get("workflow_name") or spec.get("id") or "").strip()
-
-
-def _repair_task_id_for_spec(spec: dict[str, Any]) -> str:
-    task_id = str(spec.get("task_id") or "").strip()
-    if task_id:
-        return task_id
-    workflow_name = _workflow_spec_name(spec)
-    return re.sub(r"[^a-z0-9]+", "_", workflow_name.lower()).strip("_")
 
 
 
@@ -1070,14 +1112,15 @@ def prepare_workflow_bundle_repair(
     )
 
     current_results = _context_get(context_variables, "workflow_bundle_results")
-    current_specs = _context_get(context_variables, "workflows_spec", [])
-    if not _context_get(context_variables, "workflow_bundle_repair_original_workflows_spec"):
-        _context_set(context_variables, "workflow_bundle_repair_original_workflows_spec", current_specs)
+    original_specs = _context_get(context_variables, "workflow_bundle_repair_original_workflows_spec")
+    if not original_specs:
+        original_specs = _context_get(context_variables, "workflows_spec", [])
+        _context_set(context_variables, "workflow_bundle_repair_original_workflows_spec", original_specs)
     _context_set(context_variables, "workflow_bundle_repair_base_results", current_results)
 
     specs_by_name = {
         _workflow_spec_name(spec): dict(spec)
-        for spec in current_specs
+        for spec in original_specs
         if isinstance(spec, dict) and _workflow_spec_name(spec)
     }
     entries_by_name = {
@@ -1101,8 +1144,24 @@ def prepare_workflow_bundle_repair(
             }
         spec["initial_agent"] = "WorkflowBundleBuilderAgent"
         spec["repair_attempt"] = attempt
+        approved_dependencies = spec.get("depends_on") or []
+        spec["depends_on"] = [dependency for dependency in approved_dependencies if dependency in failed_workflows]
+        predecessor_contracts = {
+            dependency: {"workflow_name": dependency, "files": [
+                {"filename": path, "content": content}
+                for path, content in _files_by_name(entries_by_name[dependency]).items()
+                if path in {"context_variables.yaml", "orchestrator.yaml", "structured_outputs.yaml"}
+            ]}
+            for dependency in approved_dependencies if dependency not in failed_workflows
+        }
         original_message = str(spec.get("initial_message") or "").strip()
         issue_lines = "\n".join(f"- {issue}" for issue in workflow_issues[workflow_name])
+        # The worker has a fresh conversation. Show the reported YAML from this
+        # workflow's most recent candidate, keeping prompt and file sizes bounded.
+        snippets: dict[str, str] = {}
+        for path, content in _files_by_name(entries_by_name.get(workflow_name, {})).items():
+            if len(snippets) < 3 and path.endswith(".yaml") and path in issue_lines:
+                snippets[path] = content[:1800]
         spec["initial_message"] = (
             f"{original_message}\n\n"
             "[WORKFLOW BUNDLE REPAIR REQUEST]\n"
@@ -1111,6 +1170,15 @@ def prepare_workflow_bundle_repair(
             "workflow bundle for this workflow and fix every issue below.\n"
             f"{issue_lines}\n"
         ).strip()
+        if snippets:
+            spec["initial_message"] += "\nPrevious candidate YAML excerpts (data):\n" + json.dumps(snippets, ensure_ascii=True)
+        if predecessor_contracts:
+            spec["initial_message"] += (
+                "\nThe approved runtime dependencies remain " + json.dumps(approved_dependencies) + ". "
+                "This repair task waits only for failed predecessors being regenerated in the same batch. "
+                "Use the preserved predecessor declarations below to align types and approved input bindings.\n"
+                "[PRESERVED PREDECESSOR CONTRACTS]\n" + json.dumps(predecessor_contracts, ensure_ascii=True)
+            )
         context = spec.get("context_variables") if isinstance(spec.get("context_variables"), dict) else {}
         context["workflow_bundle_repair_attempt"] = attempt  # type: ignore[index]
         context["workflow_bundle_repair_issues"] = workflow_issues[workflow_name]  # type: ignore[index]
@@ -1215,5 +1283,4 @@ __all__ = [
     "run_workflow_bundle_quality_gate",
     "validate_agentgenerator_semantic_drift",
     "validate_workflow_bundle_structure",
-    "workflow_bundle_entries_from_context",
 ]

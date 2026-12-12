@@ -7,9 +7,10 @@ modules before consolidation.
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path, PurePosixPath
 
-__all__ = ["contains_symlink_component", "is_relative_to", "resolve_inside"]
+__all__ = ["contains_symlink_component", "is_link_or_reparse_point", "is_relative_to", "resolve_inside"]
 
 
 def is_relative_to(child: Path, parent: Path) -> bool:
@@ -21,18 +22,29 @@ def is_relative_to(child: Path, parent: Path) -> bool:
         return False
 
 
+def is_link_or_reparse_point(path: Path) -> bool:
+    """Identify links and Windows junction/reparse entries without following them."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def contains_symlink_component(root: Path, relative_path: str) -> bool:
-    """True when `root` or any existing component of `relative_path` is a symlink.
+    """True when `root` or any component is a link or Windows reparse point.
 
     Checked component by component: a symlink partway down the path escapes the
     root even when the fully resolved target appears contained.
     """
-    if root.is_symlink():
+    if is_link_or_reparse_point(root):
         return True
     current = root
     for part in PurePosixPath(relative_path).parts:
         current = current / part
-        if current.exists() and current.is_symlink():
+        if is_link_or_reparse_point(current):
             return True
     return False
 

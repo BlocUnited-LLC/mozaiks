@@ -5,6 +5,9 @@ prompt_middleware:
 - agent: ConfigMiddlewareAgent
   filename: ../_shared/design_access_policy.py
   function: inject_design_access_policy
+- agent: ConfigMiddlewareAgent
+  filename: ../_shared/design_access_policy.py
+  function: inject_app_sign_in
 - agent: ServiceAgent
   filename: ../_shared/design_access_policy.py
   function: inject_design_access_policy
@@ -36,6 +39,18 @@ prompt_middleware:
   filename: hook_workflow_integration_contract.py
   function: inject_workflow_integration_contract
 - agent: ConfigMiddlewareAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: ServiceAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: AppSchemaAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: FrontendStubAgent
+  filename: hook_workflow_integration_contract.py
+  function: inject_workflow_integration_contract
+- agent: AppUIQualityAgent
   filename: hook_workflow_integration_contract.py
   function: inject_workflow_integration_contract
 - agent: AppPlanAgent

@@ -6,6 +6,8 @@ import {
   LinkButton, Panel, StatusPill, StudioErrorState, StudioInlineEmptyState, StudioLoadingState,
 } from '../../ui/components/StudioShared.jsx'
 import { studioFetch } from './studioApi.js'
+import { useStudioSessionKey } from './useStudioSessionKey.js'
+import SettingsRefinement, { SettingsResume } from './SettingsRefinement.jsx'
 
 const emptyStates = {
   no_build: ['No saved build yet', 'Build this app to see its subscription plans here.'],
@@ -24,9 +26,11 @@ function planPrice(price) {
 function SelectedAppBilling({ appId }) {
   const [billing, setBilling] = useState(null)
   const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
+    setBilling(null); setError('')
     async function load() {
       const response = await studioFetch(`/api/studio/apps/${encodeURIComponent(appId)}/billing`, { signal: controller.signal })
       if (response.status === 403 || response.status === 404) throw new Error('This app is unavailable to this account.')
@@ -37,18 +41,19 @@ function SelectedAppBilling({ appId }) {
     }
     load().catch(err => { if (!controller.signal.aborted) setError(err.message) })
     return () => controller.abort()
-  }, [appId])
+  }, [appId, revision])
 
-  if (error) return <StudioErrorState title="Billing unavailable" message={error} />
+  if (error) return <StudioErrorState title="Customer plans unavailable" message={error} />
   if (!billing) return <StudioLoadingState label="Loading subscription plans…" />
   const empty = emptyStates[billing.status]
   return (
     <div className="space-y-6">
-      <PageHeader title="Billing" subtitle={`Subscription plans for ${billing.app_name}.`} />
-      {empty ? (
+      <PageHeader title="Customer plans" subtitle={`Review the plans customers can choose in ${billing.app_name}.`} />
+      <SettingsResume resume={billing.resume} appId={appId} onReturned={() => setRevision(value => value + 1)} />
+      {['edit_in_progress', 'edit_failed', 'edit_completed'].includes(billing.status) ? null : empty ? (
         <StudioInlineEmptyState title={empty[0]} description={empty[1]} />
       ) : billing.products.map(product => (
-        <Panel key={product.product_id ?? appId} title={product.label} subtitle="Plans in the current validated build">
+        <Panel key={product.product_id ?? appId} title={product.label} subtitle="Plans in selected build">
           <ul className="divide-y divide-border">
             {product.plans.map(plan => (
               <li key={plan.plan_id} className="flex flex-wrap items-start justify-between gap-3 py-3">
@@ -65,6 +70,8 @@ function SelectedAppBilling({ appId }) {
           </ul>
         </Panel>
       ))}
+      {billing.settings_refinement_unavailable && <p role="status" className="text-sm text-muted-foreground">{billing.settings_refinement_unavailable}</p>}
+      <SettingsRefinement descriptor={billing.settings_refinement} appId={appId} />
       <LinkButton to={`/apps/${encodeURIComponent(appId)}/integrations`}>Manage integrations</LinkButton>
     </div>
   )
@@ -72,5 +79,6 @@ function SelectedAppBilling({ appId }) {
 
 export default function AppBillingPage() {
   const { appId } = useParams()
-  return <WorkspaceLayout><SelectedAppBilling key={appId} appId={appId} /></WorkspaceLayout>
+  const sessionKey = useStudioSessionKey()
+  return <WorkspaceLayout><SelectedAppBilling key={JSON.stringify([appId, sessionKey])} appId={appId} /></WorkspaceLayout>
 }

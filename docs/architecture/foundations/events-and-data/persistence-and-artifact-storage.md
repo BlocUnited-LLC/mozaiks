@@ -63,7 +63,6 @@ Current implemented workflow-run persistence contract:
 - Reconnectable workflow UI state lives under `ChatSessions.workflow_ui_state` with:
   - `schema_version`
   - `last_artifact`
-  - `pending_input_request`
   - `tool_calls`
 - One-way artifact tools may call `emit_ui_surface(..., require_persistence=True)`
   to require a confirmed save in `workflow_ui_state.last_artifact`. Runtime-owned
@@ -89,7 +88,7 @@ Current implemented workflow-run persistence contract:
 - The chat transcript deduplicates ordinary repeated agent text separately from
   tool calls. Distinct review event IDs retain separate cards even when their
   text is identical or empty; replay of one event updates that event's card.
-- On startup, the runtime backfills pre-migration top-level workflow UI fields such as `last_artifact` and `pending_input_request` into `workflow_ui_state` and removes the old top-level fields. Runtime readers should not depend on those pre-migration top-level fields.
+- On startup, the runtime backfills pre-migration top-level workflow UI fields such as `last_artifact` into `workflow_ui_state` and removes the old top-level fields. Runtime readers should not depend on those pre-migration top-level fields.
 - The current source of truth for this runtime contract is `mozaiksai/core/data/persistence/persistence_manager.py`, `mozaiksai/core/workflow/execution/run_bootstrap.py`, `mozaiksai/core/transport/run_replay.py`, `mozaiksai/hosts/runtime.py`, `mozaiksai/hosts/platform.py`, and the focused tests `tests/test_persistence_initial_messages.py`, `tests/test_orchestration_seed_persistence.py`, `tests/test_run_replay.py`, `tests/test_runtime_websocket_contract.py`, and `tests/test_platform_chat_meta_contract.py`.
 
 #### AG2 virtual-file storage
@@ -155,7 +154,6 @@ Runtime usage surfaces:
 Framework-owned pipeline artifacts produced and consumed by `factory_app`:
 
 - `BuilderConcepts`
-- `BuilderBuildPlans`
 - `DesignDocuments`
 - `ThemeCaptures`
 - `DataContracts`
@@ -334,8 +332,19 @@ membership for that authenticated actor. Omission preserves the signed token's
 workspace claim; explicit `None` revokes workspace ownership. Plain
 `workspace_id`, action inputs, requested scope, and mutable context fields never
 grant ownership. The assertion is accepted only from the registered host hook.
-The hook's `verified_tenant_id` assertion keys module entitlement lookups only;
-persistence never reads it, and stored rows keep the dispatch tenant.
+The hook's `verified_tenant_id` assertion scopes entitlement lookups and
+opted-in read grants. Stored rows retain their dispatch tenant.
+
+An app-owned `per_user` collection can declare `read_grant: verified_teammate`.
+The owner can assign one reader with
+`await collection.set_read_grantee(record_id, reader_user_id)`. The reader
+must have an authenticated app profile in the owner's tenant and workspace.
+The runtime checks the reader's current signed or host-verified identity on
+each find, list, count and aggregation. All mutations still require the owner.
+Replacing the reader or passing `None` revokes the previous grant. Grants stay
+on the original row, so a permitted reader sees subsequent owner edits.
+If two records have the same owner and logical record ID, assignment fails and
+revocation clears that owner's grants for the ambiguous ID.
 
 Auth-disabled local, development, and test hosts use an explicit logged
 development principal with stable workspace `development`. This authority is
@@ -547,8 +556,11 @@ repair, clear, retry, mutate migration records, or take over locks.
 
 ### Real Mongo Smoke
 
-Normal CI does not require MongoDB for generated-app persistence. The real
-Mongo-backed smoke is opt-in and validates the production adapter path:
+The real Mongo-backed tests validate the production adapter path. CI runs them
+in every test shard against its MongoDB service with
+`MOZAIKS_RUN_REAL_MONGO_TESTS=1` and `MOZAIKS_REQUIRE_REAL_MONGO=1`, so an
+unreachable database fails the run instead of skipping. Locally they are
+opt-in:
 
 ```powershell
 $env:MONGO_URI="mongodb://localhost:27017"

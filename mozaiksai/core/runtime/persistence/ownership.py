@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .adapter import PersistencePrincipal, PersistenceScopeError
+from .collection_writes import record_id_field
 from .intent_loader import (
     DataContract,
     DataContractLoadError,
@@ -14,12 +15,14 @@ from .intent_loader import (
     validate_collection_ownership,
 )
 from .naming import collection_name_for
+from .workflow_result import _MARKER
 
 
 @dataclass(frozen=True)
 class CollectionOwnership:
     tenancy: str
     owner_field: str
+    read_grant_record_key: str | None = None
 
     def scope(self, principal: PersistencePrincipal | None) -> dict[str, str]:
         if principal is None or not isinstance(principal.user_id, str) or not principal.user_id.strip():
@@ -39,13 +42,19 @@ def collection_ownership(
         validate_collection_ownership(collection, f"data_contract {module_id}.{entity}", required=False)
         name = str(collection.get("name") or entity)
         tenancy, owner_field = collection.get("tenancy"), collection.get("owner_field")
+        grant_key = None
+        if collection.get("read_grant") == "verified_teammate":
+            fields = collection["fields"]
+            if any(not isinstance(field, dict) or not isinstance(field.get("name"), str) for field in fields):
+                raise DataContractLoadError(f"{module_id}.{entity}: read grants require named collection fields")
+            grant_key = record_id_field(collection, [field["name"] for field in fields])
         policy = (
-            CollectionOwnership(tenancy, owner_field)
+            CollectionOwnership(tenancy, owner_field, grant_key)
             if tenancy in {"per_user", "per_workspace"} and owner_field
             else None
         )
         names = {collection_name_for(app_id=app_id, app_slug=app_slug, module_id=module_id, entity_name=name)}
-        literal = collection.get("mongo_collection") or collection.get("collection")
+        literal = collection.get("mongo_collection")
         if literal:
             names.add(str(literal))
         for physical_name in names:
@@ -142,6 +151,7 @@ def owned_update(
     """Make ownership immutable and stamp every possible upsert insertion."""
     if not isinstance(update, Mapping) or not update:
         raise PersistenceScopeError("Owned updates require Mongo update operators")
+    update = _plain_copy(update)
     result: dict[str, Any] = {}
     for operator, changes in update.items():
         if operator not in _UPDATE_OPERATORS or not isinstance(changes, Mapping):
@@ -152,6 +162,9 @@ def owned_update(
             # mutate their children; rename destinations require the same check.
             protected = str(field).split(".", 1)[0] in scope
             target_protected = operator == "$rename" and str(value).split(".", 1)[0] in scope
+            if (str(field).split(".", 1)[0] == _MARKER
+                    or (operator == "$rename" and str(value).split(".", 1)[0] == _MARKER)):
+                raise PersistenceScopeError("Workflow result metadata is runtime-owned")
             if protected:
                 if operator not in {"$set", "$setOnInsert"} or field not in scope or value != scope[field]:
                     raise PersistenceScopeError(f"Updates cannot change ownership field {field!r}")

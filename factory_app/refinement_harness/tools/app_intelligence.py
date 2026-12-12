@@ -5,16 +5,17 @@ from typing import Any
 from mozaiksai.control_plane.app_context import get_current_app_intelligence_snapshot
 from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.core.app_context import (
+    AppIntelligenceSnapshot,
     build_app_intelligence_catalog,
     search_app_intelligence_snapshot,
 )
-from mozaiksai.core.artifacts.store import ArtifactStore
+from mozaiksai.core.artifacts.store import BuildRecordStore
 
 from ._context_graph import (
     load_context_graph_for_tool,
-    normalize_graph_context,
     normalize_selected_paths,
 )
+from ._shared import normalize_context
 
 
 async def get_app_intelligence_context(
@@ -22,10 +23,10 @@ async def get_app_intelligence_context(
     query: str | None = None,
     max_results: int = 12,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return compact App Intelligence for refinement planning."""
-    tool_context = normalize_graph_context(context)
+    tool_context = normalize_context(context)
     loaded = await _load_app_intelligence_snapshot(
         tool_context=tool_context,
         artifact_store=artifact_store,
@@ -35,10 +36,13 @@ async def get_app_intelligence_context(
 
     snapshot = loaded["snapshot"]
     resolved_query = str(query or tool_context.raw_user_request or "").strip()
+    planning = tool_context.checkpoint in {"request_submitted", "scope_requested"}
     compact = tool_context.checkpoint == "coding_requested" and bool(
         normalize_selected_paths(tool_context.extra.get("selected_file_paths"))
     )
-    if compact:
+    if planning:
+        catalog = _planning_catalog(snapshot)
+    elif compact:
         frameworks = snapshot.architecture.get("frameworks")
         catalog = {
             "snapshot_id": snapshot.snapshot_id,
@@ -47,29 +51,64 @@ async def get_app_intelligence_context(
         }
     else:
         catalog = build_app_intelligence_catalog(snapshot)
+    result_limit = 40
+    if planning:
+        result_limit = 8
+    elif compact:
+        result_limit = 4
+    results = search_app_intelligence_snapshot(
+        snapshot, resolved_query,
+        max_results=_bounded_int(max_results, default=12, minimum=1, maximum=result_limit),
+    ) if resolved_query else []
+    warnings = list(loaded.get("warnings") or [])
+    if planning:
+        results = [_planning_match(item) for item in results]
+        warnings = list(dict.fromkeys([*warnings, *snapshot.warnings]))
+        warnings = [warning[:200] for warning in warnings[:8]]
     return {
         "present": True,
         "source": loaded["source"],
         "provenance": loaded.get("provenance"),
         "app_intelligence_catalog": catalog,
-        "results": (
-            search_app_intelligence_snapshot(
-                snapshot,
-                resolved_query,
-                max_results=_bounded_int(max_results, default=12, minimum=1, maximum=4 if compact else 40),
-            )
-            if resolved_query
-            else []
-        ),
+        "results": results,
         "query": resolved_query or None,
-        "warnings": list(loaded.get("warnings") or []),
+        "warnings": warnings,
     }
+
+
+def _planning_catalog(snapshot: AppIntelligenceSnapshot) -> dict[str, Any]:
+    return {
+        "snapshot_id": snapshot.snapshot_id,
+        "graph_hash": snapshot.graph_hash,
+        "indexed_at": snapshot.indexed_at.isoformat(),
+        "coverage": {"file_count": snapshot.coverage.get("file_count")},
+        "capabilities": [
+            item["capability_id"][:160] for item in snapshot.capabilities[:12]
+            if isinstance(item.get("capability_id"), str)
+        ],
+        "ownership_counts": {
+            key[:128]: count for key, count in list(snapshot.ownership.get("ownership_counts", {}).items())[:8]
+            if isinstance(key, str) and isinstance(count, int)
+        },
+        "risk_hints": [
+            item["risk_id"][:160] for item in snapshot.risk_hints[:8]
+            if isinstance(item.get("risk_id"), str)
+        ],
+    }
+
+
+def _planning_match(item: dict[str, Any]) -> dict[str, Any]:
+    # Ranked matches can carry full module path lists or nested framework and
+    # corpus statistics. The two routing prompts need the matched surface.
+    fields = ("section", "capability_id", "module_id", "service_id", "workflow_id",
+              "path", "root", "label", "kind", "role", "surface_type", "risk_id")
+    return {key: item[key][:384] for key in fields if isinstance(item.get(key), str)}
 
 
 async def _load_app_intelligence_snapshot(
     *,
     tool_context: ControlPlaneToolContext,
-    artifact_store: ArtifactStore | None,
+    artifact_store: BuildRecordStore | None,
 ) -> dict[str, Any]:
     app_id = str(tool_context.artifact_app_id or "").strip()
     if not app_id:

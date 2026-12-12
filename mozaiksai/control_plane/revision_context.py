@@ -6,13 +6,15 @@ from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.control_plane.loader import load_selected_refinement_harness
 from mozaiksai.control_plane.schema import LoadedControlPlanePack
 from mozaiksai.core.artifacts import (
-    ArtifactStore,
-    ArtifactVersionDoc,
+    BuildRecord,
+    BuildRecordStore,
     ChangeRequestDoc,
     extract_summary_payload,
     get_artifact_store,
 )
 from mozaiksai.core.session.persistence import SessionStateStore
+from mozaiksai.core.workflow.pack.config import load_global_pack_graph
+from mozaiksai.core.workflow.pack.registry_context import project_registry_context
 
 
 def _load_pack(pack_loader: Any) -> LoadedControlPlanePack:
@@ -21,7 +23,7 @@ def _load_pack(pack_loader: Any) -> LoadedControlPlanePack:
 
 
 def _artifact_summary(
-    artifact: ArtifactVersionDoc,
+    artifact: BuildRecord,
     *,
     source: str,
     input_artifacts: dict[str, Any] | None = None,
@@ -72,10 +74,10 @@ def _change_request_summary(change_request: ChangeRequestDoc) -> dict[str, Any]:
 
 async def _resolve_current_artifact(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
     context: ControlPlaneToolContext,
-) -> tuple[ArtifactVersionDoc | None, str]:
+) -> tuple[BuildRecord | None, str]:
     if context.build_record_id:
         artifact = await artifact_store.get_build_record(
             app_id=app_id,
@@ -97,9 +99,9 @@ async def _resolve_current_artifact(
 
 async def _resolve_input_artifacts(
     *,
-    artifact_store: ArtifactStore,
+    artifact_store: BuildRecordStore,
     app_id: str,
-    artifact: ArtifactVersionDoc,
+    artifact: BuildRecord,
 ) -> dict[str, Any]:
     resolved_inputs: dict[str, Any] = {}
     for raw_kind, raw_version_id in dict(artifact.canonical_inputs_version or {}).items():
@@ -150,6 +152,10 @@ def _routing_summary(pack: LoadedControlPlanePack, build_family: str | None) -> 
         "default_build_family": pack.manifest.routing.default_build_family,
         "known_build_families": [artifact.build_family for artifact in pack.manifest.routing.artifacts],
         "current_build_route": current_routes,
+        "registry": project_registry_context(
+            load_global_pack_graph(), build_family=build_family,
+            sequence_ids=[route["workflow_sequence"] for route in current_routes["routes"].values()] if current_routes else [],
+        ),
     }
 
 
@@ -194,8 +200,9 @@ async def assemble_revision_context(
     *,
     context: ControlPlaneToolContext | dict[str, Any] | None = None,
     session_store: SessionStateStore | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
     pack_loader: Any = load_selected_refinement_harness,
+    for_planning: bool = False,
 ) -> dict[str, Any]:
     tool_context = (
         context if isinstance(context, ControlPlaneToolContext) else ControlPlaneToolContext.model_validate(dict(context or {}))
@@ -256,6 +263,44 @@ async def assemble_revision_context(
             app_id=host_app_id, user_id=user_id, target_app_id=tool_context.target_app_id,
         )
 
+    if for_planning and tool_context.checkpoint in {"request_submitted", "scope_requested"}:
+        # get_artifact_summary owns the target's exact lineage and recent change
+        # classes. Routing needs the current session and the target's declared
+        # dependencies, without replaying saved plans or resolving other builds.
+        routing = _routing_summary(pack, tool_context.build_family)
+        registry = routing["registry"]
+        dependencies = registry["artifact_dependencies"]
+        session: dict[str, Any] = {"present": session_state is not None}
+        if session_state is not None:
+            session.update(
+                current_workflow_id=session_state.current_workflow_id,
+                sequence_status=session_state.sequence_status.value,
+                current_revision_scope=session_state.current_revision_scope,
+                stale_layers=list(session_state.stale_layers or {})[:32],
+            )
+        planning_context: dict[str, Any] = {
+            "present": True,
+            "session": session,
+            "current_build_route": routing["current_build_route"],
+            "registry_available": registry["available"],
+            "upstream_families": dependencies.get(tool_context.build_family, []),
+            "downstream_families": [family for family, inputs in dependencies.items() if tool_context.build_family in inputs],
+        }
+        change_id = tool_context.extra.get("change_request_id") or (
+            session_state.active_change_request_id if session_state else None
+        )
+        if user_id and change_id and tool_context.build_record_id:
+            change = await (artifact_store or get_artifact_store()).get_change_request(
+                app_id=app_id, change_request_id=str(change_id),
+            )
+            if (change and change.app_id == app_id and change.created_by_user_id == user_id
+                    and change.build_record_id == tool_context.build_record_id):
+                planning_context["active_change_request"] = {
+                    "classification": change.classification.value,
+                    "raw_user_request": change.raw_user_request[:768],
+                }
+        return planning_context
+
     store = artifact_store or get_artifact_store()
     current_artifact, current_artifact_source = await _resolve_current_artifact(
         artifact_store=store,
@@ -280,7 +325,7 @@ async def assemble_revision_context(
         if not build_family or build_family in tracked_build_families:
             continue
         tracked_build_families.add(build_family)
-        resolved_build_record: ArtifactVersionDoc | None = None
+        resolved_build_record: BuildRecord | None = None
         source = "latest_for_kind"
         session_version_id = None
         if session_state is not None:

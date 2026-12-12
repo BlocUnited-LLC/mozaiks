@@ -30,6 +30,13 @@ Bundle keys (all optional):
         Gate check before creating a chat session.  First hook that returns
         (False, reason) wins.
 
+    chat_input_authority  async (*, app_id, user_id, workflow_name, chat_id)
+                              -> Tuple[bool, Optional[str]]
+        Asked before a message or reply continues a stored chat, for the
+        workflow it was created with. It runs on every one of them, so it must
+        only check. First hook that returns (False, reason) wins; an error
+        refuses. A host without it lets the chat's owner continue.
+
     chat_session_fields   async (*, app_id, user_id, workflow_name, chat_id)
                               -> Dict[str, Any]
         Extra fields to merge into the chat session document at creation time
@@ -173,6 +180,8 @@ class PlatformExtensionBundle:
     module_dispatch_audit: Callable | None = None
     module_reaction_audit: Callable | None = None
     ask_context: Callable | None = None
+    # Keep new fields last: this constructor accepts positional arguments.
+    chat_input_authority: Callable | None = None
 
 
 def _clean_optional(value: Any) -> str | None:
@@ -187,23 +196,6 @@ def _notification_grants(value: Any) -> list[str] | None:
            for item in value):
         return None
     return list(dict.fromkeys(value))
-
-
-_BUNDLE_KEYS = (
-    "schema_version",
-    "on_startup",
-    "chat_prereqs",
-    "chat_session_fields",
-    "module_permission_resolver",
-    "module_scope_resolver",
-    "notification_scope_resolver",
-    "workflow_ordering",
-    "workflow_name_resolver",
-    "before_module_execution",
-    "module_dispatch_audit",
-    "module_reaction_audit",
-    "ask_context",
-)
 
 
 def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
@@ -223,6 +215,7 @@ def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
             on_startup=bundle.get("on_startup"),
             chat_prereqs=bundle.get("chat_prereqs"),
             chat_session_fields=bundle.get("chat_session_fields"),
+            chat_input_authority=bundle.get("chat_input_authority"),
             module_permission_resolver=bundle.get("module_permission_resolver"),
             module_scope_resolver=bundle.get("module_scope_resolver"),
             notification_scope_resolver=bundle.get("notification_scope_resolver"),
@@ -248,6 +241,7 @@ def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
         on_startup=getattr(bundle, "on_startup", None),
         chat_prereqs=getattr(bundle, "chat_prereqs", None),
         chat_session_fields=getattr(bundle, "chat_session_fields", None),
+        chat_input_authority=getattr(bundle, "chat_input_authority", None),
         module_permission_resolver=getattr(bundle, "module_permission_resolver", None),
         module_scope_resolver=getattr(bundle, "module_scope_resolver", None),
         notification_scope_resolver=getattr(bundle, "notification_scope_resolver", None),
@@ -285,6 +279,7 @@ class PlatformHookRegistry:
         self._startup_hooks: list[Callable] = []
         self._chat_prereqs_hooks: list[Callable] = []
         self._chat_session_fields_hooks: list[Callable] = []
+        self._chat_input_authority_hooks: list[Callable] = []
         self._module_permission_resolver_hooks: list[Callable] = []
         self._module_scope_resolver_hooks: list[Callable] = []
         self._notification_scope_resolver_hooks: list[Callable] = []
@@ -355,6 +350,7 @@ class PlatformHookRegistry:
             "on_startup": self._startup_hooks,
             "chat_prereqs": self._chat_prereqs_hooks,
             "chat_session_fields": self._chat_session_fields_hooks,
+            "chat_input_authority": self._chat_input_authority_hooks,
             "module_permission_resolver": self._module_permission_resolver_hooks,
             "module_scope_resolver": self._module_scope_resolver_hooks,
             "notification_scope_resolver": self._notification_scope_resolver_hooks,
@@ -420,6 +416,24 @@ class PlatformHookRegistry:
                 return False, "Chat prerequisite check failed"
         return True, None
 
+    async def call_chat_input_authority(
+        self, *, app_id: str, user_id: str, workflow_name: str, chat_id: str,
+    ) -> tuple[bool, str | None]:
+        """Ask whether this person may still continue a stored chat, failing closed."""
+        for hook in self._chat_input_authority_hooks:
+            try:
+                res = hook(app_id=app_id, user_id=user_id, workflow_name=workflow_name, chat_id=chat_id)
+                if inspect.isawaitable(res):
+                    res = await res
+                if not (isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], bool)):
+                    raise TypeError("chat_input_authority must return (bool, reason)")
+            except Exception as exc:
+                logger.warning("PLATFORM_HOOKS_INPUT_AUTHORITY_ERROR: %s", exc)
+                return False, None
+            if not res[0]:
+                return False, str(res[1]) if res[1] else None
+        return True, None
+
     async def call_chat_session_fields(
         self,
         app_id: str,
@@ -432,6 +446,7 @@ class PlatformHookRegistry:
         build_registry_id: str | None = None,
         source_chat_id: str | None = None,
         session_fields: dict[str, Any] | None = None,
+        expected_baseline: Any = None,
     ) -> dict[str, Any]:
         """Resolve or revalidate trusted session fields, failing closed.
 
@@ -440,11 +455,14 @@ class PlatformHookRegistry:
         Resume validates persisted facts and cannot install a different value.
         Route resolves an owned target without creating a build or chat.
         """
-        from mozaiksai.core.session.build_binding import BuildTargetReference
+        from mozaiksai.core.session.build_binding import BuildTargetReference, ExpectedBuildBaseline
 
         reference = BuildTargetReference(
             build_registry_id=build_registry_id, source_chat_id=source_chat_id,
         )
+        baseline = ExpectedBuildBaseline.model_validate(expected_baseline) if expected_baseline is not None else None
+        if baseline is not None and (phase != "prepare" or trigger_source != "refinement"):
+            raise ValueError("A build baseline applies only to a new refinement")
         extra: dict[str, Any] = deepcopy(session_fields or {})
         for hook in self._chat_session_fields_hooks:
             try:
@@ -458,6 +476,7 @@ class PlatformHookRegistry:
                     build_registry_id=reference.build_registry_id,
                     source_chat_id=reference.source_chat_id,
                     session_fields=deepcopy(extra),
+                    **({"expected_baseline": baseline} if baseline is not None else {}),
                 )
                 if inspect.isawaitable(res):
                     res = await res
@@ -777,28 +796,12 @@ class PlatformHookRegistry:
     # ------------------------------------------------------------------
 
     @property
-    def has_prereqs(self) -> bool:
-        return bool(self._chat_prereqs_hooks)
-
-    @property
-    def has_session_fields(self) -> bool:
-        return bool(self._chat_session_fields_hooks)
-
-    @property
-    def has_module_permission_resolver(self) -> bool:
-        return bool(self._module_permission_resolver_hooks)
-
-    @property
-    def has_module_scope_resolver(self) -> bool:
-        return bool(self._module_scope_resolver_hooks)
+    def has_chat_input_authority(self) -> bool:
+        return bool(self._chat_input_authority_hooks)
 
     @property
     def has_notification_scope_resolver(self) -> bool:
         return bool(self._notification_scope_resolver_hooks)
-
-    @property
-    def has_startup(self) -> bool:
-        return bool(self._startup_hooks)
 
     @property
     def has_before_module_execution(self) -> bool:
@@ -808,19 +811,12 @@ class PlatformHookRegistry:
     def has_module_dispatch_audit(self) -> bool:
         return bool(self._module_dispatch_audit_hooks)
 
-    @property
-    def has_module_reaction_audit(self) -> bool:
-        return bool(self._module_reaction_audit_hooks)
-
-    @property
-    def has_ask_context(self) -> bool:
-        return bool(self._ask_context_hooks)
-
     def summary(self) -> dict[str, Any]:
         return {
             "startup_hooks": len(self._startup_hooks),
             "chat_prereqs_hooks": len(self._chat_prereqs_hooks),
             "chat_session_fields_hooks": len(self._chat_session_fields_hooks),
+            "chat_input_authority_hooks": len(self._chat_input_authority_hooks),
             "module_permission_resolver_hooks": len(self._module_permission_resolver_hooks),
             "module_scope_resolver_hooks": len(self._module_scope_resolver_hooks),
             "notification_scope_resolver_hooks": len(self._notification_scope_resolver_hooks),

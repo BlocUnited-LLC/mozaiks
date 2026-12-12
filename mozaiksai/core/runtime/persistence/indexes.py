@@ -180,7 +180,7 @@ def _iter_indexed_collections(contract: DataContract) -> list[_IndexedCollection
                 module_id=owner_id,
                 entity_name=collection["name"],
                 alias=str(collection.get("data_alias") or "").strip(),
-                collection_name=str(collection.get("mongo_collection") or collection.get("collection") or "").strip(),
+                collection_name=str(collection.get("mongo_collection") or "").strip(),
                 indexes=[
                     _normalize_index_spec(index_spec, f"{collection_path}.indexes[{index}]")
                     for index, index_spec in enumerate(indexes)
@@ -538,11 +538,7 @@ def _build_skip_items(
             if collection.get("indexes"):
                 continue
             alias = str(collection.get("data_alias") or "").strip()
-            collection_name = str(
-                collection.get("mongo_collection")
-                or collection.get("collection")
-                or ""
-            ).strip()
+            collection_name = str(collection.get("mongo_collection") or "").strip()
             if not alias and not collection_name:
                 continue
             skipped.append(
@@ -563,7 +559,7 @@ def _build_skip_items(
         if not _shared_entry_matches_module(entry, module_id):
             continue
 
-        collection_name = str(entry.get("mongo_collection") or entry.get("collection") or "").strip()
+        collection_name = str(entry.get("mongo_collection") or "").strip()
         if collection_name in surfaced_collection_names:
             continue
 

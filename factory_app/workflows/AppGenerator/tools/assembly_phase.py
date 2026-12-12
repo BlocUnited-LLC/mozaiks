@@ -19,6 +19,9 @@ from typing import Any
 import yaml
 
 from factory_app.workflows._shared.pack_selection import reviewed_pack_read_operation
+from factory_app.workflows._shared.workflow_integration import (
+    workflow_integration_metadata_from_context,
+)
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     admitted_module_file_map,
     extract_code_file_entries_from_payload,
@@ -31,11 +34,13 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     verified_pack_template_inventory,
     verified_template_module_ids,
 )
+from factory_app.workflows.AppGenerator.tools.workflow_result_writes import workflow_result_files
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
     compile_data_contract,
     materialize_collection_auth,
     materialize_data_contract,
+    materialize_public_page_auth,
 )
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
@@ -44,7 +49,10 @@ from mozaiksai.core.workflow.generator_support.design_access_policy import (
 from mozaiksai.core.workflow.generator_support.module_account_data import (
     materialize_module_account_handlers,
 )
-from mozaiksai.core.workflow.generator_support.module_action_inventory import pack_owned_outputs
+from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+    pack_owned_outputs,
+    pinned_result_action_schemas,
+)
 from mozaiksai.core.workflow.generator_support.module_policy import materialize_module_policies
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     materialize_module_read_implementations,
@@ -67,15 +75,15 @@ logger = logging.getLogger(__name__)
 
 def _storage_name(collection: dict[str, Any]) -> Any:
     """The physical collection a contract row names, as the assignment store compiler resolves it."""
-    return collection.get("mongo_collection") or collection.get("collection") or collection.get("name")
+    return collection.get("mongo_collection") or collection.get("name")
 
 
 def _alias_identity(alias: Any) -> tuple[str, str] | None:
     """An alias row's name and target collection, or None when either is not a string."""
     if not isinstance(alias, dict):
         return None
-    name = alias.get("alias") or alias.get("data_alias")
-    target = alias.get("collection") or alias.get("mongo_collection")
+    name = alias.get("alias")
+    target = alias.get("collection")
     return (name, target) if isinstance(name, str) and isinstance(target, str) else None
 
 
@@ -325,6 +333,7 @@ def _merge_code_files(
         declared_auth_scopes=admitted_scopes,
         access_policy=resolve_authored_module_access_policy(context_variables),
         pack_owned_manifest_paths=pack_manifests,
+        result_action_schemas=pinned_result_action_schemas(context_variables),
     ))
     synthesis_files.update(materialize_module_policies(synthesis_files, data_contract))
     synthesis_files.update(materialize_module_schemas(synthesis_files, app_build_plan=app_build_plan, data_contract=data_contract))
@@ -385,6 +394,9 @@ def _merge_code_files(
                 if path.startswith("modules/") and path.endswith("/module.yaml") and path not in pack_manifests:
                     assert_generated_action_permissions(path.split("/")[1], yaml.safe_load(content), app_build_plan, final_grants)
         file_map.setdefault("ui/lib/moduleApi.js", get_module_api_template())
+    # Pages follow the final auth decision, so this runs after the auth scaffold.
+    unchanged_baseline = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
+    file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | unchanged_baseline)
     return [{"filename": name, "content": content} for name, content in sorted(file_map.items())]
 
 
@@ -463,6 +475,17 @@ async def assemble_features(
         carried_contracts=carried_contracts,
         revision_baseline=revision_baseline,
     )
+    file_map = {file["filename"]: file["content"] for file in merged_files}
+    result_changes = workflow_result_files(file_map, workflow_integration_metadata_from_context(context_variables))
+    if result_changes:
+        scoped = scoped_service_revision_paths(context_variables, revision_baseline or {})
+        protected = result_changes.keys() & pack_owned_outputs(context_variables)
+        if scoped:
+            protected |= result_changes.keys() - scoped
+        if protected:
+            raise ValueError(f"Workflow result requires owned build paths: {sorted(protected)}")
+        file_map.update(result_changes)
+        merged_files = [{"filename": name, "content": content} for name, content in sorted(file_map.items())]
     logger.info(
         "Assembled %d feature outputs into %d files",
         len(feature_outputs or []),

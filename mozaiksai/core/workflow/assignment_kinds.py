@@ -50,21 +50,6 @@ class AssignmentKind(StrEnum):
     MODULE_ADMIN_PAGE_IMPLEMENTATION = "module_admin_page_implementation"
 
 
-APP_BUILD_ASSIGNMENT_KINDS: frozenset[AssignmentKind] = frozenset(
-    {
-        AssignmentKind.SUBSCRIPTION_CONFIG,
-        AssignmentKind.SERVICE_FOUNDATION,
-        AssignmentKind.MODULE_CONTRACT,
-        AssignmentKind.PERSISTENCE_CONTRACT,
-        AssignmentKind.DATA_MIGRATIONS,
-        AssignmentKind.DATA_MODELS,
-        AssignmentKind.BUSINESS_SERVICES,
-        AssignmentKind.API_SURFACE,
-        AssignmentKind.PAGE_BUNDLE,
-        AssignmentKind.AGENT_BACKEND_INTEGRATION,
-        AssignmentKind.REFINEMENT_HARNESS,
-    }
-)
 COMPILER_ASSIGNMENT_KINDS: frozenset[AssignmentKind] = frozenset(
     {
         AssignmentKind.MODULE_BACKEND_IMPLEMENTATION,
@@ -78,9 +63,6 @@ COMPILER_ASSIGNMENT_KINDS: frozenset[AssignmentKind] = frozenset(
         AssignmentKind.MODULE_HELPER_IMPLEMENTATION,
         AssignmentKind.MODULE_ADMIN_PAGE_IMPLEMENTATION,
     }
-)
-REGISTERED_ASSIGNMENT_KINDS: frozenset[AssignmentKind] = (
-    APP_BUILD_ASSIGNMENT_KINDS | COMPILER_ASSIGNMENT_KINDS
 )
 
 
@@ -191,16 +173,6 @@ ASSIGNMENT_CONTRACT_DESCRIPTORS: Mapping[
         for descriptor in _ASSIGNMENT_CONTRACT_DESCRIPTORS
     }
 )
-
-
-def assignment_contract_descriptor(
-    kind: AssignmentKind | str,
-) -> AssignmentContractDescriptor | None:
-    return ASSIGNMENT_CONTRACT_DESCRIPTORS.get(AssignmentKind(kind))
-
-
-def registered_assignment_kind_values() -> frozenset[str]:
-    return frozenset(kind.value for kind in REGISTERED_ASSIGNMENT_KINDS)
 
 
 ASSIGNMENT_CONTRACT_REGISTRY_SCHEMA_VERSION = (
@@ -316,23 +288,14 @@ def descriptors_from_snapshot(
     )
 
 
-def app_build_assignment_kind_values() -> frozenset[str]:
-    return frozenset(kind.value for kind in APP_BUILD_ASSIGNMENT_KINDS)
-
-
 __all__ = [
-    "APP_BUILD_ASSIGNMENT_KINDS",
     "COMPILER_ASSIGNMENT_KINDS",
     "ASSIGNMENT_CONTRACT_REGISTRY_SCHEMA_VERSION",
     "AssignmentContractDescriptorRow",
     "AssignmentContractRegistrySnapshot",
-    "REGISTERED_ASSIGNMENT_KINDS",
     "descriptors_from_snapshot",
     "snapshot_assignment_contract_registry",
     "AssignmentKind",
     "AssignmentContractDescriptor",
     "ASSIGNMENT_CONTRACT_DESCRIPTORS",
-    "assignment_contract_descriptor",
-    "app_build_assignment_kind_values",
-    "registered_assignment_kind_values",
 ]

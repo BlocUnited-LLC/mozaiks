@@ -777,3 +777,40 @@ def test_pack_metadata_structured_output_workflow_has_launch_taxonomy() -> None:
         assert set(spec["models"][literal_name]["values"]) == literal_values
 
 
+@pytest.mark.parametrize("dependencies", [
+    {"A": ["A"]},
+    {"A": ["B"], "B": ["A"]},
+])
+def test_parse_global_pack_graph_rejects_required_dependency_cycles(dependencies) -> None:
+    with pytest.raises(ValueError, match="depend on itself|dependency cycle"):
+        parse_global_pack_graph({
+            "version": 3,
+            "workflows": [
+                {"id": name, "dependencies": upstream}
+                for name, upstream in dependencies.items()
+            ],
+        })
+
+
+@pytest.mark.parametrize("dependencies", [
+    {"design_docs": ["design_docs"]},
+    {"design_docs": ["app_bundle"], "app_bundle": ["design_docs"]},
+])
+def test_parse_global_pack_graph_rejects_artifact_dependency_cycles(dependencies) -> None:
+    with pytest.raises(ValueError, match="depend on itself|dependency cycle"):
+        parse_global_pack_graph({
+            "version": 3,
+            "workflows": [],
+            "artifact_dependency_graph": dependencies,
+        })
+
+
+def test_parse_global_pack_graph_preserves_optional_dependency_feedback() -> None:
+    graph = parse_global_pack_graph({
+        "version": 3,
+        "workflows": [
+            {"id": "A", "dependencies": ["B"]},
+            {"id": "B", "dependencies": [{"id": "A", "gating": "optional"}]},
+        ],
+    })
+    assert [entry.id for entry in graph.workflows] == ["A", "B"]

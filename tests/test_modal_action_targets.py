@@ -142,8 +142,8 @@ def test_a_page_with_no_modals_is_untouched() -> None:
     assert resolve_modal_action_targets(page) == 0
 
 
-from mozaiksai.core.runtime.app.page_schema import AppPageSection  # noqa: E402
-from mozaiksai.core.workflow.generator_support.page_plan_utils import (  # noqa: E402
+from mozaiksai.core.runtime.app.page_schema import AppPageSection
+from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     declare_the_intended_modal,
 )
 

@@ -145,7 +145,7 @@ def test_provider_model_is_finite_and_rejects_recursive_members(models):
             models["JsonSchemaLeafProperty"].model_validate(invalid)
 
 
-def test_nested_request_event_and_policy_consumers_keep_their_boundaries():
+def test_nested_request_and_event_consumers_keep_their_boundaries():
     schema = {"type": "object", "items_type": None, "properties": [
         _field("item", "object", properties=[_field("record_id"), _field("tags", "array", items_type="string")]),
         _field("rows", "array", items_type="object", items_properties=[_field("record_id")]),
@@ -155,7 +155,6 @@ def test_nested_request_event_and_policy_consumers_keep_their_boundaries():
     bundle["module_yaml"]["actions"][0]["input_schema"] = schema
     bundle["module_yaml"]["capabilities"] = [{"input_schema": schema}]
     bundle["events_yaml"] = {"events": [{"payload_schema": schema}]}
-    bundle["policy_hooks_yaml"] = {"hooks": [{"input_schema": schema, "output_schema": schema}]}
     files = extract_code_file_map_from_payload(payload)
     module = yaml.safe_load(files["modules/records/module.yaml"])
     request = module["actions"][0]["input_schema"]
@@ -168,8 +167,7 @@ def test_nested_request_event_and_policy_consumers_keep_their_boundaries():
         (extra[key] if key == "item" else extra[key][0])["undeclared"] = True
         assert validate_json_schema(extra, request).category == "value_invalid"
     events = yaml.safe_load(files["modules/records/contracts/events.yaml"])
-    hook = yaml.safe_load(files["modules/records/contracts/policy_hooks.yaml"])["hooks"][0]
-    for output in [module["actions"][0]["output_schema"], events["events"][0]["payload_schema"], *hook.values()]:
+    for output in [module["actions"][0]["output_schema"], events["events"][0]["payload_schema"]]:
         assert validate_json_schema(value, output) is None
         assert _schema_at(output, ["item", "record_id"])["type"] == "string"
         with pytest.raises(ValueError, match="not a declared object field"):

@@ -3,19 +3,15 @@ Workflow UI catalog and startup message helpers unit tests.
 
 Covers:
   workflow_ui_catalog:
-    - get_workflow_ui_primitives: non-empty, all entries are WorkflowUIPrimitive
     - get_workflow_ui_realization_ids: with/without shell_builtin
-    - get_workflow_ui_primitive_ids: with/without shell_status, subset relationship
     - get_workflow_renderable_primitives: plannable, realization in {generated,shipped}
-    - get_workflow_renderable_primitive_ids: subset of all primitive ids
+    - get_workflow_renderable_primitive_ids: includes progress_stepper
     - get_workflow_shipped_component_primitives: plannable, shipped, has component name
     - get_workflow_shipped_component_names: non-empty strings
-    - get_workflow_shipped_component_map: (primitive_id, component) tuples
     - infer_workflow_ui_realization: None for unknown/empty, shell_builtin, shipped_component,
       workflow_wrapper when component overridden, generated_component
     - validate_workflow_ui_realization_ids: valid pass, invalid raise ValueError,
       None returns empty, deduplicates, skips empty strings, non-string raises
-    - validate_workflow_ui_primitive_ids: valid pass, invalid raise, None empty, deduplicates
     - validate_workflow_renderable_primitive_ids: valid pass, shell-status raises, None empty
     - format_workflow_ui_catalog_guidance: returns non-empty string
 
@@ -33,51 +29,16 @@ from mozaiksai.core.workflow.startup_messages import (
     normalize_comparable_text,
 )
 from mozaiksai.core.workflow.workflow_ui_catalog import (
-    WorkflowUIPrimitive,
     format_workflow_ui_catalog_guidance,
     get_workflow_renderable_primitive_ids,
     get_workflow_renderable_primitives,
-    get_workflow_shipped_component_map,
     get_workflow_shipped_component_names,
     get_workflow_shipped_component_primitives,
-    get_workflow_ui_primitive_ids,
-    get_workflow_ui_primitives,
     get_workflow_ui_realization_ids,
     infer_workflow_ui_realization,
     validate_workflow_renderable_primitive_ids,
-    validate_workflow_ui_primitive_ids,
     validate_workflow_ui_realization_ids,
 )
-
-# ---------------------------------------------------------------------------
-# 1. get_workflow_ui_primitives
-# ---------------------------------------------------------------------------
-
-class TestGetWorkflowUIPrimitives:
-    def test_returns_non_empty_tuple(self):
-        primitives = get_workflow_ui_primitives()
-        assert len(primitives) > 0
-
-    def test_all_entries_are_correct_type(self):
-        for entry in get_workflow_ui_primitives():
-            assert isinstance(entry, WorkflowUIPrimitive)
-
-    def test_all_have_non_empty_primitive_id(self):
-        for entry in get_workflow_ui_primitives():
-            assert entry.primitive_id
-
-    def test_contains_composer_reply(self):
-        ids = {e.primitive_id for e in get_workflow_ui_primitives()}
-        assert "composer_reply" in ids
-
-    def test_contains_approval_card(self):
-        ids = {e.primitive_id for e in get_workflow_ui_primitives()}
-        assert "approval_card" in ids
-
-    def test_contains_progress_stepper(self):
-        ids = {e.primitive_id for e in get_workflow_ui_primitives()}
-        assert "progress_stepper" in ids
-
 
 # ---------------------------------------------------------------------------
 # 2. get_workflow_ui_realization_ids
@@ -100,33 +61,6 @@ class TestGetWorkflowUIRealizationIds:
 
     def test_includes_workflow_wrapper(self):
         assert "workflow_wrapper" in get_workflow_ui_realization_ids()
-
-
-# ---------------------------------------------------------------------------
-# 3. get_workflow_ui_primitive_ids
-# ---------------------------------------------------------------------------
-
-class TestGetWorkflowUIPrimitiveIds:
-    def test_includes_plannable_ids(self):
-        ids = get_workflow_ui_primitive_ids()
-        assert "approval_card" in ids
-
-    def test_includes_shell_status_by_default(self):
-        ids = get_workflow_ui_primitive_ids(include_shell_status=True)
-        shell_primitives = [e for e in get_workflow_ui_primitives() if not e.plannable]
-        for sp in shell_primitives:
-            assert sp.primitive_id in ids
-
-    def test_excludes_shell_status_when_flag_false(self):
-        ids_with = set(get_workflow_ui_primitive_ids(include_shell_status=True))
-        ids_without = set(get_workflow_ui_primitive_ids(include_shell_status=False))
-        shell_ids = {e.primitive_id for e in get_workflow_ui_primitives() if not e.plannable}
-        assert shell_ids.issubset(ids_with - ids_without)
-
-    def test_subset_relationship(self):
-        without_shell = set(get_workflow_ui_primitive_ids(include_shell_status=False))
-        with_shell = set(get_workflow_ui_primitive_ids(include_shell_status=True))
-        assert without_shell.issubset(with_shell)
 
 
 # ---------------------------------------------------------------------------
@@ -156,23 +90,13 @@ class TestGetWorkflowRenderablePrimitives:
 # ---------------------------------------------------------------------------
 
 class TestGetWorkflowRenderablePrimitiveIds:
-    def test_is_subset_of_all_primitive_ids(self):
-        all_ids = set(get_workflow_ui_primitive_ids())
-        renderable_ids = set(get_workflow_renderable_primitive_ids())
-        assert renderable_ids.issubset(all_ids)
-
-    def test_does_not_include_shell_status(self):
-        shell_ids = {e.primitive_id for e in get_workflow_ui_primitives() if not e.plannable}
-        renderable = set(get_workflow_renderable_primitive_ids())
-        assert not shell_ids.intersection(renderable)
-
     def test_includes_progress_stepper(self):
         renderable = set(get_workflow_renderable_primitive_ids())
         assert "progress_stepper" in renderable
 
 
 # ---------------------------------------------------------------------------
-# 6. get_workflow_shipped_component_primitives / names / map
+# 6. get_workflow_shipped_component_primitives / names
 # ---------------------------------------------------------------------------
 
 class TestGetWorkflowShippedComponents:
@@ -190,11 +114,6 @@ class TestGetWorkflowShippedComponents:
         for name in get_workflow_shipped_component_names():
             assert isinstance(name, str)
             assert name
-
-    def test_map_is_tuple_of_pairs(self):
-        for item in get_workflow_shipped_component_map():
-            assert len(item) == 2
-            assert all(isinstance(v, str) for v in item)
 
     def test_approval_card_in_shipped(self):
         names = {e.primitive_id for e in get_workflow_shipped_component_primitives()}
@@ -277,41 +196,6 @@ class TestValidateWorkflowUIRealizationIds:
         with pytest.raises(ValueError):
             validate_workflow_ui_realization_ids(
                 ["shell_builtin"], context="test", include_shell_builtin=False
-            )
-
-
-# ---------------------------------------------------------------------------
-# 9. validate_workflow_ui_primitive_ids
-# ---------------------------------------------------------------------------
-
-class TestValidateWorkflowUIPrimitiveIds:
-    def test_valid_primitive_passes(self):
-        result = validate_workflow_ui_primitive_ids(["approval_card"], context="test")
-        assert result == ["approval_card"]
-
-    def test_none_returns_empty(self):
-        result = validate_workflow_ui_primitive_ids(None, context="test")
-        assert result == []
-
-    def test_invalid_primitive_raises(self):
-        with pytest.raises(ValueError, match="unsupported"):
-            validate_workflow_ui_primitive_ids(["not_a_primitive"], context="test")
-
-    def test_deduplicates(self):
-        result = validate_workflow_ui_primitive_ids(["approval_card", "approval_card"], context="test")
-        assert result.count("approval_card") == 1
-
-    def test_shell_status_included_by_default(self):
-        # run_status_banner is a shell status primitive
-        result = validate_workflow_ui_primitive_ids(
-            ["run_status_banner"], context="test", include_shell_status=True
-        )
-        assert "run_status_banner" in result
-
-    def test_shell_status_excluded_when_flag_false(self):
-        with pytest.raises(ValueError):
-            validate_workflow_ui_primitive_ids(
-                ["run_status_banner"], context="test", include_shell_status=False
             )
 
 

@@ -18,17 +18,17 @@ from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.core.artifacts.models import (
     ArtifactLifecycleStatus,
     ArtifactValidationStatus,
-    ArtifactVersionDoc,
+    BuildRecord,
 )
 
 
 class _MemoryArtifactStore:
     def __init__(self) -> None:
-        self.created: list[ArtifactVersionDoc] = []
+        self.created: list[BuildRecord] = []
 
-    async def create_build_record(self, **kwargs: Any) -> ArtifactVersionDoc:
+    async def create_build_record(self, **kwargs: Any) -> BuildRecord:
         artifact_id = f"av_{len(self.created) + 1}"
-        artifact = ArtifactVersionDoc(
+        artifact = BuildRecord(
             _id=artifact_id,
             app_id=kwargs["app_id"],
             build_family=kwargs["build_family"],
@@ -45,7 +45,7 @@ class _MemoryArtifactStore:
         self.created.append(artifact)
         return artifact
 
-    async def get_build_record(self, *, app_id: str, build_record_id: str) -> ArtifactVersionDoc | None:
+    async def get_build_record(self, *, app_id: str, build_record_id: str) -> BuildRecord | None:
         for artifact in self.created:
             if artifact.app_id == app_id and artifact.id == build_record_id:
                 return artifact
@@ -60,7 +60,7 @@ class _MemoryArtifactStore:
         lifecycle_status: ArtifactLifecycleStatus | None = None,
         limit: int = 50,
         **_kwargs: Any,
-    ) -> list[ArtifactVersionDoc]:
+    ) -> list[BuildRecord]:
         rows = [
             artifact
             for artifact in self.created
@@ -77,7 +77,7 @@ class _MemoryArtifactStore:
         app_id: str,
         build_record_id: str,
         commit_metadata: dict[str, Any] | None = None,
-    ) -> ArtifactVersionDoc | None:
+    ) -> BuildRecord | None:
         artifact = await self.get_build_record(app_id=app_id, build_record_id=build_record_id)
         if artifact is None:
             return None

@@ -1893,16 +1893,6 @@ class BillingFulfillmentService:
             await emitted
 
 
-_global_billing_fulfillment_service: BillingFulfillmentService | None = None
-
-
-def get_billing_fulfillment_service() -> BillingFulfillmentService:
-    global _global_billing_fulfillment_service
-    if _global_billing_fulfillment_service is None:
-        _global_billing_fulfillment_service = BillingFulfillmentService()
-    return _global_billing_fulfillment_service
-
-
 __all__ = [
     "BillingFulfillmentCommand",
     "BillingFulfillmentCommandStore",
@@ -1911,5 +1901,4 @@ __all__ = [
     "BillingFulfillmentPendingError",
     "BillingFulfillmentResult",
     "BillingFulfillmentService",
-    "get_billing_fulfillment_service",
 ]

@@ -11,4 +11,4 @@
 
 export { generateThemeTokens, applyThemeTokens, getFontImports } from './tokens.js';
 export { palettes } from './palettes.js';
-export { fontFamilies, fontImports } from './fonts.js';
+export { fontFamilies } from './fonts.js';

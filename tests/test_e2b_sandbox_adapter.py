@@ -64,10 +64,10 @@ class _FakeSandbox:
     def get_info(self):
         return self.details
 
-    def get_host(self, port):  # noqa: ANN001
+    def get_host(self, port):
         return f"preview-{port}.example"
 
-    def set_timeout(self, timeout):  # noqa: ANN001
+    def set_timeout(self, timeout):
         self.timeout = timeout
 
     def kill(self):
@@ -81,7 +81,7 @@ async def test_e2b_adapter_uses_real_sdk_shape(monkeypatch) -> None:
 
     class _SandboxFactory:
         @staticmethod
-        def create(template=None, timeout=None, metadata=None, envs=None):  # noqa: ANN001
+        def create(template=None, timeout=None, metadata=None, envs=None):
             created.template = template
             created.timeout = timeout
             created.metadata = metadata
@@ -90,13 +90,13 @@ async def test_e2b_adapter_uses_real_sdk_shape(monkeypatch) -> None:
             return created
 
         @staticmethod
-        def connect(session_id, timeout=None):  # noqa: ANN001
+        def connect(session_id, timeout=None):
             connected.connected_session_id = session_id
             connected.timeout = timeout
             return connected
 
         @staticmethod
-        def kill(session_id):  # noqa: ANN001
+        def kill(session_id):
             assert session_id == created.sandbox_id
             created.kill()
             return True

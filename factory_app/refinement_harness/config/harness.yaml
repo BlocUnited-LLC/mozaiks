@@ -48,6 +48,10 @@ routing:
           workflow_sequence: full_rebuild
     - build_family: app_bundle
       label: app bundle
+      workflow_revision_route:
+        workflow_sequence: design_revision
+      app_contract_revision_route:
+        workflow_sequence: app_surface_revision
       branding_routes:
         theme_color_patch:
           workflow_sequence: app_revision
@@ -82,7 +86,6 @@ checkpoints:
       - get_revision_context
       - get_artifact_summary
       - get_app_intelligence_context
-      - get_stale_artifact_families
   - event: route_requested
   - event: decision_requested
   - event: dependency_graph_requested

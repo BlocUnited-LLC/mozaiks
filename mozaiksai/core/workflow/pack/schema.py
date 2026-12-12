@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from mozaiksai.core.workflow.dependency_graph import deterministic_topological_order
 
 # ---------------------------------------------------------------------------
 # Workflow routing transitions — user-choice and non-chat routing moments that
@@ -283,6 +287,31 @@ WorkflowLaunchBehavior = Literal["auto_start", "wait_for_user", "none"]
 WorkflowHandoffStyle = Literal["continuous_chat", "separate_chat", "background"]
 
 
+class WorkflowInputSource(BaseModel):
+    """An exact producer output; never a latest-artifact or transcript lookup."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["artifact", "context"]
+    context_key: str = Field(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+    artifact_family: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+    artifact_key: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> WorkflowInputSource:
+        if self.kind == "artifact" and not (self.artifact_family and self.artifact_key):
+            raise ValueError("artifact input requires artifact_family and artifact_key")
+        if self.kind == "context" and (self.artifact_family or self.artifact_key):
+            raise ValueError("context input must not declare artifact fields")
+        return self
+
+
+class WorkflowInputBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+    workflow: str = Field(strict=True, min_length=1, max_length=128)
+    source: WorkflowInputSource
+
+
 class WorkflowEntry(BaseModel):
     """Workflow registry entry in the global pack graph."""
 
@@ -294,6 +323,7 @@ class WorkflowEntry(BaseModel):
     interaction_mode: WorkflowInteractionMode | None = None
     launch_behavior: WorkflowLaunchBehavior | None = None
     handoff_style: WorkflowHandoffStyle | None = None
+    inputs: list[WorkflowInputBinding] = Field(default_factory=list, max_length=16)
     dependencies: list[str | WorkflowDependency] = Field(
         default_factory=list,
         description=(
@@ -401,7 +431,7 @@ class JourneyStepGroup(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    workflows: list[str] = Field(default_factory=list)
+    workflows: list[str] = Field(default_factory=list, max_length=8)
     transition: str | None = None
 
     @field_validator("workflows")
@@ -527,6 +557,14 @@ class GlobalPackGraph(BaseModel):
             normalized[family] = dependencies
         return normalized
 
+    def registry_digest(self) -> str:
+        """Identify the validated registry contract used by one journey."""
+        payload = json.dumps(
+            self.model_dump(mode="json", exclude_none=True), sort_keys=True,
+            separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
     @model_validator(mode="after")
     def _validate_uniqueness_and_refs(self) -> GlobalPackGraph:
         wf_ids: list[str] = [w.id for w in self.workflows]
@@ -551,10 +589,24 @@ class GlobalPackGraph(BaseModel):
                     raise ValueError(
                         f"artifact_dependency_graph family '{family}' references unknown family '{dependency}'"
                     )
+        deterministic_topological_order(
+            self.artifact_dependency_graph, item_id=str,
+            dependencies=self.artifact_dependency_graph.__getitem__,
+        )
         valid_targets = set(wf_ids) | set(transition_ids)
         transition_id_set = set(transition_ids)
         journey_id_set = set(journey_ids)
+        required_workflow_dependencies = {}
         for entry in self.workflows:
+            required = {dep.id if isinstance(dep, WorkflowDependency) else dep for dep in entry.dependencies
+                        if not isinstance(dep, WorkflowDependency) or dep.gating == "required"}
+            required_workflow_dependencies[entry.id] = required
+            names = [binding.name for binding in entry.inputs]
+            if len(names) != len(set(names)):
+                raise ValueError(f"workflow '{entry.id}' contains duplicate input names")
+            for binding in entry.inputs:
+                if binding.workflow == entry.id or binding.workflow not in required:
+                    raise ValueError(f"workflow '{entry.id}' input '{binding.name}' requires an explicit upstream dependency")
             for dependency in entry.dependencies:  # type: ignore[assignment]
                 dep_id = dependency.id if isinstance(dependency, WorkflowDependency) else str(dependency)
                 dep_id = dep_id.strip()
@@ -562,6 +614,10 @@ class GlobalPackGraph(BaseModel):
                     raise ValueError(
                         f"workflow '{entry.id}' dependency '{dep_id}' is not a known workflow id"
                     )
+        deterministic_topological_order(
+            required_workflow_dependencies, item_id=str,
+            dependencies=required_workflow_dependencies.__getitem__,
+        )
         for entrypoint in self.entrypoints:
             if entrypoint.transition and entrypoint.transition not in transition_id_set:
                 raise ValueError(
@@ -645,14 +701,19 @@ class GlobalPackGraph(BaseModel):
                     "is not a known workflow or transition id"
                 )
         workflow_entries = {workflow.id: workflow for workflow in self.workflows}
+        sequenced_workflows = {name for journey in self.journeys
+                               for group in normalize_step_groups(journey.steps, pack=self) for name in group}
+        if any(entry.inputs and entry.id not in sequenced_workflows for entry in self.workflows):
+            raise ValueError("Declared workflow inputs require an explicit producer/consumer workflow sequence")
         for journey in self.journeys:
             group_index_by_workflow: dict[str, int] = {}
+            groups = normalize_step_groups(journey.steps, pack=self)
             for index, group in enumerate(journey.steps):
                 if group.transition and group.transition not in transition_id_set:
                     raise ValueError(
                         f"journey '{journey.id}' references unknown transition '{group.transition}'"
                     )
-                for workflow_id in group.workflows:
+                for workflow_id in groups[index]:
                     if workflow_id not in workflow_entries:
                         raise ValueError(
                             f"journey '{journey.id}' references unknown workflow '{workflow_id}'"
@@ -664,6 +725,9 @@ class GlobalPackGraph(BaseModel):
                     group_index_by_workflow[workflow_id] = index
             for workflow_id, group_index in group_index_by_workflow.items():
                 entry = workflow_entries[workflow_id]
+                for binding in entry.inputs:
+                    if binding.workflow not in group_index_by_workflow or group_index_by_workflow[binding.workflow] >= group_index:
+                        raise ValueError(f"journey '{journey.id}' input '{binding.name}' must come from an earlier declared phase")
                 for dependency in entry.dependencies:  # type: ignore[assignment]
                     if isinstance(dependency, WorkflowDependency):
                         if dependency.gating != "required":
@@ -683,8 +747,8 @@ class GlobalPackGraph(BaseModel):
         backend_only_ids = {w.id for w in self.workflows if w.startup_mode == "BackendOnly"}
         if backend_only_ids:
             for journey in self.journeys:
-                for group in journey.steps:
-                    for wf_id in group.workflows:
+                for workflow_group in normalize_step_groups(journey.steps, pack=self):
+                    for wf_id in workflow_group:
                         if wf_id in backend_only_ids:
                             raise ValueError(
                                 f"journey '{journey.id}' includes BackendOnly workflow '{wf_id}' — "
@@ -701,13 +765,27 @@ class GlobalPackGraph(BaseModel):
         return self
 
 
-def normalize_step_groups(steps: list[JourneyStepGroup]) -> list[list[str]]:
-    """Normalize GlobalJourney steps to grouped execution layers.
-
-    Transition checkpoint steps are represented as empty groups so journey
-    positions remain aligned with the authored step index.
-    """
-    return [list(step.workflows) for step in steps]
+def normalize_step_groups(
+    steps: list[JourneyStepGroup], *, pack: GlobalPackGraph | None = None,
+) -> list[list[str]]:
+    """Resolve workflow phases while preserving authored transition positions."""
+    transitions = {transition.id: transition for transition in pack.transitions} if pack else {}
+    workflow_ids = {workflow.id for workflow in pack.workflows} if pack else set()
+    groups: list[list[str]] = []
+    for index, step in enumerate(steps):
+        if step.workflows:
+            groups.append(list(step.workflows))
+            continue
+        transition = transitions.get(step.transition or "")
+        target = transition.route_to if transition and transition.transition_type == "chat_session" else None
+        if target is None or target not in workflow_ids:
+            groups.append([])
+            continue
+        # An adjacent explicit single-workflow phase is the existing gate pattern.
+        # Other duplicate targets remain visible to canonical sequence validation.
+        next_workflows = steps[index + 1].workflows if index + 1 < len(steps) else []
+        groups.append([] if next_workflows == [target] else [target])
+    return groups
 
 
 def parse_global_pack_graph(raw: dict[str, Any]) -> GlobalPackGraph:

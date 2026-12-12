@@ -77,7 +77,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 _DEFAULT_DATABASE_NAME = "mozaiks_apps"
@@ -90,8 +90,6 @@ _DEFAULT_LEASE_SECONDS: int = int(
 # Hard bounds to prevent misconfiguration
 _MIN_LEASE_SECONDS: int = 10
 _MAX_LEASE_SECONDS: int = 3600
-
-ReactionIdempotencyStatus = Literal["claimed", "retryable", "completed", "dead_letter"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -493,6 +491,5 @@ class ReactionIdempotencyStore:
 
 __all__ = [
     "LeaseClaim",
-    "ReactionIdempotencyStatus",
     "ReactionIdempotencyStore",
 ]

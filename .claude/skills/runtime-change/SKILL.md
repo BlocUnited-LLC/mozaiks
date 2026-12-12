@@ -95,7 +95,7 @@ Common runtime areas:
   - Inspect `mozaiksai/core/runtime/persistence/**`, `tests/test_runtime_persistence_module_injection.py`, and the relevant `tests/test_runtime_persistence_*.py` slice.
   - If generated module behavior changes, also inspect `factory_app/build_context/AppGenerator/file_contracts.yaml` and `tests/test_appgenerator_persistence_alignment.py`.
 - WebSocket and session transport:
-  - Inspect `mozaiksai/hosts/runtime.py`, `mozaiksai/core/transport/websocket.py`, and `tests/test_runtime_websocket_contract.py`.
+  - Inspect `mozaiksai/hosts/runtime.py`, `mozaiksai/core/transport/simple_transport.py`, `mozaiksai/core/transport/ws_protocol.py`, and `tests/test_runtime_websocket_contract.py`.
   - Preserve resume, buffering, heartbeat, and input or resume semantics.
 - Platform shell, app loading, and route or module dispatch:
   - Inspect `mozaiksai/hosts/platform.py`, `tests/test_platform_ai_config_resolution.py`, `tests/test_platform_layout.py`, and `tests/test_platform_shell_p0_fixes.py`.

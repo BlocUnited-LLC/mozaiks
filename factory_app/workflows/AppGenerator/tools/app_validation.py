@@ -32,7 +32,11 @@ import yaml
 from anyio import CancelScope
 
 from factory_app.workflows._shared.workflow_integration import (
+    hydrate_workflow_integration_context_from_latest_artifact,
+    workflow_binding_module,
     workflow_integration_metadata_from_context,
+    workflow_integration_source_error,
+    workflow_integration_source_pin,
 )
 from factory_app.workflows.AppGenerator.tools import app_runtime_smoke
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
@@ -40,6 +44,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     load_revision_baseline,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
+    missing_revision_module_actions,
     revision_asset_evidence,
     revision_baseline_required,
 )
@@ -60,6 +65,7 @@ from factory_app.workflows.AppGenerator.tools.task_integrity import (
     artifact_snapshot_digest,
     planned_artifact_diagnostics,
 )
+from factory_app.workflows.AppGenerator.tools.workflow_result_writes import workflow_result_files
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
@@ -390,7 +396,8 @@ def _backend_pass_statement_failures(path: str, tree: ast.Module) -> list[dict[s
                 ),
                 "fix_suggestion": (
                     "Replace `pass` with repo-backed behavior, an explicit permission check, "
-                    "or a concrete empty result."
+                    "or a concrete empty result. In an `except` block, let the error raise or "
+                    "handle the specific expected error explicitly instead of swallowing it."
                 ),
             }
         )
@@ -1274,6 +1281,15 @@ def require_contained_imported_smoke_runner():
     return runner
 
 
+# App output contributes to smoke.output, so that check cannot suppress repair.
+_SMOKE_INFRASTRUCTURE_CHECKS = frozenset({"smoke.environment", "smoke.container", "smoke.cleanup"})
+_UNVERIFIED_SMOKE_CHECKS = _SMOKE_INFRASTRUCTURE_CHECKS | {"smoke.observer", "smoke.error"}
+
+
+def _smoke_has_check(smoke: dict[str, Any], checks: frozenset[str]) -> bool:
+    return any(item.get("check") in checks for item in smoke.get("failed_tests", []))
+
+
 async def _app_runtime_smoke_result(
     generated_files: dict[str, str], *, binary_assets: dict[str, bytes] | None = None,
     contained_imported_source: bool = False,
@@ -1467,6 +1483,36 @@ def validate_workflow_integration_contract(
     context_variables: Any | None,
 ) -> dict[str, Any]:
     metadata = workflow_integration_metadata_from_context(context_variables)
+    workflow_ref = workflow_integration_source_pin(context_variables)
+    message = workflow_integration_source_error(context_variables)
+    if not message and workflow_ref and (metadata or {}).get("source_artifact_version_id") != workflow_ref:
+        message = f"Workflow integration metadata must come from the pinned workflow bundle {workflow_ref!r}."
+    if message:
+        return {
+            "contract_version": "1.0",
+            "passed": False,
+            "checks": [_check_result(check_id="workflow_integration_source", passed=False, message=message)],
+            "failed_tests": [{
+                "test": "workflow_integration_source",
+                "path": "workflow_integration_metadata",
+                "error": message,
+                "fix_suggestion": "Hydrate the pinned workflow bundle before validating this app build.",
+            }],
+            "warnings": [],
+        }
+    try:
+        result_changes = workflow_result_files(generated_files, metadata)
+        if result_changes:
+            raise ValueError(f"Missing compiled workflow result bindings in {sorted(result_changes)}")
+    except (ValueError, yaml.YAMLError) as exc:
+        return {
+            "contract_version": "1.0",
+            "passed": False,
+            "checks": [_check_result(check_id="workflow_result_write", passed=False, message=str(exc))],
+            "failed_tests": [{"test": "workflow_result_write", "error": str(exc),
+                              "fix_suggestion": "Reconcile the module and its result action with the pinned workflow plan."}],
+            "warnings": [],
+        }
     if not metadata:
         return {
             "contract_version": "1.0",
@@ -1490,12 +1536,33 @@ def validate_workflow_integration_contract(
     action_emits = wiring["action_emits"]
     capability_reactions = wiring["capability_reactions"]
     expected_workflow_pairs: set[tuple[str, str]] = set()
-    expected_capability_ids_by_event: dict[str, set[str]] = {}
+    expected_reactions: set[tuple[str, str]] = set()
     declared_workflow_capability_ids = {
         capability["capability_id"]
         for capability in workflow_capabilities
         if str(capability.get("capability_id") or "").strip()
     }
+    plan = _context_get(context_variables, "app_build_plan")
+
+    def assigned_module_path(capability_id: str, workflow_name: str, relative: str) -> str:
+        """The file of the module assigned a workflow binding, else a glob.
+
+        A module already declaring the capability owns the binding; with none,
+        the plan's one producer of its trigger events does. The contract prompt
+        applies the same rule, so the module told to declare the binding is the
+        one a repair reaches. A glob has no single owner, so repair cannot reach
+        it (mozaiks#1198 run 45: the producing module left the binding out, and
+        the build ended with nothing to repair).
+        """
+        declarers = {
+            PurePosixPath(capability["path"]).parts[1]
+            for capability in workflow_capabilities
+            if capability["capability_id"] == capability_id and capability["target"] == workflow_name
+        }
+        module = workflow_binding_module(plan, capability_id, declarers)
+        if module and f"modules/{module}/module.yaml" in generated_files:
+            return f"modules/{module}/{relative}"
+        return f"modules/*/{relative}"
 
     for workflow in metadata.get("workflows") or []:
         if not isinstance(workflow, dict):
@@ -1510,7 +1577,14 @@ def validate_workflow_integration_contract(
                 continue
             event_type = str(trigger_event.get("event_type") or "").strip()
             if event_type:
-                expected_capability_ids_by_event.setdefault(event_type, set()).add(capability_id)
+                if (event_type, capability_id) in expected_reactions:
+                    failed_tests.append({
+                        "test": "workflow_trigger_duplicate_binding",
+                        "path": "workflow_integration_metadata",
+                        "error": f"Multiple triggers claim event {event_type!r} and capability {capability_id!r}.",
+                        "fix_suggestion": "Declare a unique event and capability pair for each workflow trigger.",
+                    })
+                expected_reactions.add((event_type, capability_id))
 
     for capability in workflow_capabilities:
         capability_id = str(capability.get("capability_id") or "").strip()
@@ -1553,7 +1627,7 @@ def validate_workflow_integration_contract(
             failed_tests.append(
                 {
                     "test": "workflow_capability_declared",
-                    "path": "modules/*/module.yaml",
+                    "path": assigned_module_path(capability_id, workflow_name, "module.yaml"),
                     "error": (
                         f"Workflow {workflow_name!r} must be declared as a module workflow capability "
                         f"with capability_id {capability_id!r}."
@@ -1587,7 +1661,21 @@ def validate_workflow_integration_contract(
                         ),
                     }
                 )
-            if event_type not in declared_events:
+            app_domain_event = event_type.startswith("domain.")
+            if not app_domain_event:
+                failed_tests.append({
+                    "test": "workflow_trigger_external_producer_unverified",
+                    "path": "workflow_integration_metadata",
+                    "error": (
+                        f"Workflow {workflow_name!r} subscribes to {event_type!r}, but the "
+                        "generated app contract cannot verify its external publisher."
+                    ),
+                    "fix_suggestion": (
+                        "Verify delivery through the owning host integration. A local module "
+                        "declaration or emit cannot establish external event delivery."
+                    ),
+                })
+            if app_domain_event and event_type not in declared_events:
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_event_declared",
@@ -1596,12 +1684,12 @@ def validate_workflow_integration_contract(
                             f"Workflow trigger event {event_type!r} is not declared in contracts/events.yaml."
                         ),
                         "fix_suggestion": (
-                            "Declare the domain/platform/hosted event in the owning module's "
+                            "Declare the domain event in the publishing module's "
                             "contracts/events.yaml."
                         ),
                     }
                 )
-            if event_type not in action_emits:
+            if app_domain_event and event_type not in action_emits:
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_event_emitted",
@@ -1616,10 +1704,13 @@ def validate_workflow_integration_contract(
                     }
                 )
             if (event_type, capability_id) not in capability_reactions:
+                # The module contract assigned the workflow binding owns the
+                # reaction. Naming that file lets repair reach it; a glob has no
+                # single owner and blocked live runs 39 and 45.
                 failed_tests.append(
                     {
                         "test": "workflow_trigger_reaction_declared",
-                        "path": "modules/*/contracts/reactions.yaml",
+                        "path": assigned_module_path(capability_id, workflow_name, "contracts/reactions.yaml"),
                         "error": (
                             f"Workflow trigger event {event_type!r} is not routed to capability "
                             f"{capability_id!r} by contracts/reactions.yaml."
@@ -1630,29 +1721,22 @@ def validate_workflow_integration_contract(
                         ),
                     }
                 )
-            expected_capability_ids = expected_capability_ids_by_event.get(event_type) or {capability_id}
-            for routed_event, routed_capability_id in sorted(capability_reactions):
-                if routed_event != event_type:
-                    continue
-                if routed_capability_id not in declared_workflow_capability_ids:
-                    continue
-                if routed_capability_id in expected_capability_ids:
-                    continue
-                failed_tests.append(
-                    {
-                        "test": "workflow_trigger_ambiguous_workflow_reaction",
-                        "path": "modules/*/contracts/reactions.yaml",
-                        "error": (
-                            f"Workflow trigger event {event_type!r} is also routed to workflow "
-                            f"capability {routed_capability_id!r}, which is not part of the "
-                            "AgentGenerator metadata for that event."
-                        ),
-                        "fix_suggestion": (
-                            "Route AgentGenerator trigger events only to the workflow capability ids "
-                            "declared in workflow_integration_metadata."
-                        ),
-                    }
-                )
+
+    for event_type, capability_id in sorted(capability_reactions - expected_reactions):
+        if capability_id in declared_workflow_capability_ids:
+            failed_tests.append(
+                {
+                    "test": "workflow_trigger_ambiguous_workflow_reaction",
+                    "path": "modules/*/contracts/reactions.yaml",
+                    "error": (
+                        f"Event {event_type!r} routes to workflow capability {capability_id!r} "
+                        "without a matching trigger in the generated workflow bundle."
+                    ),
+                    "fix_suggestion": (
+                        "Use the event and capability pair declared in workflow_integration_metadata."
+                    ),
+                }
+            )
 
     passed = not failed_tests
     return {
@@ -1741,6 +1825,19 @@ def _gated_action_owner_page(
     return (referencing or authored or [None])[0] or _planned_page_owner_path(module_id, context_variables, template_paths)
 
 
+def _custom_route_page_paths(context_variables: Any) -> dict[str, str]:
+    """Approved custom route paths mapped to the page file a page task owns."""
+    from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+
+    plan = _context_get(context_variables, "app_build_plan")
+    pages = plan.get("pages") if isinstance(plan, dict) else None
+    return {
+        str(page["route"]): planned_page_path(page)
+        for page in (pages if isinstance(pages, list) else [])
+        if isinstance(page, dict) and page.get("ui_surface") == "custom_react_page" and page.get("route")
+    }
+
+
 def _wiring_repair_errors(
     wiring_result: dict[str, Any], generated_files: dict[str, str], context_variables: Any = None,
 ) -> list[str]:
@@ -1800,7 +1897,7 @@ def _wiring_repair_errors(
         kind = failure.get("test")
         if kind not in {
             "wiring_page_output", "wiring_page_workflow", "wiring_unreachable_gated_action",
-            "wiring_unreachable_canonical_write",
+            "wiring_unreachable_canonical_write", "wiring_ask_context",
         }:
             continue
         if kind == "wiring_unreachable_gated_action":
@@ -1817,6 +1914,11 @@ def _wiring_repair_errors(
             path = authored[0] if authored else _gated_action_owner_page(
                 str(failure.get("action") or ""), page_paths, generated_files, template_paths, context_variables,
             )
+        elif kind == "wiring_ask_context" and failure.get("source") == "route":
+            # A route manifest entry is named by its route path, never looked up
+            # among schema-page names: the custom page its plan approves for
+            # that route is the file a page task owns. Without one it stays unowned.
+            path = _custom_route_page_paths(context_variables).get(str(failure.get("page") or ""))
         else:
             path = page_paths.get(str(failure.get("page") or ""))
         # With no authored page to carry it, the diagnostic is still recorded;
@@ -1983,6 +2085,14 @@ async def run_app_bundle_acceptance_gate(
             _context_set(context_variables, "revision_asset_evidence", source_evidence)
         except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
             required_bundle_errors.append(f"Revision source assets are unavailable: {exc}")
+        else:
+            # Export and revalidation can call the gate without the before-chat hooks.
+            try:
+                await hydrate_workflow_integration_context_from_latest_artifact(context_variables)
+            except (OSError, ValueError, RuntimeError) as exc:
+                required_bundle_errors.append(f"Revision workflow inputs are unavailable: {exc}")
+    for module, actions in missing_revision_module_actions(context_variables, generated_files).items():
+        required_bundle_errors.append(f"modules/{module}/module.yaml: missing reviewed actions {actions}")
     if not generated_files:
         required_bundle_errors.append("No generated files were available for app-bundle acceptance.")
     if "app.json" not in generated_files:
@@ -2242,6 +2352,7 @@ async def run_app_bundle_acceptance_gate(
         "resolved_capability_packs": resolved_capability_packs,
         **subresults,
     }
+    smoke_unverified = _smoke_has_check(runtime_smoke_result, _UNVERIFIED_SMOKE_CHECKS)
     repair_diagnostics = [
         *planned_diagnostics,
         *[{"error": error} for error in all_scan_errors],
@@ -2255,13 +2366,15 @@ async def run_app_bundle_acceptance_gate(
         *[
             {**item, "error": f"app_runtime_smoke: {item['error']}"}
             for item in runtime_smoke_result.get("failed_tests", [])
-            if not (item.get("check") == "boot.app_load" and not app_runtime_load_result.get("passed"))
+            if item.get("check") not in _UNVERIFIED_SMOKE_CHECKS
+            and not (item.get("check") == "boot.app_load" and not app_runtime_load_result.get("passed"))
         ],
     ]
-    recovery_request = prepare_task_recovery(context_variables)
+    recovery_request = None if smoke_unverified else prepare_task_recovery(context_variables)
+    result[INFRASTRUCTURE_FAILURE] = _smoke_has_check(runtime_smoke_result, _SMOKE_INFRASTRUCTURE_CHECKS)
     bundle_repair = _prepare_bundle_repair(
         {"passed": acceptance_passed, "diagnostics": repair_diagnostics},
-        context_variables, select_repairs=recovery_request is None and not acceptance_passed,
+        context_variables, select_repairs=not smoke_unverified and recovery_request is None and not acceptance_passed,
     )
     result["bundle_repair"] = bundle_repair
     result["task_recovery_request"] = recovery_request
@@ -2401,10 +2514,8 @@ def _context_has_agent_backend(context_variables: Any | None) -> bool:
         "agent_websocket_url",
         "agent_api_url",
         "agent_repo_url",
-        "agent_names",
         "available_agents",
         "available_tools",
-        "tool_names",
     ):
         try:
             value = detach(context_variables.get(key))
@@ -2425,6 +2536,11 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
+
+
+def validation_files_digest(files: dict[str, str]) -> str:
+    """Identity of the materialized files that reached the validation boundary."""
+    return _digest(files)
 
 
 def _host_temp_paths() -> re.Pattern[str]:
@@ -2595,10 +2711,15 @@ def _log_validation_outcome(
     acceptance_status = acceptance_status if isinstance(acceptance_status, str) and acceptance_status in {"passed", "failed", "pending", "skipped"} else None
     status = (validation or {}).get("validation_status")
     status = status if isinstance(status, str) and status in {"passed", "failed", "pending", "skipped"} else None
-    infrastructure = (validation or {}).get(INFRASTRUCTURE_FAILURE)
+    infrastructure = (True if acceptance.get(INFRASTRUCTURE_FAILURE) is True
+                      else (validation or {}).get(INFRASTRUCTURE_FAILURE))
     infrastructure = infrastructure if type(infrastructure) is bool else None
     report = {
         "stage": "app_validation",
+        "unverified_smoke_checks": sorted({
+            item["check"] for item in (acceptance.get("app_runtime_smoke") or {}).get("failed_tests", [])
+            if item.get("check") in _UNVERIFIED_SMOKE_CHECKS
+        }),
         "chat_id_hash": _diagnostic_id(_context_get(context_variables, "chat_id")),
         "outcome": outcome,
         "failed_task_count": len(failed),
@@ -2633,7 +2754,7 @@ def _record_validation_outcome(
     repair = (validation or {}).get("bundle_repair") or acceptance.get("bundle_repair") or {}
     recovery_request = acceptance.get("task_recovery_request")
     fingerprint = {
-        "bundle": _digest(files),
+        "bundle": validation_files_digest(files),
         "outcome": _digest({
             "status": acceptance.get("status"),
             "evidence": acceptance.get("validation_evidence"),
@@ -2653,9 +2774,12 @@ def _record_validation_outcome(
     # so only an outcome with neither ends the run (transition_graph.yaml).
     unverified = not passed and (
         acceptance.get("status") == "pending"
+        or _smoke_has_check(acceptance.get("app_runtime_smoke") or {}, _UNVERIFIED_SMOKE_CHECKS)
         or (acceptance.get("passed") is True and (validation or {}).get("validation_status") in {"pending", "skipped"})
     )
-    infrastructure = not passed and bool((validation or {}).get(INFRASTRUCTURE_FAILURE))
+    infrastructure = not passed and bool(
+        acceptance.get(INFRASTRUCTURE_FAILURE) or (validation or {}).get(INFRASTRUCTURE_FAILURE)
+    )
     ends_run = not passed and repair.get("target_agent") is None and recovery_request is None
     _context_set(context_variables, "app_validation_ends_run", ends_run)
     _context_set(
@@ -2718,10 +2842,6 @@ async def validate_app_bundle_from_request(
         return assembly_failure
 
     request = AppValidationRequest if isinstance(AppValidationRequest, dict) else {}
-    commands = request.get("commands")
-    if not isinstance(commands, list):
-        commands = None
-
     # A repair copy of a pack-composed UI root composes against the bound revision
     # source read from its verified record, never only this process's memory of it.
     revision_baseline = await load_revision_baseline(context_variables)
@@ -2737,6 +2857,19 @@ async def validate_app_bundle_from_request(
     # Validate one materialized snapshot and commit it after asynchronous checks.
     # The shared bridge can be hydrated by other AG2 packet observers while we await.
     materialized_files = admitted_app_file_map(context_variables, revision_baseline=revision_baseline)
+    return await validate_materialized_app_bundle(
+        materialized_files, request=request, context_variables=context_variables, agent_message=agent_message,
+    )
+
+
+async def validate_materialized_app_bundle(
+    materialized_files: dict[str, str], *, request: dict[str, Any], context_variables: Any,
+    agent_message: str | None = None,
+) -> dict[str, Any]:
+    """Run all Factory validation gates on an already materialized snapshot."""
+    commands = request.get("commands")
+    if not isinstance(commands, list):
+        commands = None
     materialized_overlay = _context_get(context_variables, "code_files", [])
     materialized_deletions = _context_get(context_variables, "deleted_files", [])
     acceptance_result = await run_app_bundle_acceptance_gate(

@@ -105,12 +105,13 @@ def test_workflow_and_provider_cache_order_preserves_canonical_schema(monkeypatc
         resolve_structured_output_contract_ref,
         structured_output_schema_digest,
     )
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
     config = {"structured_outputs": {
         "schema_version": "mozaiks.structured_outputs.v1",
         "models": copy.deepcopy(MODELS), "registry": {"ProbeAgent": "Envelope"},
     }}
-    monkeypatch.setattr(structured.workflow_manager, "get_config", lambda _name: config)
+    monkeypatch.setattr(workflow_manager, "get_config", lambda _name: config)
     # Runtime acceptance is exact: the canonical authority baseline compiles
     # every declared model id with closed-object acceptance, matching what
     # load_workflow_structured_outputs registers for the live runtime.
@@ -335,7 +336,7 @@ async def test_explicit_provider_does_not_load_workspace_default(monkeypatch):
 
     default_loader = AsyncMock(side_effect=AssertionError("Default provider should not be loaded"))
     monkeypatch.setattr(llm_config, "_load_raw_config_list", default_loader)
-    selected = {"api_type": "openai", "model": "gpt-5-nano", "api_key": "test-key"}
+    selected = {"api_type": "openai", "model": "gpt-5-mini", "api_key": "test-key"}
     _, config = await llm_config.get_llm_config(extra_config={"config_list": [selected]}, cache=False)
     assert config["config_list"] == [selected]
     default_loader.assert_not_awaited()

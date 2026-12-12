@@ -55,5 +55,5 @@ def test_credential_values_in_contract_fail_all_write_boundaries(tmp_path):
     with pytest.raises(HTTPException) as caught:
         _restore_bundle_to_target(bundle_bytes=archive_path.read_bytes(), target_dir=tmp_path / "target", workspace_layout=True)
     assert caught.value.status_code == 400
-    assert not list((tmp_path / "target").iterdir())
+    assert not (tmp_path / "target").exists()
     assert "not-for-export" not in caught.value.detail

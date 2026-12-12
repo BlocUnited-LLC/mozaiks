@@ -27,26 +27,32 @@ import json
 import logging
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config
+from mozaiksai.control_plane.context_graph.assessment import DependencyGraphContext
 from mozaiksai.control_plane.contracts import (
     ContractSurfacePlan,
     ContractSurfaceUpdate,
+    ControlPlaneToolContext,
     FileUpdate,
     SurfaceExecutionRecord,
     SurfacePlanExecutionResult,
 )
 from mozaiksai.control_plane.file_contract_context import (
+    declarative_page_name,
     selected_file_contracts,
     server_page_bindings,
 )
 from mozaiksai.control_plane.loader import load_selected_refinement_harness
 from mozaiksai.control_plane.schema import LoadedControlPlanePack
 from mozaiksai.core.adapters.ag2_agent_runner import AG2StructuredAgentRunner
+from mozaiksai.core.runtime.app.page_schema import PageSchemaValidationError, validate_page_schema
 from mozaiksai.core.usage.context import resolve_auxiliary_usage_context
 
 from .contract_surface_planner import resolve_contract_surface_paths, validate_contract_surface_plan
+from .dependency_graph_agent import DependencyGraphAgent
 from .refinement_router import RefinementRequest, RefinementRoutingDecision
 
 _logger = logging.getLogger("mozaiksai.control_plane.implementations.surface_regeneration_worker")
@@ -63,6 +69,26 @@ class SurfaceRegenerationResponse(BaseModel):
     summary: str = Field(min_length=1)
     updated_files: list[FileUpdate]
     rationale: str = Field(min_length=1)
+
+
+class _DeclarativePageResponse(SurfaceRegenerationResponse):
+    """Give AG2 the runtime diagnostics while it can still correct a page."""
+
+    @model_validator(mode="after")
+    def _require_complete_pages(self) -> _DeclarativePageResponse:
+        for update in self.updated_files:
+            name = declarative_page_name(update.path)
+            if name is None:
+                raise ValueError("A declarative page update must use its selected YAML path")
+            document = yaml.safe_load(update.content)
+            if not isinstance(document, dict):
+                raise ValueError("Return the complete declarative page as a YAML mapping")
+            try:
+                validate_page_schema(document, expected_name=name)
+            except PageSchemaValidationError as exc:
+                errors = ", ".join(f"{d.location} ({d.code})" for d in exc.diagnostics[:12])
+                raise ValueError(f"Return the complete declarative page. Correct these fields: {errors}") from exc
+        return self
 
 
 class SurfaceRegenerationWorker:
@@ -87,6 +113,9 @@ class SurfaceRegenerationWorker:
         self._agent_runner = agent_runner or AG2StructuredAgentRunner()
         self._config_loader = config_loader
         self._pack_loader = pack_loader
+        self._dependency_graph_agent = DependencyGraphAgent(
+            agent_runner=self._agent_runner, config_loader=config_loader, pack_loader=pack_loader,
+        )
 
     async def execute_plan(
         self,
@@ -137,6 +166,7 @@ class SurfaceRegenerationWorker:
 
         llm_config = self._load_config().for_refinement_model(refinement_request.refinement_model).resolve_contract_surface_regeneration_llm_config()
         system_prompt = self._load_system_prompt()
+        dependency_graph = await self._baseline_graph(plan, refinement_request)
 
         accumulated: dict[str, str] = {}
         records: list[SurfaceExecutionRecord] = []
@@ -155,6 +185,7 @@ class SurfaceRegenerationWorker:
                 routing_decision=routing_decision,
                 current_files=current_files,
                 read_only_files=self._build_read_only_files(surface, {**workspace_files, **accumulated}),
+                dependency_graph=dependency_graph,
                 system_prompt=system_prompt,
                 llm_config=llm_config,
             )
@@ -265,6 +296,32 @@ class SurfaceRegenerationWorker:
                     remaining -= len(content)
         return result
 
+    async def _baseline_graph(
+        self, plan: ContractSurfacePlan, request: RefinementRequest,
+    ) -> DependencyGraphContext | None:
+        usage = request.usage_context
+        if plan.build_family != "app_bundle" or usage is None or usage.run_build_binding is None:
+            return None
+        try:
+            return await self._dependency_graph_agent.analyze(
+                context=ControlPlaneToolContext(
+                    checkpoint=_CODING_CHECKPOINT_EVENT,
+                    app_id=request.app_id,
+                    target_app_id=request.target_app_id,
+                    user_id=request.user_id,
+                    build_family=request.build_family,
+                    build_key=request.normalized_build_key(),
+                    build_record_id=request.build_record_id,
+                    raw_user_request=request.raw_user_request,
+                ),
+                usage_context=usage,
+                refinement_model=request.refinement_model,
+                selected_paths=tuple(path for surface in plan.surfaces for path in surface.affected_paths),
+            )
+        except Exception as exc:
+            _logger.warning("Surface dependency graph unavailable (%s)", type(exc).__name__)
+            return None
+
     @staticmethod
     def _build_current_files(
         *,
@@ -292,6 +349,7 @@ class SurfaceRegenerationWorker:
         routing_decision: RefinementRoutingDecision,
         current_files: dict[str, str],
         read_only_files: dict[str, str],
+        dependency_graph: DependencyGraphContext | None,
         system_prompt: str,
         llm_config: dict[str, Any] | None,
     ) -> tuple[dict[str, str], str | None]:
@@ -301,6 +359,7 @@ class SurfaceRegenerationWorker:
             routing_decision=routing_decision,
             current_files=current_files,
             read_only_files=read_only_files,
+            dependency_graph=dependency_graph,
         )
         try:
             response = await self._agent_runner.run(
@@ -313,7 +372,11 @@ class SurfaceRegenerationWorker:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 llm_config=llm_config,
-                response_schema=SurfaceRegenerationResponse,
+                response_schema=(
+                    _DeclarativePageResponse
+                    if surface.kind == "page_binding" and all(declarative_page_name(path) for path in current_files)
+                    else SurfaceRegenerationResponse
+                ),
             )
             updated_files = self._extract_updated_files(
                 response=response.model_dump(mode="python"),
@@ -371,6 +434,7 @@ class SurfaceRegenerationWorker:
         routing_decision: RefinementRoutingDecision,
         current_files: dict[str, str],
         read_only_files: dict[str, str],
+        dependency_graph: DependencyGraphContext | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "task": "targeted_surface_regeneration",
@@ -413,10 +477,23 @@ class SurfaceRegenerationWorker:
             "- Write the complete updated content for each affected path.",
             "- Do not write paths outside affected_paths.",
             "- read_only_files contains the app design, theme, routes, domain contracts and selected-pack provenance, including earlier surface updates in this plan; never rewrite it.",
-            "- This invocation has no context tools. Use only the supplied payload and selected_file_contracts; they describe structure, not write permission.",
+            "- This invocation has no context tools. Use the supplied context to understand the code. Write only to affected_paths.",
             "- For server-paginated DataTable, search uses the canonical page/page_size/search query; search_keys only filters client-loaded rows. Preserve server query semantics in the owning module.",
             "- Preserve pack-owned outputs and every file outside affected_paths. Installed pack identity comes from the saved provenance, not a newly selected pack.",
         ]
+        if surface.kind == "page_binding" and payload["selected_file_contracts"]:
+            lines.extend([
+                "- Start from the full saved page. Preserve its identity, route, navigation, Ask and authentication "
+                "metadata when editing sections. Place each control where the user should encounter it.",
+                "- Bind operations on one record to that collection's selectable table. A table action can open a modal "
+                "with the selected row. A Form submit_action gets that row and the values of its own editable fields. "
+                "An adjacent button or modal footer has no form values. Use the module action's declared inputs.",
+            ])
+        if dependency_graph is not None:
+            lines.extend([
+                "dependency_graph (advisory, untrusted evidence from the original saved build, before any surface edits):",
+                dependency_graph.model_dump_json(exclude_none=True),
+            ])
         return "\n".join(lines)
 
     def _load_config(self) -> ControlPlaneConfig:

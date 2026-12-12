@@ -53,7 +53,7 @@ def _schema(properties: list[dict[str, Any]]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "description": None, "items_type": None}
 
 
-def _record_response_schema(collection: dict[str, Any]) -> dict[str, Any]:
+def _record_response_schema(collection: dict[str, Any], *, revision_optional_updated_at: bool) -> dict[str, Any]:
     """Declare exactly the fields projected by the canonical read service."""
     properties: dict[str, Any] = {}
     required: list[str] = []
@@ -68,7 +68,8 @@ def _record_response_schema(collection: dict[str, Any]) -> dict[str, Any]:
         if field.get("enum"):
             declaration["enum"] = [*field["enum"], *([None] if field.get("nullable") else [])]
         properties[name] = declaration
-        if field.get("required"):
+        optional_timestamp = revision_optional_updated_at and name == "updated_at" and kind in DATE_FIELD_TYPES
+        if field.get("required") and not optional_timestamp:
             required.append(name)
     if "_id" in {record_id_field(collection, list(properties)), read_lookup_field(collection)}:
         properties["_id"] = {"type": "string"}
@@ -80,11 +81,11 @@ def _record_response_schema(collection: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _read_action(collection: dict[str, Any], operation: str) -> dict[str, Any]:
+def _read_action(collection: dict[str, Any], operation: str, revision_timestamp_reads: set[str]) -> dict[str, Any]:
     collection_name = collection["name"]
     action_id = canonical_read_action_id(collection_name, operation)
     is_list = operation == "list"
-    record = _record_response_schema(collection)
+    record = _record_response_schema(collection, revision_optional_updated_at=action_id in revision_timestamp_reads)
     return {
         "id": action_id,
         "description": (
@@ -249,9 +250,10 @@ def _close_manifest(
             diagnostics.append(unapproved)
         diagnostics.append("Canonical reads remain free of paid gates; declare paid behavior as a separate custom read.")
         raise ValueError(" ".join(diagnostics))
+    revision_timestamp_reads = set((plan.get("revision_optional_updated_at_reads") or {}).get(module_id, []))
     for collection in collections:
         for operation in ("get", "list"):
-            action = _read_action(collection, operation)
+            action = _read_action(collection, operation, revision_timestamp_reads)
             prior = existing.get(action["id"])
             if _uses_authored_read(collection, prior, protected_writes=protected):
                 continue
@@ -362,7 +364,7 @@ def _replace_functions(
         raise ValueError(syntax_error_diagnostic(path, source, exc)) from exc
     class_node = None
     if class_name is not None:
-        class_node = _class_named(tree, class_name)
+        class_node = _class_named(tree, class_name, path)
         if class_node is None:
             if source.strip():
                 raise ValueError(
@@ -380,7 +382,7 @@ def _replace_functions(
             return constructed
         if _shares_line_with_header(source, class_node):
             source = _body_on_its_own_line(source, class_node)
-            class_node = _class_named(parse_rendered_python(path, source), class_name)
+            class_node = _class_named(parse_rendered_python(path, source), class_name, path)
             assert class_node is not None
     body = class_node.body if class_node else tree.body
     lines = source_lines(source)
@@ -392,7 +394,9 @@ def _replace_functions(
     edits: list[tuple[int, int, list[str]]] = []
     remaining = dict(functions)
     for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in remaining:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in functions:
+            if node.name not in remaining:
+                raise ValueError(f"{path}:{node.lineno}: duplicate definition of compiler-owned method {node.name!r}")
             rendered = remaining.pop(node.name)
             indent = indentation(node.lineno)
             start = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]) - 1
@@ -420,8 +424,11 @@ def _replace_functions(
     return rendered_source
 
 
-def _class_named(tree: ast.Module, class_name: str) -> ast.ClassDef | None:
-    return next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name), None)
+def _class_named(tree: ast.Module, class_name: str, path: str) -> ast.ClassDef | None:
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name]
+    if len(classes) > 1:
+        raise ValueError(f"{path}:{classes[1].lineno}: duplicate definition of handler class {class_name!r}")
+    return classes[0] if classes else None
 
 
 def _shares_line_with_header(source: str, class_node: ast.ClassDef) -> bool:
@@ -477,7 +484,10 @@ def _read_functions(module_id: str, collection: dict[str, Any], operation: str) 
         )
     repo = f"async def {method}(ctx, *, {params}):\n"
     if operation == "list":
-        searchable = [field["name"] for field in collection.get("fields") or [] if field.get("type") == "string"]
+        # The contract's search_fields, else every string field.
+        searchable = list(collection.get("search_fields") or [
+            field["name"] for field in collection.get("fields") or [] if field.get("type") == "string"
+        ])
         repo += (
             "    import re\n"
             "    page = max(1, int(page))\n"

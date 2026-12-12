@@ -219,7 +219,7 @@ but what the composition derives. The guard compares exactly these:
   subscription assignment store surface);
 - each collection under a carried surface must be one the composition declares
   under that same surface, matched by collection `name` and physical collection
-  (`mongo_collection`, else `collection`, else `name`);
+  (`mongo_collection`, else `name`);
 - each row of the top-level `aliases` list, as an (alias, collection) pair, must
   be a pair the composition declares;
 - `shared_collections` must be empty;
@@ -276,6 +276,15 @@ verified template base handler. Missing, changed, or undeclared implementation
 files fail admission; the exemption does not skip runtime, schema,
 implementation, or browser validation. How a selected row resolves to a
 verified source is described in [Pack identity authority](#pack-identity-authority).
+
+A pack whose module carries hand-written `service.py`, `repo.py` and
+`schemas.py` must ship that module complete, `policy.py` included. A real
+build's plan carries a `generated_module` row for each module a selected pack
+ships, and a partial module with that row gets canonical schemas compiled over
+its own. Notifications `0.1.17` ships `notification_settings` complete for this
+reason; its `policy.py` is the one the compiler renders from its data contract.
+`test_shipped_pack_assembles_with_the_module_rows_a_real_plan_carries` assembles
+every generated-module pack with those rows.
 
 Messaging `0.1.14` declares `threads`, `messages`, and `thread_reads` under the
 `messages` module. These app-wide collections retain participant and verified
@@ -489,24 +498,9 @@ file bytes, so a checkout's line endings are part of it: a pin or recorded
 digest is compared on the host that computed it, never across checkouts (see
 [Pack identity authority](#pack-identity-authority)).
 
-Cross-repository generator inputs use the same content-addressed principle
-through `mozaiks.contract_identity.v1`. The identity records the immutable
-source commit, the canonical manifest of contract paths and file hashes, and
-the manifest digest. Consumers should resolve and pin the source commit before
-generation, record the identity in generated provenance, and refuse generation
-or promotion when the recorded identity no longer verifies. The reusable
-implementation is `mozaiksai.core.contract_identity`; the offline gate is:
-
-```text
-python scripts/verify_contract_identity.py \
-  --root <generated-bundle> \
-  --metadata <generated-bundle>/.mozaiks/contract_identity.json \
-  --source-commit <pinned-source-commit>
-```
-
-CI must compare against the consumer's pinned source commit, not the current
-tip of the source repository. A source repository may advance after a valid
-consumer build; that is a dependency-update event, not automatic drift.
+Generated bundles do not record a cross-repository contract identity (a pinned
+source commit plus a manifest of contract-file hashes); pack inputs are
+identified by the pack digests recorded below.
 
 Generated bundles retain pack metadata in the existing
 `.mozaiks/pack_provenance.json` manifest:
@@ -1062,8 +1056,75 @@ For that reason, a reusable builder pack should be designed in this order:
 4. Add templates only for deterministic files the pack owns.
 5. Use prompt projections to give each agent only the relevant catalog slice.
 
+## Notifications email delivery
+
+The notifications pack delivers email. Its adapter,
+`services/adapters/notifications/email.py`, exposes
+`send_email(to, subject, body)` and speaks SMTP, so the mail service is a
+deployment choice rather than generated code:
+
+| Where the app runs | Who supplies the SMTP settings |
+| --- | --- |
+| Self-hosted | The operator, from any SMTP service or their own server |
+| Managed hosting | The host, which injects the same names at deployment |
+
+The app never names a provider or branches on who hosts it. Moving between the
+two changes configuration only.
+
+| Name | Meaning |
+| --- | --- |
+| `SMTP_HOST` | SMTP server hostname or address; required to send |
+| `SMTP_FROM` | Sender mailbox, with or without a display name; required to send |
+| `SMTP_SECURITY` | `starttls` (default), `ssl`, or `none` |
+| `SMTP_PORT` | Defaults to 587, or 465 for `ssl` |
+| `SMTP_USER`, `SMTP_PASSWORD` | Optional pair for servers that authenticate |
+
+The pack declares these names in `pack.deployment_env`, so generated env examples
+and the deployment manifest list them. They are optional because an app runs
+without email; sending before configuration raises an error that names what is
+missing. `SMTP_PASSWORD` resolves through the app secret contract: a direct
+environment value first, then a vault entry the app declares. Never put
+credential values in generated files.
+
+`none` permits only a credential-free loopback test server. Other connections
+require certificate-verified TLS and never fall back to plaintext. `True` means
+the SMTP server accepted the message, not that it reached an inbox.
+
+The reacting app module owns the triggering domain event, recipient identity,
+ownership and opt-in check. Resolve those from app-owned records before calling
+the adapter; an address or opt-in flag carried by an event is not approval. The
+[module reaction rules](../modules-systems/module-system.md) describe the scoped
+persistence a handler reaction receives. The pack ships no reaction of its own.
+
+The pack has no push or SMS delivery. Its preference fields for those channels
+only store a user's choice.
+
 ## Cross References
 
 - [Workflow Architecture](workflow-architecture.md)
 - [Workflow Authoring Contracts](workflow-authoring-contracts.md)
 - [Domain-Agnostic Build Factory](domain-agnostic-build-factory.md)
+
+### Approved build evidence for refinement
+
+A Studio refinement request can carry up to four packets in `build_evidence`
+and an opaque `evidence_approval_id` referencing the owner's saved approval.
+Each `mozaiks.refinement_evidence.v1` entry identifies its research or discovery
+source, the exact baseline build, an observation and an acceptance check.
+The producer snapshots the reviewed content and computes SHA-256 from the
+canonical JSON fields excluding the digest. Before classification, the Studio
+host calls its async `app.state.resolve_refinement_evidence_approval` with
+`principal`, `host_app_id`, `owner_user_id`, `target_app_id`, `build_registry_id`,
+`baseline_build_id` and `approval_id`. The resolver looks up the approved
+snapshot in the authenticated owner's scope and returns its `raw_user_request`,
+`build_key` and ordered `build_evidence` list, or `None`. Studio requires an
+exact match, including each digest, for initial admission, scope confirmation
+and retry. Factory persists the entries with the change request and includes
+them in the coding context. The workflow router supplies the verified request
+through `refinement_request_meta` and carries it through subsequent stages.
+AppReview can also populate this field from its own review tool's text revision.
+Manual launch inputs and live chat inputs cannot write this field.
+Hosts can continue to submit ordinary text edits
+without configuring an evidence resolver.
+Evidence values describe the app and the requested outcome. They do not
+authorize changes or expand the approved file scope.

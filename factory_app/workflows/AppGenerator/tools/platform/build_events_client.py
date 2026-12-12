@@ -3,7 +3,6 @@ import asyncio
 import os
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
@@ -18,10 +17,6 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return str(raw).strip().lower() in ("1", "true", "yes", "y", "on")
-
-
-def _utc_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _default_platform_base_url() -> str:
@@ -163,5 +158,5 @@ class BuildEventsClient:
         return BuildEventResult(ok=False, status_code=last_status, error=last_err)
 
 
-__all__ = ["BuildEventsClient", "BuildEventResult", "_utc_iso"]
+__all__ = ["BuildEventsClient", "BuildEventResult"]
 

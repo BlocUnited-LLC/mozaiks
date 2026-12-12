@@ -11,11 +11,12 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import wraps
-from typing import Any
+from functools import partial, wraps
+from typing import Annotated, Any, get_args, get_origin, get_type_hints
 
 from ag2 import Agent
 from ag2.middleware.builtin import RetryMiddleware
+from pydantic import Field
 
 from mozaiksai.core.adapters.llm_fallback import (
     llm_config_to_ag2_config,
@@ -45,6 +46,8 @@ from ..context.context_utils import (
 )
 from ..context.frozen import detach, freeze
 from ..context.schema import load_context_variables_config
+from ..context.structured_output_overlay import StructuredOutputOverlay
+from ..outputs.runtime_validation import structured_model_for_agent
 from ..outputs.structured import (
     get_provider_response_model,
     get_structured_outputs_for_workflow,
@@ -167,6 +170,8 @@ class _WorkflowToolInvocation:
     user_id: str | None
     writer_id: ContextWriterId = DETERMINISTIC_TOOL_WRITER
     active: bool = True
+    validated_output: StructuredOutputOverlay | None = None
+    result_agent: str | None = None
 
 
 _WORKFLOW_TOOL_INVOCATION: ContextVar[_WorkflowToolInvocation | None] = ContextVar(
@@ -191,15 +196,26 @@ def active_workflow_tool_run() -> tuple[str, str, str, str]:
     return (*invocation.run_identity, invocation.user_id)
 
 
+def active_workflow_result_input() -> tuple[str, dict[str, Any]]:
+    """The canonical automatic result operation's producer and validated output."""
+    active_workflow_tool_run()
+    invocation = _WORKFLOW_TOOL_INVOCATION.get()
+    if invocation is None or invocation.result_agent is None or invocation.validated_output is None:
+        raise PermissionError("Workflow results require validated automatic tool output")
+    return invocation.result_agent, invocation.validated_output.get("structured_output")
+
+
 @contextmanager
 def _workflow_tool_invocation(
     bridge: ContextVariablesBridge, *, writer_id: ContextWriterId = DETERMINISTIC_TOOL_WRITER,
+    validated_output: StructuredOutputOverlay | None = None,
+    result_agent: str | None = None,
 ):
     actor = bridge.get("user_id")
     invocation = _WorkflowToolInvocation(
         bridge, bridge._authority_policy, bridge._run_identity,
         actor if isinstance(actor, str) and actor.strip() else None,
-        writer_id=writer_id,
+        writer_id=writer_id, validated_output=validated_output, result_agent=result_agent,
     )
     token = _WORKFLOW_TOOL_INVOCATION.set(invocation)
     try:
@@ -430,22 +446,104 @@ def _compose_prompt_sections(sections: Sequence[dict[str, Any]] | dict[str, Any]
 # TOOL CONTEXT INJECTION
 # ------------------------------------------------------------------
 
+def _resolved_tool_annotations(fn: Callable, sig: inspect.Signature) -> dict[str, Any]:
+    """Return the evaluated parameter annotations of ``sig``, by name.
+
+    ``sig`` is the signature AG2 reads, so annotations come from it, never from
+    ``fn.__annotations__``: a decorator may declare a different signature than
+    the function it wraps, and that signature's constraints must survive.
+
+    Tool modules commonly use ``from __future__ import annotations``, so string
+    annotations are evaluated in the tool module's globals, the namespace AG2
+    itself uses. Each is evaluated on its own, so one unresolvable annotation
+    (for example a ``TYPE_CHECKING``-only name) does not stop the others; it is
+    left as written. Annotations that are already objects are used as they are.
+    """
+    globalns = getattr(inspect.unwrap(fn), "__globals__", {})
+    resolved: dict[str, Any] = {}
+    for name, param in sig.parameters.items():
+        annotation = param.annotation
+        if not isinstance(annotation, str):
+            continue
+
+        def _holder() -> None:
+            return None
+
+        _holder.__annotations__ = {name: annotation}
+        try:
+            resolved[name] = get_type_hints(_holder, globalns=globalns, include_extras=True)[name]
+        except Exception:
+            continue
+    return resolved
+
+
+def _describe_with_field(annotation: Any) -> Any:
+    """Turn plain-text ``Annotated`` metadata into a pydantic ``Field`` description.
+
+    Tools describe a parameter as ``Annotated[T, "what it is"]``. AG2 builds a
+    tool's schema through fast_depends, which evaluates every string inside
+    ``Annotated`` as a forward reference, so any description that is not a
+    Python expression raises ``SyntaxError`` and the agent cannot be created.
+    ``Field(description=...)`` carries the same text into the tool schema.
+    """
+    if get_origin(annotation) is not Annotated:
+        return annotation
+    base, *metadata = get_args(annotation)
+    if not any(isinstance(item, str) for item in metadata):
+        return annotation
+    described = tuple(
+        Field(description=item) if isinstance(item, str) else item for item in metadata
+    )
+    return Annotated[(base, *described)]
+
+
+def _llm_tool_signature(fn: Callable, sig: inspect.Signature) -> tuple[inspect.Signature, bool]:
+    """Return the signature AG2 should build the tool schema from, and whether it changed."""
+    if not any(
+        param.annotation is not inspect.Parameter.empty for param in sig.parameters.values()
+    ):
+        return sig, False
+
+    resolved = _resolved_tool_annotations(fn, sig)
+    changed = False
+    params: list[inspect.Parameter] = []
+    for name, param in sig.parameters.items():
+        annotation = resolved.get(name, param.annotation)
+        described = _describe_with_field(annotation)
+        if described is not annotation:
+            changed = True
+            params.append(param.replace(annotation=described))
+        else:
+            params.append(param)
+    if not changed:
+        return sig, False
+    return sig.replace(parameters=params), True
+
+
 def _wrap_tool_with_context(fn: Callable, context_bridge: ContextVariablesBridge) -> Callable:
-    """Wrap a tool function so it receives a ContextVariablesBridge for its
-    ``context_variables`` parameter.  Functions that don't accept that
-    parameter are returned unchanged.
+    """Prepare a tool function for AG2.
+
+    A tool with a ``context_variables`` parameter is wrapped so it receives a
+    ContextVariablesBridge, and that parameter is hidden from the model. Any
+    plain-text ``Annotated`` parameter description is presented to AG2 as a
+    pydantic ``Field`` description (see ``_describe_with_field``). A function
+    that needs neither change is returned unchanged.
     """
     try:
         sig = inspect.signature(fn)
     except (ValueError, TypeError):
         return fn
 
+    llm_sig, described = _llm_tool_signature(fn, sig)
+
     if "context_variables" not in sig.parameters:
-        return fn
+        if not described:
+            return fn
+        return _with_signature(fn, llm_sig)
 
     # Hide context_variables from the schema exposed to the LLM.
-    new_params = [p for name, p in sig.parameters.items() if name != "context_variables"]
-    new_sig = sig.replace(parameters=new_params)
+    new_params = [p for name, p in llm_sig.parameters.items() if name != "context_variables"]
+    new_sig = llm_sig.replace(parameters=new_params)
 
     if inspect.iscoroutinefunction(fn):
         @wraps(fn)
@@ -473,6 +571,24 @@ def _wrap_tool_with_context(fn: Callable, context_bridge: ContextVariablesBridge
 
         sync_wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
         return sync_wrapper
+
+
+def _with_signature(fn: Callable, sig: inspect.Signature) -> Callable:
+    """Wrap ``fn`` without changing its behavior, so AG2 reads ``sig``."""
+    if inspect.iscoroutinefunction(fn):
+        @wraps(fn)
+        async def async_passthrough(*args, **kwargs):
+            return await fn(*args, **kwargs)
+
+        async_passthrough.__signature__ = sig  # type: ignore[attr-defined]
+        return async_passthrough
+
+    @wraps(fn)
+    def sync_passthrough(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    sync_passthrough.__signature__ = sig  # type: ignore[attr-defined]
+    return sync_passthrough
 
 
 def _structured_outputs_required(agent_config: Mapping[str, Any]) -> bool:
@@ -525,7 +641,7 @@ def _prepare_response_schema_for_agent(
         ((llm_config_dict or {}).get("config_list") or [{}])[0].get("api_type")
         or "openai"
     ).lower()
-    if api_type in ("openai", "azure"):
+    if api_type == "openai":
         supports_strict, offending_path = supports_provider_response_format(structured_model_cls)
         if not supports_strict:
             if _structured_outputs_required(agent_config):
@@ -537,8 +653,16 @@ def _prepare_response_schema_for_agent(
             return None
         return get_provider_response_model(structured_model_cls)
 
-    # Anthropic / Gemini / Ollama: pass the schema directly; AG2 routes it
-    # through the provider's structured-output/tool mechanism.
+    if api_type == "google":
+        # Gemini decodes against the schema and may leave out any property it
+        # marks optional, including a nullable field a workflow validator needs
+        # in some states: PatternAgent dropped pack_partition_reason in 10 of 15
+        # samples. The wire projection requires every key (null stays allowed
+        # where declared); the acceptance model still owns validation.
+        return get_provider_response_model(structured_model_cls)
+
+    # Anthropic / Ollama: pass the schema directly; AG2 routes it through the
+    # provider's structured-output/tool mechanism.
     return structured_model_cls
 
 
@@ -597,10 +721,11 @@ async def create_agents(
 
     a2a_specs = load_a2a_agent_specs(workflow_config)
     local_agent_names = [n for n in agent_configs if n not in a2a_specs]
+    model_agent_names = [n for n in local_agent_names if not agent_configs[n].get("reply_tool")]
 
     llm_overrides = {"cache_seed": cache_seed} if cache_seed is not None else {}
     raw_binding = ctx_dict.get("run_build_binding")
-    if raw_binding is not None:
+    if model_agent_names and raw_binding is not None:
         from mozaiksai.core.session.build_binding import RunBuildBinding, refinement_model_config
 
         selected = RunBuildBinding.model_validate(raw_binding).refinement_model
@@ -613,7 +738,7 @@ async def create_agents(
                 raise ValueError("The selected refinement provider has no configured API key")
             llm_overrides["config_list"] = [{**selected_config, "api_key": key}]
 
-    if workflow_model is not None and "config_list" not in llm_overrides:
+    if model_agent_names and workflow_model is not None and "config_list" not in llm_overrides:
         from ..llm_config import resolve_workflow_model
 
         provider = await resolve_workflow_model(workflow_model)
@@ -622,7 +747,7 @@ async def create_agents(
         llm_overrides["config_list"] = [provider]
 
     base_llm_config: dict[str, Any] = {}
-    if local_agent_names:
+    if model_agent_names:
         try:
             from ..llm_config import get_llm_config as _get_base_llm_config
 
@@ -704,6 +829,17 @@ async def create_agents(
             except Exception as a2a_err:
                 logger.error("[AGENTS] A2A agent '%s' failed: %s", agent_name, a2a_err)
                 raise
+
+        if reply_tool := agent_config.get("reply_tool"):
+            from .reply_tool import create_reply_tool_agent
+
+            functions = [_wrap_tool_with_context(fn, context_bridge) for fn in agent_tool_functions.get(agent_name, [])]
+            agent = create_reply_tool_agent(agent_name, reply_tool, functions)
+            agent._mozaiks_agent_kind = "local"
+            agent._mozaiks_context_bridge = context_bridge
+            agent._mozaiks_pending_turn_replay = agent_config.get("pending_turn_replay", "allow")
+            agents[agent_name] = agent
+            continue
 
         # Per-agent LLM config → AG2 ModelConfig
         try:
@@ -789,7 +925,7 @@ async def create_agents(
 
         # Tool binding (skip for auto_tool_call agents — they don't call tools directly)
         auto_tool_call_enabled = agent_name in auto_tool_agent_names
-        structured_model_cls = structured_registry.get(agent_name) if structured_registry else None
+        structured_model_cls = structured_model_for_agent(structured_registry, agent_name)
 
         if auto_tool_call_enabled and structured_model_cls is None:
             raise ValueError(
@@ -918,12 +1054,27 @@ async def create_agents(
         except Exception as middleware_err:
             logger.debug("[AGENTS] Prompt middleware pre-load failed for '%s': %s", agent_name, middleware_err)
 
-        beta_response_schema = _prepare_response_schema_for_agent(
+        _cfg_entry = ((llm_config_dict or {}).get("config_list") or [{}])[0]
+        _api_type = str(_cfg_entry.get("api_type") or "openai").lower()
+        # An agent declares the providers whose native compiler rejects its schema;
+        # both its own turns and its task-batch workers use the same transport.
+        _schema_mode = (
+            "prompted" if _api_type in (agent_config.get("prompted_schema_providers") or [])
+            else resolve_structured_output_mode(llm_config_dict)
+        )
+        # Keep only schema transport settings on the worker, never its credential-bearing config.
+        prepare_response_schema = partial(
+            _prepare_response_schema_for_agent,
             workflow_name=workflow_name,
             agent_name=agent_name,
+            llm_config_dict={
+                "structured_output_mode": _schema_mode,
+                "config_list": [{"api_type": _cfg_entry.get("api_type")}],
+            },
+        )
+        beta_response_schema = prepare_response_schema(
             agent_config=agent_config,
             structured_model_cls=structured_model_cls,
-            llm_config_dict=llm_config_dict,
         )
 
         middleware = []
@@ -932,7 +1083,6 @@ async def create_agents(
         try:
             from mozaiksai.core.observability import build_ag2_telemetry_middleware
 
-            _cfg_entry = ((llm_config_dict or {}).get("config_list") or [{}])[0]
             telemetry_middleware = build_ag2_telemetry_middleware(
                 agent_name=agent_name,
                 workflow_name=workflow_name,
@@ -946,16 +1096,18 @@ async def create_agents(
         except Exception as telemetry_err:
             logger.debug("[AGENTS] AG2 telemetry middleware skipped for '%s': %s", agent_name, telemetry_err)
 
+        # Placed inside RetryMiddleware below, so every AG2 attempt, a retry
+        # included, passes the wallet preflight first. An SDK's own retries
+        # (max_retries) run inside one checked attempt.
+        usage_middleware = None
         try:
             from mozaiksai.core.observability import build_ag2_usage_middleware
 
-            middleware.append(
-                build_ag2_usage_middleware(
-                    agent_name=agent_name,
-                    workflow_name=workflow_name,
-                    context_variables=context_bridge,
-                    model_name=str(_cfg_entry.get("model") or "").strip() or None,
-                )
+            usage_middleware = build_ag2_usage_middleware(
+                agent_name=agent_name,
+                workflow_name=workflow_name,
+                context_variables=context_bridge,
+                model_name=str(_cfg_entry.get("model") or "").strip() or None,
             )
         except Exception as usage_err:
             logger.debug("[AGENTS] AG2 usage middleware skipped for '%s': %s", agent_name, usage_err)
@@ -1016,10 +1168,11 @@ async def create_agents(
             )
 
         # RetryMiddleware covers provider/network exceptions raised during the
-        # AG2 LLM call. Schema correction is owned by AG2 AgentReply.content();
-        # this factory only supplies the validated response_schema.
-        if beta_response_schema is not None:
-            middleware.append(RetryMiddleware(max_retries=2))
+        # AG2 LLM call of every agent, with or without a response_schema.
+        # Schema correction is owned by AG2 AgentReply.content().
+        middleware.append(RetryMiddleware(max_retries=2))
+        if usage_middleware is not None:
+            middleware.append(usage_middleware)
 
         if statusbar_variables:
             from ..execution.middleware import build_statusbar_middleware
@@ -1029,11 +1182,25 @@ async def create_agents(
                 context_bridge=context_bridge, variables=statusbar_variables,
             ))
 
-        # Innermost: preflight and prompt projection run before UI activity,
-        # and every actual model call (including a retry) gets a fresh signal.
+        # Preflight and prompt projection run before UI activity, and every
+        # actual model call (including a retry) gets a fresh signal.
         from ..execution.middleware import build_activity_middleware
 
         middleware.append(build_activity_middleware(context_bridge=context_bridge))
+
+        # Innermost, next to the provider client, so every exception it sees is
+        # the provider's own: a refusal of the account or model becomes
+        # ModelProviderRefused, which task batches do not retry, and the
+        # operator is told which provider and model refused.
+        from mozaiksai.core.adapters.provider_refusal import build_provider_refusal_middleware
+
+        middleware.append(build_provider_refusal_middleware(
+            provider=_api_type,
+            model=str(_cfg_entry.get("model") or "").strip() or None,
+            agent_name=agent_name,
+            workflow_name=workflow_name,
+            context_variables=context_bridge,
+        ))
 
         # Create beta Agent
         agent = Agent(
@@ -1046,6 +1213,20 @@ async def create_agents(
             observers=observers,
         )
 
+        # AG2-WP-007: the same contract-bound agent without tools. A structured reply
+        # that fails validation is corrected by this twin, so a correction can never
+        # be offered, let alone run, a tool: provider-executed built-ins (MCP, shell,
+        # image generation) would bypass any execution middleware.
+        if structured_model_cls is not None:
+            agent._mozaiks_correction_agent = Agent(
+                agent_name,
+                prompt=system_message,
+                config=model_config,
+                response_schema=beta_response_schema,
+                middleware=middleware,
+                observers=observers,
+            )
+
         # Store Mozaiks metadata
         if prompt_sections and isinstance(prompt_sections, Sequence):
             agent._mozaiks_prompt_sections = prompt_sections
@@ -1054,6 +1235,9 @@ async def create_agents(
         agent._mozaiks_ag2_telemetry_enabled = telemetry_enabled
         agent._mozaiks_ag2_token_watchdog_enabled = bool(observers)
         agent._mozaiks_agent_kind = "local"
+        agent._mozaiks_prepare_response_schema = partial(
+            prepare_response_schema, agent_config={"structured_outputs_required": True},
+        )
         agent._mozaiks_context_bridge = context_bridge
         agent._mozaiks_tool_outcome = tool_outcomes.get(agent_name)
         agent._mozaiks_pending_turn_replay = agent_config.get("pending_turn_replay", "allow")
@@ -1072,29 +1256,8 @@ async def create_agents(
     return agents
 
 
-# ------------------------------------------------------------------
-# RUNTIME INSPECTION UTILITIES
-# ------------------------------------------------------------------
-
-def list_agent_middleware(agent: Any) -> dict[str, list[str]]:
-    """Return Mozaiks prompt middleware registered as AG2 1.0 middleware."""
-    out: dict[str, list[str]] = {}
-    middleware_functions = getattr(agent, "_mozaiks_prompt_middleware", [])
-    if middleware_functions:
-        out["prompt_middleware"] = [
-            getattr(fn, "__name__", repr(fn)) for fn in middleware_functions
-        ]
-    return out
-
-
-def list_middleware_for_workflow(agents: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
-    return {name: list_agent_middleware(agent) for name, agent in agents.items()}
-
-
 __all__ = [
     "create_agents",
     "ContextVariablesBridge",
     "llm_config_to_ag2_config",
-    "list_agent_middleware",
-    "list_middleware_for_workflow",
 ]

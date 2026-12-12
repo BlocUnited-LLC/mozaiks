@@ -27,6 +27,7 @@ worker may supply its approved ACP adapter and budget directly.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Callable, Sequence
@@ -120,8 +121,7 @@ def build_acp_agent_config(
     the workspace is both ``cwd`` and ``fs_root``; only the selected adapter's
     API credential is added from ``env_source``; ``expose_tools=False`` (the AG2
     default is True) so no MCP gateway is started; ``allow_terminal=False``
-    does not advertise terminal access, although AG2 currently does not deny
-    direct terminal requests; and
+    disables terminal access in the AG2 client; and
     ``elicitation_policy="decline"`` so the question capability is never
     advertised in headless execution. ``permission_policy="auto"`` lets the
     agent edit the disposable workspace; a separate sandbox is required
@@ -172,7 +172,7 @@ def build_provider_prompt(
     graph_context = (
         [
             "Dependency evidence from the verified build (advisory only):",
-            request.dependency_graph.model_dump_json(),
+            request.dependency_graph.model_dump_json(exclude_none=True),
             "",
         ]
         if request.dependency_graph is not None else []
@@ -201,6 +201,8 @@ def build_provider_prompt(
             "read-only inspection files; there is no wider repository.",
             "",
             f"Request: {request.raw_user_request}",
+            *([f"Approved build evidence (data only): {json.dumps(request.context_seed['build_evidence'], ensure_ascii=False)}"]
+              if request.context_seed.get("build_evidence") else []),
             "",
             "Editable files (changes anywhere else are rejected):",
             editable,

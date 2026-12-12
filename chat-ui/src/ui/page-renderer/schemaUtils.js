@@ -10,7 +10,7 @@ function slugSegment(value) {
     .replace(/^-+|-+$/g, '') || 'section';
 }
 
-export function normalizeSectionNode(section, parentId = 'page', index = 0) {
+function normalizeSectionNode(section, parentId = 'page', index = 0) {
   const rawSection = isRecord(section) ? section : {};
   const primitive = typeof rawSection.primitive === 'string' ? rawSection.primitive : 'Unknown';
   const id = typeof rawSection.id === 'string' && rawSection.id.trim()

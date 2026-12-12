@@ -38,8 +38,13 @@ from ag2.network import (
 )
 from ag2.network.client.handlers import default_handler
 
-from mozaiksai.core.adapters.ag2_transition_conditions import BootstrapInitialDispatch
+from mozaiksai.core.adapters.ag2_transition_conditions import (
+    BootstrapBatchTransition,
+    BootstrapInitialDispatch,
+)
 from mozaiksai.core.adapters.ag2_workflow_view import WorkflowHistoryAdapter
+from mozaiksai.core.adapters.provider_refusal import refusal_in
+from mozaiksai.core.adapters.structured_reply_correction import correct_structured_reply
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow.context.authority import (
     AGENT_TEXT_WRITER,
@@ -54,7 +59,10 @@ from mozaiksai.core.workflow.context.authority import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.execution.network_graph import compile_transition_rules_to_graph
-from mozaiksai.core.workflow.outputs.runtime_validation import validate_agent_structured_output
+from mozaiksai.core.workflow.outputs.runtime_validation import (
+    structured_model_for_agent,
+    validate_agent_structured_output,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -200,10 +208,6 @@ async def _attach_human_client(
     AG2 exposes ``HubClient.attach`` for Agents but has no public human-client
     counterpart yet. Keep this compatibility seam localized until AG2 adds it.
     """
-    attach_human = getattr(hub_client, "attach_human", None)
-    if callable(attach_human):
-        return cast(HumanClient, await attach_human(name))
-
     agent_id = hub.find_agent_id(name)
     if agent_id is None:
         raise RuntimeError(f"AG2 human identity {name!r} was not hydrated")
@@ -355,6 +359,14 @@ def _require_current_build_context(
             raise ContextAuthorityError(error)
 
 
+@dataclass(frozen=True, slots=True)
+class AdmittedBatchDispatch:
+    """A server-verified batch start on a new parent network channel."""
+
+    trigger_agent: str
+    execute: Callable[[str], Awaitable[None]]
+
+
 @dataclass(slots=True)
 class AG2NetworkRunnerRequest:
     """Already-loaded workflow execution inputs for the AG2 Network runner."""
@@ -372,6 +384,7 @@ class AG2NetworkRunnerRequest:
     idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS
     agent_text_context_deriver: Callable[[str, str], Mapping[str, Any]] | None = None
     agent_output_handler: Callable[[str, Any], Awaitable[None]] | None = None
+    admitted_batch: AdmittedBatchDispatch | None = None
     context_authority_policy: ContextAuthorityPolicy | None = None
     # ---------------------------------------------------------------------------
     # AG2 KnowledgeStore injection seam
@@ -625,6 +638,7 @@ class AG2NetworkRunner:
                     context_authority_policy=request.context_authority_policy,
                     broadcast_audience=list(dict.fromkeys(agent_id_by_name.values())) if self_routing else None,
                     channel_context_provider=lambda channel: getattr(hub.adapter_state(channel), "context_vars", {}) or {},
+                    structured_model=structured_model_for_agent(request.structured_registry, name),
                 )
 
             if initial_agent_name not in agent_clients:
@@ -638,6 +652,7 @@ class AG2NetworkRunner:
                     agent_id_by_name=agent_id_by_name,
                     max_turns=request.max_turns,
                     context_authority_policy=request.context_authority_policy,
+                    batch_trigger=request.admitted_batch.trigger_agent if request.admitted_batch else None,
                 )
                 channel = await initiator.open(
                     type="workflow",
@@ -646,17 +661,14 @@ class AG2NetworkRunner:
                         "graph": graph.to_dict(),
                         "context_vars": _json_safe_dict(request.context_variables),
                     },
-                    labels={"workflow_name": request.workflow_name},
+                    labels={
+                        "workflow_name": request.workflow_name,
+                        **({"admitted_batch": request.admitted_batch.trigger_agent} if request.admitted_batch else {}),
+                    },
                 )
             else:
                 channel = existing_channel
             channel_id = channel.channel_id
-            if existing_channel is None:
-                await initiator.send(
-                    channel.channel_id,
-                    request.initial_message or ".",
-                    audience=None,
-                )
             def _agent_names() -> dict[str, str]:
                 return {
                     initiator.agent_id: "user",
@@ -720,7 +732,24 @@ class AG2NetworkRunner:
                     error=error,
                 )
 
-            if existing_channel is not None:
+            if existing_channel is None:
+                if request.admitted_batch is not None:
+                    try:
+                        await self._start_admitted_batch(
+                            request, initiator, channel_id, getattr(hub.adapter_state(channel_id), "context_vars", {}),
+                        )
+                    except Exception as exc:
+                        logger.exception("Admitted task batch failed on channel %s", channel_id)
+                        await initiator.close_channel(channel_id, reason="workflow_failed")
+                        return await _snapshot_result(status=RunStatus.FAILED, error=str(exc))
+                await initiator.send(channel_id, request.initial_message or ".", audience=None)
+            else:
+                if (existing_channel.labels or {}).get("admitted_batch") and not any(
+                    entry.event_type in {EV_TEXT, EV_PACKET} for entry in await hub.read_wal(channel.channel_id)
+                ):
+                    # A process stopped before the first native dispatch. Some workers
+                    # may already have run; only a newly admitted stage may restart them.
+                    return await _snapshot_result(status=RunStatus.FAILED, error="interrupted_admitted_task_batch")
                 if request.rebind_model and getattr(hub.adapter_state(channel_id), "expected_next_speaker", None) not in {"user", initiator.agent_id}:
                     return await _snapshot_result(status=RunStatus.FAILED, error="ag2_model_rebind_requires_user_turn")
                 try:
@@ -835,7 +864,7 @@ class AG2NetworkRunner:
                         context_variables=_json_safe_dict(getattr(state, "context_vars", {}) or {}),
                         agent_name_by_id=agent_name_by_id,
                         wal=[_envelope_to_dict(envelope) for envelope in wal],
-                        error=f"AG2 turn failed for {failed_agent}: {failure['error']}",
+                        error=_turn_failure_error(failure, failed_agent),
                     )
 
                 if failure_task in pending:
@@ -953,7 +982,42 @@ class AG2NetworkRunner:
                 await _close_owned_ag2_http_clients(owned_http_clients)
 
     @staticmethod
+    async def _start_admitted_batch(
+        request: AG2NetworkRunnerRequest, initiator: Any, channel_id: str, channel_context: Mapping[str, Any],
+    ) -> None:
+        from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+
+        batch = request.admitted_batch
+        assert batch is not None
+        bridge = getattr(request.agents[batch.trigger_agent], "_mozaiks_context_bridge", None)
+        if not isinstance(bridge, ContextVariablesBridge):
+            raise ValueError("admitted batch requires its run-bound context bridge")
+        identity = (request.workflow_name, request.app_id, request.chat_id)
+        bridge._hydrate_channel_context(channel_context, policy=request.context_authority_policy, run_identity=identity)
+
+        async def checkpoint() -> None:
+            updates = bridge.consume_authorized_context_updates(policy=request.context_authority_policy, run_identity=identity)
+            if updates.get("set") or updates.get("delete"):
+                await initiator.send_envelope(Envelope(
+                    channel_id=channel_id, sender_id=initiator.agent_id, audience=[],
+                    event_type=EV_CONTEXT_SET, event_data=_json_safe_dict(updates),
+                ))
+
+        token = _context_checkpoint.set(checkpoint)
+        try:
+            await batch.execute(channel_id)
+        finally:
+            try:
+                await checkpoint()
+            finally:
+                _context_checkpoint.reset(token)
+
+    @staticmethod
     def _validate_request(request: AG2NetworkRunnerRequest, initial_agent_name: str) -> str | None:
+        if request.admitted_batch and (
+            request.resume_existing_only or request.admitted_batch.trigger_agent not in request.agents
+        ):
+            return "admitted task batch requires a registered trigger in a new run"
         if request.rebind_model and not request.resume_existing_only:
             return "a model change requires an existing-channel resume"
         if request.persisted_replay_context and not request.resume_existing_only:
@@ -980,6 +1044,7 @@ class AG2NetworkRunner:
         agent_id_by_name: Mapping[str, str],
         max_turns: int | None,
         context_authority_policy: ContextAuthorityPolicy | None,
+        batch_trigger: str | None = None,
     ) -> TransitionGraph:
         graph = compile_transition_rules_to_graph(
             transition_rules,
@@ -990,18 +1055,32 @@ class AG2NetworkRunner:
         )
         initiator_id = agent_id_by_name[_INITIATOR_NAME]
         initial_agent_id = agent_id_by_name[initial_agent_name]
+        bootstrap = [Transition(
+            when=BootstrapInitialDispatch(source_agent_id=initiator_id),
+            then=AgentTarget(initial_agent_id), priority=-1,
+        )]
+        if batch_trigger is not None:
+            rules = [dict(rule, source_agent="user") for rule in transition_rules if rule.get("source_agent") == batch_trigger]
+            if not rules:
+                raise ValueError(f"admitted batch trigger {batch_trigger!r} has no declared continuation")
+            continuation = compile_transition_rules_to_graph(
+                rules, initial_agent_name="user", agent_id_by_name=agent_id_by_name,
+                context_authority_policy=context_authority_policy,
+            )
+            edges = continuation.to_dict()["transitions"]
+            bootstrap = [
+                Transition(
+                    when=BootstrapBatchTransition(initiator_id, edge["when"]), then=transition.then,
+                    priority=transition.priority - 2 * len(edges) - 2,
+                )
+                for edge, transition in zip(edges, continuation.transitions, strict=True)
+            ]
+            bootstrap.append(Transition(
+                when=BootstrapInitialDispatch(initiator_id), then=continuation.default_target, priority=-1,
+            ))
         return TransitionGraph(
             initial_speaker=initiator_id,
-            transitions=[
-                Transition(
-                    when=BootstrapInitialDispatch(
-                        source_agent_id=initiator_id,
-                    ),
-                    then=AgentTarget(initial_agent_id),
-                    priority=-1,
-                ),
-                *graph.transitions,
-            ],
+            transitions=[*bootstrap, *graph.transitions],
             default_target=graph.default_target,
             max_turns=None if graph.max_turns is None else graph.max_turns + 1,
         )
@@ -1259,7 +1338,7 @@ class _AG2LiveWorkflowRun:
                     failure = failure_task.result()
                     result = await self._snapshot_result(
                         status=RunStatus.FAILED,
-                        error=f"AG2 turn failed for {failure['agent_id']}: {failure['error']}",
+                        error=_turn_failure_error(failure, failure["agent_id"]),
                     )
                     return result
 
@@ -1349,6 +1428,42 @@ def _packet_body_text(event_data: Mapping[str, Any]) -> str:
     return str(body or "")
 
 
+# AG2-WP-007: AG2 packs a channel turn's raw ``reply.body``, so a reply that fails
+# the agent's structured output is corrected by the factory's tool-less twin before
+# AG2 packs it (see mozaiksai.core.adapters.structured_reply_correction).
+_NO_INSTANCE_ASK = object()
+
+
+def _correct_this_turns_ask(
+    agent: Any, *, agent_name: str, structured_model: Any, correction_agent: Any,
+) -> Callable[[], None]:
+    """Route one turn's ``Agent.ask`` through bounded schema correction and return its restore.
+
+    AG2's notify handler calls ``client.agent.ask`` once per turn. The override lives
+    only for that turn, like the per-turn send hook, and restores whatever ``ask``
+    the instance had before.
+    """
+    instance_ask = vars(agent).get("ask", _NO_INSTANCE_ASK)
+    original_ask = agent.ask
+
+    async def _ask_with_schema_correction(*msg: Any, **kwargs: Any) -> Any:
+        reply = await original_ask(*msg, **kwargs)
+        return await correct_structured_reply(
+            reply, agent_name=agent_name, structured_model=structured_model,
+            correction_agent=correction_agent, dependencies=kwargs.get("dependencies"),
+        )
+
+    agent.ask = _ask_with_schema_correction
+
+    def _restore() -> None:
+        if instance_ask is _NO_INSTANCE_ASK:
+            del agent.ask
+        else:
+            agent.ask = instance_ask
+
+    return _restore
+
+
 def _install_context_update_handler(
     *,
     agent: Any,
@@ -1360,6 +1475,7 @@ def _install_context_update_handler(
     context_authority_policy: ContextAuthorityPolicy | None = None,
     broadcast_audience: list[str] | None = None,
     channel_context_provider: Callable[[str], Mapping[str, Any]] | None = None,
+    structured_model: Any | None = None,
 ) -> None:
     """Commit Mozaiks tool context mutations through AG2 workflow packets.
 
@@ -1378,7 +1494,10 @@ def _install_context_update_handler(
         if not isinstance(bridge, ContextVariablesBridge):
             raise ContextAuthorityError("context_authority.untrusted_bridge")
         bridge._bind_run(run_identity, context_authority_policy)
-    if bridge is None and agent_text_context_deriver is None and context_authority_policy is None and agent_output_handler is None and broadcast_audience is None:
+    if (
+        bridge is None and agent_text_context_deriver is None and context_authority_policy is None
+        and agent_output_handler is None and broadcast_audience is None and structured_model is None
+    ):
         return
 
     handler_lock = asyncio.Lock()
@@ -1513,10 +1632,22 @@ def _install_context_update_handler(
             return await original_send_envelope(out_envelope)  # type: ignore[no-any-return]
 
         client.send_envelope = _send_with_context_updates
+        correction_agent = (
+            getattr(client.agent, "_mozaiks_correction_agent", None) if structured_model is not None else None
+        )
+        restore_ask = (
+            _correct_this_turns_ask(
+                client.agent, agent_name=agent_name, structured_model=structured_model,
+                correction_agent=correction_agent,
+            )
+            if correction_agent is not None else None
+        )
         try:
             await default_handler(envelope, client)
         finally:
             client.send_envelope = original_send_envelope
+            if restore_ask is not None:
+                restore_ask()
             if bridge is not None:
                 bridge.clear_context_updates()
 
@@ -1526,6 +1657,11 @@ def _install_context_update_handler(
             await _handle_envelope(envelope)
 
     client.on_envelope(_handler)
+
+
+def _turn_failure_error(failure: Mapping[str, str], agent: str) -> str:
+    """A provider refusal is reported in its own words; any other failure names its agent."""
+    return failure.get("refusal") or f"AG2 turn failed for {agent}: {failure['error']}"
 
 
 class _TurnFailureListener:
@@ -1542,12 +1678,14 @@ class _TurnFailureListener:
         envelope_id: str,
         exc: BaseException,
     ) -> None:
+        refusal = refusal_in(exc)
         self._failures.append(
             {
                 "channel_id": str(channel_id or ""),
                 "agent_id": str(agent_id or ""),
                 "envelope_id": str(envelope_id or ""),
                 "error": str(exc),
+                "refusal": refusal.message if refusal else "",
             }
         )
         self._event.set()
@@ -1579,7 +1717,7 @@ class _ChannelProgressListener:
     def __init__(self) -> None:
         self._latest: dict[str, _ChannelProgress] = {}
 
-    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:  # noqa: ARG002
+    async def on_envelope_posted(self, envelope: Any, metadata: Any) -> None:
         event_type = str(getattr(envelope, "event_type", "") or "")
         if event_type in _PROGRESS_EVENT_TYPES:
             self._latest[str(envelope.channel_id)] = _ChannelProgress(

@@ -208,40 +208,6 @@ def _private_participation_generated_app_fixture() -> dict[str, str]:
                 relationship_types: [owner, builder, contributor, viewer]
             """
         ).lstrip(),
-        "modules/project_membership/contracts/policy_hooks.yaml": dedent(
-            """
-            schema_version: mozaiks.policy_hooks.v1
-            hooks:
-              - id: project-participation-inputs
-                label: Project Participation Inputs
-                description: Computes deterministic class-based vote and distribution inputs for a project decision.
-                order: 20
-                hook_type: decision_input
-                action: evaluate_policy_hook
-                resource_types: [project, proposal]
-                input_schema:
-                  type: object
-                  required: [project_id, proposal_id]
-                  properties:
-                    project_id: { type: string }
-                    proposal_id: { type: string }
-                output_schema:
-                  type: object
-                  required: [inputs]
-                  properties:
-                    inputs:
-                      type: array
-                      items:
-                        type: object
-                        required: [user_id, class_id, vote_weight, distribution_weight]
-                        properties:
-                          user_id: { type: string }
-                          class_id: { type: string }
-                          vote_weight: { type: number }
-                          distribution_weight: { type: number }
-                deterministic: true
-            """
-        ).lstrip(),
         "modules/project_membership/contracts/settings.yaml": dedent(
             """
             schema_version: mozaiks.settings.v1
@@ -382,7 +348,6 @@ def test_membership_archetype_is_host_agnostic_and_resource_scoped() -> None:
 
     assert "resource-scoped user classes" in membership["summary"]
     assert "contracts/relationships.yaml" in membership["canonical_yaml_family"]["optional"]
-    assert "contracts/policy_hooks.yaml" in membership["canonical_yaml_family"]["optional"]
     assert "contracts/settings.yaml" in membership["canonical_yaml_family"]["optional"]
     assert "backend/account_data_handler.py" in membership["backend_stub_defaults"]
 
@@ -404,7 +369,6 @@ def test_membership_archetype_is_host_agnostic_and_resource_scoped() -> None:
     assert "resource_type/resource_id" in constraints
     assert "meta.routeAuth" in constraints
     assert "contracts/relationships.yaml" in constraints
-    assert "contracts/policy_hooks.yaml" in constraints
     assert "contracts/settings.yaml" in constraints
     assert "Do not hardcode class defaults" in constraints
     assert "decision records or freeze semantics" in constraints
@@ -433,7 +397,6 @@ def test_file_contracts_require_membership_module_for_durable_user_classes() -> 
     assert "ctx.user_id" in module_constraints
     assert "Do not trust request body user_id" in module_constraints
     assert "meta.routeAuth" in module_constraints
-    assert "contracts/policy_hooks.yaml" in module_constraints
     assert "contracts/settings.yaml" in module_constraints
     assert "Do not hardcode class defaults" in module_constraints
     assert "consuming feature module owns any decision record" in module_constraints
@@ -452,7 +415,6 @@ def test_appgenerator_agents_prompt_resource_scoped_user_class_modules() -> None
     assert "context.user_id" in agents
     assert "Never accept request-body `user_id`" in agents
     assert "safe routing inventory only" in agents
-    assert "contracts/policy_hooks.yaml" in agents
     assert "contracts/settings.yaml" in agents
     assert "class labels/categories/default weights" in agents
     assert "consuming feature module owns any decision record" in agents
@@ -477,7 +439,6 @@ def test_user_class_architecture_doc_is_linked_and_boundary_aware() -> None:
     assert "Authentication identifies the caller" in doc
     assert "App-specific user classes belong in app-owned modules" in doc
     assert "relationships.yaml" in doc
-    assert "policy_hooks.yaml" in doc
     assert "routeAuth" in doc
     assert "No proprietary Mozaiks App billing, wallet, campaign, or payout policy" in doc
 
@@ -486,7 +447,6 @@ def test_private_participation_generated_app_fixture_uses_oss_primitives() -> No
     from factory_app.workflows._shared.generated_ui_contract import audit_app_ui_bundle_integrity
     from mozaiksai.core.runtime.app.module_loader import (
         ModuleDefinition,
-        ModulePolicyHooksManifest,
         ModuleRelationshipsManifest,
         ModuleSettingsManifest,
     )
@@ -501,9 +461,6 @@ def test_private_participation_generated_app_fixture_uses_oss_primitives() -> No
     )
     relationships = ModuleRelationshipsManifest.model_validate(
         _read_fixture_yaml(files, "modules/project_membership/contracts/relationships.yaml")
-    )
-    policy_hooks = ModulePolicyHooksManifest.model_validate(
-        _read_fixture_yaml(files, "modules/project_membership/contracts/policy_hooks.yaml")
     )
     settings = ModuleSettingsManifest.model_validate(
         _read_fixture_yaml(files, "modules/project_membership/contracts/settings.yaml")
@@ -532,12 +489,8 @@ def test_private_participation_generated_app_fixture_uses_oss_primitives() -> No
     assert relationship_provider.resource_types == ["project"]
     assert relationship_provider.relationship_types == ["owner", "builder", "contributor", "viewer"]
 
-    policy_hook = policy_hooks.hooks[0]
-    assert policy_hook.hook_type == "decision_input"
-    assert policy_hook.action == "evaluate_policy_hook"
-    assert policy_hook.resource_types == ["project", "proposal"]
-    assert policy_hook.deterministic is True
-    policy_input_fields = policy_hook.output_schema["properties"]["inputs"]["items"]["properties"]
+    evaluator = membership_actions["evaluate_policy_hook"]
+    policy_input_fields = evaluator.output_schema["properties"]["inputs"]["items"]["properties"]
     assert {"vote_weight", "distribution_weight"} <= set(policy_input_fields)
 
     class_catalog = settings.features[0]

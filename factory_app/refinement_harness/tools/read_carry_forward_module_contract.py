@@ -42,7 +42,6 @@ Allowed files (relative to ``modules/{module_id}/``):
 - ``contracts/fixtures.yaml``
 - ``contracts/reactions.yaml``
 - ``contracts/notifications.yaml``
-- ``contracts/policy_hooks.yaml``
 - ``contracts/settings.yaml``
 - ``contracts/admin.yaml``
 - ``contracts/profile.yaml``
@@ -58,7 +57,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from mozaiksai.core.artifacts.store import ArtifactStore, get_artifact_store
+from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from ._artifact_workspace import load_artifact_workspace
 
@@ -75,7 +74,6 @@ _ALLOWED_CONTRACT_FILES: frozenset[str] = frozenset({
     "contracts/fixtures.yaml",
     "contracts/reactions.yaml",
     "contracts/notifications.yaml",
-    "contracts/policy_hooks.yaml",
     "contracts/settings.yaml",
     "contracts/admin.yaml",
     "contracts/profile.yaml",
@@ -92,7 +90,7 @@ async def read_carry_forward_module_contract(
     files: list[str] | None = None,
     *,
     context_variables: dict[str, Any] | None = None,
-    artifact_store: ArtifactStore | None = None,
+    artifact_store: BuildRecordStore | None = None,
 ) -> dict[str, Any]:
     """Return selected contract files from the previous app_bundle for one module.
 

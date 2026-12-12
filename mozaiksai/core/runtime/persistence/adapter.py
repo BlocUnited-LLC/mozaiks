@@ -184,6 +184,15 @@ class PersistenceCollection(Protocol):
 
 
 @runtime_checkable
+class ReadGrantCollection(PersistenceCollection, Protocol):
+    """Optional adapter operations for collections declaring a verified teammate read grant."""
+
+    async def set_read_grantee(self, record_id: str, reader_user_id: str | None) -> bool:
+        """Replace the reader of an owned record, or revoke with None."""
+        ...
+
+
+@runtime_checkable
 class ModulePersistenceContext(Protocol):
     """App-scoped persistence access for a generated module."""
 
@@ -214,5 +223,6 @@ __all__ = [
     "PersistenceScopeError",
     "Projection",
     "Query",
+    "ReadGrantCollection",
     "SortSpec",
 ]

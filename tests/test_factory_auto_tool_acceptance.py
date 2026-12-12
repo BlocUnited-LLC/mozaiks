@@ -30,11 +30,9 @@ import pytest
 from pydantic import BaseModel
 
 from mozaiksai.core.events import auto_tool_handler as _auto_tool_mod
-from mozaiksai.core.workflow.context.structured_output_overlay import (
-    STRUCTURED_OUTPUT_KEY,
-)
 from mozaiksai.core.workflow.outputs import structured as _so
 from mozaiksai.core.workflow.outputs.runtime_events import emit_validated_agent_output
+from mozaiksai.core.workflow.reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
 
 FACTORY_WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
@@ -152,7 +150,7 @@ def factory_manager():
 @pytest.fixture
 def side_effect_probes(monkeypatch):
     """Fake the tool's persistence/UI seams before its module is loaded."""
-    probes: dict[str, list] = {"summary_artifacts": [], "ui_surfaces": [], "theme_saves": [], "context_persists": []}
+    probes: dict[str, list] = {"summary_artifacts": [], "ui_surfaces": [], "theme_saves": [], "context_persists": [], "public_messages": []}
 
     async def fake_persist_summary_artifact(**kwargs):
         from bson import BSON
@@ -169,6 +167,9 @@ def side_effect_probes(monkeypatch):
             probes["theme_saves"].append(kwargs)
 
     class _FakePersistenceManager:
+        async def append_run_assistant_message(self, **kwargs):
+            probes["public_messages"].append(dict(kwargs))
+
         async def persist_context_variables(self, **kwargs):
             probes["context_persists"].append(dict(kwargs.get("variables") or {}))
 
@@ -200,13 +201,14 @@ def _valid_theme_payload() -> dict[str, Any]:
 
 async def _drive_runtime(
     payload: Any, pattern: Any, turn: int = 1, *, workflow: str = WORKFLOW, agent: str = AGENT,
+    chat_id: str = "chat-theme-1",
 ) -> Any:
     _, registry = _so.load_workflow_structured_outputs(workflow)
     return await emit_validated_agent_output(
         current_agent_name=agent,
         last_reply=payload,
         workflow_name=workflow,
-        chat_id="chat-theme-1",
+        chat_id=chat_id,
         app_id="app-theme-1",
         user_id="user-1",
         turn_sequence=turn,
@@ -216,6 +218,43 @@ async def _drive_runtime(
         auto_tool_agents={agent},
         wf_logger=_Logger(),
     )
+
+
+async def test_workflow_bundle_download_asks_for_confirmation_from_typed_agent_output(
+    factory_manager, side_effect_probes, monkeypatch, tmp_path
+):
+    from unittest.mock import AsyncMock
+
+    from tests.test_agentgenerator_generate_and_download_collection import (
+        _make_bundle_results,
+        _minimal_workflow_files,
+        _registry_context,
+    )
+
+    download = AsyncMock(return_value={"status": "cancelled"})
+    monkeypatch.setattr("mozaiksai.core.workflow.ui_tools.use_ui_tool", download)
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path))
+    assert not factory_manager.reload_workflow("AgentGenerator").get("error")
+    pattern = _PatternContext()
+    bundle = _make_bundle_results([{
+        "workflow_name": "ReviewWorkflow", "files": _minimal_workflow_files("ReviewWorkflow"),
+    }])
+    pattern.data.update(
+        chat_id="workflow-export", user_id="user-1", workflow_name="AgentGenerator",
+        workflow_bundle_results=bundle, pack_name="ReviewWorkflow", is_multi_workflow=False,
+        workflow_bundle_export_attempts=0, workflow_bundle_export_outcome="blocked",
+        **_registry_context(bundle, "ReviewWorkflow"),
+    )
+    payload = {"agent_message": "Review your workflow bundle."}
+    await _drive_runtime(payload, pattern, workflow="AgentGenerator", agent="DownloadAgent", chat_id="workflow-export")
+
+    download.assert_awaited_once()
+    card = download.await_args.kwargs["payload"]
+    assert card["stage"] == "confirm"
+    assert card["files"] == []
+    assert card["agent_message"] == payload["agent_message"]
+    assert pattern.get("workflow_bundle_export_outcome") == "cancelled"
+    assert not list(tmp_path.rglob("*.zip"))
 
 
 async def test_theme_capture_auto_tool_succeeds_through_real_runtime_path(
@@ -232,6 +271,7 @@ async def test_theme_capture_auto_tool_succeeds_through_real_runtime_path(
     # the artifact set, and wrote its declared context keys.
     assert len(side_effect_probes["ui_surfaces"]) == 1
     assert side_effect_probes["ui_surfaces"][0]["component"] == "ThemePreviewCard"
+    assert side_effect_probes["public_messages"] == []
     assert len(side_effect_probes["summary_artifacts"]) == 1
     assert side_effect_probes["summary_artifacts"][0]["artifact_kind"] == "theme_capture"
     assert pattern.data.get("theme_capture_persisted") is True
@@ -239,10 +279,10 @@ async def test_theme_capture_auto_tool_succeeds_through_real_runtime_path(
     assert pattern.data.get("captured_theme_config") == expected_theme_config
 
     # The projection never became pattern/workflow state or persisted state.
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"], "context persistence did not run"
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
 
 
 @pytest.mark.parametrize(("workflow", "interview_agent", "ready_agent"), [
@@ -288,13 +328,17 @@ async def test_typed_interview_readiness_reaches_chat_and_routes_through_auto_to
     calls = [event for event in events if event["kind"] == "tool_call"]
     assert len(calls) == 1
     assert calls[0]["payload"]["agent_message"] == payload["agent_message"]
+    assert len(side_effect_probes["public_messages"]) == 1
+    assert side_effect_probes["public_messages"][0]["content"] == message
+    assert side_effect_probes["public_messages"][0]["metadata"]["tool_call_id"] == calls[0]["tool_call_id"]
+    assert "tool_args" not in side_effect_probes["public_messages"][0]["metadata"]
     assert calls[0]["awaiting_response"] is False
     assert pattern.data["interview_outcome"] == outcome
     assert pattern.data["interview_attempts"] == 1
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"]
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
     from mozaiksai.core.workflow.execution.network_graph import (
         compile_transition_rules_to_graph,
         resolve_next_agent,
@@ -346,15 +390,17 @@ async def test_agentgenerator_interview_message_reaches_chat_through_auto_tool_b
     calls = [event for event in events if event["kind"] == "tool_call"]
     assert len(calls) == 1
     assert calls[0]["payload"]["agent_message"] == message
+    assert len(side_effect_probes["public_messages"]) == 1
+    assert side_effect_probes["public_messages"][0]["content"] == message
     assert calls[0]["awaiting_response"] is False
     assert pattern.data["interview_outcome"] == outcome
     results = [event for event in events if event["kind"] == "tool_response"]
     assert len(results) == 1
     assert results[0]["success"] is True
-    assert STRUCTURED_OUTPUT_KEY not in pattern.data
+    assert STRUCTURED_OUTPUT_CONTEXT_KEY not in pattern.data
     assert side_effect_probes["context_persists"]
     for snapshot in side_effect_probes["context_persists"]:
-        assert STRUCTURED_OUTPUT_KEY not in snapshot
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in snapshot
 
     from mozaiksai.core.workflow.execution.network_graph import (
         compile_transition_rules_to_graph,
@@ -454,6 +500,7 @@ async def test_extra_field_attack_rejects_before_normalization(
     assert side_effect_probes["summary_artifacts"] == []
     assert side_effect_probes["theme_saves"] == []
     assert side_effect_probes["context_persists"] == []
+    assert side_effect_probes["public_messages"] == []
     assert pattern.data == _PatternContext().data
 
 
@@ -530,7 +577,7 @@ async def test_short_assembly_reply_preserves_tasks_repair_overlay_and_deletion(
         assert context.get("app_validation_status") == "pending"
         assert context.get("app_bundle_acceptance_status") == "pending"
         assert not context.get("integration_tests_passed")
-        assert STRUCTURED_OUTPUT_KEY not in context.snapshot()
+        assert STRUCTURED_OUTPUT_CONTEXT_KEY not in context.snapshot()
 
     # Do not start contained workers in this test or fabricate their success.
     # The real acceptance gate must still reject this intentionally incomplete app.
@@ -589,3 +636,64 @@ async def test_invalid_assembly_json_never_invokes_auto_tool(assembly_runtime):
     before = context.snapshot()
     assert await _dispatch_assembly('{"code_files": [', context) is None
     assert context.snapshot() == before
+
+
+@pytest.mark.parametrize(("image_id", "blocked"), [(None, True), ("sha256:" + "c" * 64, False)])
+async def test_docker_build_without_a_test_image_stops_after_plan_review_in_the_same_turn(
+    factory_manager, side_effect_probes, monkeypatch, image_id, blocked,
+):
+    from mozaiksai.core.workflow.execution.network_graph import (
+        compile_transition_rules_to_graph,
+        resolve_next_agent,
+    )
+    from tests.test_continuous_deterministic_materialization import _plan_payload
+
+    monkeypatch.setenv("MOZAIKS_APP_VALIDATION_STRATEGY", "docker")
+    if image_id is None:
+        monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+    else:
+        monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", image_id)
+    events = []
+
+    class Transport:
+        async def send_event_to_ui(self, event, chat_id):
+            events.append(event)
+
+    async def get_transport():
+        return Transport()
+
+    monkeypatch.setattr(_auto_tool_mod, "_get_simple_transport", get_transport)
+    workflow, agent = "AppGenerator", "AppPlanAgent"
+    assert not factory_manager.reload_workflow(workflow).get("error")
+    _, registry = _so.load_workflow_structured_outputs(workflow)
+    pattern = _PatternContext()
+    pattern.data.update(app_plan_attempts=0, app_plan_outcome="blocked")
+
+    await emit_validated_agent_output(
+        current_agent_name=agent, last_reply=_plan_payload(),
+        workflow_name=workflow, chat_id=f"plan-setup-gate-{blocked}", app_id="app-theme-1",
+        user_id="user-1", turn_sequence=1, context_vars_dict={"app_id": "app-theme-1"},
+        context_bridge=pattern, structured_registry=registry,
+        auto_tool_agents={agent}, wf_logger=_Logger(),
+    )
+
+    calls = [event for event in events if event["kind"] == "tool_call"]
+    message = str(pattern.data.get("app_build_failure_message") or "")
+    config = workflow_manager.get_config(workflow)
+    names = list(config["agents"]["agents"])
+    graph = compile_transition_rules_to_graph(
+        config["transition_graph"]["transition_rules"], initial_agent_name=agent,
+        agent_id_by_name={name: name for name in names},
+    )
+    next_agent = resolve_next_agent(
+        graph, current_agent_name=agent, context_variables=pattern.data,
+        agent_name_by_id={name: name for name in names}, participant_order=[*names, "user"],
+    )
+    assert [call["tool_name"] for call in calls] == ["review_app_build_plan", "require_app_validation_setup"]
+    if blocked:
+        assert pattern.data["app_plan_outcome"] == "blocked"
+        assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in message
+        assert not pattern.data.get("app_task_batch_items")
+        assert next_agent == "terminate"
+    else:
+        assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" not in message

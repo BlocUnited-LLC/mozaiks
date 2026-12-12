@@ -16,5 +16,4 @@
 export { PageRenderer }       from './PageRenderer.jsx';
 export { PageFrame }          from './PageFrame.jsx';
 export { SectionRenderer }    from './SectionRenderer.jsx';
-export { getPrimitive, getPrimitiveNames, PRIMITIVES } from './PrimitiveRegistry.js';
 export { usePageData }        from './usePageData.js';

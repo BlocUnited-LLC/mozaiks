@@ -66,6 +66,17 @@ async def test_generated_acceptance_fails_closed_before_staging_without_image(mo
     assert smoked["checks"][0]["details"]["blocking"] is True
 
 
+@pytest.mark.parametrize("configured", [None, "mozaiks-sandbox:local", "sha256:" + "A" * 64])
+def test_image_preflight_names_the_fix_when_no_image_id_is_configured(monkeypatch, configured):
+    if configured is None:
+        monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+    else:
+        monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", configured)
+
+    with pytest.raises(RuntimeError, match=r"MOZAIKS_APP_RUNTIME_IMAGE_ID .*scripts/run-studio\.ps1"):
+        app_runtime_smoke._preflight_generated_image()
+
+
 @pytest.mark.asyncio
 async def test_generated_acceptance_rejects_nontext_source_before_staging(monkeypatch):
     monkeypatch.setattr(

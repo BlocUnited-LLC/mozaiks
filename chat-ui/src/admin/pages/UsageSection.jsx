@@ -21,7 +21,7 @@ import {
 // ---------------------------------------------------------------------------
 
 /** Token and cost totals from the runtime usage ledger. */
-export function StatsPanel({ usageState }) {
+function StatsPanel({ usageState }) {
   const { data, loading, error } = usageState
 
   if (!data && loading) return <Spinner />
@@ -44,7 +44,7 @@ export function StatsPanel({ usageState }) {
 }
 
 /** Recent runs, each joined to its token and cost row from the usage ledger. */
-export function RunsPanel({ usageState }) {
+function RunsPanel({ usageState }) {
   const runsState = useAdminFetch('/api/admin/runs', 10000)
 
   if (!runsState.data && runsState.loading) return <Spinner />

@@ -161,7 +161,7 @@ async def test_actual_live_failure_hook_settles_only_current_owned_target(
     assert chat_after["status"] == int(WorkflowStatus.FAILED)
     assert "failed_at" in chat_after and "completed_at" not in chat_after
     assert chat_after["run_build_binding"] == chat_before["run_build_binding"]
-    assert chat_after["workflow_ui_state"]["pending_input_request"] is None
+    assert chat_after.get("workflow_ui_state") == chat_before.get("workflow_ui_state")
     assert chat_before["status"] == 0
     # Recreate the transport as after a process restart, without any live handle.
     restarted = _DummyTransport(AG2PersistenceManager())

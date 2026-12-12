@@ -20,7 +20,6 @@ from .composition.executor_registry import Executor, ExecutorRegistry, ExecutorT
 from .composition.extensions import (
     get_workflow_lifecycle_hooks,
     mount_declared_routers,
-    start_declared_services,
     stop_services,
 )
 from .composition.module_authority import (
@@ -57,10 +56,8 @@ from .readiness import (
     env_present,
     evaluate_readiness_checks,
     evaluate_readiness_requirements,
-    non_false_env,
     readiness_score,
     summarize_readiness_categories,
-    truthy_env,
 )
 
 __all__ = [
@@ -79,7 +76,6 @@ __all__ = [
     "ModuleDefinition",
     "ActionDef",
     "mount_declared_routers",
-    "start_declared_services",
     "stop_services",
     "get_workflow_lifecycle_hooks",
     "get_platform_hooks",
@@ -113,8 +109,6 @@ __all__ = [
     "env_present",
     "evaluate_readiness_checks",
     "evaluate_readiness_requirements",
-    "non_false_env",
     "readiness_score",
     "summarize_readiness_categories",
-    "truthy_env",
 ]

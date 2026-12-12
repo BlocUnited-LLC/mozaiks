@@ -178,8 +178,9 @@ acceptance. Unconfirmed container cleanup blocks export.
 Build the local validator with
 `docker build -f infra/docker/Dockerfile.preview -t mozaiks-sandbox:local .`,
 then set `MOZAIKS_APP_RUNTIME_IMAGE_ID` to the full value from
-`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. The gate never
-pulls an image automatically.
+`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. On Windows,
+`scripts/run-studio.ps1` does both from the checkout before it starts the
+backend. The gate never pulls an image automatically.
 
 **Boot.** The contained app loads the bundle with `AppLoader.load()` and applies the
 declared indexes and data migrations to its private disposable database. It registers modules
@@ -241,8 +242,9 @@ dispatch; unavailable or wrong-type response fields fail the fixture rather
 than becoming synthetic IDs. Canonical get/update/delete fixtures must bind
 their target to the observer's actual `record`. Update and delete use the
 collection's canonical record ID field. Get binds its authored request key to
-the collection's canonical read lookup field (`search_by`, otherwise a declared
-`id` field, otherwise `_id`). Setup-response IDs, literals and caller identity
+the collection's canonical read lookup field (`search_by`, otherwise the
+record id its canonical create assigns: `<entity>_id`, else `id`; a collection
+without canonical create uses `_id`). Setup-response IDs, literals and caller identity
 cannot replace these record bindings. This identity check runs during module
 contract admission, before service generation; full cross-module and role
 closure still runs against the assembled bundle.
@@ -465,8 +467,11 @@ It is neither completed nor failed. The aggregate acceptance remains `pending`
 with `passed: false` until required checks complete; an actual contract failure
 still makes it `failed`. A skipped smoke contributes no app-code repair
 diagnostic. Missing validation infrastructure must be restored before a build
-can become ready. There is no persisted-draft revalidation endpoint yet: run
-the build workflow to produce a new validated artifact; this may use model calls.
+can become ready. A saved inline refinement draft can then be revalidated with
+`POST /api/studio/build/artifacts/{artifact_version_id}/revalidate` (Studio's
+**Revalidate draft**), which reruns the Docker checks without model calls. Any
+other build must run the build workflow again to produce a new validated
+artifact; this may use model calls.
 No accepted snapshot
 digest is issued for an unverified candidate.
 
@@ -1052,6 +1057,12 @@ Authentication is required by default; only `meta.requiresAuth: false` makes a
 page public. A missing registered component reports the binding error instead of
 silently opening Chat.
 
+A generated app without sign-in (`app.json.authRequired` false) has no way to
+sign in, so AppGenerator writes `meta.requiresAuth: false` on every page that
+leaves it out (`materialize_public_page_auth`). Pages a selected pack ships and
+pages a revision carries unchanged keep their bytes. Bundle validation refuses
+a page that declares `requiresAuth: true` in such an app.
+
 Chat remains the root fallback when the app declares no root page. The explicit
 `/chat/*` and `/app/*` routes retain their core chat owner. An explicit non-root
 landing spot retains its redirect from `/`.
@@ -1115,6 +1126,8 @@ P2:
 ## Graph-bound user journeys
 
 An app can declare repeatable user journeys in `app/config/journeys.json`.
+Factory checks the optional catalog against the journey schema and matches its
+`app_id` to the saved bundle’s `app.json` `appId` during build validation.
 Regression runners and evaluators can share the declaration. The app owns
 setup, fixture data, browser sessions, and verification of the saved result.
 
@@ -1129,11 +1142,26 @@ setup, fixture data, browser sessions, and verification of the saved result.
       "start_route": "/projects",
       "starting_state": "The signed-in owner has a draft project.",
       "success_criterion": "A teammate can open the published project after reload.",
-      "graph_node_ids": ["route:route_projects"]
+      "graph_node_ids": ["route:route_projects"],
+      "audiences": [
+        {"id": "project-owner", "label": "Project owner", "description": "Needs to check which teammates can open the published project."},
+        {"id": "contributor", "label": "Contributor", "description": "Needs to find and open a teammate's published work."}
+      ]
     }
   ]
 }
 ```
+
+The optional `audiences` list contains up to eight distinct app-defined role perspectives.
+The first two entries are suggested for comparison. Keep each ID stable when
+rewording a label or description so a repeat study can select the same role.
+An omitted or empty list leaves audience selection to the consumer. These
+descriptions do not grant access or establish that a real person used the app.
+Factory's page worker emits `journeys` for the catalog it owns. On a partial
+revision Factory updates entries by journey ID against the verified source and
+appends new entries. Omitted journeys retain their positions and declarations.
+An empty audience list on an existing row preserves its role perspectives.
+Factory writes the target app ID from the run's build binding.
 
 Use the exact node IDs of the indexed app. The traversal follows incoming
 edges from changed dependencies to the journeys that cover their dependents.

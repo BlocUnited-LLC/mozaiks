@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,7 +15,6 @@ from scripts.smoke_appgenerator_live_acceptance import (
     DEFAULT_TRIGGER_EVENT_TYPE,
     DEFAULT_WORKFLOW_CAPABILITY_ID,
     SUPPORT_HANDLER_PATH,
-    SmokeContext,
     build_appgenerator_acceptance_files,
     build_appgenerator_acceptance_task_state,
     default_workflow_integration,
@@ -23,6 +23,20 @@ from scripts.smoke_appgenerator_live_acceptance import (
     validate_appgenerator_acceptance_handoff,
 )
 from tests._generated_acceptance_fixtures import stub_contained_generated_runtime
+
+
+class SmokeContext:
+    def __init__(self, initial: dict[str, Any]) -> None:
+        self.data = dict(initial)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = value
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.data)
 
 
 def _live_appgenerator_acceptance_smoke_enabled() -> bool:
@@ -162,11 +176,39 @@ async def test_appgenerator_acceptance_blocks_missing_workflow_reaction() -> Non
     assert context.get("bundle_repair_attempt_count") == 1
     assert "workflow_trigger_reaction_declared" in context.get("bundle_repair_request")
     assert resolve_export_gate(context)["allow_export"] is False
-    assert any(
-        item["gate"] == "workflow_integration"
-        and item["test"] == "workflow_trigger_reaction_declared"
-        for item in result["failed_tests"]
-    )
+    [missing] = [
+        item for item in result["failed_tests"]
+        if item["gate"] == "workflow_integration" and item["test"] == "workflow_trigger_reaction_declared"
+    ]
+    # The module declaring the workflow capability owns the reaction (mozaiks#1198 run 39).
+    assert missing["path"] == "modules/support_tickets/contracts/reactions.yaml"
+
+
+@pytest.mark.parametrize("declaring_modules", [0, 2])
+def test_reaction_diagnostic_names_no_module_unless_exactly_one_declares_the_workflow(declaring_modules) -> None:
+    integration = default_workflow_integration()
+    files = build_appgenerator_acceptance_files(integration)
+    del files["modules/support_tickets/contracts/reactions.yaml"]
+    manifest_path = "modules/support_tickets/module.yaml"
+    if declaring_modules == 0:
+        manifest = yaml.safe_load(files[manifest_path])
+        manifest["capabilities"] = [
+            capability for capability in manifest.get("capabilities") or [] if capability.get("kind") != "workflow"
+        ]
+        files[manifest_path] = yaml.safe_dump(manifest, sort_keys=False)
+    else:
+        files["modules/support_tickets_copy/module.yaml"] = files[manifest_path]
+    context = SmokeContext({
+        "generated_workflow_name": integration["workflow_name"],
+        "generated_workflow_capability_id": integration["capability_id"],
+        "generated_workflow_startup_mode": integration["startup_mode"],
+        "generated_workflow_trigger_events": integration["trigger_events"],
+    })
+
+    result = app_validation.validate_workflow_integration_contract(files, context)
+
+    [missing] = [item for item in result["failed_tests"] if item["test"] == "workflow_trigger_reaction_declared"]
+    assert missing["path"] == "modules/*/contracts/reactions.yaml"  # ambiguous: no single owner to repair
 
 
 @pytest.mark.asyncio
@@ -262,6 +304,66 @@ async def test_appgenerator_acceptance_blocks_invented_workflow_route() -> None:
     assert context.get("bundle_repair_status") == "needs_revision"
 
 
+@pytest.mark.parametrize("source", [None, "av_older", "av_pinned"])
+def test_workflow_integration_gate_requires_the_pinned_source_even_with_no_workflows(source):
+    context = {"artifact_kind": "workflow_bundle", "artifact_version_id": "av_pinned"}
+    if source:
+        context["workflow_integration_metadata"] = {"workflows": [], "source_artifact_version_id": source}
+    result = app_validation.validate_workflow_integration_contract({}, context)
+    assert result["passed"] is (source == "av_pinned")
+    if source != "av_pinned":
+        assert result["failed_tests"][0]["test"] == "workflow_integration_source"
+
+
+@pytest.mark.parametrize("external", ["platform.identity.signed_in", "hosted.billing.activated", "mozaikspay.billing.checkout"])
+def test_generated_module_emit_cannot_verify_an_external_workflow_event(external):
+    workflow = default_workflow_integration()
+    workflow["trigger_events"][0]["event_type"] = external
+    files = build_appgenerator_acceptance_files(workflow)
+    result = app_validation.validate_workflow_integration_contract(
+        files, {"workflow_integration_metadata": {"workflows": [workflow]}},
+    )
+    assert result["passed"] is False
+    assert [item["test"] for item in result["failed_tests"]] == ["workflow_trigger_external_producer_unverified"]
+
+
+def test_generated_workflows_cannot_share_the_same_event_and_capability_pair():
+    workflow = default_workflow_integration()
+    files = build_appgenerator_acceptance_files(workflow)
+    duplicate = {**workflow, "workflow_name": "Escalation"}
+    result = app_validation.validate_workflow_integration_contract(
+        files, {"workflow_integration_metadata": {"workflows": [workflow, duplicate]}},
+    )
+    assert result["passed"] is False
+    assert "workflow_trigger_duplicate_binding" in {item["test"] for item in result["failed_tests"]}
+
+
+@pytest.mark.parametrize(
+    ("target", "passes"),
+    [(DEFAULT_WORKFLOW_CAPABILITY_ID, False), ("support_tickets.list", True)],
+)
+def test_generated_event_requires_a_matching_trigger_for_workflow_reactions(target, passes):
+    workflow = default_workflow_integration()
+    files = build_appgenerator_acceptance_files(workflow)
+    path = "modules/support_tickets/contracts/reactions.yaml"
+    reactions = yaml.safe_load(files[path])
+    reactions["reactions"].append({
+        "id": "on_ticket_created",
+        "event_type": "domain.support_ticket.created",
+        "target": {"kind": "capability", "capability_id": target},
+    })
+    files[path] = yaml.safe_dump(reactions)
+    result = app_validation.validate_workflow_integration_contract(
+        files, {"workflow_integration_metadata": {"workflows": [workflow]}},
+    )
+    assert result["passed"] is passes
+    if not passes:
+        failure, = result["failed_tests"]
+        assert failure["test"] == "workflow_trigger_ambiguous_workflow_reaction"
+        assert "domain.support_ticket.created" in failure["error"]
+        assert target in failure["error"]
+
+
 @pytest.mark.asyncio
 async def test_appgenerator_acceptance_requires_deployment_artifacts_when_requested() -> None:
     integration = default_workflow_integration()
@@ -325,6 +427,7 @@ async def test_appgenerator_acceptance_blocks_integration_repair_after_global_bu
     integration = default_workflow_integration()
     files = build_appgenerator_acceptance_files(integration)
     del files["modules/support_tickets/contracts/reactions.yaml"]
+    task_state = build_appgenerator_acceptance_task_state(files)
     context = SmokeContext(
         {
             "workflow_name": "AppGenerator",
@@ -336,7 +439,11 @@ async def test_appgenerator_acceptance_blocks_integration_repair_after_global_bu
             "generated_workflow_startup_mode": integration["startup_mode"],
             "generated_workflow_trigger_events": integration["trigger_events"],
             "bundle_repair_attempt_count": 2,
-            **build_appgenerator_acceptance_task_state(files),
+            # The budget went to these tasks already; a repeat waits on the cap.
+            "bundle_repair_result": {"selected_task_ids": [
+                task["task_id"] for task in task_state["app_build_plan"]["build_tasks"]
+            ]},
+            **task_state,
         }
     )
 

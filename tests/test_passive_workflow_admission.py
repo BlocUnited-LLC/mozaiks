@@ -23,7 +23,7 @@ def admission(monkeypatch):
     doc = {
         "_id": "chat-1", "app_id": "app-1", "user_id": "user-1",
         "workflow_name": "ValueEngine", "status": 0,
-        "workflow_ui_state": {"tool_calls": {}, "pending_input_request": None},
+        "workflow_ui_state": {"tool_calls": {}},
     }
     reads = []
 
@@ -32,7 +32,6 @@ def admission(monkeypatch):
         return deepcopy(doc) if all(doc.get(k) == v for k, v in query.items()) else None
 
     pm = _FakePersistenceManager()
-    pm.pending_input_request = None
     pm._coll = AsyncMock(return_value=SimpleNamespace(find_one=find_one))
     pm.load_run_events = AsyncMock(return_value=[])
     transport = _DummyTransport(pm)
@@ -75,10 +74,9 @@ def _assert_no_execution(h):
     h.completed.assert_not_called()
     for hook in h.lifecycle.values():
         hook.assert_not_awaited()
-    assert h.pm.pending_clears == h.pm.persisted_context == h.pm.run_user_messages == []
+    assert h.pm.persisted_context == h.pm.run_user_messages == []
     assert h.pm.failed == h.pm.completed == []
     assert h.pm.status == 0
-    assert h.transport.submitted_inputs == []
 
 
 @pytest.mark.asyncio
@@ -93,8 +91,8 @@ async def test_background_passive_reopen_with_native_state_has_no_execution_outc
 
 
 @pytest.mark.asyncio
-async def test_passive_open_does_not_submit_resume_signal_to_live_callback(admission):
-    admission.transport._input_request_registries["chat-1"] = {"pending": object()}
+async def test_passive_open_does_not_resume_a_waiting_live_run(admission):
+    admission.transport.register_live_ag2_workflow_run("chat-1", object())
     result = await _background(admission)
     assert result["route"] == "passive_reopen"
     _assert_no_execution(admission)
@@ -123,8 +121,6 @@ async def test_under_lease_recheck_rejects_state_created_after_precheck(admissio
     {"workflow_ui_state": {"schema_version": 2}},
     {"workflow_ui_state": {"schema_version": "1"}},
     {"workflow_ui_state": {"unexpected_pending_state": {}}},
-    {"workflow_ui_state": {"pending_input_request": {"request_id": "pending"}}},
-    {"workflow_ui_state": {"pending_input_request": "malformed"}},
     {"workflow_ui_state": {"tool_calls": {"pending": {"awaiting_response": True}}}},
     {"workflow_ui_state": {"tool_calls": None}},
     {"workflow_ui_state": {"last_artifact": {"payload": {"private": "not for notice"}}}},

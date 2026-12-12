@@ -48,7 +48,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 import yaml
 
-from factory_app.workflows._shared.subscription_contract_context import (  # noqa: E402
+from factory_app.workflows._shared.subscription_contract_context import (
     subscription_assignment_store,
 )
 

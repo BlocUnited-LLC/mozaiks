@@ -1,36 +1,27 @@
 # Multimodal Media Capability
 
-Mozaiks treats multimodal input and generated media as an optional runtime
-capability, not as marketing-specific product logic.
+Mozaiks treats generated media as an optional runtime capability, not as
+marketing-specific product logic.
 
 ## Boundary
 
 OSS `mozaiks` owns the generic primitives:
 
 - media type classification and allowlists
-- provider-neutral `MediaInputRef` values for image, audio, video, and document inputs
 - generated media metadata through `GeneratedMediaAsset`
 - pluggable byte storage via `MediaContentStore` (local, GridFS, Azure Blob built-in)
 - harvest middleware that intercepts AG2 reply files and persists them in one call
-- AG2 adapter helpers for typed inputs and image-generation configuration
+- AG2 adapter helpers for image-generation configuration
 - workflow declarative flags that enable media behavior per agent
 - `promote_brand_asset` for the promote pattern
 
 Apps own product use cases. A marketing app can use these primitives to generate
 campaign images. A branding workflow can use the same primitives to produce logo,
-favicon, chat background, or hero-image candidates. A support app can use them to
-reason over uploaded screenshots or PDFs.
+favicon, chat background, or hero-image candidates.
 
 ## AG2 Integration
 
-AG2 1.0.0 exposes typed multimodal input factories:
-
-- `ImageInput`
-- `AudioInput`
-- `VideoInput`
-- `DocumentInput`
-
-It also exposes generated image files as binary results on agent replies.
+AG2 exposes generated image files as binary results on agent replies.
 Provider behavior differs:
 
 - OpenAI image generation uses `ImageGenerationTool` and requires
@@ -41,8 +32,6 @@ Mozaiks hides those differences behind `mozaiksai.core.media.ag2`:
 
 - `prepare_llm_config_for_media(...)`
 - `build_ag2_image_generation_tools(...)`
-- `media_input_ref_to_ag2_input(...)`
-- `attachment_to_media_input_ref(...)`
 
 The agent factory only attaches generated-image support when a workflow agent
 declares `image_generation_enabled: true` or an `image_generation` config block.
@@ -258,8 +247,7 @@ factory only knows about the three built-in backends.
 ## Persistence
 
 Chat uploads remain metadata on `ChatSessions.attachments`; attachment bytes stay
-in upload storage. For AG2 input, workflows convert eligible attachments into
-`MediaInputRef` values and then into AG2 typed inputs.
+in upload storage.
 
 Generated media must not be stored only in chat text or short-lived AG2 stream
 events. `MediaAssetStore.persist_generated_binary_result(...)` writes:

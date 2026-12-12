@@ -57,7 +57,18 @@ One-shot `app_validation` sessions have no network and publish no ports; the
 validation tool sets that purpose itself even when supplied other metadata.
 Before candidate files are staged, build validation requires a locally inspected
 immutable image ID in `MOZAIKS_APP_RUNTIME_IMAGE_ID` and runs that exact image.
-No image is pulled automatically. The Docker image filesystem is read-only;
+No image is pulled automatically. On Windows, `scripts/run-studio.ps1` and
+`scripts/run-backend.ps1` build `infra/docker/Dockerfile.preview` from the
+checkout as `mozaiks-sandbox:local` and start the backend with that image's ID,
+unless the ID is already set in the shell or `.env`
+(`scripts/validator-image.ps1`). When the operator explicitly selects
+`MOZAIKS_APP_VALIDATION_STRATEGY=docker` and no well-formed image ID is set,
+AppPlanAgent's second auto tool (`require_app_validation_setup`, which runs
+after `review_app_build_plan` in the same turn) withdraws the reviewed plan and
+ends the run with a setup message before any build task is dispatched, because
+such a build could only end unverified. Plan review stays a pure validator, so
+retry re-admission and planning-only callers are unaffected. Automatic and E2B
+strategies keep reporting a missing image at validation. The Docker image filesystem is read-only;
 generated files and build output are confined to bounded disposable tmpfs space
 as a non-root user. A missing image, unavailable sandbox or unconfirmed cleanup
 fails build validation and blocks promotion. Generated package scripts never
@@ -92,9 +103,11 @@ without declared defaults fail the smoke instead of receiving invented values.
 Restore and activation read the owned artifact through the canonical content store,
 verify its archive identity and SHA-256, and consume those same verified bytes.
 Records without this identity must be validated and saved as a new canonical
-artifact before activation. There is currently no persisted-draft revalidation
-endpoint; the build workflow must produce that new artifact. Source checks on a
-refinement alone do not certify the whole app build.
+artifact before activation. A saved inline refinement draft can be revalidated
+with `POST /api/studio/build/artifacts/{artifact_version_id}/revalidate`, which
+verifies its archive identity and reruns validation; any other record needs the
+build workflow to produce that new artifact. Source checks on a refinement alone
+do not certify the whole app build.
 One-shot validation always terminates its sandbox and returns `preview_url: null`.
 For Docker, a caller may supply a unique 32-character lowercase hexadecimal
 `allocation_id` in sandbox metadata. The adapter validates it and labels the
@@ -227,6 +240,12 @@ These identities do not change the management shell's branding.
 The canonical supervisor runs the existing platform host, shared web shell,
 and a private MongoDB in the sandbox. App files mount under `app/`, workflows
 remain beside `app/`, and deployment support files stay at workspace root.
+When the selected app record pins a workflow bundle, Studio verifies that
+exact record against the same app, owner and build registry. Studio checks the
+archive digest and mounts the declared workflows under `workflows/<name>/`.
+Missing, conflicting, or out-of-scope files block allocation. An app without a
+separate workflow bundle uses its own archive. Stop and reopen an existing
+preview to load this composition into a fresh workspace.
 The preview URL is returned only after backend, frontend, and the frontend's
 shell-config proxy pass health and target-identity checks. Status checks clear
 the URL after failure or expiry. A health check is not functional acceptance:

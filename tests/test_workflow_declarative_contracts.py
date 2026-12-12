@@ -7,7 +7,7 @@ import yaml
 from tests.import_utils import import_module_directly
 
 _workflow_manager_mod = import_module_directly("mozaiksai.core.workflow.workflow_manager")
-from mozaiksai.core.workflow.declarative import (  # noqa: E402
+from mozaiksai.core.workflow.declarative import (
     parse_agents_config,
     parse_transition_graph_config,
 )

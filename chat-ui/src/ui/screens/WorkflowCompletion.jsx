@@ -5,10 +5,6 @@
  * Receives { transition, onResolve } from TransitionScreen; context fields
  * (workflowName, summary) are read from transition.context, which TransitionScreen
  * merges from the shell's pendingTransitionContext before passing to this component.
- *
- * Direct-use props (workflowName, completionMessage, summary, onContinue,
- * continueCta) are still accepted so callers that bypass the transition system
- * continue to work.
  */
 
 import { TransitionActionPanel, TransitionActionButton, useTransitionMotion } from '@mozaiks/chat-ui/platform';
@@ -29,24 +25,13 @@ const summaryRowsOf = (summary) => {
   );
 };
 
-const WorkflowCompletion = ({
-  // Transition component contract (preferred path)
-  transition = null,
-  onResolve = null,
-  // Direct-use fallbacks (non-transition callers)
-  workflowName: workflowNameProp = 'Workflow',
-  completionMessage: completionMessageProp = null,
-  summary: summaryProp = null,
-  onContinue = null,
-  continueCta = 'Continue',
-}) => {
+const WorkflowCompletion = ({ transition = null, onResolve = null }) => {
   const ctx = transition?.context || {};
-  const workflowName = ctx.workflowName || workflowNameProp;
+  const workflowName = ctx.workflowName || 'Workflow';
   const completionMessage =
     ctx.completionMessage ||
-    completionMessageProp ||
     `Your ${workflowName} workflow has completed successfully!`;
-  const summary = ctx.summary || summaryProp;
+  const summary = ctx.summary || null;
 
   const summaryText = typeof summary === 'string' ? summary.trim() : '';
   const summaryRows = summaryRowsOf(summary);
@@ -55,13 +40,7 @@ const WorkflowCompletion = ({
   const { entered, prefersReducedMotion } = useTransitionMotion();
 
   const handleContinue = () => {
-    if (onResolve) {
-      onResolve(null);
-      return;
-    }
-    if (onContinue && typeof onContinue === 'function') {
-      onContinue();
-    }
+    onResolve?.(null);
   };
 
   return (
@@ -95,7 +74,7 @@ const WorkflowCompletion = ({
         </div>
       )}
       <TransitionActionButton
-        label={continueCta}
+        label="Continue"
         variant="primary"
         onClick={handleContinue}
       />

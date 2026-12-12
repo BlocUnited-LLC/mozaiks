@@ -13,7 +13,6 @@ from mozaiksai.control_plane.context_graph import (
 )
 from mozaiksai.core.app_context import _source_syntax
 from mozaiksai.core.app_context.context_graph import (
-    apply_semantic_annotations,
     build_context_graph_from_file_map,
     build_semantic_annotation_request,
     context_graph_parser_status,
@@ -98,7 +97,7 @@ def test_context_graph_maps_module_actions_to_handler_symbols() -> None:
     )
 
 
-def test_semantic_annotation_request_and_apply_are_advisory_metadata() -> None:
+def test_semantic_annotation_request_selects_existing_symbol_nodes() -> None:
     graph = build_context_graph_from_file_map(
         app_id="app_1",
         artifact_version_id="av_1",
@@ -111,27 +110,7 @@ def test_semantic_annotation_request_and_apply_are_advisory_metadata() -> None:
 
     request = build_semantic_annotation_request(graph=graph, max_items=10)
     item = next(item for item in request["items"] if item["contract_role"] == "module_action_handler")
-    annotated = apply_semantic_annotations(
-        graph=graph,
-        annotations=[
-            {
-                "node_id": item["node_id"],
-                "purpose": "Completes a task action request.",
-                "domain_concepts": ["task"],
-                "side_effects": ["writes_persistence"],
-                "invariants": ["Only completes an existing task."],
-                "risk_level": "medium",
-                "test_targets": ["modules/tasks/backend/test_handler.py"],
-                "confidence": 0.8,
-            }
-        ],
-    )
-
-    annotated_node = graph_node(annotated, item["node_id"])
-    semantic = annotated_node.metadata["semantic_annotation"]
-    assert semantic["source"] == "llm_advisory"
-    assert semantic["risk_level"] == "medium"
-    assert semantic["domain_concepts"] == ["task"]
+    assert graph_node(graph, item["node_id"]).node_type == GraphNodeType.SYMBOL
 
 
 def test_context_graph_catalog_and_scope_return_llm_context_packs() -> None:
@@ -187,6 +166,29 @@ def test_context_graph_catalog_ranks_product_code_before_tests() -> None:
     candidate_paths = [item["path"] for item in catalog["candidate_files"]]
     assert candidate_paths[0] == "app/modules/wallet/backend/handler.py"
     assert candidate_paths.index("app/services/payments/entitlements.py") < candidate_paths.index("tests/test_wallet_checkout.py")
+
+
+def test_bounded_scope_edges_follow_the_ranked_matches() -> None:
+    files = {
+        f"src/area{i}/report.py": "from .helper import render\n" for i in range(12)
+    }
+    files.update({f"src/area{i}/helper.py": "def render(): return 1\n" for i in range(12)})
+    target = "src/z/revenue_report.py"
+    files[target] = "from .totals import calculate\n"
+    files["src/z/totals.py"] = "def calculate(): return 1\n"
+    graph = build_context_graph_from_file_map(
+        app_id="app", artifact_version_id="v1", artifact_kind="app_bundle", file_map=files,
+    )
+    catalog = build_context_graph_catalog(
+        graph=graph, raw_user_request="revenue report", file_map=files, for_scope_selection=True,
+    )
+    assert catalog["candidate_files"][0]["path"] == target
+    assert len(catalog["matched_edges"]) <= 8
+    assert any(
+        edge["edge_type"] == "imports"
+        and graph_node(graph, edge["source_node_id"]).metadata.get("path") == target
+        for edge in catalog["matched_edges"]
+    )
 
 
 def test_context_graph_parser_status_reports_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:

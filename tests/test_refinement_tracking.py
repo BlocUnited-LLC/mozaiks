@@ -8,12 +8,6 @@ Tests cover:
     - caps intent and error strings
     - excludes None optional fields
     - handles collection insert failure without raising
-
-  get_refinement_history:
-    - returns empty list when MongoDB is not configured
-    - passes correct query to collection
-    - respects limit cap (200)
-    - returns empty list on exception
 """
 from __future__ import annotations
 
@@ -22,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from mozaiksai.control_plane.refinement_tracking import (
-    get_refinement_history,
     record_refinement_event,
 )
 
@@ -31,18 +24,12 @@ from mozaiksai.control_plane.refinement_tracking import (
 # ---------------------------------------------------------------------------
 
 
-def _make_collection(*, insert_ok: bool = True, find_docs: list | None = None) -> MagicMock:
+def _make_collection(*, insert_ok: bool = True) -> MagicMock:
     coll = MagicMock()
     if insert_ok:
         coll.insert_one = AsyncMock(return_value=None)
     else:
         coll.insert_one = AsyncMock(side_effect=RuntimeError("mongo down"))
-
-    cursor = MagicMock()
-    cursor.sort.return_value = cursor
-    cursor.limit.return_value = cursor
-    cursor.to_list = AsyncMock(return_value=find_docs or [])
-    coll.find.return_value = cursor
     return coll
 
 
@@ -174,53 +161,3 @@ class TestRecordRefinementEvent:
             )
         doc = coll.insert_one.call_args[0][0]
         assert doc["metadata"] == {"token_count": 1234}
-
-
-# ---------------------------------------------------------------------------
-# get_refinement_history
-# ---------------------------------------------------------------------------
-
-
-class TestGetRefinementHistory:
-    @pytest.mark.asyncio
-    async def test_returns_empty_when_no_collection(self):
-        with patch(
-            "mozaiksai.control_plane.refinement_tracking._get_collection",
-            return_value=None,
-        ):
-            result = await get_refinement_history(app_id="app-1")
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_queries_by_app_id(self):
-        docs = [{"event_kind": "classified", "app_id": "app-1"}]
-        coll = _make_collection(find_docs=docs)
-        with _mock_get_collection(coll):
-            result = await get_refinement_history(app_id="app-1")
-        assert result == docs
-        query = coll.find.call_args[0][0]
-        assert query["app_id"] == "app-1"
-
-    @pytest.mark.asyncio
-    async def test_adds_request_id_filter_when_provided(self):
-        coll = _make_collection(find_docs=[])
-        with _mock_get_collection(coll):
-            await get_refinement_history(app_id="app-1", request_id="req-1")
-        query = coll.find.call_args[0][0]
-        assert query["request_id"] == "req-1"
-
-    @pytest.mark.asyncio
-    async def test_limit_capped_at_200(self):
-        coll = _make_collection(find_docs=[])
-        with _mock_get_collection(coll):
-            await get_refinement_history(app_id="app-1", limit=9999)
-        cursor = coll.find.return_value
-        cursor.limit.assert_called_with(200)
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_on_exception(self):
-        coll = MagicMock()
-        coll.find.side_effect = RuntimeError("mongo down")
-        with _mock_get_collection(coll):
-            result = await get_refinement_history(app_id="app-1")
-        assert result == []

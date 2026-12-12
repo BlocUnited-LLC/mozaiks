@@ -12,6 +12,7 @@ from mozaiksai.control_plane import (
     load_refinement_harness,
     load_selected_refinement_harness,
 )
+from mozaiksai.control_plane.schema import AG2_CHECKPOINT_OUTPUT_CONTRACTS
 
 
 def test_load_default_factory_refinement_harness() -> None:
@@ -35,12 +36,11 @@ def test_load_default_factory_refinement_harness() -> None:
     assert request_intake is not None
     assert request_intake.mode == "ag2_structured_agent"
     assert request_intake.prompt_id == "change_classifier_system"
-    assert request_intake.output_contract == "ChangeClassifierResult"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[request_intake.event] == "ChangeClassifierResult"
     assert request_intake.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
         "get_app_intelligence_context",
-        "get_stale_artifact_families",
     ]
     route = pack.checkpoint_by_event("route_requested")
     assert route is not None
@@ -54,7 +54,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert scope is not None
     assert scope.mode == "ag2_structured_agent"
     assert scope.prompt_id == "coding_scope_selection_system"
-    assert scope.output_contract == "ScopeProposal"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[scope.event] == "ScopeProposal"
     assert scope.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
@@ -70,7 +70,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert coding is not None
     assert coding.mode == "ag2_structured_agent"
     assert coding.prompt_id == "coding_refinement_system"
-    assert coding.output_contract == "CodingWorkerPlan"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[coding.event] == "CodingWorkerPlan"
     assert coding.tool_ids == [
         "get_revision_context",
         "get_artifact_summary",
@@ -95,7 +95,6 @@ def test_load_default_factory_refinement_harness() -> None:
         "search_app_source_context",
         "read_app_source_file",
         "get_related_app_source_files",
-        "get_stale_artifact_families",
         "get_contract_surface_context",
         "get_carry_forward_candidates",
         "read_artifact_file",
@@ -104,7 +103,7 @@ def test_load_default_factory_refinement_harness() -> None:
     assert contract_surface_checkpoint is not None
     assert contract_surface_checkpoint.mode == "ag2_structured_agent"
     assert contract_surface_checkpoint.prompt_id == "contract_surface_selection_system"
-    assert contract_surface_checkpoint.output_contract == "ContractSurfaceClassification"
+    assert AG2_CHECKPOINT_OUTPUT_CONTRACTS[contract_surface_checkpoint.event] == "ContractSurfaceClassification"
     assert contract_surface_checkpoint.tool_ids == [
         "get_contract_surface_context",
         "get_app_intelligence_context",
@@ -125,7 +124,7 @@ def test_load_selected_refinement_harness_uses_app_override(tmp_path: Path) -> N
             {
                 "control_plane": {
                     "enabled": True,
-                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-nano"}},
+                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-mini"}},
                 }
             }
         ),
@@ -187,7 +186,7 @@ def test_load_selected_refinement_harness_extends_default_with_overlay(tmp_path:
             {
                 "control_plane": {
                     "enabled": True,
-                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-nano"}},
+                    "classifier": {"enabled": True, "llm_config": {"model": "gpt-5-mini"}},
                 }
             }
         ),
@@ -632,7 +631,7 @@ def test_control_plane_routes_reject_duplicated_impact_fields(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("override", "api_type", "model"),
     [(None, "google", "gemini-3.8-flash"), ("gemini", "google", "gemini-3.8-flash"),
-     ("openai", "openai", "gpt-5-nano")],
+     ("openai", "openai", "gpt-6-luna")],
 )
 def test_workspace_model_override_applies_to_refinement_profiles(override, api_type, model):
     from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
