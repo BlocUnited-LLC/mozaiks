@@ -9,8 +9,8 @@ import { chromium } from '@playwright/test';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(shell);
 
-async function fixture(t, { strict = false, holdRegistry = false, holdDetails = false, view = 'detail', expectedBuildRegistryId = null, noRegistry = false, reviewPage = false } = {}) {
-  const state = { holdRegistry, holdDetails, noRegistry, failOverview: false, revision: 1 };
+async function fixture(t, { strict = false, holdRegistry = false, holdDetails = false, view = 'detail', expectedBuildRegistryId = null, noRegistry = false, reviewPage = false, designFallback = false } = {}) {
+  const state = { holdRegistry, holdDetails, noRegistry, failOverview: false, designStatus: 200, wrongDesign: false, revision: 1 };
   const requests = [];
   const pending = [];
   const bundle = await build({
@@ -18,8 +18,14 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import {useAppStudioData} from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/useAppStudioData.js'))};
-      ${reviewPage ? `import {BrowserRouter, Routes, Route, useNavigate} from 'react-router-dom';
+      ${reviewPage ? `import {BrowserRouter, Routes, Route, useNavigate, useParams, useSearchParams} from 'react-router-dom';
       import Review from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppBuildReviewPage.jsx'))};` : ''}
+      ${designFallback ? `import ProjectDocumentWorkspace from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx'))};
+      function ProjectDocuments() {
+        const {appId} = useParams();
+        const [query] = useSearchParams();
+        return <main><h1>Project documents</h1><ProjectDocumentWorkspace appId={appId} artifactVersionId={query.get('document')}/></main>;
+      }` : ''}
       window.fixtureToken = 'fixture-token';
       window.mozaiksAuth = {getAccessToken: () => window.fixtureToken};
       window.calls = [];
@@ -45,7 +51,7 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
         return <>
           <button onClick={() => { setAppId('app-b'); ${reviewPage ? "navigate('/apps/app-b/activity');" : ''} }}>Open B</button>
           <button onClick={() => setMounted(false)}>Leave</button>
-          {mounted ? ${reviewPage ? '<Routes><Route path="/apps/:appId/activity" element={<Review/>}/></Routes>' : '<Data appId={appId}/>'} : <p>Left</p>}
+          {mounted ? ${reviewPage ? '<Routes><Route path="/apps/:appId/activity" element={<Review/>}/>' + (designFallback ? '<Route path="/apps/:appId/building" element={<ProjectDocuments/>}/>' : '') + '</Routes>' : '<Data appId={appId}/>'} : <p>Left</p>}
         </>;
       }
       createRoot(document.getElementById('root')).render(${strict ? '<React.StrictMode>' : ''}${reviewPage ? '<BrowserRouter>' : ''}<App/>${reviewPage ? '</BrowserRouter>' : ''}${strict ? '</React.StrictMode>' : ''});
@@ -58,12 +64,15 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
       const stubs = {
         '@mozaiks/chat-ui': 'export const UIToolRenderer=({event})=><output data-testid="workbench">{event.payload.target_app_id}:{event.payload.artifact_version_id}</output>;',
         '@mozaiks/chat-ui/hooks/useWorkflowStart.js': 'export const useWorkflowStart=()=>({startWorkflow:()=>{throw Error("No workflow runs in this fixture");},starting:false,error:null});',
+        '@mozaiks/chat-ui/context/ChatUIContext': 'const actor={user:{id:"fixture-owner"},config:{appId:"fixture-host"}}; export const useChatUI=()=>actor;',
+        './RefinementControls.jsx': 'export default function Controls(){throw Error("Unexpected revision UI");}',
         '@mozaiks/chat-ui/workspace': 'export const WorkspaceLayout=({children})=><main>{children}</main>;',
         '../../ui/components/StudioShared.jsx': `export const ActionButton=({children,...props})=><button {...props}>{children}</button>;
           export const StudioErrorState=({title,message})=><p role="alert">{title}: {message}</p>;
           export const StudioInlineEmptyState=({title})=><p>{title}</p>;
           export const StudioLoadingState=({label})=><p>{label}</p>;
-          export const Panel=({children})=><section>{children}</section>; export const StatusPill=({children})=><span>{children}</span>;`,
+          export const Panel=({children})=><section>{children}</section>; export const StatusPill=({children})=><span>{children}</span>;
+          export const LinkButton=({children,to})=><a href={to}>{children}</a>;`,
         './CarryForwardReportSummary.jsx': 'export default function Report(){return null;}',
         './GenesisImportReview.jsx': 'export default function Genesis(){throw Error("Unexpected Genesis entry");}',
         './AppStudioChrome.jsx': 'export const formatDateTimeLabel=value=>value; export default function Hero({title,appId}){return <h1 data-app={appId}>{title}</h1>;}',
@@ -101,7 +110,25 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
       } else if (url.pathname === '/api/admin/usage') {
         res.end(JSON.stringify({totals:{total_tokens:state.revision*10}}));
       } else if (url.pathname === '/api/studio/build/history') {
-        res.end(JSON.stringify({artifact_versions: [state.revision, 0].map(version => ({id: `${app}-v${version}`,version_number:version,created_at:'today'}))}));
+        res.end(JSON.stringify({artifact_versions: [state.revision, 0].map(version => ({
+          id: `${app}-v${version}`, version_number:version, created_at:'today',
+          ...(designFallback ? {
+            app_id: app, build_family: 'app_bundle', lifecycle_status: 'draft',
+            validation_status: version ? 'pending' : 'passed', app_validation_status: version ? 'pending' : 'passed',
+            canonical_inputs_version: {design_docs: `${app}-design-v${version}`},
+          } : {}),
+        }))}));
+      } else if (designFallback && url.pathname === '/api/studio/apps/app-a/documents/app-a-design-v1') {
+        res.statusCode = state.designStatus;
+        res.end(JSON.stringify({
+          dashboard_app_id: 'app-a', dependencies: [], routes: [],
+          artifact_version: {id: state.wrongDesign ? 'app-a-design-latest' : 'app-a-design-v1',
+            build_family: 'design_docs', version_number: state.wrongDesign ? 4 : 1,
+            lifecycle_status: 'current', commit_metadata: {metadata: {summary_payload: {
+              overview: state.wrongDesign ? 'Unrequested latest design' : 'Exact saved Reading List design',
+            }}},
+          },
+        }));
       } else if (/\/api\/studio\/build\/artifacts\/[^/]+\/bundle$/.test(url.pathname)) {
         const id = url.pathname.split('/')[5];
         res.end(JSON.stringify({artifact_version_id:id,app_id:app,build_family:'app_bundle',
@@ -294,6 +321,38 @@ test('the actual Review route uses bounded reads and retains saved-version selec
   assert.ok(requests.every(row => row.auth === 'Bearer fixture-token'));
 });
 
+
+test('first unverified app links to its exact saved design through Project Documents', async t => {
+  const {page, requests, state} = await fixture(t, {reviewPage:true, designFallback:true});
+  const design = page.getByRole('link', {name:'View saved design', exact:true});
+  await design.waitFor();
+  assert.equal(await design.getAttribute('href'), '/apps/app-a/building?document=app-a-design-v1');
+  assert.equal(await page.getByText('The app is not running yet.', {exact:false}).count(), 1);
+  await page.getByLabel('Starting version').selectOption('app-a-v0');
+  await design.waitFor({state:'hidden'});
+  await page.getByLabel('Starting version').selectOption('app-a-v1');
+  await design.click();
+  await page.getByRole('heading', {name:'Project documents', exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('document'), 'app-a-design-v1');
+  await page.getByText('Exact saved Reading List design', {exact:true}).waitFor();
+  await page.getByText(/^Version 1/).waitFor();
+  assert.equal(requests.filter(row => row.path === '/api/studio/apps/app-a/documents/app-a-design-v1'
+    && row.auth === 'Bearer fixture-token').length, 1);
+
+  state.wrongDesign = true;
+  await page.reload();
+  await page.getByRole('alert').filter({hasText:'does not match the selected version'}).waitFor();
+  assert.equal(await page.getByText('Unrequested latest design').count(), 0);
+
+  for (const status of [403, 404]) {
+    state.designStatus = status;
+    state.wrongDesign = false;
+    await page.reload();
+    await page.getByRole('alert').filter({hasText:'unavailable to this account'}).waitFor();
+    assert.equal(await page.getByText('Exact saved Reading List design').count(), 0);
+  }
+  assert.equal(requests.filter(row => row.path.includes('/sandbox') || row.path.includes('/workflows/trigger')).length, 0);
+});
 
 test('Usage retains metering, runs and chat totals with only its required authenticated reads', async t => {
   const {page, state, requests, waitForData} = await fixture(t, {strict:true, view:'usage'});
