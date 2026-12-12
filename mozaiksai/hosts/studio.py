@@ -6326,6 +6326,7 @@ async def _verify_empty_preview_workflow(
         require_workflow_bundle_provenance,
     )
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+    from mozaiksai.core.validation.compilation_inputs import record_build_binding
 
     binding = require_workflow_bundle_provenance(workflow)
     stored = workflow.commit_metadata.metadata
@@ -6335,13 +6336,12 @@ async def _verify_empty_preview_workflow(
             or any(stored.get(k) is not None for k in ("artifact_path", "content_ref", "content_digest", "content_backend", "workspace_dir"))
             or any((path.casefold() + "/").startswith(("workflows/", "app/workflows/")) for path in files)):
         raise ValueError("The workflow-free export conflicts with the recorded workspace")
-    # A later refinement can pin an earlier workflow. Compare upstream design
-    # inputs only when the two exports were produced within the same genesis.
-    if (binding.phase == "genesis" and app_record.commit_metadata.metadata.get("phase") == "genesis"
-            and app_record.commit_metadata.metadata.get("build_id") == binding.build_id
-            and any(app_record.canonical_inputs_version.get(k) != workflow.canonical_inputs_version.get(k)
-                    for k in ("design_docs", "subscription_contract"))):
-        raise ValueError("The app and workflow disagree on the inputs to their genesis build")
+    app_binding = record_build_binding(app_record)
+    if app_binding.phase == "genesis" and (
+        binding != app_binding or any(app_record.canonical_inputs_version.get(k) != workflow.canonical_inputs_version.get(k)
+                                      for k in ("design_docs", "subscription_contract"))
+    ):
+        raise ValueError("The workflow does not belong to the app's original build and inputs")
     sessions = await _PERSISTENCE_MANAGER._coll()
     source = await sessions.find_one({
         "_id": workflow.source_chat_id, "app_id": host_app_id, "user_id": owner_user_id,

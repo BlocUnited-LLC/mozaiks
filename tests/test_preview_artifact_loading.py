@@ -154,7 +154,7 @@ def test_pinned_workflow_cannot_occupy_workspace_registry(pinned_workflow):
     None, "autonomous", "wrong_host", "wrong_owner", "other_build", "changed_input", "no_approval",
     "changed_selection", "nonempty_plan", "nonempty_dispatch", "nonempty_manifest", "content_ref",
     "claimed_path", "foreign_bundle", "nonempty_catalog", "app_workflow",
-    "retained_pin", "guided_not_required", "workflow_registry", "registry_digest", "source_registry",
+    "other_genesis", "refinement_into_genesis", "retained_pin", "guided_not_required", "workflow_registry", "registry_digest", "source_registry",
     "export_ready", "validation_failed", "validation_claimed", "malformed_review", "nested_app_workflow",
 ])
 async def test_preview_verifies_a_recorded_no_workflow_selection(studio, monkeypatch, bundle, damage):
@@ -201,6 +201,11 @@ async def test_preview_verifies_a_recorded_no_workflow_selection(studio, monkeyp
         source["user_id"] = "another-owner"
     elif damage == "other_build":
         source["run_build_binding"]["build_id"] = "another-build"
+    elif damage in ("other_genesis", "refinement_into_genesis"):
+        revised = {**binding, "build_id": "independent-build",
+                   "phase": "genesis" if damage == "other_genesis" else "refinement"}
+        source["run_build_binding"] = revised
+        workflow.commit_metadata.metadata.update(revised)
     elif damage == "changed_input":
         workflow.canonical_inputs_version["design_docs"] = "another-design"
     elif damage == "no_approval":
