@@ -1,5 +1,6 @@
 import hashlib
 import zipfile
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -146,6 +147,123 @@ def test_pinned_workflow_cannot_occupy_workspace_registry(pinned_workflow):
     workflow, _ = pinned_workflow
     with pytest.raises(ValueError, match="reserved"):
         artifact_bundle.add_preview_workflow_files({}, workflow, {"workflows": [{"workflow_name": "extended_orchestration"}]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [
+    None, "autonomous", "wrong_host", "wrong_owner", "other_build", "changed_input", "no_approval",
+    "changed_selection", "nonempty_plan", "nonempty_dispatch", "nonempty_manifest", "content_ref",
+    "claimed_path", "foreign_bundle", "nonempty_catalog", "app_workflow",
+    "other_genesis", "refinement_into_genesis", "retained_pin", "guided_not_required", "workflow_registry", "registry_digest", "source_registry",
+    "export_ready", "validation_failed", "validation_claimed", "malformed_review", "nested_app_workflow",
+])
+async def test_preview_verifies_a_recorded_no_workflow_selection(studio, monkeypatch, bundle, damage):
+    from factory_app.workflows._shared.workflow_integration import (
+        extract_workflow_integration_metadata_from_bundle_entries,
+    )
+    from factory_app.workflows.AgentGenerator.tools.pattern_selection import selection_fingerprint
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    module, _ = studio
+    app, archive = bundle
+    app.commit_metadata.author_user_id = "owner"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("bundle/app.json", "{}")
+        if damage == "app_workflow":
+            output.writestr("bundle/workflows/Other/orchestrator.yaml", "name: Other")
+        elif damage == "nested_app_workflow":
+            output.writestr("bundle/app/workflows/Other/orchestrator.yaml", "name: Other")
+    app.files_manifest[0].sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+    app.canonical_inputs_version = {"workflow_bundle": "workflow", "design_docs": "design"}
+    binding = {k: app.commit_metadata.metadata[k] for k in ("phase", "build_registry_id", "target_app_id", "build_id")}
+    pack_name = "Human readable name"
+    selection = {"pack_name": pack_name, "workflows": [], "is_multi_workflow": False, "pack_partition_reason": "No AI"}
+    review = {"review_id": "review-one", "status": "approved", "selection_hash": selection_fingerprint(selection)}
+    if damage == "autonomous":
+        review["status"] = "not_required"
+    workflow = BuildRecord(
+        id="workflow", app_id=app.app_id, build_family="workflow_bundle", build_key=pack_name,
+        version_number=1, lineage_root_id="workflow", lifecycle_status="current",
+        source_chat_id="generation", source_workflow="AgentGenerator", canonical_inputs_version={"design_docs": "design"},
+        commit_metadata={"author_user_id": "owner", "source_chat_id": "generation", "source_workflow": "AgentGenerator",
+                         "metadata": {**binding, "artifact_path": None, "workflow_name": pack_name,
+                                      "workflow_integration_metadata": extract_workflow_integration_metadata_from_bundle_entries([], bundle_name=pack_name),
+                                      "workflow_plan_review": deepcopy(review)}},
+    )
+    source = {"_id": "generation", "user_id": "owner", "app_id": "factory", "workflow_name": "AgentGenerator",
+              "status": 1, "workflow_review_outcome": "no_workflows", "artifact_version_id": workflow.id,
+              "run_build_binding": binding.copy(), "PatternSelection": selection, "workflow_plan_review": review,
+              "coding_participation": "autonomous" if damage == "autonomous" else "guided", "workflows_spec": [],
+              "workflow_bundle_export_outcome": "blocked", "workflow_bundle_validation_status": None}
+    if damage == "wrong_host":
+        source["app_id"] = "another-host"
+    elif damage == "wrong_owner":
+        source["user_id"] = "another-owner"
+    elif damage == "other_build":
+        source["run_build_binding"]["build_id"] = "another-build"
+    elif damage in ("other_genesis", "refinement_into_genesis"):
+        revised = {**binding, "build_id": "independent-build",
+                   "phase": "genesis" if damage == "other_genesis" else "refinement"}
+        source["run_build_binding"] = revised
+        workflow.commit_metadata.metadata.update(revised)
+    elif damage == "changed_input":
+        workflow.canonical_inputs_version["design_docs"] = "another-design"
+    elif damage == "no_approval":
+        source["workflow_plan_review"]["status"] = "pending"
+    elif damage == "changed_selection":
+        selection["pack_partition_reason"] = "Edited after review"
+    elif damage == "nonempty_plan":
+        selection["workflows"] = [{"name": "Hidden"}]
+    elif damage == "nonempty_dispatch":
+        source["workflows_spec"] = [{"name": "Hidden"}]
+    elif damage == "nonempty_manifest":
+        workflow.files_manifest = app.files_manifest.copy()
+    elif damage == "content_ref":
+        workflow.commit_metadata.metadata["content_ref"] = "another-object"
+    elif damage == "claimed_path":
+        workflow.commit_metadata.metadata["artifact_path"] = "../outside.zip"
+    elif damage == "foreign_bundle":
+        source["artifact_version_id"] = "some-other-record"
+    elif damage == "nonempty_catalog":
+        workflow.commit_metadata.metadata["workflow_integration_metadata"]["primary_workflow"] = {"workflow_name": "Hidden"}
+    elif damage == "retained_pin":
+        app.commit_metadata.metadata.update(phase="refinement", build_id="later-build")
+        app.canonical_inputs_version["design_docs"] = "later-design"
+        workflow.lifecycle_status = "superseded"
+    elif damage == "guided_not_required":
+        review["status"] = workflow.commit_metadata.metadata["workflow_plan_review"]["status"] = "not_required"
+    elif damage == "workflow_registry":
+        workflow.commit_metadata.metadata["workflow_registry"] = {"entrypoints": []}
+    elif damage == "registry_digest":
+        workflow.commit_metadata.metadata["workflow_registry_sha256"] = "a" * 64
+    elif damage == "source_registry":
+        source["workflow_registry"] = {"entrypoints": []}
+    elif damage == "export_ready":
+        source["workflow_bundle_export_outcome"] = "ready"
+    elif damage == "validation_failed":
+        workflow.validation_status = "failed"
+    elif damage == "validation_claimed":
+        source["workflow_bundle_validation_status"] = "passed"
+    elif damage == "malformed_review":
+        source["workflow_plan_review"] = "approved"
+
+    def find_source(query, projection):
+        if all(source.get(k) == v for k, v in query.items()):
+            return {k: source[k] for k in projection if k in source}
+        return None
+
+    sessions = SimpleNamespace(find_one=AsyncMock(side_effect=find_source))
+    monkeypatch.setattr(_PERSISTENCE_MANAGER, "_coll", AsyncMock(return_value=sessions))
+    records = {app.id: app, workflow.id: workflow}
+    reader = AsyncMock(side_effect=lambda *, app_id, build_record_id: records[build_record_id])
+    monkeypatch.setattr(module, "get_artifact_store", lambda: SimpleNamespace(get_build_record=reader))
+    if damage in (None, "autonomous", "retained_pin"):
+        assert await module._resolve_preview_artifact(None, app.id, "registry_tracker") == ("tracker", {"app.json": "{}"})
+        sessions.find_one.assert_awaited_once()
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            await module._resolve_preview_artifact(None, app.id, "registry_tracker")
+        assert rejected.value.status_code == 422
 
 
 @pytest.mark.asyncio

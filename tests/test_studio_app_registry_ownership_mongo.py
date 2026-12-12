@@ -675,6 +675,108 @@ async def test_promotion_cannot_activate_a_superseded_build(registry_host):
     assert await host.collection.find_one({"app_id": "owned-app"}) == before
 
 
+@pytest.mark.parametrize("case", ["success", "changed_step", "owner_conversation", "pending_review",
+                                  "newer_attempt", "gate_failed", "lost_ack", "open_tool", "truncated_view"])
+async def test_recover_saved_genesis_requires_current_owner_and_verified_files(registry_host, monkeypatch, case):
+    from factory_app.workflows._shared.platform import saved_genesis_workbench
+    from factory_app.workflows.AppGenerator.tools import recover_saved_bundle as export_module
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    host = registry_host
+    run = {"build_id": "first", "phase": "genesis", "workflow_sequence": "build",
+           "active_chat_id": "design", "active_workflow_id": "DesignDocs"}
+    record = (await host.service.create_app_record(
+        owner_user_id="alice", app_id="generated", chat_app_id="host", status="building",
+        active_chat_id="design", active_workflow_id="DesignDocs", current_build_run=run,
+    ))["app"]
+    sessions = host.collection.database["ChatSessions"]
+    async def collection(name="ChatSessions"):
+        return host.collection.database[name]
+    monkeypatch.setattr(_PERSISTENCE_MANAGER, "_coll", collection)
+    monkeypatch.setattr(host.service.repo, "_pm", _PERSISTENCE_MANAGER, raising=False)
+    now = datetime.now(UTC)
+    binding = {"build_registry_id": record["build_registry_id"], "target_app_id": "generated",
+               "build_id": "first", "phase": "genesis"}
+    common = {"app_id": "host", "user_id": "alice", "run_build_binding": binding,
+              "journey_key": "build", "journey_instance_id": "journey", "journey_total_steps": 11,
+              "session_router_session_id": "session_router::host::alice::generated"}
+    await host.collection.database.SessionRouterState.insert_one({
+        "_id": common["session_router_session_id"], "app_id": "host", "user_id": "alice", "target_app_id": "generated",
+        "journey_instance_id": "journey", "journey_key": "build", "journey_total_steps": 11, "journey_position": 4,
+        "current_workflow_id": "DesignDocs", "current_chat_id": "design", "sequence_status": "in_progress", "lifecycle_state": "active",
+    })
+    source = {"_id": "generator", **common, "created_at": now - timedelta(minutes=2),
+              "failed_at": now - timedelta(minutes=1), "status": 2, "workflow_name": "AppGenerator", "journey_position": 7,
+              "app_task_batch_status": "completed", "app_assembly_status": "passed",
+              "app_bundle_acceptance_status": "pending", "app_bundle_export_outcome": "blocked"}
+    await sessions.insert_many([source, {"_id": "design", **common, "created_at": now,
+                                         "status": 0, "workflow_name": "DesignDocs", "journey_position": 4}])
+    stage = AsyncMock(return_value={"artifact_version_id": "saved", "bundle_path": "verified/path"})
+    prepare = AsyncMock()
+    monkeypatch.setattr(saved_genesis_workbench, "prepare_saved_genesis_workbench", prepare)
+    publish = AsyncMock()
+    monkeypatch.setattr(saved_genesis_workbench, "publish_saved_genesis_workbench", publish)
+    monkeypatch.setattr(export_module, "stage_saved_genesis_bundle", stage)
+    path = "/api/apps/host/chats/design/recover-saved-app"
+    alice = host.headers("alice")
+    assert (await host.http.post(path)).status_code == 401
+    assert (await host.http.post(path, headers=host.headers("bob"))).status_code == 404
+    assert (await host.http.get(path, headers=alice)).json() == {"available": True}
+    if case == "changed_step":
+        await sessions.update_one({"_id": "design"}, {"$set": {"design_docs_artifact_version_id": "new-design"}})
+    elif case == "owner_conversation":
+        await sessions.update_one({"_id": "design"}, {"$push": {"messages": {"role": "user", "content": "My change"}}})
+    elif case == "pending_review":
+        await sessions.update_one({"_id": "design"}, {"$set": {"workflow_ui_state.pending_input_request": {"id": "review"}}})
+    elif case == "newer_attempt":
+        await sessions.insert_one({**source, "_id": "another", "created_at": now + timedelta(seconds=1)})
+    elif case == "open_tool":
+        await sessions.update_one({"_id": "generator"}, {"$set": {"workflow_ui_state.tool_calls": {"tool": {}}}})
+    elif case == "truncated_view":
+        prepare.side_effect = ValueError("Incomplete workbench projection")
+    elif case == "gate_failed":
+        stage.side_effect = ValueError("Docker validation failed")
+    elif case == "lost_ack":
+        update = host.service.update_build_status
+        monkeypatch.setattr(host.service, "update_build_status", AsyncMock(return_value={"success": False}))
+        assert (await host.http.post(path, headers=alice)).status_code == 409
+        monkeypatch.setattr(host.service, "update_build_status", update)
+    result = await host.http.post(path, headers=alice)
+    if case in {"changed_step", "owner_conversation", "pending_review", "newer_attempt", "gate_failed", "open_tool", "truncated_view"}:
+        assert result.status_code == (409 if case in {"gate_failed", "open_tool", "truncated_view"} else 404)
+        assert (await sessions.find_one({"_id": "design"}))["status"] == 0
+        assert (await host.collection.find_one({"app_id": "generated"}))["active_chat_id"] == "design"
+        cursor = await host.collection.database.SessionRouterState.find_one({"_id": common["session_router_session_id"]})
+        assert cursor["current_chat_id"] == "design"
+        if case == "open_tool":
+            stage.assert_not_awaited()
+        publish.assert_not_awaited()
+        return
+    assert result.status_code == 200, result.text
+    assert result.json() == {"artifact_version_id": "saved", "target_app_id": "generated",
+                             "source_chat_id": "generator", "build_id": "first", "build_registry_id": record["build_registry_id"]}
+    assert (await sessions.find_one({"_id": "design"}))["status"] == 2
+    current = (await host.collection.find_one({"app_id": "generated"}))["current_build_run"]
+    assert (current["build_id"], current["status"], current["artifact_version_id"]) == ("first", "review", "saved")
+    cursor = await host.collection.database.SessionRouterState.find_one({"_id": common["session_router_session_id"]})
+    assert (cursor["current_chat_id"], cursor["journey_position"], cursor["sequence_status"]) == ("generator", 7, "in_progress")
+    assert prepare.await_args.kwargs["artifact_version_id"] == "saved"
+    stage.reset_mock()
+    assert (await host.http.post(path, headers=alice)).json() == result.json()
+    # Both the retired design and the recovered passive generation are history.
+    from mozaiksai.hosts import studio
+
+    for workflow, chat in (("DesignDocs", "design"), ("AppGenerator", "generator")):
+        request = studio.WorkflowTriggerRequest(workflow_id=workflow, trigger_source="manual", source_chat_id=chat)
+        with pytest.raises(ValueError, match="owned retryable failed run|saved build for review"):
+            await studio._failed_workflow_retry_contribution(request, principal=None, app_id="host", user_id="alice")
+    reopened = "/api/apps/host/chats/generator/recover-saved-app"
+    assert (await host.http.get(reopened, headers=alice)).json() == {"available": True, "published": True}
+    assert (await host.http.post(reopened, headers=host.headers("bob"))).status_code == 404
+    assert (await host.http.post(reopened, headers=alice)).json() == result.json()
+    stage.assert_not_awaited()
+
+
 async def test_inline_refinement_does_not_inherit_previous_chat(registry_host):
     host = registry_host
     record = (await host.service.create_app_record(

@@ -126,13 +126,6 @@ _SUPPORT_CROSS_MODULE_EMIT = (
 # Runtime failures (smoke or action sweep) a pack is known to have, by check id,
 # with the reason. The proof fails when one stops failing, so this list only shrinks.
 KNOWN_RUNTIME_FAILURES: dict[str, dict[str, str]] = {
-    "social": {
-        "crud.user_posts.posts.a_delete": (
-            "delete_post has the canonical delete name but soft-deletes (status deleted, record "
-            "kept). The data contract cannot declare a soft-delete lifecycle, so the smoke's "
-            "canonical delete check expects the record gone."
-        ),
-    },
     "support": {
         f"event.support.create_support_request.domain.messages.{event}": _SUPPORT_CROSS_MODULE_EMIT
         for event in ("thread_created", "message_sent")
@@ -234,11 +227,6 @@ def _matches_known_runtime_failure(row: dict[str, Any]) -> bool:
     check, message = row.get("check"), row.get("message")
     if not isinstance(message, str) or row.get("details", {}) != {}:
         return False
-    if check == "crud.user_posts.posts.a_delete":
-        return row.get("path") == "modules/user_posts/backend/repo.py" and re.fullmatch(
-            r"user_posts\.delete_post as user A returned 200 but record 'pst_[0-9a-f]{32}' is still stored\.",
-            message,
-        ) is not None
     if check in {
         "event.support.create_support_request.domain.messages.thread_created",
         "event.support.create_support_request.domain.messages.message_sent",
@@ -647,6 +635,9 @@ async def _prove(pack_id: str, mongo: Any, tmp_path: Path) -> None:  # noqa: F81
     )
 
     known = _assert_runtime_results(pack_id, [*rows, *swept])
+    if pack_id == "social":
+        delete_statuses = [row["status"] for row in rows if row["check"] == "crud.user_posts.posts.a_delete"]
+        assert delete_statuses == ["passed"], f"Expected one successful User Posts delete check, got {delete_statuses}"
 
     receipt = {
         "schema_version": "mozaiks.pack_proof.v1",
@@ -754,14 +745,19 @@ async def test_unconfigured_managed_pack_cannot_count_as_successful_execution(pa
         _assert_runtime_results(pack_id, result["results"])
 
 
-def _known_failure_rows(pack_id: str) -> list[dict[str, Any]]:
-    if pack_id == "social":
-        return [{
-            "check": "crud.user_posts.posts.a_delete", "status": "failed",
-            "path": "modules/user_posts/backend/repo.py",
-            "message": "user_posts.delete_post as user A returned 200 but record "
-                       "'pst_0123456789abcdef0123456789abcdef' is still stored.",
-        }]
+@pytest.mark.parametrize("check,message", [
+    ("crud.user_posts.posts.a_delete", "user_posts.delete_post as user A returned 200 but record "
+                                      "'pst_0123456789abcdef0123456789abcdef' is still stored."),
+    ("crud.user_posts.posts.a_create", "The handler returned 500 EXECUTION_ERROR."),
+])
+def test_social_crud_must_pass(check, message):
+    row = {"check": check, "path": "modules/user_posts/backend/repo.py", "message": message}
+    assert _assert_runtime_results("social", [{**row, "status": "passed"}]) == {}
+    with pytest.raises(AssertionError, match="social fails at runtime"):
+        _assert_runtime_results("social", [{**row, "status": "failed"}])
+
+
+def _known_support_failure_rows() -> list[dict[str, Any]]:
     return [{
         "check": f"event.support.create_support_request.domain.messages.{event}", "status": "failed",
         "path": "modules/support/module.yaml",
@@ -772,15 +768,13 @@ def _known_failure_rows(pack_id: str) -> list[dict[str, Any]]:
     } for event in ("thread_created", "message_sent")]
 
 
-@pytest.mark.parametrize("pack_id", ["social", "support"])
-def test_known_runtime_failure_accepts_only_recorded_cause(pack_id):
-    assert _assert_runtime_results(pack_id, _known_failure_rows(pack_id)) == KNOWN_RUNTIME_FAILURES[pack_id]
+def test_known_runtime_failure_accepts_only_recorded_cause():
+    assert _assert_runtime_results("support", _known_support_failure_rows()) == KNOWN_RUNTIME_FAILURES["support"]
 
 
-@pytest.mark.parametrize("pack_id", ["social", "support"])
 @pytest.mark.parametrize("change", ["cause", "path", "details", "identifier", "principal"])
-def test_known_runtime_failure_rejects_same_id_with_different_cause(pack_id, change):
-    rows = _known_failure_rows(pack_id)
+def test_known_runtime_failure_rejects_same_id_with_different_cause(change):
+    rows = _known_support_failure_rows()
     if change == "cause":
         rows[0]["message"] = "The handler returned 500 EXECUTION_ERROR."
     elif change == "path":
@@ -792,24 +786,22 @@ def test_known_runtime_failure_rejects_same_id_with_different_cause(pack_id, cha
     else:
         rows[0]["message"] = rows[0]["message"].replace("as user ", "as user foreign ", 1)
     with pytest.raises(AssertionError, match="fails at runtime"):
-        _assert_runtime_results(pack_id, rows)
+        _assert_runtime_results("support", rows)
 
 
-@pytest.mark.parametrize("pack_id", ["social", "support"])
 @pytest.mark.parametrize("unexpected_first", [False, True])
-def test_known_runtime_failure_cannot_hide_duplicate_wrong_cause(pack_id, unexpected_first):
-    rows = _known_failure_rows(pack_id)
+def test_known_runtime_failure_cannot_hide_duplicate_wrong_cause(unexpected_first):
+    rows = _known_support_failure_rows()
     unexpected = {**rows[0], "message": "The handler returned 500 EXECUTION_ERROR."}
     combined = [unexpected, *rows] if unexpected_first else [*rows, unexpected]
     with pytest.raises(AssertionError, match="fails at runtime"):
-        _assert_runtime_results(pack_id, combined)
+        _assert_runtime_results("support", combined)
 
 
-@pytest.mark.parametrize("pack_id", ["social", "support"])
-def test_known_runtime_failure_requires_removal_when_fixed(pack_id):
-    rows = [{**row, "status": "passed"} for row in _known_failure_rows(pack_id)]
+def test_known_runtime_failure_requires_removal_when_fixed():
+    rows = [{**row, "status": "passed"} for row in _known_support_failure_rows()]
     with pytest.raises(AssertionError, match="no longer fails"):
-        _assert_runtime_results(pack_id, rows)
+        _assert_runtime_results("support", rows)
 
 
 @pytest.mark.parametrize("label", ["A", "sweep user", "role check support.create_support_request"])

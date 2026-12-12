@@ -24,6 +24,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcon
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from difflib import unified_diff
+from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, NamedTuple, TypeVar
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -1027,6 +1028,64 @@ async def _resolve_owned_app_scope(
     resolved_app_id, user_id = _resolve_studio_scope(principal, app_id=app_id)
     await _get_owned_app_record(resolved_app_id, user_id)
     return resolved_app_id, user_id
+
+
+@app.get("/api/apps/{app_id}/chats/{chat_id}/recover-saved-app")
+async def saved_app_recovery_available(app_id: str, chat_id: str, principal: UserPrincipal = Depends(require_studio_user)):
+    from factory_app.workflows._shared.platform.saved_genesis_review import saved_genesis_review
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    app_id, user_id = _resolve_studio_scope(principal, app_id=app_id)
+    candidate = await saved_genesis_review(
+        app_id=app_id, user_id=user_id, chat_id=validate_path_id(chat_id, "chat_id"),
+        sessions=await _PERSISTENCE_MANAGER._coll(), registry=_get_app_registry_service(),
+    )
+    if candidate and candidate.published:
+        return {"available": True, "published": True}
+    return {"available": candidate is not None}
+
+
+@app.post("/api/apps/{app_id}/chats/{chat_id}/recover-saved-app")
+async def recover_saved_app(app_id: str, chat_id: str, principal: UserPrincipal = Depends(require_studio_user)):
+    from factory_app.workflows._shared.platform.saved_genesis_review import (
+        finish_saved_genesis_review,
+        saved_genesis_review,
+    )
+    from mozaiksai.core.runtime.persistence.distributed_lock import (
+        ChatLeaseLostError,
+        ChatLockAuthorityUnavailableError,
+        LockAcquisitionError,
+        chat_execution_lease,
+    )
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+    from mozaiksai.core.session.persistence import SessionStateStore
+
+    app_id, user_id = _resolve_studio_scope(principal, app_id=app_id)
+    chat_id = validate_path_id(chat_id, "chat_id")
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    registry = _get_app_registry_service()
+    kwargs = dict(app_id=app_id, user_id=user_id, sessions=sessions, registry=registry)
+    initial = await saved_genesis_review(chat_id=chat_id, **kwargs)
+    if not initial:
+        raise HTTPException(404, "No saved build available for review")
+    try:
+        async with chat_execution_lease(app_id=app_id, chat_id=initial.current["_id"]):
+            candidate = await saved_genesis_review(chat_id=chat_id, **kwargs)
+            if not candidate or candidate.current["_id"] != initial.current["_id"]:
+                raise ValueError("This build changed before review")
+            async with chat_execution_lease(app_id=app_id, chat_id=candidate.source["_id"]):
+                return await finish_saved_genesis_review(
+                    candidate, router_store=SessionStateStore(_PERSISTENCE_MANAGER),
+                    load_bundle=partial(get_build_artifact_bundle, principal=principal, app_id=app_id), **kwargs,
+                )
+    except LockAcquisitionError as exc:
+        raise HTTPException(409, "This workflow is busy") from exc
+    except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+        raise HTTPException(503, "The build recovery lease is unavailable") from exc
+    except ValueError as exc:
+        # Validation diagnostics may contain generated source or local filesystem paths.
+        get_workflow_logger(workflow_name="AppGenerator", app_id=app_id).warning("Saved build recovery declined: %s", exc)
+        raise HTTPException(409, "The saved files could not be staged for this build. Check its validation results.") from exc
 
 
 @app.get("/api/shell-config")
@@ -4161,7 +4220,9 @@ def _matches_failed_revision(snapshot: dict[str, Any], source: dict[str, Any], c
     )
 
 
-async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str, Any], binding: RunBuildBinding) -> None:
+async def _verify_reviewed_workflow_export(
+    record: BuildRecord, parent: dict[str, Any], binding: RunBuildBinding, *, allow_autonomous_empty: bool = False,
+) -> None:
     from factory_app.workflows._shared.workflow_integration import (
         is_approved_empty_workflow_partition,
         read_verified_workflow_archive,
@@ -4174,10 +4235,15 @@ async def _verify_reviewed_workflow_export(record: BuildRecord, parent: dict[str
     review, selection = metadata.get("workflow_plan_review"), parent.get("PatternSelection")
     if (record.build_family != "workflow_bundle" or record.id != parent.get("artifact_version_id")
             or any(metadata.get(k) != v for k, v in binding.model_dump().items())
-            or not isinstance(review, dict) or review.get("status") != "approved" or review != parent.get("workflow_plan_review")
+            or not isinstance(review, dict) or review != parent.get("workflow_plan_review")
             or not isinstance(selection, dict) or not isinstance(selection.get("workflows"), list)
             or not all(isinstance(w, dict) and isinstance(w.get("name"), str) for w in selection["workflows"])
             or review.get("selection_hash") != selection_fingerprint(selection)):
+        raise ValueError("The predecessor has no matching reviewed workflow export")
+    if review.get("status") != "approved" and not (
+        allow_autonomous_empty and not selection["workflows"] and review.get("status") == "not_required"
+        and parent.get("coding_participation") == "autonomous"
+    ):
         raise ValueError("The predecessor has no matching reviewed workflow export")
     if not selection["workflows"]:
         # The approved empty partition ends at plan review and produces no executable archive.
@@ -4413,7 +4479,7 @@ async def _failed_workflow_retry_contribution(
     source = await sessions.find_one(
         {"_id": body.source_chat_id, "user_id": user_id, "workflow_name": body.workflow_id,
          **build_app_scope_filter(app_id)},
-        {"status": 1, "run_build_binding": 1, "trigger_meta": 1, "change_request_id": 1,
+        {"status": 1, "run_build_binding": 1, "saved_genesis_review": 1, "trigger_meta": 1, "change_request_id": 1,
          "revision_id": 1, "coding_participation": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
@@ -4421,8 +4487,8 @@ async def _failed_workflow_retry_contribution(
          "workflow_bundle_repair_result": 1, "workflow_bundle_export_outcome": 1, "workflow_bundle_validation_status": 1,
          "workflow_bundle_validation_errors": 1, "workflow_review_outcome": 1, "workflow_plan_review": 1, "PatternSelection": 1},
     )
-    if not source or source.get("status") != 2:
-        raise ValueError("Source workflow session is not an owned failed run")
+    if not source or source.get("status") != 2 or source.get("saved_genesis_review") is not None:
+        raise ValueError("Source workflow session is not an owned retryable failed run")
     binding = await _get_app_registry_service().resolve_build_binding(
         owner_user_id=user_id, app_id=app_id, chat_id=body.source_chat_id, workflow_name=body.workflow_id,
         build_registry_id=body.build_registry_id, source_chat_id=body.source_chat_id,
@@ -4430,6 +4496,12 @@ async def _failed_workflow_retry_contribution(
     )
     trigger_meta = source.get("trigger_meta") or {}
     if binding.phase == "genesis":
+        if source.get("workflow_name") == "AppGenerator" and await sessions.find_one(
+            {"app_id": app_id, "user_id": user_id, "workflow_name": "DesignDocs", "status": 2,
+             "run_build_binding": source["run_build_binding"], "saved_genesis_review.source_chat_id": body.source_chat_id},
+            {"_id": 1},
+        ):
+            raise ValueError("This generation already has a saved build for review")
         seed = {}
         if source.get("coding_participation") is not None:
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
@@ -6245,6 +6317,48 @@ async def _resolve_preview_build(principal: UserPrincipal, build_registry_id: st
     return target_app_id
 
 
+async def _verify_empty_preview_workflow(
+    workflow: BuildRecord, app_record: BuildRecord, files: dict[str, str | bytes], *, host_app_id: str, owner_user_id: str,
+) -> None:
+    """Verify the producer of an archive-free workflow pin, including pins retained by a later refinement."""
+    from factory_app.workflows._shared.workflow_integration import (
+        extract_workflow_integration_metadata_from_bundle_entries,
+        require_workflow_bundle_provenance,
+    )
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+    from mozaiksai.core.validation.compilation_inputs import record_build_binding
+
+    binding = require_workflow_bundle_provenance(workflow)
+    stored = workflow.commit_metadata.metadata
+    name = workflow.build_key
+    if (safe_artifact_relpath(name) != name or len(PurePosixPath(name).parts) != 1 or stored.get("workflow_name") != name
+            or stored.get("workflow_integration_metadata") != extract_workflow_integration_metadata_from_bundle_entries([], bundle_name=name)
+            or any(stored.get(k) is not None for k in ("artifact_path", "content_ref", "content_digest", "content_backend", "workspace_dir"))
+            or any((path.casefold() + "/").startswith(("workflows/", "app/workflows/")) for path in files)):
+        raise ValueError("The workflow-free export conflicts with the recorded workspace")
+    app_binding = record_build_binding(app_record)
+    if app_binding.phase == "genesis" and (
+        binding != app_binding or any(app_record.canonical_inputs_version.get(k) != workflow.canonical_inputs_version.get(k)
+                                      for k in ("design_docs", "subscription_contract"))
+    ):
+        raise ValueError("The workflow does not belong to the app's original build and inputs")
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    source = await sessions.find_one({
+        "_id": workflow.source_chat_id, "app_id": host_app_id, "user_id": owner_user_id,
+        "workflow_name": "AgentGenerator", "status": 1, "artifact_version_id": workflow.id,
+        "workflow_review_outcome": "no_workflows",
+    }, dict.fromkeys(("PatternSelection", "workflows_spec", "workflow_plan_review", "coding_participation", "run_build_binding",
+                      "artifact_version_id", "workflow_review_outcome", "workflow_bundle_validation_status", "workflow_bundle_export_outcome",
+                      "workflow_registry"), 1))
+    selection = (source or {}).get("PatternSelection")
+    review = (source or {}).get("workflow_plan_review")
+    if (not source or source.get("run_build_binding") != binding.model_dump() or source.get("workflows_spec") != []
+            or source.get("workflow_registry") is not None or not isinstance(selection, dict) or selection.get("workflows") != []
+            or selection.get("is_multi_workflow") is not False or not isinstance(review, dict) or not review.get("review_id")):
+        raise ValueError("The zero-workflow pin has no matching completed selection")
+    await _verify_reviewed_workflow_export(workflow, source, binding, allow_autonomous_empty=True)
+
+
 async def _resolve_preview_artifact(
     principal: UserPrincipal, artifact_version_id: str, build_registry_id: str,
 ) -> tuple[str, dict[str, str | bytes]]:
@@ -6266,7 +6380,12 @@ async def _resolve_preview_artifact(
             version, app_id=target_app_id, owner_user_id=owner_user_id, build_registry_id=build_registry_id, artifact_store=store,
         )
         if pinned is not None:
-            await to_thread(add_preview_workflow_files, files, *pinned)
+            workflow, catalog = pinned
+            if catalog["workflows"] == []:
+                host_app_id, _ = _resolve_studio_scope(principal)
+                await _verify_empty_preview_workflow(workflow, version, files, host_app_id=host_app_id, owner_user_id=owner_user_id)
+            else:
+                await to_thread(add_preview_workflow_files, files, workflow, catalog)
     except (OSError, ValueError, ContentNotFoundError, zipfile.BadZipFile) as exc:
         raise HTTPException(status_code=422, detail="Artifact archive is unavailable or failed integrity validation") from exc
     return target_app_id, files
