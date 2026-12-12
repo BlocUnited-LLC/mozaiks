@@ -595,6 +595,14 @@ async def test_app_intelligence_tool_summarizes_artifact_zip(tmp_path: Path) -> 
     assert "architecture" not in intelligence["app_intelligence_catalog"]
     assert any(result["section"] == "capabilities" for result in intelligence["results"])
 
+    classifier = await get_app_intelligence_context(
+        context=context.model_copy(update={"checkpoint": "request_submitted"}),
+        artifact_store=store,
+    )
+    assert classifier["app_intelligence_catalog"]["declared_actions"] == [
+        {"module_id": "reports", "action_id": "export_csv"}
+    ]
+
     coding = await get_app_intelligence_context(
         context=context.model_copy(update={
             "checkpoint": "coding_requested",

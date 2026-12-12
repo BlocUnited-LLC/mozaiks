@@ -32,6 +32,11 @@ class ChangeClassifierResult(BaseModel):
     branding_intent: BrandingIntent | None = None
     requires_workflow_revision: bool = False
     requires_app_contract_revision: bool = False
+    existing_presentation_only: bool = Field(
+        default=False,
+        description="The entire request changes only localized copy or display of already available values. "
+        "Existing actions, permissions, workflow behavior, and data contracts are preserved.",
+    )
     rationale: str = Field(min_length=1)
     confidence: float = Field(ge=0.0, le=1.0)
     signals: list[str]

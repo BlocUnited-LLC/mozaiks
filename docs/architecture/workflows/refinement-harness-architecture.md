@@ -1054,7 +1054,11 @@ Current first use:
 
 ## Checkpoint Model
 
-The Refinement Engine is checkpoint-driven.
+The Refinement Engine is checkpoint-driven. For a selected app build, the classifier
+receives declared module action IDs from that build's graph. Local copy changes
+and display of existing values can use the patch route when they preserve the
+app contract. A request that changes who can access a record goes through
+contract review.
 
 Current first-party checkpoints:
 

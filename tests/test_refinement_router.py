@@ -1515,6 +1515,27 @@ async def test_event_driven_app_request_routes_workflow_and_app_owners(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("contract_change", [False, True])
+async def test_sharing_copy_preserves_contract_review_when_required(monkeypatch, contract_change):
+    _no_saved_build_record(monkeypatch)
+    classifier = _FakeChangeClassifier(
+        change_class="design", rationale="Explain existing read-only sharing and display an existing timestamp.",
+        requires_app_contract_revision=contract_change,
+    )
+    classifier._result.existing_presentation_only = True
+    resolver = _factory_resolver(classifier)
+    request = resolver.request_from_payload(payload={"refinement_request": {
+        "build_family": "app_bundle", "build_record_id": "accepted-note-app",
+        "raw_user_request": "Update the wording about existing sharing and display the latest note time.",
+    }}, app_id="studio", target_app_id="notes", user_id="owner")
+    decision = await resolver.route(request)
+    assert decision.workflow_sequence == ("app_surface_revision" if contract_change else "app_revision")
+    assert decision.change_class == ("feature" if contract_change else "patch")
+    assert decision.change_intent.requires_app_contract_revision is contract_change
+    assert decision.change_intent.touches_design_docs is contract_change
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("change_class", "workflow_change", "sequence", "scope"), [
     ("feature", False, "app_surface_revision", "feature"),
     ("patch", False, "app_surface_revision", "feature"),

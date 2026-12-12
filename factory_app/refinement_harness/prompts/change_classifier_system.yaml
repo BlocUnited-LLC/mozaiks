@@ -21,6 +21,18 @@ content: |
   For example, letting an owner share one private record with a chosen reader
   changes its access contract. A new control for an existing action, a visual
   or copy edit, or an implementation fix within existing permissions does not.
+  When a request describes existing permissions only to explain wording or
+  presentation, classify the requested change itself. Do not infer a new
+  access contract from a description of behavior the request says to retain.
+  A localized change to wording and display of a value the app already returns
+  is a patch. For example, explaining that an owner can edit and grant
+  read-only access when those actions already exist leaves both revision flags
+  false. Set the app contract flag only for a requested difference in behavior,
+  not for a possibility raised by wording that describes the existing behavior.
+  Set existing_presentation_only true for this kind of localized change when
+  the entire request preserves existing actions, permissions, data contracts,
+  and workflow behavior. Set it false when the request introduces sharing,
+  changes eligible readers, or needs a new data value.
   Set both revision flags when a request changes a workflow and an app contract. Preserve core when the
   underlying product concept changes.
 

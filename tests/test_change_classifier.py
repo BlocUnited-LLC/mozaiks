@@ -193,7 +193,7 @@ def test_classifier_branding_intent_round_trips_through_persisted_contract(inten
         confidence=0.9, signals=[],
     )
     assert ChangeClassifierResult.model_validate_json(result.model_dump_json()).branding_intent == intent
-    document = ChangeIntentDoc.model_validate(result.model_dump())
+    document = ChangeIntentDoc.model_validate(result.model_dump(exclude={"existing_presentation_only"}))
     assert ChangeIntentDoc.model_validate_json(document.model_dump_json()).branding_intent == intent
 
 
