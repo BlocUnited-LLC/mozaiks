@@ -184,7 +184,7 @@ export function observeBooksViews(page, origin, emit) {
 }
 
 async function reportBooksView(page, ownPlan, peerPlan, view, emit) {
-  const visible = locator => locator.first().isVisible().catch(() => false);
+  const visible = async locator => (await locator.filter({visible: true}).count().catch(() => 0)) > 0;
   const [loading, error, table, own, peer] = await Promise.all([
     visible(page.getByText('Loading page…', {exact: true})),
     visible(page.getByText('Failed to load page', {exact: true}).or(page.getByRole('alert'))),
