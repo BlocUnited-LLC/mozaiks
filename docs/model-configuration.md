@@ -27,7 +27,7 @@ supports structured outputs and function calling, with no announced shutdown
 date.
 
 Builds need a key from a project with billing enabled, which Google charges for
-each request. Google sets request limits per project, model and tier, and shows
+the tokens each request uses. Google sets request limits per project, model and tier, and shows
 them in AI Studio. A **Free Tier** key runs out partway through a build: on
 December 12, 2026, the Free Tier allowed 20 `gemini-3.8-flash` requests per
 project per day, and every validated build recorded from December 7 to 9, 2026
