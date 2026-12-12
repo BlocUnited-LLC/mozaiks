@@ -24,7 +24,7 @@ text:
 - Google's ``API_KEY_INVALID`` 400;
 - Google's 429 for a spent quota a run cannot wait out: a
   ``google.rpc.RetryInfo`` delay of an hour or more or, when no delay is
-  given, a ``google.rpc.QuotaFailure`` for a per-day quota. Live batch run 92
+  given, a ``google.rpc.QuotaFailure`` for a per-day quota. Live batch run 96
   (mozaiks#1198) met a Free Tier key's 20 requests a day this way, with a
   delay of 16 hours.
 
