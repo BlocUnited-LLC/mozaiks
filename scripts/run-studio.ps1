@@ -63,6 +63,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . "$ScriptDir/validator-image.ps1"
+. "$ScriptDir/listening-ports.ps1"
 
 $_pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
 $shellExe = if ($_pwsh) { $_pwsh.Source } else { $null }
@@ -111,21 +112,6 @@ function Wait-ForHttpOk {
         Write-Host ("[studio] Last readiness error: {0}" -f $lastError) -ForegroundColor DarkYellow
     }
     throw "$Name readiness timed out."
-}
-
-function Get-ListeningProcessIds {
-    param([int]$LocalPort)
-
-    $procIds = @()
-    try {
-        $procIds = Get-NetTCPConnection -State Listen -LocalPort $LocalPort -ErrorAction Stop |
-            Select-Object -ExpandProperty OwningProcess -Unique
-    } catch {
-        $lines = netstat -ano | Select-String ":$LocalPort\s+.*LISTENING"
-        $procIds = $lines | ForEach-Object { ($_ -split '\s+')[-1] } | Sort-Object -Unique
-    }
-
-    return $procIds | Where-Object { $_ -and $_ -ne 0 } | ForEach-Object { [int]$_ }
 }
 
 function Stop-ListeningPorts {
