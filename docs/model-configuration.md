@@ -24,10 +24,15 @@ Create a key in [Google AI Studio](https://aistudio.google.com/api-keys).
 
 As verified on November 10, 2026, Google's stable `gemini-3.8-flash` model
 supports structured outputs and function calling, with no announced shutdown
-date. Its Developer API offers free input/output quota; a key on a paid project
-uses that project's billing terms. Free quota is not an unlimited service:
-request and token limits depend on the project and are shown in AI Studio.
-See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
+date.
+
+Builds need a key from a project with billing enabled, which Google charges for
+each request. Google sets request limits per project, model and tier, and shows
+them in AI Studio. A **Free Tier** key runs out partway through a build: on
+December 12, 2026, the Free Tier allowed 20 `gemini-3.8-flash` requests per
+project per day, and every validated build recorded from December 7 to 9, 2026
+made at least 26. The build then fails with a quota error, and the key can send
+no more requests until the daily limit resets. See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
 [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash),
 [lifecycle](https://ai.google.dev/gemini-api/docs/deprecations), and
 [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
