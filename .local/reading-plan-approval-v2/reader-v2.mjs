@@ -27,12 +27,13 @@ function seedHttp(phase, status) {
   }
 }
 
-async function signIn(browser, origin, issuer, identity, seedRole) {
+async function signIn(browser, origin, issuer, identity, seedRole, observePage) {
   const step = (name, run) => seedRole ? milestone('v2_seed_' + seedRole + '_' + name, run) : run();
   const {context, page} = await step('context', async () => {
     const context = await browser.newContext();
     return {context, page: await context.newPage()};
   });
+  observePage?.(page);
   await step('navigation', async () => {
     const response = await page.goto(origin + '/login', {timeout: 9000, waitUntil: 'domcontentloaded'});
     if (seedRole) seedHttp('v2_seed_' + seedRole + '_navigation', response?.status());
@@ -133,7 +134,68 @@ export async function diagnoseReloadStep(page, origin, step, report, run) {
   }
 }
 
-export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPlan, report) {
+async function assertVisiblePlan(page, ownPlan, peerPlan) {
+  assert.notEqual(ownPlan, peerPlan);
+  await page.getByText(ownPlan, {exact: true}).filter({visible: true})
+    .waitFor({state: 'visible', timeout: 6000});
+  assert.equal(await page.getByText(peerPlan, {exact: true}).filter({visible: true}).count(), 0);
+}
+
+export function observeBooksViews(page, origin, emit) {
+  let view = 'initial';
+  let freshList = false;
+  const pending = new WeakMap();
+  const request = req => {
+    if (req.method() !== 'GET') return;
+    const url = new URL(req.url());
+    if (url.origin !== origin) return;
+    const target = {'/api/pages/books': 'schema', '/api/modules/books/list_owned_books': 'list'}[url.pathname];
+    if (!target) return;
+    const entry = {view, target};
+    pending.set(req, entry);
+    emit({...entry, event: 'start'});
+  };
+  const response = res => {
+    const entry = pending.get(res.request());
+    if (!entry) return;
+    if (entry.view === 'reload' && entry.target === 'list' && res.status() === 200) freshList = true;
+    emit({...entry, event: 'response', status: res.status()});
+  };
+  const failed = req => {
+    const entry = pending.get(req);
+    if (!entry) return;
+    const message = req.failure()?.errorText || '';
+    const category = /ERR_ABORTED|NS_BINDING_ABORTED/.test(message) ? 'aborted'
+      : /TIMED_OUT|TIMEOUT/.test(message) ? 'timeout' : 'network';
+    emit({...entry, event: 'failed', category});
+  };
+  page.on('request', request);
+  page.on('response', response);
+  page.on('requestfailed', failed);
+  return {
+    reload: () => { view = 'reload'; },
+    freshList: () => freshList,
+    close() {
+      page.off('request', request);
+      page.off('response', response);
+      page.off('requestfailed', failed);
+    },
+  };
+}
+
+async function reportBooksView(page, ownPlan, peerPlan, view, emit) {
+  const visible = locator => locator.first().isVisible().catch(() => false);
+  const [loading, error, table, own, peer] = await Promise.all([
+    visible(page.getByText('Loading page…', {exact: true})),
+    visible(page.getByText('Failed to load page', {exact: true}).or(page.getByRole('alert'))),
+    visible(page.getByText('Saved plan', {exact: true})),
+    visible(page.getByText(ownPlan, {exact: true})),
+    visible(page.getByText(peerPlan, {exact: true})),
+  ]);
+  emit({view, event: 'view', loading, error, table, own, peer});
+}
+
+export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPlan, report, beforeReload) {
   const step = (name, phase, run) => milestone(name, () => diagnoseReloadStep(page, origin, phase, report, run));
   await step('v2_reload_goto', 'navigation', () => {
     if (page.url?.() === origin + '/books') return;
@@ -146,18 +208,14 @@ export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPl
   }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
   await step('v2_reload_books_ready', 'session', booksReady);
   await step('v2_reload_document', 'reload', async () => {
+    beforeReload?.();
     const response = await page.reload({timeout: 8000, waitUntil: 'load'});
     const status = response?.status();
     seedHttp('v2_reload_document', status);
     assert.equal(status, 200);
   });
   await step('v2_reload_auth', 'session', booksReady);
-  await step('v2_reload_readback', 'read', async () => {
-    assert.notEqual(ownPlan, peerPlan);
-    await page.getByText(ownPlan, {exact: true}).filter({visible: true})
-      .waitFor({state: 'visible', timeout: 6000});
-    assert.equal(await page.getByText(peerPlan, {exact: true}).filter({visible: true}).count(), 0);
-  });
+  await step('v2_reload_readback', 'read', () => assertVisiblePlan(page, ownPlan, peerPlan));
 }
 
 async function admittedTurns() {
@@ -431,14 +489,10 @@ export async function waitForReaderWindow(limits, deadline, {
   }
 }
 
-async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline, requireFreshList = false) {
-  const budget = requireFreshList ? 90000 : 150000;
+async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline) {
+  const budget = 150000;
   await verifyReaderPersistence(sessions, async ({page}, index) => {
-    let reloaded = false;
-    let freshList = false;
     const report = (step, outcome, httpStatus = null, limits = {}) => {
-      if (step === 'reload' && outcome === 'headers' && httpStatus === 200) reloaded = true;
-      if (reloaded && step === 'read' && outcome === 'headers' && httpStatus === 200) freshList = true;
       const delta = Math.ceil(deadline - performance.now());
       console.log(JSON.stringify({
         phase: 'v2_reload_boundary', reader: index === 0 ? 'a' : 'b', step, outcome, httpStatus, limits,
@@ -447,7 +501,6 @@ async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline
       }));
     };
     await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
-    if (requireFreshList) assert(freshList, 'native Books list response missing after reload');
   });
 }
 
@@ -490,14 +543,37 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
       });
     }
   } else if (mode === 'persistence_display') {
-    const deadline = performance.now() + 90000;
-    const first = await signIn(browser, origin, issuer, readers[0], 'reader_a');
-    const second = await signIn(browser, origin, issuer, readers[1], 'reader_b');
-    assert.notEqual(first.context, second.context);
-    await verifyVisiblePlans([first, second], origin, readers, seededPlans, deadline, true);
-  } else if (mode === 'cancel') {
-    const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
-    await approve(page, origin, 0, false);
+    await verifyReaderPersistence(readers, async (reader, index) => {
+      const ownPlan = seededPlans[index];
+      const peerPlan = seededPlans[1 - index];
+      const emit = evidence => console.log(JSON.stringify({
+        phase: 'v2_books_view', reader: index === 0 ? 'a' : 'b', ...evidence,
+      }));
+      let observer;
+      try {
+        const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
+          current => { observer = observeBooksViews(current, origin, emit); });
+        let primary;
+        try {
+          await assertVisiblePlan(page, ownPlan, peerPlan);
+        } catch (error) {
+          primary = error;
+        } finally {
+          await reportBooksView(page, ownPlan, peerPlan, 'initial', emit);
+        }
+        try {
+          await readPlanAfterReload(page, origin, reader.subject, ownPlan, peerPlan, undefined, observer.reload);
+          assert(observer.freshList(), 'native Books list response missing after reload');
+        } catch (error) {
+          primary ??= error;
+        } finally {
+          await reportBooksView(page, ownPlan, peerPlan, 'reload', emit);
+        }
+        if (primary) throw primary;
+      } finally {
+        observer?.close();
+      }
+    });
   } else if (mode === 'confirm') {
     const deadline = performance.now() + 150000;
     const a = await signIn(browser, origin, issuer, readers[0]);

@@ -64,6 +64,14 @@ RELOAD_RECEIPT = (
 )
 
 
+BOOKS_VIEW_PREFIX = r"reading_plan_v2_books_reader=[ab] view=(?:initial|reload) "
+BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
+    r"(?:target=(?:schema|list) (?:event=start|event=response http=[1-5][0-9]{2}"
+    r"|event=failed category=(?:aborted|timeout|network))"
+    r"|event=view loading=[01] error=[01] table=[01] own=[01] peer=[01])"
+)
+
+
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
@@ -83,6 +91,25 @@ def browser_receipt(output, *, expected_phase=None):
         except ValueError:
             continue
         if not isinstance(value, dict) or not isinstance(value.get("phase"), str):
+            continue
+        if value["phase"] == "v2_books_view":
+            reader, view, event = (value.get(key) for key in ("reader", "view", "event"))
+            if reader not in ("a", "b") or view not in ("initial", "reload"):
+                continue
+            prefix = f"reading_plan_v2_books_reader={reader} view={view}"
+            if event == "view":
+                fields = ("loading", "error", "table", "own", "peer")
+                if all(type(value.get(key)) is bool for key in fields):
+                    print(prefix + " event=view " + " ".join(f"{key}={int(value[key])}" for key in fields), flush=True)
+            elif value.get("target") in ("schema", "list"):
+                base = f"{prefix} target={value['target']}"
+                status, category = value.get("status"), value.get("category")
+                if event == "start":
+                    print(f"{base} event=start", flush=True)
+                elif event == "response" and type(status) is int and 100 <= status <= 599:
+                    print(f"{base} event=response http={status}", flush=True)
+                elif event == "failed" and category in ("aborted", "timeout", "network"):
+                    print(f"{base} event=failed category={category}", flush=True)
             continue
         if value["phase"] == "v2_reload_boundary":
             reader, step, outcome, status, elapsed, remaining, limits = (

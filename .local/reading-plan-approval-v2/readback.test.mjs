@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -186,13 +186,27 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
     const index = contexts++;
     const reader = readers[index % 2];
     const page = new EventEmitter();
+    const serve = path => {
+      const req = {method: () => 'GET', url: () => origin + path};
+      page.emit('request', req);
+      page.emit('response', {request: () => req, url: req.url, status: () => 200, headers: () => ({})});
+    };
     Object.assign(page, {
-      goto: async () => ({status: () => 200}),
+      goto: async () => {
+        if (index >= 2) assert.equal(page.listenerCount('request'), 1);
+        return {status: () => 200};
+      },
       url: () => origin + '/books',
-      waitForURL: async () => {},
+      waitForURL: async (_, options) => {
+        if (!options && index >= 2) {
+          serve('/api/pages/books');
+          serve('/api/modules/books/list_owned_books');
+        }
+      },
       waitForResponse: async () => ({status: () => 200}),
       waitForFunction: async (_, subject) => assert.equal(subject.expectedSubject ?? subject, reader.subject),
-      getByRole: (_, {name}) => {
+      getByRole: (_, {name} = {}) => {
+        if (!name) return {};
         assert.equal(name, 'Sign in');
         return {click: async () => {}};
       },
@@ -213,19 +227,19 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
       reload: async () => {
         assert(index >= 2);
         reloads++;
-        for (const [path, nav] of [['/books', true], ['/api/modules/books/list_owned_books', false]]) {
-          page.emit('response', {
-            request: () => ({method: () => 'GET', isNavigationRequest: () => nav, frame: () => page}),
-            url: () => origin + path, status: () => 200, headers: () => ({}),
-          });
-        }
+        serve('/api/pages/books');
+        serve('/api/modules/books/list_owned_books');
         return {status: () => 200};
       },
       mainFrame: () => page,
-      getByText: text => ({filter: () => ({
-        waitFor: async () => assert.equal(text, books.get(reader.book_id)),
-        count: async () => Number(text === books.get(reader.book_id)),
-      })}),
+      getByText: text => ({
+        or() {return this;},
+        first: () => ({isVisible: async () => text === 'Saved plan' || text === books.get(reader.book_id)}),
+        filter: () => ({
+          waitFor: async () => assert.equal(text, books.get(reader.book_id)),
+          count: async () => Number(text === books.get(reader.book_id)),
+        }),
+      }),
     });
     return {newPage: async () => page};
   }};
@@ -238,4 +252,28 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
   assert.equal(contexts, 4);
   assert.equal(reloads, 2);
   assert.deepEqual([...books], before);
+});
+
+test('Books observer keeps start-time view across reload and omits raw failure details', () => {
+  const page = new EventEmitter();
+  const origin = 'http://127.0.0.1:3000';
+  const receipts = [];
+  const observer = observeBooksViews(page, origin, value => receipts.push(value));
+  const schema = {method: () => 'GET', url: () => origin + '/api/pages/books?private=yes'};
+  const list = {method: () => 'GET', url: () => origin + '/api/modules/books/list_owned_books',
+    failure: () => ({errorText: 'net::ERR_ABORTED private URL'})};
+  page.emit('request', schema);
+  observer.reload();
+  page.emit('request', list);
+  page.emit('response', {request: () => schema, status: () => 200});
+  page.emit('requestfailed', list);
+  assert(!observer.freshList());
+  observer.close();
+  page.emit('request', list);
+  assert.deepEqual(receipts, [
+    {view: 'initial', target: 'schema', event: 'start'},
+    {view: 'reload', target: 'list', event: 'start'},
+    {view: 'initial', target: 'schema', event: 'response', status: 200},
+    {view: 'reload', target: 'list', event: 'failed', category: 'aborted'},
+  ]);
 });
