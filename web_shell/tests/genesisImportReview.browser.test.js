@@ -245,12 +245,17 @@ test('Studio validates a saved first build through the current chat binding', as
       await expect(page).toHaveURL(/\/building$/)
     }
   })
-  await t.test('an authenticated empty-body request enables the bound review after exact acknowledgement', async subtest => {
+  await t.test('mobile Project opens the bound review after exact acknowledgement', async subtest => {
     const { page, calls } = await open(subtest, { imported: false, recovery: { available: true, receipt } })
-    await page.getByRole('button', { name: 'Validate saved build' }).click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const validate = page.getByRole('button', { name: 'Validate saved build' })
+    await expect(validate).toBeInViewport()
+    await validate.click()
     const review = page.getByRole('link', { name: 'Open saved app in chat' })
-    await expect(review).toBeVisible()
-    const destination = new URL(await review.getAttribute('href'), page.url())
+    await expect(review).toBeInViewport()
+    await review.click()
+    await expect(page.getByRole('heading', { name: 'Saved conversation' })).toBeVisible()
+    const destination = new URL(page.url())
     assert.equal(destination.pathname, '/chat')
     assert.deepEqual(Object.fromEntries(destination.searchParams), {
       mode: 'workflow', workflow: 'AppGenerator', chat_id: receipt.source_chat_id, app_id: 'factory-host',
