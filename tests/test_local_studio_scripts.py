@@ -254,7 +254,8 @@ def test_validator_image_is_absent_when_docker_cannot_provide_one(tmp_path, info
 
 def test_launchers_share_one_port_check_that_needs_no_netstat_on_path() -> None:
     helper = _read("scripts/listening-ports.ps1")
-    assert "-ErrorAction SilentlyContinue" in helper
+    assert "-ErrorVariable queryErrors" in helper
+    assert "CmdletizationQuery_NotFound" in helper
     assert 'Join-Path $env:SystemRoot "System32\\netstat.exe"' in helper
     for path, source in (
         ("scripts/run-backend.ps1", '. "$PSScriptRoot/listening-ports.ps1"'),
@@ -268,7 +269,8 @@ def test_launchers_share_one_port_check_that_needs_no_netstat_on_path() -> None:
 
 
 @pytest.mark.skipif(os.name != "nt" or shutil.which("pwsh") is None, reason="Windows PowerShell 7 port check")
-def test_port_check_reports_free_and_busy_ports_without_system32_on_path(tmp_path) -> None:
+@pytest.mark.parametrize("query", ["real", "refused"])
+def test_port_check_reports_free_and_busy_ports_without_system32_on_path(tmp_path, query) -> None:
     import socket
 
     probe = socket.socket()
@@ -278,6 +280,13 @@ def test_port_check_reports_free_and_busy_ports_without_system32_on_path(tmp_pat
     busy = socket.socket()
     busy.bind(("127.0.0.1", 0))
     busy.listen()
+    # A refused connection query (for example, CIM access denied) must fall
+    # back to netstat, never report a busy port as free.
+    refused = (
+        "function Get-NetTCPConnection { [CmdletBinding()] param($State, $LocalPort)\n"
+        "  Write-Error -Message 'Access denied' -ErrorId 'HRESULT 0x80041003' }\n"
+        if query == "refused" else ""
+    )
     try:
         script = tmp_path / "probe.ps1"
         script.write_text(
@@ -286,7 +295,8 @@ def test_port_check_reports_free_and_busy_ports_without_system32_on_path(tmp_pat
             "$system32 = Join-Path $env:SystemRoot 'System32'\n"
             "$env:PATH = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\\') -ne $system32 }) -join ';'\n"
             "if (Get-Command netstat -ErrorAction SilentlyContinue) { throw 'netstat is still on PATH' }\n"
-            ". $Helper\n"
+            + refused
+            + ". $Helper\n"
             "'FREE=' + ((Get-ListeningProcessIds -LocalPort $FreePort) -join ',')\n"
             "'BUSY=' + ((Get-ListeningProcessIds -LocalPort $BusyPort) -join ',')\n",
             encoding="utf-8",
