@@ -90,7 +90,7 @@ for auxiliary calls. It does not synthesize an owner from the app or build ID.
 Usage and retry middleware are registered on the AG2 agent so native
 `AgentReply.content(retries=...)` correction turns retain both. Usage sits
 inside RetryMiddleware, so admission is checked before every AG2 attempt,
-a retry included. An SDK's own retries (OpenAI and Anthropic `max_retries`)
+a retry included. An SDK's own retries (OpenAI, Anthropic and Gemini `max_retries`)
 happen inside one checked attempt and are not checked again; set
 `max_retries: 0` to have AG2 retry, and check, every provider request. SDK and
 provider retry controls are preserved through the existing config adapter.

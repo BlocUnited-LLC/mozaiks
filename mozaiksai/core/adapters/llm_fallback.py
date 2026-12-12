@@ -381,7 +381,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     in the first ``config_list`` entry.  Supported api_type values:
 
     - ``"openai"`` (default) → ``OpenAICompletionsConfig``
-    - ``"google"``           → ``GeminiConfig``  (Google AI Studio free tier or Vertex AI)
+    - ``"google"``           → ``RetryingGeminiConfig``  (Google AI Studio)
     - ``"anthropic"``        → ``AnthropicConfig``
     - ``"ollama"``           → ``OllamaConfig``  (local inference)
 
@@ -390,6 +390,12 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     Explicit output/retry limits use the provider's native AG2 field names.
     Provider-entry values override shared defaults. Unsupported, ambiguous,
     or invalid limit declarations fail before constructing a provider client.
+
+    Every provider SDK backs off and retries a busy or failing provider inside
+    one AG2 attempt: OpenAI and Anthropic through AG2's own ``max_retries``,
+    Gemini through google-genai's retry policy, which AG2 1.4.1 cannot set
+    (``RetryingGeminiConfig``, ``AG2-WP-018``). For Gemini, ``max_retries`` is
+    the number of SDK re-sends; omitted, it is two, as for OpenAI and Anthropic.
 
     Provider calls do not stream unless ``streaming`` is set: no Mozaiks
     consumer reads provider chunks, and AG2's ``RetryMiddleware`` cannot repeat
@@ -418,13 +424,16 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
         raise ValueError("thinking_level is only supported by the Gemini model configuration")
 
     if api_type == "google":
-        from ag2.config import GeminiConfig  # type: ignore[attr-defined]
+        from mozaiksai.core.adapters.gemini_retry import RetryingGeminiConfig, gemini_retry_options
+
+        limits = _model_call_limits(llm_config, entry, ("max_output_tokens", "max_retries"))
+        retry_options = gemini_retry_options(limits.pop("max_retries", None))
         kwargs: dict[str, Any] = {
             "model": model,
             "api_key": api_key,
             "temperature": temperature,
             "streaming": streaming,
-            **_model_call_limits(llm_config, entry, ("max_output_tokens",)),
+            **limits,
         }
         if "max_output_tokens" in kwargs:
             # The SDK otherwise follows a continuation token with another billable request.
@@ -474,7 +483,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             kwargs["response_modalities"] = llm_config["response_modalities"]
         if llm_config.get("image_config") is not None:
             kwargs["image_config"] = llm_config["image_config"]
-        return GeminiConfig(**kwargs)
+        return RetryingGeminiConfig(**kwargs, retry_options=retry_options)
     if api_type == "anthropic":
         from ag2.config import AnthropicConfig  # type: ignore[attr-defined]
         kwargs = {

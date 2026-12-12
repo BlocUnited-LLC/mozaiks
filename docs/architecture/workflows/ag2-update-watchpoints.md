@@ -111,7 +111,9 @@ intent below remain authoritative for maintainers.
 | `AG2-WP-011` | Typed one-shot Consulting | `AG2StructuredAgentRunner` performs refinement LLM checkpoints while Mozaiks retains artifact policy. | Adopt Consulting when it supports a typed one-question/one-response contract. | `WATCH` | 1.4.1 | `test_ag2_agent_runner.py` |
 | `AG2-WP-012` | App-scoped channel events | Mozaiks projects AG2 WAL events into app-scoped websocket and chat persistence contracts. | Shrink WAL polling when native subscriptions preserve those product boundaries. | `WATCH` | 1.4.1 | `test_ag2_network_execution_alignment.py` |
 | `AG2-WP-013` | Durable human attachment | `_attach_human_client` reconnects hydrated human identity because AG2 lacks public `HubClient.attach_human(...)`. | Delete the private fallback when AG2 exposes public human reattachment. | `ACTIVE` | 1.4.1 | `test_ag2_network_execution_alignment.py` |
-| `AG2-WP-017` | Retry of a refused provider call | `ProviderRefusalMiddleware`, innermost on every workflow agent, raises a provider's refusal of the account or model (HTTP 401, 402, 403 or 404, OpenAI's `insufficient_quota` 429, or Google's `API_KEY_INVALID` 400) as `ModelProviderRefused`, with a fixed provider-neutral message. Task batches close it as `provider_refused` and do not attempt the task again; a refused workflow turn fails the run with that message. AG2's `RetryMiddleware` takes only the exception types to retry, so it still repeats a refused call twice before the refusal reaches Mozaiks. | When `RetryMiddleware` can skip non-retryable errors, or AG2 provider clients raise a typed refusal, stop the repeat and delete the classification. | `ACTIVE` | 1.4.1 | `test_provider_refusal.py` |
+| `AG2-WP-017` | Retry of a refused provider call | `ProviderRefusalMiddleware`, innermost on every workflow agent and in `AG2StructuredAgentRunner`, raises a provider's refusal of the account or model (HTTP 401, 402, 403 or 404, OpenAI's `insufficient_quota` 429, Google's `API_KEY_INVALID` 400, or Google's 429 for a spent quota: a `google.rpc.RetryInfo` delay of at least an hour, or a per-day `google.rpc.QuotaFailure` with no delay) as `ModelProviderRefused`, with a fixed provider-neutral message. The operator notice also names the spent quota, its limit and its reset. Task batches close it as `provider_refused` and do not attempt the task again; a refused workflow turn fails the run with that message. AG2's `RetryMiddleware` takes only the exception types to retry, so it still repeats a refused call twice before the refusal reaches Mozaiks. | When `RetryMiddleware` can skip non-retryable errors, or AG2 provider clients raise a typed refusal, stop the repeat and delete the classification. | `ACTIVE` | 1.4.1 | `test_provider_refusal.py`, `test_ag2_agent_runner.py` |
+| `AG2-WP-018` | Gemini SDK retry options | AG2 1.4.1's `GeminiConfig` has no field for google-genai's `HttpRetryOptions`, so a Gemini call had only `RetryMiddleware`'s back-to-back re-sends; live batch run 92 (mozaiks#1198) failed when all three landed inside one "high demand" 503 spike. `RetryingGeminiConfig` in `gemini_retry.py` adds the field and passes google-genai's own policy (exponential backoff with jitter on 408 and 5xx; 429 excluded so a spent quota reaches the refusal classifier at once) through the per-request config AG2 spreads into `GenerateContentConfig`. `max_retries` sets its re-sends: two when omitted, the budget AG2 gives OpenAI and Anthropic, because the SDK also re-sends a timed-out request. Depends on `AG2-PRI-004`. AG2's media-acceptance table (`ag2.config.input_acceptance`) matches configs by exact type and has no entry for the subclass, so a Gemini agent must not be served over AG-UI, A2UI or as an A2A server while it exists. | When AG2's Gemini configs accept retry options, pass the policy through them and delete `RetryingGeminiConfig` and `AG2-PRI-004`. | `ACTIVE` | 1.4.1 | `test_workflow_provider_retry.py` |
+| `AG2-WP-019` | Immediate, unrecorded `RetryMiddleware` re-sends | `RetryMiddleware` re-sends at once, reads neither `Retry-After` nor `google.rpc.RetryInfo`, and logs or emits nothing per attempt, while `TelemetryMiddleware` wraps every attempt in one span. `ProviderRefusalMiddleware` therefore logs each failed send that is not a refusal as `MODEL_PROVIDER_CALL_FAILED`, with the HTTP status and error class only; google-genai logs its own backed-off re-sends. | When `RetryMiddleware` waits between attempts or records each one, delete the log line and reconsider the SDK-only backoff. | `ACTIVE` | 1.4.1 | `test_provider_refusal.py` |
 | `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.4.1 | `test_ag2_on_accepted_recall.py` |
 
 For `AG2-WP-003`, also recheck explicit broadcast audiences for declared
@@ -168,6 +170,7 @@ register entry, a protecting test, and an upstream replacement trigger.
 | `AG2-PRI-001` | `HubClient._ensure_connected_async`, `HubClient._cache_passport`, `HubClient._clients` | `_attach_human_client` in `ag2_network_runner.py` | `HubClient.attach(...)` supports agents, but 1.4.1 has no public human-identity reattachment API. | `HIGH` | `test_ag2_network_runner_hydrates_and_continues_same_channel_after_restart` | Public `attach_human(...)` or equivalent durable identity reconnection. | 1.4.1 |
 | `AG2-PRI-002` | `ag2.network.client.handlers.default_handler` | `_install_context_update_handler` in `ag2_network_runner.py` | There is no public round-end packet transform before workflow routing folds context updates. | `HIGH` | `test_ag2_network_execution_alignment.py`, `test_ag2_network_tool_routing.py` | Public packet-transform or context-update hook. | 1.4.1 |
 | `AG2-PRI-003` | `ag2.network.policies.CHANNEL_STATE_DEP` | `AG2TaskBatchRunner` | Standalone `Agent.ask(...)` does not expose a typed public injection surface for the channel-state context expected by the worker. | `MEDIUM` | `test_task_batch_contracts.py` | Public typed task/ask context injection. | 1.4.1 |
+| `AG2-PRI-004` | `GeminiConfig._build_create_config` | `RetryingGeminiConfig` in `gemini_retry.py` | `GeminiConfig` has no retry field (`AG2-WP-018`); the per-request create config is the only path from a config object to google-genai's `GenerateContentConfig.http_options`. | `MEDIUM` | `test_workflow_provider_retry.py` | `GeminiConfig` accepts google-genai retry options. | 1.4.1 |
 
 ## Supersession and Deletion Queue
 
@@ -186,6 +189,8 @@ it does not justify retaining both paths.
 | `AG2-WP-012` | WAL polling for product event projection | Native subscriptions do not carry Mozaiks app/transport persistence scope. | App-scoped listener contract; shrink to event conversion. | Runtime alignment |
 | `AG2-WP-013` | Private human-client reattachment fallback | No public durable human attach API exists. | Public `attach_human(...)`; delete all three private-member accesses together. | AG2 compatibility |
 | `AG2-WP-017` | Provider refusal classification and the repeated refused call | `RetryMiddleware` has no way to leave an error unretried, and AG2 has no typed error for a refused account or model. | A retry exclusion or predicate, or a typed provider refusal; delete the classification and the repeat. | AG2 compatibility |
+| `AG2-WP-018` | `RetryingGeminiConfig` and `AG2-PRI-004` | AG2's Gemini configs cannot carry google-genai retry options. | A retry field on the Gemini configs; delete the subclass and the private override. | AG2 compatibility |
+| `AG2-WP-019` | `MODEL_PROVIDER_CALL_FAILED` log line | `RetryMiddleware` records nothing per attempt and never waits. | Per-attempt retry records and a wait policy in AG2; delete the line. | AG2 compatibility |
 | `AG2-WP-016` | Second `on_accepted` call for user-bound packets | The hub dispatches a packet before applying the close its accept decided. | AG2 reports that close before dispatch; delete the second call. | AG2 compatibility |
 
 ## Auxiliary Usage Provenance
@@ -378,6 +383,21 @@ upstream changelog into this document.
 - [ ] Independent review requested before merge.
 
 ## History
+
+### December 12, 2026
+
+- **Gemini overload and spent quota (mozaiks#1198 batch 7).** On 1.4.1 a
+  Gemini "high demand" 503 failed the build stage: `RetryMiddleware` re-sent
+  the call twice at once, and google-genai, given no `HttpRetryOptions`, sent
+  each request once. Added `AG2-WP-018` and `AG2-PRI-004`
+  (`RetryingGeminiConfig` hands google-genai its own backoff policy) and
+  `AG2-WP-019` (`MODEL_PROVIDER_CALL_FAILED` for every failed send that is
+  not a refusal).
+- A Free Tier key's spent daily quota (429 `RESOURCE_EXHAUSTED` with quota
+  `GenerateRequestsPerDayPerProjectPerModel-FreeTier` and a 16-hour
+  `RetryInfo`) was read as a rate limit: no operator alert, and the provider's
+  raw text reached the user. `AG2-WP-017` now covers Google's spent-quota 429,
+  and `AG2StructuredAgentRunner` classifies refusals too.
 
 ### December 11, 2026
 
@@ -832,3 +852,11 @@ Use these with the AG2 team when planning the next alignment pass:
    or a predicate), and could provider clients raise one typed error for a
    refused account or model (no credits, rejected key, denied or retired
    model)? Mozaiks classifies these by HTTP status today (`AG2-WP-017`).
+8. Could `GeminiConfig` and `VertexAIConfig` accept google-genai's
+   `HttpRetryOptions`, or a `max_retries` field as the OpenAI and Anthropic
+   configs do? Mozaiks passes the policy through a private override today
+   (`AG2-WP-018`, `AG2-PRI-004`).
+9. Could `RetryMiddleware` wait between attempts (exponential backoff, or the
+   provider's `Retry-After` or `google.rpc.RetryInfo`), and log or emit an
+   event for each retry? Today it re-sends at once and records nothing
+   (`AG2-WP-019`).
