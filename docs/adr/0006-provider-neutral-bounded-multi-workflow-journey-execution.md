@@ -504,16 +504,19 @@ converts an uncertain external side effect into permission to issue a
 duplicate call.
 
 The reservation and transmission fence must sit at a boundary that observes
-every physical transmission. Current agent construction in
-`mozaiksai/core/workflow/agents/factory.py` appends AG2 `RetryMiddleware`
-after the usage middleware, so a retry layer beneath a naive reservation hook
-could retransmit without a new durable claim. Bounded execution therefore
-requires that no retry layer below the reservation boundary can issue a
-transmission lacking its own durable per-transmission reservation and
-`transmission_id` claim; if AG2 middleware ordering cannot guarantee that,
-bounded execution replaces or wraps provider retry with a Mozaiks-owned
-retry/reservation boundary — a hard requirement of the
-`shared_token_reservation` capability, not optional guidance. Logical
+every physical transmission. Factory appends AG2 `RetryMiddleware` before the
+usage middleware, so each AG2 attempt, including a retry, runs the wallet
+preflight (#1223). An SDK can retry inside a single checked attempt. The
+wallet preflight does not create a durable reservation for each physical send.
+
+For the `shared_token_reservation` capability, every physical send requires
+its own durable reservation and `transmission_id` claim before transmission.
+If the boundary cannot observe a lower retry layer, disable retries at that
+layer or refuse bounded execution. The native AG2 retry loop can remain in
+place when a supported lower boundary enforces the requirement. The Windows
+one-send guard was a test fixture only.
+
+Logical
 invocations and physical transmissions are never conflated. Accounting
 semantics are selected with the execution mode, once per request: transitional
 calls keep today's observational accounting, and a bounded request that cannot
