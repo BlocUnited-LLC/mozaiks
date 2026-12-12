@@ -528,6 +528,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- A new guide, "How the Factory builds your app", follows an app through each
+  Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can
   replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP
