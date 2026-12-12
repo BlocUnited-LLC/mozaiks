@@ -141,10 +141,60 @@ async function assertVisiblePlan(page, ownPlan, peerPlan) {
   assert.equal(await page.getByText(peerPlan, {exact: true}).filter({visible: true}).count(), 0);
 }
 
-export function observeBooksViews(page, origin, emit) {
+export function classifyBooksPayload(target, value, ownMarker, peerMarker) {
+  if (target === 'schema') {
+    const section = Array.isArray(value?.sections) && value.sections.find(item => item?.id === 'owned-books');
+    const binding = section?.primitive === 'DataTable'
+      && section.config?.api_endpoint === '/api/modules/books/list_owned_books'
+      && section.config?.data_key === 'items';
+    const column = Array.isArray(section?.config?.columns) && section.config.columns.some(item =>
+      item?.key === 'reading_plan' && item.label === 'Saved plan' && item.type === 'text');
+    return {identity: value?.name === 'books' && value?.route === '/books', binding: Boolean(binding), column: Boolean(column)};
+  }
+  if (!Array.isArray(value?.items)) return {envelope: 'unexpected'};
+  if (value.items.length > 8) return {envelope: 'over_limit'};
+  const own = value.items.find(row => row?.marker === ownMarker);
+  const peer = value.items.some(row => row?.marker === peerMarker);
+  const cell = !own ? 'no_row' : !Object.hasOwn(own, 'reading_plan') ? 'missing'
+    : own.reading_plan === null ? 'null' : typeof own.reading_plan !== 'string' ? 'wrong_type'
+    : own.reading_plan.trim() === '' ? 'empty' : 'text';
+  return {envelope: 'items', rows: value.items.length, own: Boolean(own), peer, cell};
+}
+
+async function inspectBooksBody(response, entry, emit, markers) {
+  const maxBytes = 65536;
+  let timer;
+  try {
+    const length = Number(response.headers()['content-length'] ?? 0);
+    if (length > maxBytes) {
+      emit({...entry, event: 'body_unavailable', reason: 'size'});
+      return;
+    }
+    const bytes = await Promise.race([
+      response.body(),
+      new Promise(resolve => {timer = setTimeout(resolve, 750);}),
+    ]);
+    if (!bytes || bytes.length > maxBytes) {
+      emit({...entry, event: 'body_unavailable', reason: bytes ? 'size' : 'timeout'});
+      return;
+    }
+    let payload;
+    try {payload = JSON.parse(bytes.toString('utf8'));}
+    catch {emit({...entry, event: 'body_unavailable', reason: 'json'}); return;}
+    emit({...entry, event: 'shape', ...classifyBooksPayload(entry.target, payload, ...markers)});
+  } catch {
+    emit({...entry, event: 'body_unavailable', reason: 'read'});
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function observeBooksViews(page, origin, emit, expectedMarkers) {
   let view = 'initial';
   let freshList = false;
   const pending = new WeakMap();
+  const inspections = [];
+  const inspected = new Map();
   const request = req => {
     if (req.method() !== 'GET') return;
     const url = new URL(req.url());
@@ -160,6 +210,12 @@ export function observeBooksViews(page, origin, emit) {
     if (!entry) return;
     if (entry.view === 'reload' && entry.target === 'list' && res.status() === 200) freshList = true;
     emit({...entry, event: 'response', status: res.status()});
+    if (!expectedMarkers || res.status() !== 200) return;
+    const key = entry.view + ':' + entry.target;
+    const count = inspected.get(key) ?? 0;
+    if (count >= 3) return;
+    inspected.set(key, count + 1);
+    inspections.push(inspectBooksBody(res, entry, emit, expectedMarkers));
   };
   const failed = req => {
     const entry = pending.get(req);
@@ -175,10 +231,11 @@ export function observeBooksViews(page, origin, emit) {
   return {
     reload: () => { view = 'reload'; },
     freshList: () => freshList,
-    close() {
+    async close() {
       page.off('request', request);
       page.off('response', response);
       page.off('requestfailed', failed);
+      await Promise.all(inspections);
     },
   };
 }
@@ -552,7 +609,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
       let observer;
       try {
         const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
-          current => { observer = observeBooksViews(current, origin, emit); });
+          current => { observer = observeBooksViews(current, origin, emit, [markers[index], markers[1 - index]]); });
         let primary;
         try {
           await assertVisiblePlan(page, ownPlan, peerPlan);
@@ -571,7 +628,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         }
         if (primary) throw primary;
       } finally {
-        observer?.close();
+        await observer?.close();
       }
     });
   } else if (mode === 'confirm') {

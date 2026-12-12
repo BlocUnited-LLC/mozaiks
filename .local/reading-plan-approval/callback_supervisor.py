@@ -72,6 +72,14 @@ BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
 )
 
 
+BOOKS_SHAPE_RECEIPT = BOOKS_VIEW_PREFIX + (
+    r"(?:target=schema event=shape identity=[01] binding=[01] column=[01]"
+    r"|target=list event=shape envelope=(?:unexpected|over_limit|items rows=[0-8] own=[01] peer=[01]"
+    r" cell=(?:no_row|missing|null|wrong_type|empty|text))"
+    r"|target=(?:schema|list) event=body_unavailable reason=(?:size|timeout|json|read))"
+)
+
+
 BROWSER_PHASES = frozenset({
     "browser_import", "fixture_handoff", "preview_http_preflight", "credentialless_browser_start", "preview_login",
     "preview_navigation", "preview_login_action", "issuer_redirect",
@@ -104,7 +112,25 @@ def browser_receipt(output, *, expected_phase=None):
             elif value.get("target") in ("schema", "list"):
                 base = f"{prefix} target={value['target']}"
                 status, category = value.get("status"), value.get("category")
-                if event == "start":
+                if event == "shape":
+                    if value["target"] == "schema":
+                        fields = ("identity", "binding", "column")
+                        if all(type(value.get(key)) is bool for key in fields):
+                            print(base + " event=shape " + " ".join(f"{key}={int(value[key])}" for key in fields), flush=True)
+                    else:
+                        envelope, count, own, peer, cell = (
+                            value.get(key) for key in ("envelope", "rows", "own", "peer", "cell")
+                        )
+                        if envelope in ("unexpected", "over_limit"):
+                            print(f"{base} event=shape envelope={envelope}", flush=True)
+                        elif (envelope == "items" and type(count) is int and 0 <= count <= 8
+                              and type(own) is bool and type(peer) is bool
+                              and cell in ("no_row", "missing", "null", "wrong_type", "empty", "text")):
+                            print(f"{base} event=shape envelope=items rows={count} own={int(own)} "
+                                  f"peer={int(peer)} cell={cell}", flush=True)
+                elif event == "body_unavailable" and value.get("reason") in ("size", "timeout", "json", "read"):
+                    print(f"{base} event=body_unavailable reason={value['reason']}", flush=True)
+                elif event == "start":
                     print(f"{base} event=start", flush=True)
                 elif event == "response" and type(status) is int and 100 <= status <= 599:
                     print(f"{base} event=response http={status}", flush=True)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {classifyBooksPayload, observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -276,4 +276,32 @@ test('Books observer keeps start-time view across reload and omits raw failure d
     {view: 'initial', target: 'schema', event: 'response', status: 200},
     {view: 'reload', target: 'list', event: 'failed', category: 'aborted'},
   ]);
+});
+
+
+test('Books shape diagnostics reveal contract classes without returning content', () => {
+  const classify = value => classifyBooksPayload('list', value, 'private-own', 'private-peer');
+  assert.deepEqual(classify({rows:[]}), {envelope:'unexpected'});
+  assert.deepEqual(classify({items:[]}), {envelope:'items',rows:0,own:false,peer:false,cell:'no_row'});
+  for (const [value, cell] of [[{},'missing'],[{reading_plan:null},'null'],
+      [{reading_plan:3},'wrong_type'],[{reading_plan:' '},'empty'],[{reading_plan:'private-plan'},'text']]) {
+    assert.deepEqual(classify({items:[{marker:'private-own',...value},{marker:'private-peer'}]}),
+      {envelope:'items',rows:2,own:true,peer:true,cell});
+  }
+});
+
+test('Books observer correlates body shape to the request view and omits body data', async () => {
+  const page = new EventEmitter();
+  const origin = 'http://127.0.0.1:3000';
+  const receipts = [];
+  const observer = observeBooksViews(page, origin, evidence => receipts.push(evidence), ['private-own','private-peer']);
+  const req = {method: () => 'GET', url: () => origin + '/api/modules/books/list_owned_books?private=data'};
+  page.emit('request', req);
+  observer.reload();
+  page.emit('response', {request: () => req, status: () => 200, headers: () => ({}),
+    body: async () => Buffer.from(JSON.stringify({items:[{marker:'private-own',reading_plan:null}]}))});
+  await observer.close();
+  assert.deepEqual(receipts.at(-1), {view:'initial',target:'list',event:'shape',
+    envelope:'items',rows:1,own:true,peer:false,cell:'null'});
+  assert(!JSON.stringify(receipts).includes('private'));
 });
