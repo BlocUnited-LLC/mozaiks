@@ -246,7 +246,7 @@ async def test_ag2_structured_agent_runner_calls_agent_with_schema_and_defaults(
     assert created[0].calls[0]["stream"] == "stream"
     assert created[0].calls[0]["response_schema"] is _RunnerResponse
     assert "middleware" not in created[0].calls[0]
-    assert len(created[0].middleware) == 2
+    assert len(created[0].middleware) == 3
     assert created[0].calls[0]["observers"]
 
 
@@ -462,11 +462,20 @@ async def test_retry_middleware_and_content_retries_are_configured_separately() 
     # Verify RetryMiddleware received retry_count=3. It is outermost, so the
     # usage middleware (and its wallet preflight) runs inside every attempt.
     middleware_list = created[0].middleware
-    assert len(middleware_list) == 2
+    assert len(middleware_list) == 3
     retry_mw = middleware_list[0]
     assert isinstance(retry_mw, RetryMiddleware)
     assert retry_mw._max_retries == 3  # noqa: SLF001
     assert not isinstance(middleware_list[1], RetryMiddleware)
+    # Innermost, as on workflow agents: a refusal is classified before AG2 retries it.
+    from mozaiksai.core.adapters.provider_refusal import ProviderRefusalMiddleware
+
+    refusal_mw = middleware_list[2]
+    assert refusal_mw.cls is ProviderRefusalMiddleware
+    # An empty profile selects OpenAI, as llm_config_to_ag2_config does.
+    assert {key: refusal_mw.options[key] for key in ("provider", "model", "agent_name")} == {
+        "provider": "openai", "model": None, "agent_name": "Agent",
+    }
 
     # Verify content() received schema_validation_retries=5
     assert reply.retries_received == 5

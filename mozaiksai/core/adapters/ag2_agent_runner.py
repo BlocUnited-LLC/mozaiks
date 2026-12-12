@@ -15,6 +15,7 @@ from mozaiksai.core.adapters.llm_fallback import (
     resolve_configured_provider_key,
     response_schema_to_ag2,
 )
+from mozaiksai.core.adapters.provider_refusal import build_provider_refusal_middleware
 from mozaiksai.core.usage.context import AuxiliaryUsageContext
 from mozaiksai.core.usage.middleware import build_ag2_usage_middleware
 
@@ -104,6 +105,7 @@ class AG2StructuredAgentRunner:
         provider_schema = response_schema_to_ag2(response_schema, llm_config)
         # Usage sits inside the retry, so every AG2 attempt passes the wallet
         # preflight first. An SDK's own retries run inside one checked attempt.
+        provider, model = _provider_and_model(llm_config)
         middleware = [
             RetryMiddleware(max_retries=retry_count),
             build_ag2_usage_middleware(
@@ -111,6 +113,15 @@ class AG2StructuredAgentRunner:
                 workflow_name=usage_context.workflow_name,
                 context_variables=usage_context.model_dump(mode="python"),
                 execution_kind="auxiliary",
+            ),
+            # Innermost, as on workflow agents: a refused account or model is
+            # raised as ModelProviderRefused and reported to the operator.
+            build_provider_refusal_middleware(
+                provider=provider,
+                model=model,
+                agent_name=agent_name,
+                workflow_name=usage_context.workflow_name,
+                context_variables=usage_context.model_dump(mode="python"),
             ),
         ]
         agent = self._make_agent(
@@ -160,6 +171,15 @@ class AG2StructuredAgentRunner:
         return Agent(
             agent_name, system_prompt, config=llm_config_to_ag2_config(config_list_llm), middleware=middleware,
         )
+
+
+def _provider_and_model(llm_config: dict[str, Any] | None) -> tuple[str, str | None]:
+    """The provider and model a flat or ``config_list`` profile selects."""
+    config = llm_config or {}
+    entries = config.get("config_list")
+    entry = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else config
+    model = str(entry.get("model") or "").strip() or None
+    return str(entry.get("api_type") or "openai"), model
 
 
 def _validate_retry_limit(*, name: str, value: int) -> int:
