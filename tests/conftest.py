@@ -17,10 +17,20 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from types import FunctionType, ModuleType
 
 import pytest
+
+
+@pytest.fixture(scope="session")
+def acp_image_versions() -> dict[str, str]:
+    with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as source:
+        dependencies = tomllib.load(source)["project"]["optional-dependencies"]["acp-coding"]
+    pins = dict(requirement.split("==", 1) for requirement in dependencies)
+    return {"ag2_version": pins["ag2[acp]"], "acp_version": pins["agent-client-protocol"]}
+
 
 # Existing deterministic Factory tests feed source authored in this repository.
 # They exercise repair/build contracts using the trusted fixture probes, while

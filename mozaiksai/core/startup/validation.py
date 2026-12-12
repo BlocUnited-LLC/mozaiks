@@ -86,7 +86,9 @@ def _startup_mode() -> str:
 def _can_resolve_api_key() -> tuple[bool, str]:
     """Use the AG2 adapter's selected-provider resolution for startup too."""
     api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
-    names = MODEL_API_KEY_ENV_NAMES.get(api_type, MODEL_API_KEY_ENV_NAMES["openai"])
+    names = MODEL_API_KEY_ENV_NAMES.get(api_type)
+    if names is None:
+        raise StartupConfigError("LLM_PRIMARY_API_TYPE selects an unsupported LLM provider")
     if not names:
         return True, "ollama (no API key required)"
     return bool(resolve_model_api_key(api_type)), " / ".join(names)

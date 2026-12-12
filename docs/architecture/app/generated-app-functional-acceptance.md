@@ -178,8 +178,9 @@ acceptance. Unconfirmed container cleanup blocks export.
 Build the local validator with
 `docker build -f infra/docker/Dockerfile.preview -t mozaiks-sandbox:local .`,
 then set `MOZAIKS_APP_RUNTIME_IMAGE_ID` to the full value from
-`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. The gate never
-pulls an image automatically.
+`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. On Windows,
+`scripts/run-studio.ps1` does both from the checkout before it starts the
+backend. The gate never pulls an image automatically.
 
 **Boot.** The contained app loads the bundle with `AppLoader.load()` and applies the
 declared indexes and data migrations to its private disposable database. It registers modules

@@ -87,7 +87,7 @@ not new fields in generated workflow or subscription YAML.
 | OpenAI Chat Completions | `max_completion_tokens` or `max_tokens`, never both | `max_retries` |
 | OpenAI Responses | `max_output_tokens` | `max_retries` |
 | Anthropic | `max_tokens` | `max_retries` |
-| Gemini | `max_output_tokens` | Not exposed by the AG2 config |
+| Gemini | `max_output_tokens` | `max_retries`: google-genai re-sends on 408, 5xx and timeouts, never on 429; two by default |
 | Ollama | `max_tokens` | Not exposed by the AG2 config |
 
 The selected `config_list` entry overrides the same option at the shared
@@ -108,8 +108,8 @@ middleware, parallel calls, provider tool charges, or USD spending. The current
 wallet preflight is a balance check, not an atomic reservation. It runs before
 every AG2 attempt: the usage middleware sits inside AG2's `RetryMiddleware`,
 so an AG2 retry is checked again and, once the wallet is empty, never reaches
-the provider. An SDK's own retries (`max_retries` above) happen inside one
-checked attempt; set it to 0 to have every provider request checked. A post-response
+the provider. An SDK's own retries (`max_retries` above, Gemini included) happen
+inside one checked attempt; set it to 0 to have every provider request checked. A post-response
 debit can take only what the balance still holds, so calls already running when
 it runs out are not fully charged. Sponsored builds must not be opened
 to unsupervised public use on the assumption that the existing balance check or
@@ -378,7 +378,7 @@ Precedence:
 
 1. Provider/runtime-supplied explicit cost, if present in the usage event
 2. Model-specific env vars, such as
-   `MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD`
+   `MOZAIKS_USAGE_GPT_6_LUNA_INPUT_PER_1K_USD`
 3. Global env vars, `MOZAIKS_USAGE_INPUT_PER_1K_USD` and
    `MOZAIKS_USAGE_OUTPUT_PER_1K_USD`
 4. `MOZAIKS_USAGE_PRICING_OVERRIDE_PATH` for negotiated/custom provider rates

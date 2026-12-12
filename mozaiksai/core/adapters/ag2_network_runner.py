@@ -208,10 +208,6 @@ async def _attach_human_client(
     AG2 exposes ``HubClient.attach`` for Agents but has no public human-client
     counterpart yet. Keep this compatibility seam localized until AG2 adds it.
     """
-    attach_human = getattr(hub_client, "attach_human", None)
-    if callable(attach_human):
-        return cast(HumanClient, await attach_human(name))
-
     agent_id = hub.find_agent_id(name)
     if agent_id is None:
         raise RuntimeError(f"AG2 human identity {name!r} was not hydrated")

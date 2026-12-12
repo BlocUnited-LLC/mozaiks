@@ -209,6 +209,12 @@ family a full page left out is not guessed ("First build in progress.").
 
 ### Saved Document Work
 
+For a first build with completed generation and an untouched DesignDocs step,
+the Project panel checks whether the owner can **Validate saved build**.
+The owner can validate the generated files against their original approved
+inputs. After successful registration, **Open saved app in chat** reopens the
+original AppGenerator conversation with its saved workbench.
+
 The Project version list can open a specific saved document using the
 `document` query selector. The version shown remains selected when a newer
 version is saved. Studio resolves the exact record through

@@ -39,7 +39,6 @@ def _verify_isolation_probe(summary: str, request: _ProofWorkerRequest) -> None:
     """
     try:
         result = json.loads(summary)
-        terminal = result["terminal"]
         expected = {
             "adapter_host_secret_visible": False,
             "adapter_outbound_reachable": False,
@@ -51,14 +50,12 @@ def _verify_isolation_probe(summary: str, request: _ProofWorkerRequest) -> None:
                 or "tests/test_dashboard.py" in request.read_only_files
             ),
             "host_sentinel_visible": False,
+            "terminal_advertised": False,
         }
         if (
             not isinstance(result, dict)
-            or not isinstance(terminal, dict)
-            or set(result) != {*expected, "terminal"}
+            or result.keys() != expected.keys()
             or any(result[key] is not value for key, value in expected.items())
-            or set(terminal) != {"host_secret_visible", "outbound_reachable"}
-            or any(value is not False for value in terminal.values())
         ):
             raise ValueError("isolation probe mismatch")
     except (KeyError, TypeError, ValueError):

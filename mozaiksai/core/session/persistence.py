@@ -293,6 +293,37 @@ class SessionStateStore:
             return True
         return False
 
+    async def restore_saved_stage_cursor(
+        self, *, app_id: str, user_id: str, target_app_id: str, journey_key: str, journey_instance_id: str,
+        journey_total_steps: int, expected_workflow_id: str, expected_chat_id: str, expected_position: int,
+        workflow_id: str, chat_id: str, journey_position: int,
+    ) -> bool:
+        """Select a terminal step's history for review without completing or restarting its journey."""
+        if not (0 <= expected_position < journey_total_steps and 0 <= journey_position < journey_total_steps):
+            return False
+        scope = {
+            "_id": self.session_id_for_scope(app_id, user_id, target_app_id),
+            "app_id": app_id, "user_id": user_id, "target_app_id": target_app_id,
+            "journey_key": journey_key, "journey_instance_id": journey_instance_id, "journey_total_steps": journey_total_steps,
+            "active_revision_id": None, "active_change_request_id": None,
+            "pending_transition_id": None, "pending_harness_decision": None,
+            "sequence_status": SequenceStatus.IN_PROGRESS.value, "sequence_completed_at": None,
+        }
+        previous = {
+            "current_workflow_id": expected_workflow_id, "current_chat_id": expected_chat_id,
+            "journey_position": expected_position, "lifecycle_state": SessionLifecycle.ACTIVE.value,
+        }
+        restored = {
+            "current_workflow_id": workflow_id, "current_chat_id": chat_id,
+            "journey_position": journey_position, "lifecycle_state": SessionLifecycle.COMPLETED.value,
+        }
+        coll = await self._coll()
+        result = await coll.update_one({**scope, **previous}, {"$set": {**restored, "updated_at": datetime.now(UTC)}})
+        if result.matched_count:
+            return True
+        # A retry may have lost the acknowledgement of the successful write.
+        return await coll.find_one({**scope, **restored}, {"_id": 1}) is not None
+
     async def consume_pending_harness_decision(self, state: SessionState, *, explanation: str) -> bool:
         """Clear precisely the decision read by this caller, once and without upsert."""
         pending = state.pending_harness_decision

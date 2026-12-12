@@ -13,6 +13,7 @@ from mozaiksai.core.adapters.llm_fallback import (
     DEFAULT_LLM_API_TYPE,
     DEFAULT_MODELS_BY_API_TYPE,
     MODEL_API_KEY_ENV_NAMES,
+    configured_default_model,
 )
 from mozaiksai.core.data.persistence.connector_store import ConnectorStore
 from mozaiksai.core.data.persistence.namespaces import (
@@ -431,15 +432,17 @@ async def build_integrations_summary(*, app_id: str | None = None) -> dict:
         return bool(value and value.strip())
 
     api_type = os.getenv("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE).strip().lower()
-    key_names = MODEL_API_KEY_ENV_NAMES.get(api_type, MODEL_API_KEY_ENV_NAMES["openai"])
+    key_names = MODEL_API_KEY_ENV_NAMES.get(api_type)
+    model_source = "invalid" if key_names is None else "not_required"
     model_key = None
-    for env_name in key_names:
+    for env_name in key_names or ():
         model_key = inspect_secret_config(env_name)
+        model_source = model_key.source
         # Match credential resolution: invalid configured references cannot fall
         # through to another provider handle or a database configuration.
         if model_key.source != "missing":
             break
-    model_configured = not key_names or bool(model_key and model_key.configured)
+    model_configured = key_names == () or bool(model_key and model_key.configured)
     mongo_config = inspect_secret_config("MONGO_URI")
     e2b_key = os.getenv("E2B_API_KEY", "")
     internal_key = os.getenv("INTERNAL_API_KEY", "")
@@ -454,7 +457,7 @@ async def build_integrations_summary(*, app_id: str | None = None) -> dict:
     azure_kv_name = os.getenv("AZURE_KEY_VAULT_NAME", "")
 
     default_model = (
-        os.getenv("LLM_PRIMARY_MODEL") or os.getenv("DEFAULT_LLM_MODEL") or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
+        os.getenv("LLM_PRIMARY_MODEL") or configured_default_model(api_type) or DEFAULT_MODELS_BY_API_TYPE.get(api_type)
     )
     fallback_models = [model.strip() for model in os.getenv("LLM_FALLBACK_MODELS", "").split(",") if model.strip()]
 
@@ -475,7 +478,7 @@ async def build_integrations_summary(*, app_id: str | None = None) -> dict:
             "kind": "llm",
             "configured": model_configured or mongo_llm_configured,
             "provider": api_type,
-            "source": "database" if mongo_llm_configured else (model_key.source if model_key else "not_required"),
+            "source": "database" if mongo_llm_configured else model_source,
             "primary_model": default_model,
             "fallback_models": fallback_models,
             "api_key_set": bool(model_key and model_key.configured),

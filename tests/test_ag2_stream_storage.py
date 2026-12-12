@@ -135,6 +135,28 @@ async def test_ag2_stream_storage_round_trips_history_through_memory_stream() ->
 
 
 @pytest.mark.asyncio
+async def test_anthropic_replay_blocks_survive_mongo_history_round_trip() -> None:
+    pytest.importorskip("anthropic")
+    from ag2.config.anthropic.events import AnthropicModelResponse
+    from ag2.events import ModelMessage, ModelResponse
+    from anthropic.types import TextBlock, ThinkingBlock
+
+    storage = MongoAG2StreamStorage(app_id="app", events_collection=_FakeEventsCollection(),
+                                    heads_collection=_FakeHeadsCollection())
+    stream_id = stream_id_for_run("app", "chat")
+    blocks = [ThinkingBlock(type="thinking", thinking="fixture", signature="fixture-signature"),
+              TextBlock(type="text", text="Ready")]
+    await storage.set_history(stream_id, [
+        ModelResponse(ModelMessage("Previous")),
+        AnthropicModelResponse(ModelMessage("Ready"), replay_blocks=blocks),
+    ])
+    previous, current = await storage.get_history(stream_id)
+    assert type(previous) is ModelResponse and previous.content == "Previous"
+    assert isinstance(current, AnthropicModelResponse)
+    assert current.blocks_for_replay() == blocks
+
+
+@pytest.mark.asyncio
 async def test_ag2_stream_storage_save_event_appends_sequences() -> None:
     events = _FakeEventsCollection()
     heads = _FakeHeadsCollection()

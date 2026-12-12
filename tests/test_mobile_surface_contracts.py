@@ -294,6 +294,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "AppProjectPanel",
         "ProjectDocumentWorkspace",
         "ProjectBuildButton",
+        "SavedBuildRecovery",
         "ReadableDocument",
         "BuildsInProgress",
     }
@@ -343,6 +344,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
         "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
+        "factory_app/app/admin/pages/SavedBuildRecovery.jsx",
         "factory_app/app/admin/pages/ReadableDocument.jsx",
         "factory_app/app/admin/pages/BuildsInProgress.jsx",
         "factory_app/app/ui/components/StudioShared.jsx",
