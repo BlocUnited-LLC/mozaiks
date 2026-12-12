@@ -10,6 +10,7 @@ import { workflowSurfaceStyles, workflowToolbarButtonClass } from '@mozaiks/chat
 import { normalizePrimitiveActions } from '@mozaiks/chat-ui/core/ui/workflowPrimitiveUtils.js';
 import { useAppValidationWorkbench } from './useAppValidationWorkbench';
 import { useSandbox } from '../../_shared/ui/app_preview/useSandbox';
+import { canRetrySavedValidation, useSavedArtifactBundle, verifiedBundle } from '../../_shared/ui/app_preview/useSavedArtifactBundle';
 import { refinementOutput } from '../../_shared/ui/app_preview/refinementOutput';
 import BuildStatusPane from './BuildStatusPane';
 import CodeEditorPane from './CodeEditorPane';
@@ -137,6 +138,28 @@ const AppWorkbench = ({
     payload, config, codingResult, activeArtifactVersionId, reviewedValidation
   );
 
+  const [lastVerifiedBundle, setLastVerifiedBundle] = useState(null);
+  const directReview = payload.savedBuildReview === true;
+  const targetAppId = payload.target_app_id;
+  const currentReview = artifactReview?.artifact_version_id === reviewArtifactVersionId
+    && artifactReview?.app_id === targetAppId ? artifactReview : null;
+  const verifiedSelected = directReview && reviewArtifactVersionId === (payload.artifact_version_id || payload.artifactVersionId)
+    && verifiedBundle({ review: currentReview, workbench: payload });
+  const { body: reviewedBundle } = useSavedArtifactBundle(targetAppId, buildRegistryId,
+    directReview && currentReview?.validation_status === 'passed' && !verifiedSelected ? reviewArtifactVersionId : null);
+  const { body: parentBundle } = useSavedArtifactBundle(targetAppId, buildRegistryId,
+    directReview ? currentReview?.parent_version_id : null);
+  const selectedBundle = verifiedSelected ? { artifact_version_id: reviewArtifactVersionId, generated_files: payload.generated_files }
+    : verifiedBundle(reviewedBundle) ? reviewedBundle.workbench : null;
+  const previousBundle = verifiedBundle(parentBundle) ? parentBundle.workbench : null;
+  const rememberedBundle = directReview && targetAppId && buildRegistryId
+    && lastVerifiedBundle?.bundle?.artifact_version_id
+    && lastVerifiedBundle.targetAppId === targetAppId
+    && lastVerifiedBundle.registryId === buildRegistryId ? lastVerifiedBundle.bundle : null;
+  const previewBundle = selectedBundle || previousBundle;
+  const previewTarget = directReview ? previewBundle?.artifact_version_id : artifactVersionId;
+  const retrySavedDraft = directReview && !selectedBundle && canRetrySavedValidation(currentReview);
+
   const {
     sandboxStatus,
     livePreviewUrl,
@@ -151,7 +174,21 @@ const AppWorkbench = ({
     stopping: sandboxStopping,
     stopPreview,
     syncAndRestart,
-  } = useSandbox(artifactVersionId, buildRegistryId);
+  } = useSandbox(previewTarget, buildRegistryId);
+
+  const runningBundle = [selectedBundle, previousBundle, rememberedBundle]
+    .find(bundle => bundle && bundle.artifact_version_id === previewArtifactId);
+  useEffect(() => {
+    if (!directReview || !targetAppId || !buildRegistryId
+      || !previewBundle?.artifact_version_id || (previewArtifactId && !runningBundle)) return;
+    const bundle = runningBundle || previewBundle;
+    if (bundle.artifact_version_id !== rememberedBundle?.artifact_version_id) {
+      setLastVerifiedBundle({ targetAppId, registryId: buildRegistryId, bundle });
+    }
+  }, [directReview, previewBundle, previewArtifactId, runningBundle, rememberedBundle, targetAppId, buildRegistryId]);
+  const previewUrl = !directReview || runningBundle ? livePreviewUrl : null;
+  const previousWorking = directReview && (previewBundle || runningBundle)
+    && (!selectedBundle || (runningBundle && runningBundle.artifact_version_id !== reviewArtifactVersionId));
 
   useEffect(() => {
     setActiveArtifactVersionId(payload?.artifact_version_id || payload?.artifactVersionId || null);
@@ -414,7 +451,7 @@ const AppWorkbench = ({
   };
 
   const handleArtifactReviewAction = async (action) => {
-    if (!reviewArtifactVersionId || !action || refinementStarting) return;
+    if (!reviewArtifactVersionId || !action || refinementStarting || artifactReviewBusy) return;
     const identity = reviewIdentity;
     const selection = selectionRef.current;
     const isCurrent = () => selectionRef.current === selection && reviewIdentityRef.current === identity;
@@ -431,6 +468,10 @@ const AppWorkbench = ({
       }
       const confirmation = { accept: 'accepted', reject: 'rejected', promote: 'promoted' }[action];
       if (action !== 'revalidate' && body[confirmation] !== true) throw new Error(`Artifact ${action} was not confirmed. Refresh the review before retrying.`);
+      if (directReview && action === 'revalidate'
+        && (body.review?.artifact_version_id !== reviewArtifactVersionId || body.review?.app_id !== targetAppId)) {
+        throw new Error('Validation returned a different saved draft. Refresh the review.');
+      }
       if (isCurrent()) {
         setArtifactReview(body.review || null);
         setArtifactReviewNotice(action === 'revalidate'
@@ -471,7 +512,8 @@ const AppWorkbench = ({
       </div>
 
       <div className="p-4 space-y-4">
-        <OwnerAccessCard files={filesMap} previewUrl={previewArtifactId === artifactVersionId ? livePreviewUrl : null} />
+        <OwnerAccessCard files={directReview ? (runningBundle || previewBundle)?.generated_files : filesMap}
+          previewUrl={directReview ? previewUrl : previewArtifactId === artifactVersionId ? livePreviewUrl : null} />
         <BuildStatusPane
           config={config}
           validationResult={validationResult}
@@ -510,24 +552,39 @@ const AppWorkbench = ({
 
           {(showSplit || showPreview) && (
             <div className={showSplit ? 'min-w-0 @min-[72rem]:col-span-4' : 'min-w-0 @min-[72rem]:col-span-12'}>
+              {previousWorking && (
+                <p role="status" className="mb-2 text-sm text-warning">
+                  {selectedBundle ? 'Previous working version · Update preview to try the verified draft.'
+                    : 'Previous working version · The latest change is awaiting verification.'}
+                </p>
+              )}
+              {retrySavedDraft && (
+                <button type="button" className={toolbarBtn(!artifactReviewBusy)}
+                  disabled={artifactReviewBusy || refinementStarting} onClick={() => handleArtifactReviewAction('revalidate')}>
+                  Retry validation
+                </button>
+              )}
               <PreviewPane
-                files={filesMap}
-                previewUrl={livePreviewUrl}
+                files={directReview ? (runningBundle || previewBundle)?.generated_files : filesMap}
+                previewUrl={previewUrl}
                 sandboxStatus={sandboxStatus}
                 sandboxSyncing={sandboxSyncing}
                 sandboxError={sandboxSyncError}
-                artifactVersionId={artifactVersionId}
+                artifactVersionId={directReview ? reviewArtifactVersionId : previewTarget}
                 previewArtifactId={previewArtifactId}
                 refinementPending={refinementStarting && !anotherVersionIsRefining}
                 config={config}
-                onStartPreview={() => syncAndRestart(filesMap)}
+                onStartPreview={() => syncAndRestart(directReview ? previewBundle?.generated_files : filesMap)}
+                unavailableMessage={directReview ? 'This draft must pass required checks before it can run.' : undefined}
                 onStopPreview={sandboxId ? stopPreview : null}
                 sandboxRecovering={sandboxRecovering}
                 sandboxRecoveredStarting={sandboxRecoveredStarting}
                 sandboxRecoveryError={sandboxRecoveryError}
                 onRetryRecovery={retryRecovery}
                 sandboxStopping={sandboxStopping}
-                canStartPreview={Boolean(artifactVersionId && buildRegistryId && Object.keys(filesMap || {}).length > 0)}
+                canStartPreview={directReview
+                  ? Boolean(previewBundle && !artifactReviewBusy && !refinementStarting && (selectedBundle || !previewUrl))
+                  : Boolean(artifactVersionId && buildRegistryId && Object.keys(filesMap || {}).length > 0)}
               />
             </div>
           )}
@@ -726,7 +783,7 @@ const AppWorkbench = ({
 
             {(artifactReview.can_revalidate || artifactReview.can_accept || artifactReview.can_reject || artifactReview.can_promote) && (
               <div className="mt-3 flex flex-wrap gap-3">
-                {artifactReview.can_revalidate && (
+                {artifactReview.can_revalidate && !retrySavedDraft && (
                   <button
                     type="button"
                     className={toolbarBtn(!artifactReviewBusy && !refinementStarting)}

@@ -5,7 +5,7 @@ import { studioFetch } from '../../../../app/admin/pages/studioApi.js';
 import PreviewPane from '../../../_shared/ui/app_preview/PreviewPane.js';
 import OwnerAccessCard from '../../../_shared/ui/app_preview/OwnerAccessCard.jsx';
 import { useSandbox } from '../../../_shared/ui/app_preview/useSandbox.js';
-import { useSavedArtifactBundle } from '../../../_shared/ui/app_preview/useSavedArtifactBundle.js';
+import { canRetrySavedValidation, useSavedArtifactBundle, verifiedBundle } from '../../../_shared/ui/app_preview/useSavedArtifactBundle.js';
 import { refinementOutput } from '../../../_shared/ui/app_preview/refinementOutput.js';
 import AppReviewSummary from './AppReviewSummary.jsx';
 
@@ -23,27 +23,39 @@ export default function AppReviewWorkspace({ payload = {} }) {
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const [refresh, setRefresh] = useState(0);
-  const [accepting, setAccepting] = useState(false);
+  const [workingAction, setWorkingAction] = useState(null);
   const [actionError, setActionError] = useState(null);
   const { body, error } = useSavedArtifactBundle(targetAppId, registryId, reviewedId, refresh);
   const [previewBundle, setPreviewBundle] = useState(null);
-  const selectedPreview = previewBundle?.workbench?.target_app_id === targetAppId
+  const parentId = body?.review?.parent_version_id;
+  const fallbackId = parentId || (sourceId !== reviewedId ? sourceId : null);
+  const { body: parent } = useSavedArtifactBundle(targetAppId, registryId, fallbackId);
+  const remembered = previewBundle?.workbench?.target_app_id === targetAppId
     && previewBundle?.workbench?.build_registry_id === registryId ? previewBundle : null;
-  const previewVersion = selectedPreview?.artifact_version_id || sourceId;
-  const preview = useSandbox(previewVersion, registryId);
   const evidence = body?.review?.validation_result || {};
   const buildStatus = body?.workbench?.app_validation_status || null;
   const acceptance = evidence.app_bundle_acceptance_result || body?.workbench?.integration_test_result;
-  const validationPassed = body?.review?.validation_status === 'passed' && buildStatus === 'passed' && acceptance?.passed === true;
+  const validationPassed = verifiedBundle(body);
+  const selectedPreview = validationPassed ? body : remembered || (verifiedBundle(parent) ? parent : null);
+  const previewVersion = selectedPreview?.artifact_version_id || null;
+  const preview = useSandbox(previewVersion, registryId);
+  const knownRunning = [selectedPreview, remembered, parent].find(bundle => verifiedBundle(bundle)
+    && bundle.artifact_version_id === preview.previewArtifactId);
+  const previewUrl = knownRunning ? preview.livePreviewUrl : null;
+  const previousWorking = Boolean(selectedPreview && (!validationPassed || needsRevision || editError
+    || (knownRunning && knownRunning.artifact_version_id !== reviewedId)));
+  const canRetry = !pending && !validationPassed && canRetrySavedValidation(body?.review);
 
   useEffect(() => {
-    if (body && validationPassed && (!result || result.status === 'validated')) setPreviewBundle(body);
-  }, [body, result, validationPassed]);
+    if (validationPassed && (!preview.previewArtifactId || preview.previewArtifactId === reviewedId || !remembered)) {
+      setPreviewBundle(body);
+    }
+  }, [body, validationPassed, preview.previewArtifactId, reviewedId, remembered]);
 
   // A failed edit may keep the previous passed artifact selected. Its saved
   // checks do not clear the current build's authoritative revision requirement.
   const incomplete = needsRevision || Boolean(editError) || Boolean(body && !validationPassed)
-    || Boolean(result && (!body || result.status !== 'validated' || !validationPassed));
+    || Boolean(result && (!body || !validationPassed));
   const reviewPayload = {
     refinement_pending: pending,
     artifact_version_id: reviewedId,
@@ -59,34 +71,42 @@ export default function AppReviewWorkspace({ payload = {} }) {
     can_promote: !pending && !incomplete && validationPassed && body?.review?.can_promote === true,
   };
 
-  async function acceptDraft() {
-    if (pending || accepting || !body?.review?.can_accept || !validationPassed || incomplete) return;
+  async function runReviewAction(action) {
+    if (pending || workingAction) return;
+    if (action === 'revalidate' ? !canRetry : (!body?.review?.can_accept || !validationPassed || incomplete)) return;
     const selectedIdentity = identity;
-    setAccepting(true);
+    setWorkingAction(action);
     setActionError(null);
+    const actionPath = action === 'revalidate' ? '/revalidate' : '/accept';
     try {
       const response = await studioFetch(
-        `/api/studio/build/artifacts/${encodeURIComponent(reviewedId)}/accept?build_registry_id=${encodeURIComponent(registryId)}`,
+        `/api/studio/build/artifacts/${encodeURIComponent(reviewedId)}${actionPath}?build_registry_id=${encodeURIComponent(registryId)}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       const responseBody = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(responseBody?.detail || 'This draft could not be accepted.');
-      // Reload the canonical review; accepting does not grant activation locally.
+      if (!response.ok) throw new Error(responseBody?.detail || 'This draft action could not complete.');
+      // Only the saved review can authorize preview or activation.
       if (identityRef.current === selectedIdentity) setRefresh(value => value + 1);
     } catch (err) {
       if (identityRef.current === selectedIdentity) setActionError({identity:selectedIdentity,message:err.message});
     } finally {
-      setAccepting(false);
+      setWorkingAction(null);
     }
   }
 
   return (
     <div className="min-w-0 space-y-4" data-testid="app-review-workspace">
-      {body && <OwnerAccessCard files={(selectedPreview || body).generated_files}
-        previewUrl={preview.previewArtifactId === selectedPreview?.artifact_version_id ? preview.livePreviewUrl : null} />}
+      {selectedPreview && <OwnerAccessCard files={(knownRunning || selectedPreview).generated_files} previewUrl={previewUrl} />}
+      {previousWorking && (
+        <p role="status" className="text-sm text-warning">
+          {validationPassed && !needsRevision && !editError
+            ? 'Previous working version · Update preview to try the verified draft.'
+            : 'Previous working version · The latest change is awaiting verification.'}
+        </p>
+      )}
       <PreviewPane
-        files={(selectedPreview || body)?.generated_files}
-        previewUrl={preview.livePreviewUrl}
+        files={(knownRunning || selectedPreview)?.generated_files}
+        previewUrl={previewUrl}
         artifactVersionId={previewVersion}
         previewArtifactId={preview.previewArtifactId}
         refinementPending={pending}
@@ -94,19 +114,20 @@ export default function AppReviewWorkspace({ payload = {} }) {
         sandboxSyncing={preview.syncing}
         sandboxError={preview.sandboxError}
         onStartPreview={() => preview.syncAndRestart(selectedPreview?.generated_files)}
-        canStartPreview={Boolean(selectedPreview && !pending && !error)}
+        canStartPreview={Boolean(selectedPreview && !pending && !workingAction
+          && (validationPassed || !previewUrl))}
         onStopPreview={preview.sandboxId ? preview.stopPreview : null}
         sandboxStopping={preview.stopping}
         sandboxRecovering={preview.recovering}
         sandboxRecoveredStarting={preview.recoveredStarting}
         sandboxRecoveryError={preview.recoveryError}
         onRetryRecovery={preview.retryRecovery}
-        unavailableMessage={body && !validationPassed ? 'This saved draft needs passed checks before previewing.' : undefined}
+        unavailableMessage={body && !validationPassed ? 'This draft is saved. Required checks must pass before it can run.' : 'A running app will be available after the build is saved and verified.'}
       />
       {payload.review_notice && <p role="status" className="text-sm text-muted-foreground">{payload.review_notice}</p>}
       {incomplete && (
         <p role="status" className="text-sm text-warning">
-          {preview.livePreviewUrl
+          {previewUrl
             ? 'This change needs attention. The preview still shows the previous draft.'
             : 'This change needs attention. Required checks must pass before activation.'}
         </p>
@@ -114,9 +135,14 @@ export default function AppReviewWorkspace({ payload = {} }) {
       {(error || editError || actionError?.identity === identity) && <p role="alert" className="text-sm text-destructive">{error || editError || actionError.message}</p>}
       {error && <Button variant="secondary" onClick={() => setRefresh(value => value + 1)}>Retry opening draft</Button>}
       {!body && !error && reviewedId && <p role="status" className="text-sm text-muted-foreground">Loading saved draft…</p>}
+      {canRetry && (
+        <Button variant="secondary" disabled={Boolean(workingAction)} onClick={() => runReviewAction('revalidate')}>
+          {workingAction === 'revalidate' ? 'Validating saved draft…' : 'Retry validation'}
+        </Button>
+      )}
       {body?.review?.can_accept && validationPassed && !incomplete && (
-        <Button variant="primary" disabled={pending || accepting} onClick={acceptDraft}>
-          {accepting ? 'Accepting draft…' : 'Accept this draft'}
+        <Button variant="primary" disabled={pending || Boolean(workingAction)} onClick={() => runReviewAction('accept')}>
+          {workingAction === 'accept' ? 'Accepting draft…' : 'Accept this draft'}
         </Button>
       )}
       {body && <AppReviewSummary key={`${identity}/${refresh}`} payload={reviewPayload} />}

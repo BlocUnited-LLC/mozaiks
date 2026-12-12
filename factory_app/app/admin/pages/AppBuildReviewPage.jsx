@@ -80,6 +80,7 @@ function SavedArtifactWorkbench({ appId, buildRegistryId, artifactVersionId, dat
       artifact_kind: body.build_family,
       artifact_key: body.build_key,
       review: body.review,
+      savedBuildReview: true,
     },
   } : null
   // A saved bundle has no workflow response or export-confirmation items.

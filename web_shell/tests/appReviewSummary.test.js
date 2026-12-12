@@ -200,19 +200,49 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
     stdin: {resolveDir:shell, loader:'jsx', contents:`
       import React, { useState } from 'react';
       import { createRoot } from 'react-dom/client';
+      import { BrowserRouter, Routes, Route } from 'react-router-dom';
+      import Review from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppBuildReviewPage.jsx'))};
       import AppReviewWorkspace from ${JSON.stringify(path.join(root, 'factory_app/workflows/AppReview/ui/AppReview/AppReviewWorkspace.jsx'))};
       function Fixture() {
-        const [payload, setPayload] = useState({target_app_id:'app-a', build_registry_id:'registry-a', artifact_version_id:'parent',
+        const [payload, setPayload] = useState({target_app_id:'app-a', build_registry_id:'registry-a', artifact_version_id:new URLSearchParams(location.search).get('artifact') || 'parent',
           lifecycle_state:'review', app_validation_status:'passed', app_bundle_acceptance_status:'passed', integration_tests_passed:true, can_promote:true});
         window.patchReview = patch => setPayload(previous => ({...previous, ...patch}));
         return <main><h1>Mozaiks builder</h1><AppReviewWorkspace payload={payload} /></main>;
       }
-      createRoot(document.getElementById('root')).render(<Fixture />);
+      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes>
+        <Route path="/apps/:appId/activity" element={<Review/>}/>
+        <Route path="*" element={<Fixture/>}/>
+      </Routes></BrowserRouter>);
     `},
     bundle:true, write:false, jsx:'automatic', loader:{'.js':'jsx','.png':'dataurl'}, nodePaths:[path.join(shell,'node_modules')],
     alias:{'@mozaiks/chat-ui/core/ui/DownloadCenter.js':path.join(root,'chat-ui/src/core/ui/DownloadCenter.js'),
       ...reactAlias},
-    plugins:[previewExport, {name:'review-transport', setup(builder) {
+    plugins:[{name:'direct-review-component-boundaries', setup(builder) {
+      const stubs = {
+        '@mozaiks/chat-ui/workspace': 'export const WorkspaceLayout=({children})=><main>{children}</main>;',
+        '@mozaiks/chat-ui/hooks/useWorkflowStart.js': 'export const useWorkflowStart=()=>({starting:false,startWorkflow(){throw Error("Unexpected workflow start");}});',
+        '../../ui/components/StudioShared.jsx': `export const ActionButton=({children,...props})=><button {...props}>{children}</button>;
+          export const StudioErrorState=({title,message})=><p role="alert">{title} {message}</p>;
+          export const StudioInlineEmptyState=({title})=><p>{title}</p>; export const StudioLoadingState=({label})=><p>{label}</p>;
+          export const Panel=({children})=><section>{children}</section>; export const StatusPill=({children})=><span>{children}</span>;`,
+        './CarryForwardReportSummary.jsx': 'export default function Report(){return null;}',
+        './GenesisImportReview.jsx': 'export default function Genesis(){throw Error("Unexpected Genesis");}',
+        './AppStudioChrome.jsx': 'export const formatDateTimeLabel=value=>value; export default function Hero({title}){return <h1>{title}</h1>;}',
+        './useAppStudioData.js': 'export const useAppStudioData=()=>({dataMode:"live",data:{buildRegistryId:"registry-a", summary:{app:{lifecycle_state:"review", current_build_run:{artifact_version_id:"direct-child"}}},buildHistory:{artifact_versions:[{id:"direct-child",version_number:2},{id:"parent",version_number:1}]}}});',
+        './CodeEditorPane': 'export default function Editor(){return null;}',
+      };
+      builder.onResolve({filter:/.*/},args => {
+        if (args.path === '@mozaiks/chat-ui' && args.importer.endsWith('/AppBuildReviewPage.jsx')) return {path:'render-saved-workbench',namespace:'direct-fixture'};
+        if (Object.hasOwn(stubs,args.path)) return {path:args.path,namespace:'direct-fixture'};
+        if (args.path.startsWith('@mozaiks/chat-ui/') && !['@mozaiks/chat-ui/ui','@mozaiks/chat-ui/adapters/websocketAuth.js'].includes(args.path)) {
+          return {path:path.join(root,'chat-ui/src',args.path.slice('@mozaiks/chat-ui/'.length))};
+        }
+      });
+      builder.onLoad({filter:/.*/,namespace:'direct-fixture'},args => ({loader:'jsx',resolveDir:shell,contents:
+        args.path === 'render-saved-workbench' ? `import AppWorkbench from ${JSON.stringify(path.join(root,'factory_app/workflows/AppGenerator/ui/AppWorkbench.js'))};
+          export const UIToolRenderer=({event})=>{if(event.component_type!=='AppWorkbench')throw Error("Unexpected workbench");return <AppWorkbench payload={event.payload}/>;};`
+        : stubs[args.path]}));
+    }}, previewExport, {name:'review-transport', setup(builder) {
       builder.onResolve({filter:/@mozaiks\/chat-ui\/ui|studioApi\.js$|websocketAuth\.js$|adapters\/api\.js$/}, args => ({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'}, ({path: name}) => ({loader:'jsx',resolveDir:shell,contents:
         name.endsWith('studioApi.js') ? 'export const getStudioAccessToken = () => null; export const studioFetch = (...args) => fetch(...args);'
@@ -225,13 +255,14 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   const requests = [];
   const recoveryRequests = [];
   const bodies = new Map();
+  let finishDirectRetry;
   const delayed = new Map();
   const active = new Set();
   const sessions = new Map();
   let maxActive = 0;
   let origin;
   const saved = (id, status='passed') => ({
-    app_id:'app-a', artifact_version_id:id, build_family:'app_bundle', generated_files:{'app.json':JSON.stringify({name:id})},
+    app_id:'app-a', artifact_version_id:id, build_family:'app_bundle', workbench_ui:{component:'AppWorkbench',workflow_name:'AppGenerator'}, generated_files:{'app.json':JSON.stringify({name:id})},
     workbench:{app_id:'studio-host',target_app_id:'app-a', build_registry_id:'registry-a', artifact_version_id:id, build_family:'app_bundle',
       generated_files:{'app.json':JSON.stringify({name:id})}, app_validation_status:status, app_validation_strategy_used:'e2b',
       integration_test_result:{passed:status==='passed'}},
@@ -259,6 +290,16 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
     if (url.pathname.endsWith('/bundle')) {
       const finish = () => res.end(JSON.stringify(bodies.get(id)));
       if (delayed.has(id)) delayed.set(id,finish); else finish();
+    } else if (url.pathname.endsWith('/review')) {
+      res.end(JSON.stringify({review:bodies.get(id)?.review}));
+    } else if (url.pathname.endsWith('/revalidate')) {
+      const finish = () => {
+        const next = saved(id);
+        bodies.set(id,next);
+        res.end(JSON.stringify({validation_status:'passed',review:next.review}));
+      };
+      if (id === 'direct-child') finishDirectRetry = finish;
+      else finish();
     } else if (url.pathname.endsWith('/accept')) {
       const next = bodies.get(id);
       next.review = {...next.review,can_accept:false,can_promote:true,lifecycle_status:'current'};
@@ -343,6 +384,24 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await expect(page.getByText('Version activated successfully.')).toHaveCount(0);
   await page.getByText('Check results',{exact:true}).click();
   await expect(page.getByText('Failed',{exact:true})).toHaveCount(3);
+  await expect(page.getByText('Previous working version · The latest change is awaiting verification.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Retry validation',exact:true})).toHaveCount(0);
+  const retryable=saved('retryable','failed');
+  retryable.review.can_revalidate=true;
+  retryable.review.validation_result.app_validation_result.infrastructure_failure=true;
+  bodies.set('retryable',retryable);
+  await patch({refinement_result:result('retryable','failed')});
+  await expect(page.getByText('Preview based on version child')).toBeVisible();
+  await page.getByRole('button',{name:'Retry validation',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Update preview',exact:true})).toBeVisible();
+  await expect(page.getByText('Preview based on version child')).toBeVisible();
+  assert.equal(requests.filter(r=>r.method==='POST' && r.url==='/api/studio/build/artifacts/retryable/revalidate?build_registry_id=registry-a').length,1);
+  assert.equal(requests.filter(r=>r.url.includes('/api/artifacts/retryable/sandbox')).length,0);
+  await page.getByRole('button',{name:'Update preview',exact:true}).click();
+  await expect(page.getByText('Preview based on version retryable')).toBeVisible();
+  await patch({refinement_result:result('child')});
+  await page.getByRole('button',{name:'Update preview',exact:true}).click();
+  await expect(page.getByText('Preview based on version child')).toBeVisible();
   // A fresh AppReview continuation can replace the source ID without the
   // transient refinement result. Its persisted checks still govern adoption.
   await patch({artifact_version_id:'failed',refinement_result:null});
@@ -420,6 +479,53 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await patch({target_app_id:'app-b',build_registry_id:'registry-b',artifact_version_id:'other',refinement_result:null});
   await expect(page.locator('iframe')).toHaveCount(0);
   assert.deepEqual(errors,[]);
+
+  // A fresh first build has no parent and may only show draft status.
+  const first=saved('first','pending');
+  first.review.parent_version_id=null;
+  first.review.can_revalidate=false;
+  bodies.set('first',first);
+  const firstPage=await browser.newPage();
+  await firstPage.goto(origin+'/?artifact=first');
+  await expect(firstPage.getByText('This draft is saved. Required checks must pass before it can run.')).toBeVisible();
+  await expect(firstPage.locator('iframe')).toHaveCount(0);
+  await expect(firstPage.getByRole('button',{name:'Start draft preview',exact:true})).toHaveCount(0);
+  await expect(firstPage.getByText('Previous working version',{exact:false})).toHaveCount(0);
+  assert.equal(requests.filter(r=>r.url.includes('/api/artifacts/first/sandbox')).length,0);
+
+  // Reopening a failed revision starts from its saved, independently verified parent.
+  active.clear();
+  delayed.delete('parent');
+  const reopened=await browser.newPage();
+  await reopened.goto(origin+'/?artifact=failed');
+  await expect(reopened.getByText('Previous working version',{exact:false})).toBeVisible();
+  await reopened.getByRole('button',{name:'Start draft preview',exact:true}).click();
+  await expect(reopened.getByText('Preview based on version parent')).toBeVisible();
+  assert.equal(requests.filter(r=>r.url.includes('/api/artifacts/failed/sandbox')).length,0);
+
+  const directChild=saved('direct-child','failed');
+  directChild.review.can_revalidate=true;
+  directChild.review.validation_result.app_validation_result.infrastructure_failure=true;
+  bodies.set('direct-child',directChild);
+  const direct=await browser.newPage();
+  await direct.goto(origin+'/apps/app-a/activity');
+  await expect(direct.getByRole('heading',{name:'Build Review'})).toBeVisible();
+  await expect(direct.getByText('Previous working version',{exact:false})).toBeVisible();
+  await expect(direct.getByText('Preview based on version parent')).toBeVisible();
+  const parentFrame=direct.frameLocator('iframe[title="Draft app preview"]');
+  await parentFrame.getByRole('button',{name:'Add item',exact:true}).click();
+  await direct.getByRole('button',{name:'Retry validation',exact:true}).click();
+  await expect.poll(()=>typeof finishDirectRetry).toBe('function');
+  await expect(parentFrame.getByRole('button',{name:'Added',exact:true})).toBeVisible();
+  assert.equal(requests.filter(r=>r.method==='POST' && r.url==='/api/studio/build/artifacts/direct-child/revalidate?build_registry_id=registry-a').length,1);
+  assert.equal(requests.filter(r=>r.url.includes('/api/artifacts/direct-child/sandbox')).length,0);
+  finishDirectRetry();
+  await expect(direct.getByRole('button',{name:'Update preview',exact:true})).toBeVisible();
+  await expect(parentFrame.getByRole('button',{name:'Added',exact:true})).toBeVisible();
+  await direct.getByRole('button',{name:'Update preview',exact:true}).click();
+  await expect(direct.getByText('Preview based on version direct-child')).toBeVisible();
+  await expect(parentFrame.getByRole('button',{name:'Add item',exact:true})).toBeVisible();
+  assert.equal(maxActive,1);
 });
 
 test('missing review evidence is visible as Missing, never Skipped', () => {
