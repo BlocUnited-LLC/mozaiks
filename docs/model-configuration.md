@@ -7,11 +7,8 @@ records remain authoritative; upgrading does not rewrite them.
 
 ## Local OSS setup
 
-Install Mozaiks and configure the workspace `.env`:
-
-```sh
-python -m pip install mozaiks
-```
+Follow [Getting Started’s source install](getting-started.md#1-install), then
+configure the workspace `.env`:
 
 ```dotenv
 LLM_PRIMARY_API_TYPE=google
