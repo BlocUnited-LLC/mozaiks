@@ -42,8 +42,13 @@ async function fixture(t) {
     '@mozaiks/chat-ui': 'export const UIToolRenderer = () => <p>Generic AppWorkbench</p>;',
     '@mozaiks/chat-ui/hooks/useWorkflowStart.js': 'export const useWorkflowStart = () => ({ startWorkflow() {}, starting: false, error: null });',
     '@mozaiks/chat-ui/workspace': 'export const WorkspaceLayout = ({children}) => <div>{children}</div>;',
+    '@mozaiks/chat-ui/context/ChatUIContext': 'export const useChatUI = () => ({})',
     'StudioShared.jsx': `
       export const ActionButton = ({children, onClick, disabled}) => <button onClick={onClick} disabled={disabled}>{children}</button>;
+      export const IconButton = ActionButton;
+      export const LinkButton = ({to, children}) => <a href={to}>{children}</a>;
+      export const SurfaceCard = ({children}) => <section>{children}</section>;
+      export const StudioSlideOver = ({open, children}) => open ? <aside>{children}</aside> : null;
       export const Panel = ({title, children}) => <section><h2>{title}</h2>{children}</section>;
       export const StatusPill = ({children}) => <span>{children}</span>;
       export const StudioErrorState = ({title, message}) => <div role="alert">{title}: {message}</div>;
@@ -69,9 +74,16 @@ async function fixture(t) {
         import { createRoot } from 'react-dom/client';
         import { BrowserRouter, Route, Routes } from 'react-router-dom';
         import AppBuildReviewPage from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppBuildReviewPage.jsx'))};
+        import AppProjectPanel from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppProjectPanel.jsx'))};
         window.mozaiksAuth = { getAccessToken: () => 'fixture-owner-token' };
         createRoot(document.getElementById('root')).render(
-          <BrowserRouter><Routes><Route path="/apps/:appId/activity" element={<AppBuildReviewPage />} /></Routes></BrowserRouter>
+          <BrowserRouter><Routes>
+            <Route path="/apps/:appId/activity" element={<AppBuildReviewPage />} />
+            <Route path="/apps/:appId/building" element={<AppProjectPanel
+              appId="hosted-app" app={window.fixtureData.registeredApp} buildRegistryId={${JSON.stringify(buildRegistryId)}} dataMode="live"
+            />} />
+            <Route path="/chat" element={<h1>Saved conversation</h1>} />
+          </Routes></BrowserRouter>
         );
       `,
     },
@@ -104,16 +116,23 @@ async function fixture(t) {
   return async (subtest, {
     imported = true, selectedAppId = targetAppId, reviewAppId = targetAppId,
     reviewFailure = false, mismatchedClaim = false, badArchive = false, acceptanceFailure = false,
+    recovery = null,
   } = {}) => {
     const page = await browser.newPage({ acceptDownloads: true })
     subtest.after(() => page.close())
     const selected = imported ? { ...version, app_id: selectedAppId } : {
       ...version, id: 'av_generated', commit_metadata: { metadata: {} },
     }
-    const calls = { review: 0, download: 0, acceptance: [], bundle: 0, unexpected: [], errors: [] }
+    const calls = { review: 0, download: 0, acceptance: [], bundle: 0, recovery: [], unexpected: [], errors: [] }
+    const reviewState = recovery?.lifecycle === 'review'
+    const currentChat = reviewState ? 'saved-generation' : 'current-design'
     await page.addInitScript(data => { window.fixtureData = data }, {
       summary: { app: {} }, buildRegistryId,
       buildHistory: { artifact_versions: [selected] },
+      registeredApp: { app_id: targetAppId, chat_app_id: 'factory-host', build_registry_id: buildRegistryId, status: recovery?.lifecycle || 'building',
+        current_build_run: { phase: 'genesis', build_id: 'genesis', active_chat_id: currentChat,
+          artifact_version_id: reviewState ? 'saved-artifact' : null,
+          active_workflow_id: recovery?.workflow || (reviewState ? 'AppGenerator' : 'DesignDocs') } },
     })
     page.on('pageerror', error => calls.errors.push(error.message))
     subtest.after(() => {
@@ -125,6 +144,12 @@ async function fixture(t) {
       const url = new URL(request.url())
       if (url.origin === baseUrl && (request.isNavigationRequest() || url.pathname === '/fixture.js')) return route.continue()
       if (url.origin !== baseUrl) { calls.unexpected.push(request.url()); return route.abort() }
+      if (recovery && url.pathname === '/api/studio/build/history') return route.fulfill({ json: { artifact_versions: [] } })
+      if (recovery && url.pathname === `/api/apps/factory-host/chats/${currentChat}/recover-saved-app`) {
+        calls.recovery.push({ method: request.method(), auth: request.headers().authorization, body: request.postData() })
+        if (request.method() === 'GET') return route.fulfill({ json: { available: recovery.available, published: recovery.published } })
+        if (request.method() === 'POST') return route.fulfill({ status: recovery.status || 200, json: recovery.receipt })
+      }
       if (url.pathname.endsWith('/review')) {
         calls.review += 1
         assert.equal(url.searchParams.get('build_registry_id'), buildRegistryId)
@@ -162,10 +187,77 @@ async function fixture(t) {
       calls.unexpected.push(request.url())
       return route.abort()
     })
-    await page.goto(`${baseUrl}/apps/${targetAppId}/activity`)
+    await page.goto(recovery ? `${baseUrl}/apps/hosted-app/building` : `${baseUrl}/apps/${targetAppId}/activity`)
     return { page, calls }
   }
 }
+
+test('Studio validates a saved first build through the current chat binding', async t => {
+  const open = await fixture(t)
+  const receipt = { target_app_id: targetAppId, build_registry_id: buildRegistryId, build_id: 'genesis', artifact_version_id: 'saved-artifact',
+    source_chat_id: 'saved-generation' }
+  await t.test('unavailable recovery is hidden', async subtest => {
+    const { page, calls } = await open(subtest, { recovery: { available: false } })
+    await expect.poll(() => calls.recovery.length).toBe(1)
+    await expect(page.getByRole('button', { name: 'Validate saved build' })).toHaveCount(0)
+  })
+  await t.test('other workflow steps do not request recovery', async subtest => {
+    const { page, calls } = await open(subtest, { recovery: { available: true, workflow: 'AgentGenerator' } })
+    await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Validate saved build' })).toHaveCount(0)
+    assert.deepEqual(calls.recovery, [])
+  })
+  await t.test('a normal app review uses the ordinary Project action', async subtest => {
+    const { page, calls } = await open(subtest, { recovery: { lifecycle: 'review', available: false, published: false } })
+    await expect.poll(() => calls.recovery.length).toBe(1)
+    await expect(page.getByRole('link', { name: 'Review the app' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Open saved app in chat' })).toHaveCount(0)
+  })
+  await t.test('refresh after publication repairs the saved view on click and opens its original chat', async subtest => {
+    const { page, calls } = await open(subtest, { recovery: { lifecycle: 'review', available: true, published: true, receipt } })
+    const button = page.getByRole('button', { name: 'Open saved app in chat' })
+    await expect(button).toBeVisible()
+    await page.reload()
+    await button.click()
+    await expect(page.getByRole('heading', { name: 'Saved conversation' })).toBeVisible()
+    assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
+      mode: 'workflow', workflow: 'AppGenerator', chat_id: 'saved-generation', app_id: 'factory-host',
+    })
+    assert.deepEqual(calls.recovery, ['GET', 'GET', 'POST'].map(method => ({ method, auth: 'Bearer fixture-owner-token', body: null })))
+  })
+  await t.test('a mismatched published version or generation chat never navigates', async subtest => {
+    for (const patch of [{ artifact_version_id: 'other' }, { source_chat_id: 'other-generation' }]) {
+      const { page } = await open(subtest, { recovery: { lifecycle: 'review', available: true, published: true, receipt: { ...receipt, ...patch } } })
+      await page.getByRole('button', { name: 'Open saved app in chat' }).click()
+      await expect(page.getByRole('alert')).toBeVisible()
+      await expect(page).toHaveURL(/\/building$/)
+    }
+  })
+  await t.test('ownership denial and mismatched receipts stay on the selected app', async subtest => {
+    for (const recovery of [
+      { available: true, status: 403, receipt: { detail: 'Build unavailable.' } },
+      { available: true, receipt: { ...receipt, build_id: 'other-build' } },
+      { available: true, receipt: { ...receipt, source_chat_id: 'current-design' } },
+    ]) {
+      const { page } = await open(subtest, { recovery })
+      await page.getByRole('button', { name: 'Validate saved build' }).click()
+      await expect(page.getByRole('alert')).toBeVisible()
+      await expect(page).toHaveURL(/\/building$/)
+    }
+  })
+  await t.test('an authenticated empty-body request enables the bound review after exact acknowledgement', async subtest => {
+    const { page, calls } = await open(subtest, { imported: false, recovery: { available: true, receipt } })
+    await page.getByRole('button', { name: 'Validate saved build' }).click()
+    const review = page.getByRole('link', { name: 'Open saved app in chat' })
+    await expect(review).toBeVisible()
+    const destination = new URL(await review.getAttribute('href'), page.url())
+    assert.equal(destination.pathname, '/chat')
+    assert.deepEqual(Object.fromEntries(destination.searchParams), {
+      mode: 'workflow', workflow: 'AppGenerator', chat_id: receipt.source_chat_id, app_id: 'factory-host',
+    })
+    assert.deepEqual(calls.recovery, ['GET', 'POST'].map(method => ({ method, auth: 'Bearer fixture-owner-token', body: null })))
+  })
+})
 
 test('imported Genesis requires verified archive inspection and exact digest acknowledgement', async t => {
   const open = await fixture(t)

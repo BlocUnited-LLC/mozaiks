@@ -2538,6 +2538,11 @@ def _digest(value: Any) -> str:
     ).hexdigest()
 
 
+def validation_files_digest(files: dict[str, str]) -> str:
+    """Identity of the materialized files that reached the validation boundary."""
+    return _digest(files)
+
+
 def _host_temp_paths() -> re.Pattern[str]:
     """Match paths under this host's temp directory, in either separator style."""
     roots = {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())}
@@ -2749,7 +2754,7 @@ def _record_validation_outcome(
     repair = (validation or {}).get("bundle_repair") or acceptance.get("bundle_repair") or {}
     recovery_request = acceptance.get("task_recovery_request")
     fingerprint = {
-        "bundle": _digest(files),
+        "bundle": validation_files_digest(files),
         "outcome": _digest({
             "status": acceptance.get("status"),
             "evidence": acceptance.get("validation_evidence"),
@@ -2837,10 +2842,6 @@ async def validate_app_bundle_from_request(
         return assembly_failure
 
     request = AppValidationRequest if isinstance(AppValidationRequest, dict) else {}
-    commands = request.get("commands")
-    if not isinstance(commands, list):
-        commands = None
-
     # A repair copy of a pack-composed UI root composes against the bound revision
     # source read from its verified record, never only this process's memory of it.
     revision_baseline = await load_revision_baseline(context_variables)
@@ -2856,6 +2857,19 @@ async def validate_app_bundle_from_request(
     # Validate one materialized snapshot and commit it after asynchronous checks.
     # The shared bridge can be hydrated by other AG2 packet observers while we await.
     materialized_files = admitted_app_file_map(context_variables, revision_baseline=revision_baseline)
+    return await validate_materialized_app_bundle(
+        materialized_files, request=request, context_variables=context_variables, agent_message=agent_message,
+    )
+
+
+async def validate_materialized_app_bundle(
+    materialized_files: dict[str, str], *, request: dict[str, Any], context_variables: Any,
+    agent_message: str | None = None,
+) -> dict[str, Any]:
+    """Run all Factory validation gates on an already materialized snapshot."""
+    commands = request.get("commands")
+    if not isinstance(commands, list):
+        commands = None
     materialized_overlay = _context_get(context_variables, "code_files", [])
     materialized_deletions = _context_get(context_variables, "deleted_files", [])
     acceptance_result = await run_app_bundle_acceptance_gate(
