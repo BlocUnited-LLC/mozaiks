@@ -1076,7 +1076,7 @@ async def test_retry_refuses_unaccepted_imported_genesis_before_routing(retry):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["foreign_owner", "foreign_host", "wrong_workflow", "active_source", "completed_source",
+@pytest.mark.parametrize("fault", ["foreign_owner", "foreign_host", "wrong_workflow", "active_source", "completed_source", "retired_step",
                                    "superseded_build", "wrong_registry", "missing_change", "foreign_change", "missing_baseline",
                                    "foreign_baseline", "retired_baseline", "wrong_baseline_registry", "wrong_baseline_selector",
                                    "caller_context", "caller_trigger_payload", "caller_journey", "caller_action", "caller_artifact",
@@ -1094,6 +1094,8 @@ async def test_retry_rejects_invalid_sources_and_caller_overrides_before_launch(
         retry.source["status"] = 0
     elif fault == "completed_source":
         retry.source["status"] = 1
+    elif fault == "retired_step":
+        retry.source["saved_genesis_review"] = {"source_chat_id": "generation", "artifact_version_id": "saved"}
     elif fault == "superseded_build":
         retry.record["current_build_run"]["build_id"] = "newer_build"
     elif fault == "wrong_registry":

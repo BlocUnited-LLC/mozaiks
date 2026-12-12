@@ -101,3 +101,24 @@ publication, and page tasks gain dependencies from their explicit data source
 pairs. This does not infer ownership from endpoint strings. See the
 [typed page data source contract](appgenerator-output-assembly-contract.md#typed-page-data-sources)
 for construction boundaries and protected-action handling.
+
+### Reviewing a saved first build
+
+When AppGenerator completed and assembled every task but validation was
+pending, the owner can validate the saved build from Studio. Recovery is
+available when an untouched DesignDocs step immediately follows that failed
+attempt on the same first build. Studio resolves the saved files and their
+approved inputs from the owner's build history and runs bundle acceptance on
+those files. Studio retires the empty step and restores the original
+AppGenerator conversation with its validated draft. Choose **Open saved app
+in chat** to inspect the draft in the artifact panel before accepting it.
+
+Recovery records the pinned design, subscription and verified workflow inputs.
+It preserves the theme in the saved files. The Project action checks that the
+whole workbench fits before retiring the empty step. If the response is lost,
+opening the saved app again restores the same artifact in its original chat.
+
+An AgentGenerator decision to produce zero workflows can have an empty file
+manifest. Preview verifies the producing chat, build binding, review and
+selection fingerprint, and checks the workspace for conflicting workflow
+files before opening the app. A refinement can retain that exact workflow pin.

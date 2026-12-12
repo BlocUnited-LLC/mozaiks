@@ -153,6 +153,34 @@ def _resolve_app_output_dir(*, app_id: Any, build_id: Any) -> Path:
     )
 
 
+def write_bundle_files(app_dir: Path, files: dict[str, str], binary_assets: dict[str, bytes]) -> list[str]:
+    written: list[str] = []
+    for rel_path, content in files.items():
+        safe = _safe_relpath(rel_path)
+        if not safe:
+            continue
+        out_path = app_dir / safe
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(str(content), encoding="utf-8", newline="")
+        written.append(safe)
+    for rel_path, data in binary_assets.items():
+        out_path = app_dir / rel_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+        written.append(rel_path)
+    return written
+
+
+def archive_bundle(app_dir: Path, bundle_name: str, written_paths: list[str]) -> Path:
+    zip_path = app_dir.parent / f"{bundle_name}.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+        for rel_path in written_paths:
+            file_path = app_dir / rel_path
+            if file_path.exists() and file_path.is_file():
+                zipf.write(file_path, arcname=f"{bundle_name}/{rel_path}")
+    return zip_path
+
+
 def _builder_artifact_store():
     global BuilderArtifactStore
     if BuilderArtifactStore is None:
@@ -583,6 +611,7 @@ async def _register_app_bundle_artifact_version(
     written_paths: list[str] | None = None,
     context_variables: Any | None,
     artifact_store: Any | None = None,
+    include_current_theme: bool = True,
 ):
     try:
         import hashlib
@@ -732,7 +761,7 @@ async def _register_app_bundle_artifact_version(
 
     canonical_inputs_version = await export_input_versions(
         context_variables, workflow=workflow_name, app_id=str(app_id), user_id=user_id,
-        artifact_store=artifact_store, additional_families=("theme_capture",),
+        artifact_store=artifact_store, additional_families=("theme_capture",) if include_current_theme else (),
     )
     # A different workflow bundle may become current between acceptance and registration.
     workflow_check = (acceptance_result or {}).get("workflow_integration") or {}
@@ -1004,26 +1033,12 @@ async def generate_and_download(
     )
 
     app_dir = _resolve_app_output_dir(app_id=target_app_id, build_id=build_id)
-    base_dir = app_dir.parent
     app_dir.mkdir(parents=True, exist_ok=True)
 
     if tlog and _log_tool_event:  # type: ignore[truthy-function]
         _log_tool_event(tlog, action="write_files", status="start", file_count=len(files_map) + len(binary_assets))
 
-    written_paths: list[str] = []
-    for rel_path, content in files_map.items():
-        safe = _safe_relpath(rel_path)
-        if not safe:
-            continue
-        out_path = app_dir / safe
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(str(content), encoding="utf-8", newline="")
-        written_paths.append(safe)
-    for rel_path, binary_content in binary_assets.items():
-        out_path = app_dir / rel_path
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(binary_content)
-        written_paths.append(rel_path)
+    written_paths = write_bundle_files(app_dir, files_map, binary_assets)
 
     migration_record = await _persist_pending_schema_migration(
         pending_migration=pending_migration,
@@ -1037,12 +1052,7 @@ async def generate_and_download(
 
     resolved_bundle_path = str(app_dir.resolve())
 
-    zip_path = base_dir / f"{bundle_name}.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for rel_path in written_paths:
-            file_path = app_dir / rel_path
-            if file_path.exists() and file_path.is_file():
-                zipf.write(file_path, arcname=f"{bundle_name}/{rel_path}")
+    zip_path = archive_bundle(app_dir, bundle_name, written_paths)
 
     zip_size = zip_path.stat().st_size
     artifact_version = await _register_app_bundle_artifact_version(

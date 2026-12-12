@@ -9,6 +9,7 @@ import {
   StudioSlideOver,
   SurfaceCard,
 } from '../../ui/components/StudioShared.jsx'
+import SavedBuildRecovery from './SavedBuildRecovery.jsx'
 import ProjectBuildButton from './ProjectBuildButton.jsx'
 import ProjectDocumentWorkspace from './ProjectDocumentWorkspace.jsx'
 import { fetchProjectVersions } from './projectRoomApi.js'
@@ -109,13 +110,13 @@ function StepStrip({ steps }) {
 }
 
 /** One top section: where the build stands, its one button, then the steps. */
-function StatusSection({ status, action, steps }) {
+function StatusSection({ status, action, steps, children }) {
   return (
     <SurfaceCard accent>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-lg font-semibold leading-7 text-foreground">{projectStatusSentence(status, formatDay)}</p>
         <div className="shrink-0">
-          <ProjectBuildButton action={action} />
+          {children || <ProjectBuildButton action={action} />}
         </div>
       </div>
       <div className="mt-5 border-t border-border/50 pt-4">
@@ -200,6 +201,11 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
   const action = useMemo(() => projectAction({ status, app, appId }), [status, app, appId])
   const openDocument = versions.find((version) => version.id === openVersionId) || null
 
+  const run = app?.current_build_run
+  const lifecycle = app?.lifecycle_state || app?.status
+  const mayHaveSavedBuild = (lifecycle === 'building' && run?.active_workflow_id === 'DesignDocs' && !run.artifact_version_id)
+    || (lifecycle === 'review' && run?.active_workflow_id === 'AppGenerator' && Boolean(run.artifact_version_id))
+
   if (loading) return <StudioLoadingState label="Loading the project…" />
 
   // A failed read degrades this panel only; the rest of the page stays usable.
@@ -214,7 +220,18 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
 
   return (
     <div className="space-y-5">
-      <StatusSection status={status} action={action} steps={steps} />
+      <StatusSection status={status} action={action} steps={steps}>
+        {dataMode === 'live' && mayHaveSavedBuild
+          && app.chat_app_id && app.app_id && buildRegistryId && app.build_registry_id === buildRegistryId
+          && run.phase === 'genesis' && run.build_id && run.active_chat_id && (
+            <SavedBuildRecovery
+              key={JSON.stringify([app.app_id, app.chat_app_id, buildRegistryId, run.build_id, run.active_chat_id, run.artifact_version_id])}
+              app={app} run={run}
+            >
+              <ProjectBuildButton action={action} />
+            </SavedBuildRecovery>
+          )}
+      </StatusSection>
       {unknownFamilies.length > 0 ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm text-warning">Some documents could not be loaded.</p>

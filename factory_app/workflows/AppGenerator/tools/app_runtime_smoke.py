@@ -66,6 +66,7 @@ _EVENT_PREFIX = "@@mozaiks-runtime-smoke@@ "
 _SMOKE_DATABASE_PREFIX = "mozaiks_runtime_smoke_"
 _CONTAINED_APP_ROOT = PurePosixPath("/workspace/app")
 _CONTAINED_PLAN_ROOT = PurePosixPath("/workspace/plan")
+_STOCK_USER_POSTS_PROOF = ".verified-stock-user-posts"
 _CONTAINED_IMAGE = "mozaiks-sandbox:local"
 _GENERATED_LOAD_TIMEOUT_SECONDS = 90
 _GENERATED_LOAD_RESULT_LIMIT = 128 * 1024
@@ -291,6 +292,24 @@ def _probe_plan_paths(staged_root: Path) -> list[Path]:
     return paths
 
 
+def _has_stock_user_posts(app_root: Path) -> bool:
+    """Recognize only the complete shipped implementation; smoke fixtures supply inputs."""
+    from mozaiksai.resources import resolve_factory_app_root
+
+    installed = app_root / "modules/user_posts"
+    factory = resolve_factory_app_root()
+    if not installed.is_dir() or factory is None:
+        return False
+    template = factory / "build_context/social/templates/modules/user_posts"
+    expected = {p.relative_to(template) for p in template.rglob("*")
+                if p.is_file() and "__pycache__" not in p.relative_to(template).parts}
+    actual = {p.relative_to(installed) for p in installed.rglob("*") if p.is_file()}
+    actual.discard(Path("contracts/fixtures.yaml"))
+    return bool(expected) and actual == expected and all(
+        (template / path).read_bytes() == (installed / path).read_bytes() for path in expected
+    )
+
+
 def _copy_probe_plan(staged_root: Path, plan_root: Path) -> None:
     """Give the observer declarative contracts only; app Python stays in the other container."""
     plan_root.mkdir()
@@ -306,6 +325,11 @@ def _copy_probe_plan(staged_root: Path, plan_root: Path) -> None:
                 if directory == plan_root:
                     break
                 directory.chmod(0o755)
+    if _has_stock_user_posts(staged_root):
+        # The host builds this read-only plan; the app container never mounts it.
+        proof = plan_root / _STOCK_USER_POSTS_PROOF
+        proof.touch()
+        proof.chmod(0o644)
 
 
 def _container_removed(name: str, *, config_dir: str) -> bool:
@@ -2210,6 +2234,20 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
         if surface in _UNREACHABLE_SURFACES:
             run.not_run(f"{tag}.{operation}", f"{action} is on the {surface} surface; signed-in users cannot call it over HTTP.")
             del actions[operation]
+    stock_posts = entity.module == "user_posts" and (
+        (run.app_root / _STOCK_USER_POSTS_PROOF).is_file() if run.external_probe else _has_stock_user_posts(run.app_root)
+    )
+    if stock_posts and run.load.auth_contract is not None:
+        grants = set(run.scopes).union(*run.role_grants().values())
+        withheld = {op for op, action in actions.items() if set(module.action_permissions_map[action]) - grants}
+        # Positive checks need a created record. Never skip a granted read or write
+        # just because its prerequisite creation is unavailable.
+        if "create" not in withheld or withheld == actions.keys():
+            for op in sorted(withheld):
+                action = actions.pop(op)
+                method = "GET" if module.action_api_surface_map[action] == "public_readonly" else "POST"
+                params = _required_params(_input_schema(module, action), _fields(entity))
+                await run._deny_roleless(method, entity.module, action, run.principal("A"), params)
     if "create" not in actions:
         return
     owned = entity.tenancy in {"per_user", "per_workspace"}
@@ -2498,6 +2536,10 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                 run.record_positive_failure(f"{tag}.a_delete",
                            f"{describe(actions['delete'], 'A')} on its own record: expected 2xx, got {summary}.",
                            module=entity.module, action=actions["delete"], status=status, path=failure_path())
+            elif stock_posts and actions["delete"] == "delete_post":
+                after = await _stored(run, entity, record_id)
+                run.record(f"{tag}.a_delete", bool(after and before.get("status") != "deleted" and after.get("status") == "deleted"),
+                           "Stock post deletion must change the stored record's status to deleted.", path=path_repo)
             elif await _stored(run, entity, record_id) is not None:
                 run.record(f"{tag}.a_delete", False,
                            f"{describe(actions['delete'], 'A')} returned {status} but record {record_id!r} is still stored.",
