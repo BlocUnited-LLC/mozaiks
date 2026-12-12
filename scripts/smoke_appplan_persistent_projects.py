@@ -1,50 +1,37 @@
-"""Manual smoke script: AppPlanAgent persistent projects/tasks planning.
+"""Exercise the persistent projects planning request and validate its checked plan.
 
-Usage:
-    cd mozaiks
-    python scripts/smoke_appplan_persistent_projects.py
-    python scripts/smoke_appplan_persistent_projects.py --save-fixture
-    python scripts/smoke_appplan_persistent_projects.py --model gpt-5-nano
+    python scripts/smoke_appplan_persistent_projects.py --replay --max-output-tokens 8192
 
-What it does:
-    1. Builds AppPlanAgent system prompt from agents.yaml.
-    2. Injects [FILE CONTRACTS CONTEXT] and [DOMAIN CATALOG CONTEXT].
-    3. Calls OpenAI with a project-management CRUD request.
-    4. Parses the AppBuildPlan JSON output.
-    5. Validates with app_build_plan.py.
-    6. Checks persistence shape: projects/tasks modules, canonical database
-       intent/migration paths, repo.py/schemas.py paths, and no removed DB paths.
-    7. Reports results. Exits 0 on success, 1 on failure.
-
---save-fixture  Write output to
-                tests/fixtures/appplan_persistent_projects_output.json for
-                pytest fixture replay.
-
-Environment:
-    OPENAI_API_KEY     Required for live run.
-    DEFAULT_LLM_MODEL  Override model (default: gpt-5-nano).
+The replay applies the Factory prompt hooks and validates the plan's persistence
+contracts offline. Both flags are required.
 """
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
 import json
-import os
-import re
 import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
-
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+from scripts.smoke_luna_responses import (
+    MODEL,
+    plan_replay_transport,
+    preflight,
+    replay_luna_plan,
+    replay_output_limit,
+)
+
 _AGENTS_YAML = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "agents.yaml"
 _TOOLS_DIR = _REPO_ROOT / "factory_app" / "workflows" / "AppGenerator" / "tools"
-_FIXTURES_DIR = _REPO_ROOT / "tests" / "fixtures"
-_FIXTURE_PATH = _FIXTURES_DIR / "appplan_persistent_projects_output.json"
+_FIXTURE_PATH = _REPO_ROOT / "tests" / "fixtures" / "appplan_persistent_projects_output.json"
 
 USER_REQUEST = (
     "Build a project management app where users can create projects, create "
@@ -113,48 +100,6 @@ def _apply_hooks(agent: _FakeAgent) -> None:
         f"smoke_domain_catalog.{id(agent)}",
     )
     domain_hook.inject_domain_catalog_context(agent, [])
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        return json.loads(stripped)
-
-    for pattern in (r"```json\s*([\s\S]+?)\s*```", r"```\s*([\s\S]+?)\s*```"):
-        match = re.search(pattern, stripped)
-        if match:
-            candidate = match.group(1).strip()
-            if candidate.startswith("{"):
-                return json.loads(candidate)
-
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if 0 <= start < end:
-        return json.loads(stripped[start : end + 1])
-    raise ValueError(f"Could not extract JSON from response:\n{text[:600]}")
-
-
-def _call_openai(system_message: str, user_message: str, model: str) -> str:
-    try:
-        from openai import OpenAI  # type: ignore
-    except ImportError as exc:
-        raise ImportError("openai package required: pip install openai") from exc
-
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY environment variable not set")
-
-    client = OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": user_message},
-        ],
-        temperature=0.1,
-        timeout=120,
-    )
-    return response.choices[0].message.content or ""
 
 
 def _validate_plan(plan: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -289,16 +234,21 @@ def check_plan_shape(plan: dict[str, Any], *, data_contract: dict[str, Any]) -> 
     return violations
 
 
-def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
+def run(*, transport, max_output_tokens) -> int:
+    try:
+        preflight(transport, max_output_tokens)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     print("=" * 72)
-    print("AppPlanAgent Persistent Projects Planning Smoke Test")
+    print("AppPlanAgent persistent projects offline replay")
     print("=" * 72)
 
-    print("\n[1/6] Building AppPlanAgent system prompt...")
+    print("\n[1/5] Building AppPlanAgent system prompt...")
     base_prompt = _build_agent_system_prompt("AppPlanAgent")
     print(f"      Base prompt: {len(base_prompt):,} chars")
 
-    print("[2/6] Applying hooks (file contracts + domain catalog)...")
+    print("[2/5] Applying hooks (file contracts + domain catalog)...")
     agent = _FakeAgent(
         name="AppPlanAgent",
         context_variables={
@@ -321,43 +271,32 @@ def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
         return 1
     print(f"      Final prompt: {len(system_message):,} chars")
 
-    print(f"\n[3/6] Calling OpenAI ({model})...")
+    print(f"\n[3/5] Replaying the {MODEL} Responses request...")
     print(f"      User request: {USER_REQUEST}")
     try:
-        response_text = _call_openai(
+        plan = replay_luna_plan(
             system_message, USER_REQUEST + "\nApproved data_contract (consume unchanged):\n"
-            + json.dumps(_approved_context()["data_contract"]), model,
+            + json.dumps(_approved_context()["data_contract"]),
+            transport=transport, max_output_tokens=max_output_tokens, timeout=120,
         )
     except Exception as exc:
-        print(f"      ERROR: LLM call failed - {exc}")
-        return 1
-
-    print("\n[4/6] Parsing AppBuildPlan JSON...")
-    try:
-        raw = _extract_json(response_text)
-    except Exception as exc:
-        print(f"      ERROR: JSON parse failed - {exc}")
-        print(response_text[:800])
-        return 1
-    plan = raw.get("AppBuildPlan") or raw
-    if not isinstance(plan, dict):
-        print("      ERROR: AppBuildPlan payload missing or invalid")
+        print(f"      ERROR: plan replay failed - {type(exc).__name__}")
         return 1
     print(f"      Build tasks: {len(plan.get('build_tasks') or [])}")
     print(f"      Pages: {len(plan.get('pages') or [])}")
 
-    print("\n[5/6] Validating with app_build_plan.py...")
+    print("\n[4/5] Validating with app_build_plan.py...")
     try:
         ctx_data, result_msg = _validate_plan(plan)
     except Exception as exc:
-        print(f"      Validation: FAILED - {exc}")
+        print(f"      Validation: FAILED - {type(exc).__name__}")
         return 1
     if ctx_data.get("app_plan_ready") is not True:
         print(f"      ERROR: app_plan_ready={ctx_data.get('app_plan_ready')!r}")
         return 1
     print(f"      {result_msg}")
 
-    print("\n[6/6] Checking persistence planning shape...")
+    print("\n[5/5] Checking persistence planning shape...")
     for task in plan.get("build_tasks") or []:
         if isinstance(task, dict):
             print(f"      [{task.get('task_type')}] {task.get('task_id')} -> {task.get('owned_paths') or []}")
@@ -369,40 +308,14 @@ def run(*, save_fixture: bool = False, model: str = "gpt-5-nano") -> int:
         return 1
     print("      Shape checks passed")
 
-    if save_fixture:
-        _FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
-        _FIXTURE_PATH.write_text(json.dumps({"AppBuildPlan": plan, "context": _approved_context()}, indent=2), encoding="utf-8")
-        print(f"\n      Fixture saved: {_FIXTURE_PATH}")
-
     print("\nSMOKE TEST PASSED")
     return 0
 
 
 def main() -> int:
-    try:
-        from dotenv import load_dotenv  # type: ignore
-
-        load_dotenv(_REPO_ROOT / ".env")
-    except ImportError:
-        pass
-
-    parser = argparse.ArgumentParser(
-        description="AppPlanAgent persistent projects planning smoke test",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    parser.add_argument(
-        "--save-fixture",
-        action="store_true",
-        help="Save plan output to tests/fixtures/appplan_persistent_projects_output.json",
-    )
-    parser.add_argument(
-        "--model",
-        default=os.getenv("DEFAULT_LLM_MODEL", "gpt-5-nano"),
-        help="OpenAI model to use (default: gpt-5-nano or DEFAULT_LLM_MODEL env var)",
-    )
-    args = parser.parse_args()
-    return run(save_fixture=args.save_fixture, model=args.model)
+    limit = replay_output_limit("Validate the persistent projects planning fixture.")
+    fixture = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+    return run(transport=plan_replay_transport(fixture["AppBuildPlan"]), max_output_tokens=limit)
 
 
 if __name__ == "__main__":

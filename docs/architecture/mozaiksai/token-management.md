@@ -378,7 +378,7 @@ Precedence:
 
 1. Provider/runtime-supplied explicit cost, if present in the usage event
 2. Model-specific env vars, such as
-   `MOZAIKS_USAGE_GPT_5_NANO_INPUT_PER_1K_USD`
+   `MOZAIKS_USAGE_GPT_6_LUNA_INPUT_PER_1K_USD`
 3. Global env vars, `MOZAIKS_USAGE_INPUT_PER_1K_USD` and
    `MOZAIKS_USAGE_OUTPUT_PER_1K_USD`
 4. `MOZAIKS_USAGE_PRICING_OVERRIDE_PATH` for negotiated/custom provider rates

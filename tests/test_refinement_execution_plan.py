@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import subprocess
 from pathlib import Path
 
 from mozaiksai.control_plane import dry_run
 from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config
+from scripts import smoke_refinement_classifier
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = REPO_ROOT / "factory_app" / "app"
-FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "refinement_classifier_smoke_output.json"
 
 
 def _run_execution_plan(request: str, change_class: str | None = None) -> dry_run.RefinementExecutionPlan:
@@ -192,8 +191,9 @@ def test_disabled_policy_reports_no_executable_model_profiles() -> None:
     assert profiles.reviewer_validator is None
 
 
-def test_live_classifier_fixture_cases_convert_to_execution_plans() -> None:
-    payload = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+def test_synthetic_classifier_routes_convert_to_execution_plans() -> None:
+    payload = asyncio.run(smoke_refinement_classifier.run_smoke(synthetic=True))
+    assert payload["success"], payload["violations"]
     config = load_control_plane_config(APP_ROOT)
 
     plans = [
