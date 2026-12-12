@@ -157,6 +157,26 @@ watchpoints:
       - tests/test_ag2_model_call_limits.py
       - tests/test_ag2_descendant_usage_contract.py
 
+  - watchpoint_id: AG2-WP-019
+    ag2_surface: RetryMiddleware re-sends at once and records nothing per attempt
+    mozaiks_surface: mozaiksai/core/adapters/provider_refusal.py
+    status: ACTIVE
+    last_verified_version: "1.4.1"
+    trigger: RetryMiddleware waits between attempts (backoff, Retry-After or RetryInfo), or logs or emits an event for each retry.
+    replacement_condition: Delete the MODEL_PROVIDER_CALL_FAILED log line once AG2 records each attempt; reconsider the SDK-only backoff once AG2 waits.
+    verification_tests:
+      - tests/test_provider_refusal.py
+
+  - watchpoint_id: AG2-WP-018
+    ag2_surface: GeminiConfig and VertexAIConfig expose no google-genai retry options
+    mozaiks_surface: mozaiksai/core/adapters/gemini_retry.py
+    status: ACTIVE
+    last_verified_version: "1.4.1"
+    trigger: AG2's Gemini configs accept google-genai HttpRetryOptions or a max_retries field, as the OpenAI and Anthropic configs accept max_retries.
+    replacement_condition: Pass the policy through AG2's own field and delete RetryingGeminiConfig and AG2-PRI-004.
+    verification_tests:
+      - tests/test_workflow_provider_retry.py
+
   - watchpoint_id: AG2-WP-017
     ag2_surface: RetryMiddleware retries every exception it is given (retry_on is inclusion-only)
     mozaiks_surface: mozaiksai/core/adapters/provider_refusal.py
@@ -166,6 +186,7 @@ watchpoints:
     replacement_condition: Pass ModelProviderRefused as non-retryable to RetryMiddleware; delete the classification once AG2's own error type carries it.
     verification_tests:
       - tests/test_provider_refusal.py
+      - tests/test_ag2_agent_runner.py
 
   - watchpoint_id: AG2-WP-016
     ag2_surface: Close decided by an accepted packet, applied after dispatch
@@ -222,4 +243,15 @@ private_api_register:
     verification_tests:
       - tests/test_task_batch_contracts.py
     replacement_trigger: Task execution exposes public typed context-variable injection for standalone asks.
+    last_verified_version: "1.4.1"
+
+  - private_api_id: AG2-PRI-004
+    ag2_surface: Gemini per-request create config
+    symbols:
+      - GeminiConfig._build_create_config
+    mozaiks_caller: mozaiksai/core/adapters/gemini_retry.py
+    risk: MEDIUM
+    verification_tests:
+      - tests/test_workflow_provider_retry.py
+    replacement_trigger: GeminiConfig accepts google-genai retry options (AG2-WP-018).
     last_verified_version: "1.4.1"

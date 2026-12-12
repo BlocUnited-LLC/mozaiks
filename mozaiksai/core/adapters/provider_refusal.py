@@ -16,17 +16,32 @@ provider-neutral message; the provider's response stays chained as
 not — the provider, the model and where to fix it — through
 :mod:`mozaiksai.core.usage.provider_alerts`.
 
-A refusal is HTTP 401, 402, 403 or 404, OpenAI's ``insufficient_quota`` 429,
-or Google's ``API_KEY_INVALID`` 400, each read from the SDK error's structured
-fields, never its message text. Rate limits, overload and server errors are
-not refusals: they recover, and AG2's ``RetryMiddleware`` and the provider
-SDKs retry them.
+A refusal is read from the SDK error's structured fields, never its message
+text:
+
+- HTTP 401, 402, 403 or 404;
+- OpenAI's ``insufficient_quota`` 429;
+- Google's ``API_KEY_INVALID`` 400;
+- Google's 429 for a spent quota a run cannot wait out: a
+  ``google.rpc.RetryInfo`` delay of an hour or more or, when no delay is
+  given, a ``google.rpc.QuotaFailure`` for a per-day quota. Live batch run 92
+  (mozaiks#1198) met a Free Tier key's 20 requests a day this way, with a
+  delay of 16 hours.
+
+Rate limits that reset within seconds, overload and server errors are not
+refusals: they recover. The provider SDKs back off and retry them inside one
+AG2 attempt (google-genai through ``RetryingGeminiConfig``), and AG2's
+``RetryMiddleware`` repeats the attempt. AG2 records nothing per attempt
+(``AG2-WP-019``), so every failed call that is not a refusal is logged here as
+``MODEL_PROVIDER_CALL_FAILED``, with its HTTP status and error class only.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from ag2 import Context
@@ -51,6 +66,11 @@ _QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota"})
 # Google APIs report an invalid key as 400 with this ``google.rpc.ErrorInfo``
 # reason; every other 400 is a request the caller can change.
 _INVALID_KEY_REASONS = frozenset({"API_KEY_INVALID"})
+
+# A Google 429 asking the caller to wait at least this long is a spent quota, not
+# a rate limit: a workflow channel fails after 300 s without progress, so no run
+# can wait it out.
+_SPENT_QUOTA_RETRY_SECONDS = 3600.0
 
 # Shown to whoever started the run, who may not be the operator: neither the
 # provider nor its console is named, and the operator has been alerted.
@@ -77,20 +97,36 @@ _MESSAGES: dict[RefusalKind, str] = {
 _MAX_CHAIN = 8
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderQuota:
+    """The spent quota a refusal names, for the operator only."""
+
+    quota_id: str | None = None
+    limit: str | None = None
+    retry_after_seconds: float | None = None
+
+
 class ModelProviderRefused(Exception):
     """The model provider refused the account or model; retrying cannot help.
 
     ``str()`` is the provider-neutral message, safe to show a user;
-    ``provider`` and ``model`` are for the operator only.
+    ``provider``, ``model`` and ``quota`` are for the operator only.
     """
 
     def __init__(
-        self, kind: RefusalKind, status: int, *, provider: str | None = None, model: str | None = None,
+        self,
+        kind: RefusalKind,
+        status: int,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        quota: ProviderQuota | None = None,
     ) -> None:
         self.kind: RefusalKind = kind
         self.status = status
         self.provider = provider
         self.model = model
+        self.quota = quota
         self.message = _MESSAGES[kind]
         super().__init__(self.message)
 
@@ -114,21 +150,68 @@ def _http_status(exc: BaseException) -> int | None:
     return None
 
 
-def _error_info_reasons(exc: BaseException) -> set[str]:
+def _detail_entries(exc: BaseException, detail_type: str) -> list[dict[str, Any]]:
     # google-genai keeps the response body as ``details``:
-    # {"error": {"details": [{"@type": "...google.rpc.ErrorInfo", "reason": ...}]}}
+    # {"error": {"details": [{"@type": "type.googleapis.com/google.rpc.<Type>", ...}]}}
     details = getattr(exc, "details", None)
     error = details.get("error") if isinstance(details, dict) else None
     entries = error.get("details") if isinstance(error, dict) else None
     if not isinstance(entries, list):
-        return set()
-    return {
-        entry["reason"]
+        return []
+    return [
+        entry
         for entry in entries
-        if isinstance(entry, dict)
-        and str(entry.get("@type", "")).endswith("google.rpc.ErrorInfo")
-        and isinstance(entry.get("reason"), str)
+        if isinstance(entry, dict) and str(entry.get("@type", "")).endswith(f"google.rpc.{detail_type}")
+    ]
+
+
+def _error_info_reasons(exc: BaseException) -> set[str]:
+    return {
+        entry["reason"] for entry in _detail_entries(exc, "ErrorInfo") if isinstance(entry.get("reason"), str)
     }
+
+
+def _retry_delay_seconds(exc: BaseException) -> float | None:
+    # A protobuf Duration in JSON: decimal seconds with an "s" suffix, e.g. "57877s".
+    for entry in _detail_entries(exc, "RetryInfo"):
+        delay = entry.get("retryDelay")
+        if not isinstance(delay, str) or not delay.endswith("s"):
+            continue
+        try:
+            seconds = float(delay[:-1])
+        except ValueError:
+            continue
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
+    return None
+
+
+def _spent_quota(exc: BaseException) -> ProviderQuota | None:
+    """The quota a Google 429 says is spent for longer than any run can wait, or ``None``."""
+    violations: list[dict[str, Any]] = []
+    for entry in _detail_entries(exc, "QuotaFailure"):
+        listed = entry.get("violations")
+        if isinstance(listed, list):
+            violations.extend(violation for violation in listed if isinstance(violation, dict))
+    quota_ids = [str(violation["quotaId"]) for violation in violations if isinstance(violation.get("quotaId"), str)]
+    delay = _retry_delay_seconds(exc)
+    if delay is not None:
+        spent = delay >= _SPENT_QUOTA_RETRY_SECONDS
+    else:
+        # Without a delay, only a per-day window is known not to reset within a run.
+        spent = any("PerDay" in quota_id for quota_id in quota_ids)
+    if not spent:
+        return None
+    named = next(
+        (violation for violation in violations if "PerDay" in str(violation.get("quotaId", ""))),
+        violations[0] if violations else {},
+    )
+    limit = named.get("quotaValue")
+    return ProviderQuota(
+        quota_id=named["quotaId"] if isinstance(named.get("quotaId"), str) else None,
+        limit=str(limit) if isinstance(limit, (str, int)) and not isinstance(limit, bool) else None,
+        retry_after_seconds=delay,
+    )
 
 
 def classify_provider_refusal(
@@ -144,13 +227,23 @@ def classify_provider_refusal(
         if status is None:
             continue
         kind = _REFUSAL_BY_STATUS.get(status)
-        if kind is None and status == 429 and getattr(link, "code", None) in _QUOTA_EXHAUSTED_CODES:
-            kind = "billing"
+        quota: ProviderQuota | None = None
+        if kind is None and status == 429:
+            if getattr(link, "code", None) in _QUOTA_EXHAUSTED_CODES:
+                kind = "billing"
+            else:
+                quota = _spent_quota(link)
+                if quota is not None:
+                    kind = "billing"
         if kind is None and status == 400 and _error_info_reasons(link) & _INVALID_KEY_REASONS:
             kind = "credentials"
         if kind is not None:
-            return ModelProviderRefused(kind, status, provider=provider, model=model)
+            return ModelProviderRefused(kind, status, provider=provider, model=model, quota=quota)
     return None
+
+
+def _first_http_status(exc: BaseException) -> int | None:
+    return next((status for status in map(_http_status, _chain(exc, implicit=False)) if status is not None), None)
 
 
 def refusal_in(exc: BaseException) -> ModelProviderRefused | None:
@@ -207,6 +300,13 @@ class ProviderRefusalMiddleware(BaseMiddleware):
         except Exception as exc:
             refusal = classify_provider_refusal(exc, provider=self._provider, model=self._model)
             if refusal is None:
+                # One line per failed send; the status and class only, never the
+                # response body, which names the provider's console and quotas.
+                logger.warning(
+                    "MODEL_PROVIDER_CALL_FAILED provider=%s model=%s workflow=%s agent=%s status=%s error=%s",
+                    self._provider, self._model, self._workflow_name, self._agent_name,
+                    _first_http_status(exc), type(exc).__name__,
+                )
                 raise
             # Logs now; records and notifies in the background, never delaying the refusal.
             try:
@@ -239,6 +339,7 @@ def build_provider_refusal_middleware(
 
 __all__ = [
     "ModelProviderRefused",
+    "ProviderQuota",
     "ProviderRefusalMiddleware",
     "build_provider_refusal_middleware",
     "classify_provider_refusal",

@@ -45,6 +45,27 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A build no longer fails the moment Gemini reports that it is busy ("503
+  UNAVAILABLE: This model is currently experiencing high demand"). AG2 sent
+  the call again twice at once, so all three requests met the same spike;
+  google-genai now waits and retries busy or failing requests (408 and 5xx)
+  with growing, jittered waits inside each AG2 attempt: three attempts by
+  default, the budget AG2 already gives OpenAI and Anthropic.
+  `max_retries` in a Gemini model configuration now sets those re-sends
+  instead of being rejected.
+
+- A Gemini key whose quota is spent for an hour or more, such as a Google AI
+  Studio Free Tier key's 20 requests a day, is now treated as a refusal of
+  the account, like running out of credits. The person whose run failed sees
+  the provider-neutral sentence instead of Google's raw error text, the
+  operator gets the `MODEL_PROVIDER_REFUSED` alert naming the quota, its limit
+  and its reset, and task batches stop retrying it. Structured checkpoint
+  calls classify refusals too.
+
+- Every failed model provider call that is not a refusal is now logged as
+  `MODEL_PROVIDER_CALL_FAILED` with its status and error class, so overload
+  and rate limits show up in the server log.
+
 - A build left open on its last screen no longer stops later builds from
   starting. Each build step holds one of `MOZAIKS_MAX_PARALLEL_WORKFLOWS`
   slots (4 by default), and a step waiting for a person's on-screen choice,

@@ -54,7 +54,7 @@ from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, RuntimeCollections
 
 if TYPE_CHECKING:
-    from mozaiksai.core.adapters.provider_refusal import ModelProviderRefused
+    from mozaiksai.core.adapters.provider_refusal import ModelProviderRefused, ProviderQuota
 
 logger = logging.getLogger(__name__)
 
@@ -151,12 +151,26 @@ def operator_notice(
     parts = [
         f"{label} refused {refusal.model or 'the configured model'} "
         f"(HTTP {refusal.status}, {refusal.kind})" + (f" for {where}" if where else "") + ".",
-        operator_action(refusal.provider, refusal.model, refusal.kind),
     ]
+    quota = getattr(refusal, "quota", None)
+    if quota is not None:
+        parts.append(_spent_quota_sentence(quota))
+    parts.append(operator_action(refusal.provider, refusal.model, refusal.kind))
     url = console_url(refusal.provider, refusal.kind)
     if url:
         parts.append(url)
     return " ".join(parts)
+
+
+def _spent_quota_sentence(quota: ProviderQuota) -> str:
+    """Which provider quota is spent and when it resets, as the provider reported it."""
+    name = f"Quota {quota.quota_id}" if quota.quota_id else "The provider's quota"
+    limit = f" (limit {quota.limit})" if quota.limit else ""
+    sentence = f"{name}{limit} is spent"
+    if quota.retry_after_seconds is not None:
+        # The classifier reports only quotas that reset an hour or more away.
+        sentence += f"; it resets in about {max(1, round(quota.retry_after_seconds / 3600))} h"
+    return sentence + "."
 
 
 def provider_alert_details_enabled() -> bool:

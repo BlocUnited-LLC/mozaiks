@@ -59,6 +59,8 @@ Each instance reports only its own process.
 | `BACKEND_CIRCUIT_OPEN` | WARNING | An app backend request was refused while that circuit was open. The caller receives `backend_circuit_open`. |
 | `data_migrations_NOT_APPLIED` | WARNING | App data migrations failed during platform startup. With `MOZAIKS_DATABASE_STARTUP_POLICY=required` the host then refuses to start. |
 | `MODEL_PROVIDER_REFUSED` | ERROR | The AI model provider refused the deployment's account or model: no credits or quota left, a rejected API key, denied access, or a model the account cannot use. The message names the provider, the model, the workflow and agent, the fix and the provider's console. See [Model Provider Refusals](#model-provider-refusals). |
+| `MODEL_PROVIDER_CALL_FAILED` | WARNING | One AI model provider call failed for a reason that may recover, such as overload (503) or a short rate limit (429). The line gives the provider, model, workflow, agent, HTTP status and error class, never the response text. AG2 repeats the call up to twice more; a run of these lines without a later success is a provider outage. |
+| `Retrying google.genai._api_client.BaseApiClient._async_request_once` | INFO | google-genai is waiting before it sends a busy or failing Gemini request again (408 or 5xx): three attempts by default, with growing, jittered waits. Logged by the `google_genai._api_client` logger; the line includes the provider's error text, so it stays in the server log. |
 
 The app backend circuit opens after `CIRCUIT_BREAKER_FAILURE_THRESHOLD`
 consecutive failures (default 5). It probes again after
@@ -70,7 +72,9 @@ state is per process.
 
 When the AI model provider refuses the account or the model, retrying cannot
 help: someone has to add credits, replace a key, grant access or choose another
-model. The person whose run failed sees one sentence that names neither the
+model. This includes a spent quota the provider says will not reset for an
+hour or more, such as a Google AI Studio Free Tier key's daily request limit;
+the operator notice then names the quota, its limit and when it resets. The person whose run failed sees one sentence that names neither the
 provider nor its console and says the administrator has been alerted. The
 operator is told the rest in three places:
 
