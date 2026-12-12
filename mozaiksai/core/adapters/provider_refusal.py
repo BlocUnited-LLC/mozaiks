@@ -39,7 +39,7 @@ AG2 attempt (google-genai through ``RetryingGeminiConfig``), and AG2's
 from __future__ import annotations
 
 import logging
-import math
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -72,6 +72,16 @@ _INVALID_KEY_REASONS = frozenset({"API_KEY_INVALID"})
 # can wait it out.
 _SPENT_QUOTA_RETRY_SECONDS = 3600.0
 
+# A spent quota is named to the operator and logged, but its fields come from the
+# provider's response body. Only the shapes Google documents are kept: a quota
+# id is a short identifier such as
+# "GenerateRequestsPerDayPerProjectPerModel-FreeTier", a limit is a whole
+# number, and a delay is a protobuf Duration in JSON, such as "57918s".
+_QUOTA_ID = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
+_QUOTA_LIMIT = re.compile(r"[0-9]{1,18}")
+_DURATION = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,9})?s")
+_MAX_DELAY_SECONDS = 1e12
+
 # Shown to whoever started the run, who may not be the operator: neither the
 # provider nor its console is named, and the operator has been alerted.
 _MESSAGES: dict[RefusalKind, str] = {
@@ -99,11 +109,26 @@ _MAX_CHAIN = 8
 
 @dataclass(frozen=True, slots=True)
 class ProviderQuota:
-    """The spent quota a refusal names, for the operator only."""
+    """The spent quota a refusal names, for the operator only.
+
+    The values come from the provider's response and reach the operator notice
+    and the server log, so a field that is not a bounded quota identifier, a
+    whole-number limit or a non-negative delay of under 10**12 seconds is
+    dropped, never shown.
+    """
 
     quota_id: str | None = None
     limit: str | None = None
     retry_after_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        # Frozen, so the checked values are set through object.__setattr__.
+        object.__setattr__(self, "quota_id", _quota_id(self.quota_id))
+        object.__setattr__(self, "limit", _quota_limit(self.limit))
+        delay = self.retry_after_seconds
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 <= delay < _MAX_DELAY_SECONDS:
+            delay = None  # NaN fails the comparison too.
+        object.__setattr__(self, "retry_after_seconds", None if delay is None else float(delay))
 
 
 class ModelProviderRefused(Exception):
@@ -171,18 +196,23 @@ def _error_info_reasons(exc: BaseException) -> set[str]:
     }
 
 
+def _quota_id(value: object) -> str | None:
+    return value if isinstance(value, str) and _QUOTA_ID.fullmatch(value) else None
+
+
+def _quota_limit(value: object) -> str | None:
+    # proto3 JSON writes an int64 as a string; a plain integer is accepted too.
+    text = str(value) if type(value) is int else value
+    return text if isinstance(text, str) and _QUOTA_LIMIT.fullmatch(text) else None
+
+
 def _retry_delay_seconds(exc: BaseException) -> float | None:
-    # A protobuf Duration in JSON: decimal seconds with an "s" suffix, e.g. "57877s".
+    # A protobuf Duration in JSON: whole seconds, up to nine fractional digits and
+    # an "s" suffix. Anything else, such as "-3s" or "1e300s", is ignored.
     for entry in _detail_entries(exc, "RetryInfo"):
         delay = entry.get("retryDelay")
-        if not isinstance(delay, str) or not delay.endswith("s"):
-            continue
-        try:
-            seconds = float(delay[:-1])
-        except ValueError:
-            continue
-        if math.isfinite(seconds) and seconds >= 0:
-            return seconds
+        if isinstance(delay, str) and _DURATION.fullmatch(delay):
+            return float(delay[:-1])
     return None
 
 
@@ -193,25 +223,15 @@ def _spent_quota(exc: BaseException) -> ProviderQuota | None:
         listed = entry.get("violations")
         if isinstance(listed, list):
             violations.extend(violation for violation in listed if isinstance(violation, dict))
-    quota_ids = [str(violation["quotaId"]) for violation in violations if isinstance(violation.get("quotaId"), str)]
+    # A malformed quota id counts for nothing: it neither decides nor is named.
+    per_day = [violation for violation in violations if "PerDay" in (_quota_id(violation.get("quotaId")) or "")]
     delay = _retry_delay_seconds(exc)
-    if delay is not None:
-        spent = delay >= _SPENT_QUOTA_RETRY_SECONDS
-    else:
-        # Without a delay, only a per-day window is known not to reset within a run.
-        spent = any("PerDay" in quota_id for quota_id in quota_ids)
+    # Without a delay, only a per-day window is known not to reset within a run.
+    spent = delay >= _SPENT_QUOTA_RETRY_SECONDS if delay is not None else bool(per_day)
     if not spent:
         return None
-    named = next(
-        (violation for violation in violations if "PerDay" in str(violation.get("quotaId", ""))),
-        violations[0] if violations else {},
-    )
-    limit = named.get("quotaValue")
-    return ProviderQuota(
-        quota_id=named["quotaId"] if isinstance(named.get("quotaId"), str) else None,
-        limit=str(limit) if isinstance(limit, (str, int)) and not isinstance(limit, bool) else None,
-        retry_after_seconds=delay,
-    )
+    named = (per_day or violations or [{}])[0]
+    return ProviderQuota(quota_id=named.get("quotaId"), limit=named.get("quotaValue"), retry_after_seconds=delay)
 
 
 def classify_provider_refusal(

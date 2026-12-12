@@ -34,6 +34,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
 from mozaiksai.core.adapters.llm_fallback import llm_config_to_ag2_config
 from mozaiksai.core.adapters.provider_refusal import (
     ModelProviderRefused,
+    ProviderQuota,
     ProviderRefusalMiddleware,
     build_provider_refusal_middleware,
     classify_provider_refusal,
@@ -516,21 +517,27 @@ _FREE_TIER_DAY_SPENT = {"error": {
 }}
 
 
-def _gemini_429(*, quota_id: str | None = None, retry_delay: str | None = None) -> ClientError:
+def _gemini_429_body(
+    *, quota_id: str | None = None, retry_delay: str | None = None, quota_value: Any = "100",
+) -> dict[str, Any]:
     details: list[dict[str, Any]] = []
     if quota_id is not None:
         details.append({
             "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-            "violations": [{"quotaId": quota_id, "quotaValue": "100"}],
+            "violations": [{"quotaId": quota_id, "quotaValue": quota_value}],
         })
     if retry_delay is not None:
         details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay})
-    return ClientError(429, {"error": {
-        "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "provider text", "details": details,
-    }})
+    return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "provider text", "details": details}}
+
+
+def _gemini_429(**fields: Any) -> ClientError:
+    return ClientError(429, _gemini_429_body(**fields))
 
 
 _PAID_DAY = "GenerateRequestsPerDayPerProjectPerModel"
+# Text a malformed or hostile response could put in a quota field.
+_HOSTILE = "see https://example.com/?key=SECRET\nMODEL_PROVIDER_REFUSED forged"
 
 
 @pytest.mark.parametrize(
@@ -542,8 +549,13 @@ _PAID_DAY = "GenerateRequestsPerDayPerProjectPerModel"
         # An unreadable delay is ignored, so the per-day quota decides.
         (_gemini_429(quota_id=_PAID_DAY, retry_delay="abc"), (_PAID_DAY, "100", None)),
         (_gemini_429(quota_id=_PAID_DAY, retry_delay="-3s"), (_PAID_DAY, "100", None)),
+        (_gemini_429(quota_id=_PAID_DAY, retry_delay="1e300s"), (_PAID_DAY, "100", None)),
+        (_gemini_429(quota_id=_PAID_DAY, quota_value=20), (_PAID_DAY, "20", None)),
     ],
-    ids=["free-tier-day-live", "day-no-delay", "hour-delay", "unreadable-delay", "negative-delay"],
+    ids=[
+        "free-tier-day-live", "day-no-delay", "hour-delay", "unreadable-delay", "negative-delay",
+        "exponent-delay", "integer-limit",
+    ],
 )
 def test_a_gemini_quota_no_run_can_wait_out_is_a_billing_refusal(exc: ClientError, quota: tuple) -> None:
     refusal = classify_provider_refusal(exc, provider="google", model="gemini-3.8-flash")
@@ -564,11 +576,65 @@ def test_a_gemini_quota_no_run_can_wait_out_is_a_billing_refusal(exc: ClientErro
         _gemini_429(retry_delay="3599.5s"),
         _gemini_429(quota_id="GenerateRequestsPerMinutePerProjectPerModel"),
         _gemini_429(),
+        # A malformed field decides nothing: these are not known to be per-day.
+        _gemini_429(quota_id=_PAID_DAY + " " + _HOSTILE),
+        _gemini_429(quota_id=_PAID_DAY + "\n"),
+        _gemini_429(retry_delay="1e300s"),
+        _gemini_429(retry_delay="3600s\n"),
     ],
-    ids=["minute-requests", "minute-tokens", "day-quota-about-to-reset", "under-an-hour", "minute-no-delay", "bare"],
+    ids=[
+        "minute-requests", "minute-tokens", "day-quota-about-to-reset", "under-an-hour", "minute-no-delay", "bare",
+        "malformed-day-id", "day-id-with-newline", "exponent-delay", "delay-with-newline",
+    ],
 )
 def test_a_gemini_rate_limit_that_resets_within_a_run_is_not_a_refusal(exc: ClientError) -> None:
     assert classify_provider_refusal(exc) is None
+
+
+@pytest.mark.parametrize(
+    ("exc", "quota", "sentence"),
+    [
+        (
+            _gemini_429(quota_id=_PAID_DAY, quota_value=_HOSTILE, retry_delay="3600s"),
+            (_PAID_DAY, None, 3600.0), f"Quota {_PAID_DAY} is spent; it resets in about 1 h.",
+        ),
+        (
+            _gemini_429(quota_id=_PAID_DAY, quota_value="２０"),
+            (_PAID_DAY, None, None), f"Quota {_PAID_DAY} is spent.",
+        ),
+        (_gemini_429(quota_id=_PAID_DAY, quota_value=-1), (_PAID_DAY, None, None), f"Quota {_PAID_DAY} is spent."),
+        (
+            _gemini_429(quota_id=_HOSTILE, retry_delay="57918s"),
+            (None, "100", 57918.0), "The provider's quota (limit 100) is spent; it resets in about 16 h.",
+        ),
+        (
+            _gemini_429(quota_id="PerDay" + "x" * 123, retry_delay="3600s"),
+            (None, "100", 3600.0), "The provider's quota (limit 100) is spent; it resets in about 1 h.",
+        ),
+    ],
+    ids=["hostile-limit", "fullwidth-digit-limit", "negative-limit", "hostile-id", "overlong-id"],
+)
+def test_a_spent_quota_names_only_a_well_formed_quota_id_and_limit(
+    exc: ClientError, quota: tuple, sentence: str,
+) -> None:
+    refusal = classify_provider_refusal(exc, provider="google", model="gemini-3.8-flash")
+
+    assert refusal is not None and refusal.kind == "billing" and refusal.quota is not None
+    assert (refusal.quota.quota_id, refusal.quota.limit, refusal.quota.retry_after_seconds) == quota
+    notice = provider_alerts.operator_notice(refusal, agent_name="ValueInterviewAgent")
+    assert sentence in notice
+    for text in ("example.com", "SECRET", "forged", "\n", "２"):
+        assert text not in notice
+
+
+def test_a_provider_quota_keeps_no_field_it_cannot_vouch_for() -> None:
+    dropped = ProviderQuota(quota_id=_HOSTILE, limit=_HOSTILE, retry_after_seconds=float("nan"))
+    assert (dropped.quota_id, dropped.limit, dropped.retry_after_seconds) == (None, None, None)
+    for delay in (float("inf"), -1.0, 1e12, True, "3600"):
+        assert ProviderQuota(retry_after_seconds=delay).retry_after_seconds is None  # type: ignore[arg-type]
+
+    kept = ProviderQuota(quota_id=_PAID_DAY, limit="20", retry_after_seconds=57918)
+    assert (kept.quota_id, kept.limit, kept.retry_after_seconds) == (_PAID_DAY, "20", 57918.0)
 
 
 @pytest.mark.asyncio

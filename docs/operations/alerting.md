@@ -74,7 +74,10 @@ When the AI model provider refuses the account or the model, retrying cannot
 help: someone has to add credits, replace a key, grant access or choose another
 model. This includes a spent quota the provider says will not reset for an
 hour or more, such as a Google AI Studio Free Tier key's daily request limit;
-the operator notice then names the quota, its limit and when it resets. The person whose run failed sees one sentence that names neither the
+the operator notice then names the quota, its limit and when it resets. Those
+values come from the provider's response, so a quota id that is not a short
+identifier, or a limit that is not a whole number, is left out of the notice.
+The person whose run failed sees one sentence that names neither the
 provider nor its console and says the administrator has been alerted. The
 operator is told the rest in three places:
 
