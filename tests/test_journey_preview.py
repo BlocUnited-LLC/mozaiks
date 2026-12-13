@@ -539,7 +539,22 @@ r=c.getresponse();print(r.status);c.close()"""
                 registry.remove.side_effect = preview_sessions.KeycloakPreviewRegistrationError("fixture issuer unavailable")
                 assert (await client.post(f"/api/sandbox/{active[0]}/stop")).status_code == 503
                 assert await adapter._journeys._command("port", first + "-origin", "3000") == urlsplit(url).netloc
-                assert (await manager._store.get(active[0]))["keycloak_issuer"] == registry.issuer
+                held = await manager._store.get(active[0])
+                assert held["keycloak_issuer"] == registry.issuer
+                app_ttl = await adapter._journeys._command("inspect", "--format", "{{index .Config.Cmd 0}}", first)
+                holder_ttl = await adapter._journeys._command("inspect", "--format", "{{index .Config.Cmd 0}}", first + "-origin")
+                assert 0 < int(app_ttl) <= 86400 and holder_ttl == "infinity"
+                await adapter._journeys._command("stop", "-t", "1", first)
+                # Simulate a restarted manager well beyond the original app/cleanup TTL.
+                # The unavailable issuer still owns the exact callback. Touch only this
+                # preview during recovery so the independent second preview keeps its clock.
+                from datetime import timedelta
+                recovered = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", adapter), store=manager._store)
+                with monkeypatch.context() as clock:
+                    clock.setattr(preview_sessions, "_utcnow", lambda: held["expires_at"] + timedelta(days=7))
+                    with pytest.raises(preview_sessions.KeycloakPreviewRegistrationError):
+                        await recovered.stop(active[0])
+                assert await adapter._journeys._command("port", first + "-origin", "3000") == urlsplit(url).netloc
                 registry.remove.side_effect = None
                 stopped = await client.post(f"/api/sandbox/{active[0]}/stop")
                 assert stopped.status_code == 200, stopped.text

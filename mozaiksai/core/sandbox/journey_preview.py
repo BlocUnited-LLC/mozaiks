@@ -341,12 +341,15 @@ class JourneyPreviews:
             # Docker holds the exact OIDC callback port across Studio/transport loss.
             # The holder never runs an app or listens on any port. Only the managed
             # browser proxy maps this origin to the networkless container.
+            # A registered callback can outlive the app and a Studio/issuer outage.
+            # Its inert holder is released only by the durable revocation-before-stop path.
+            origin_lifetime = "infinity" if metadata.get("hold_callback_until_revoked") == "true" else str(ttl)
             awaiting_docker_create = True
             await self._command("run", "-d", "--rm", "--no-healthcheck", "--pull=never", "--network=bridge", "--read-only",
                                 "--user=sandbox", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=8",
                                 "--memory=32m", "--name", handle + "-origin", "--label", f"{_LABEL}={handle}",
                                 "--label", f"mozaiks.journey.browser-proxy-port={channel.proxy_port()}",
-                                "-p", f"127.0.0.1:0:{FRONTEND_PORT}", "--entrypoint", "/bin/sleep", image, str(ttl))
+                                "-p", f"127.0.0.1:0:{FRONTEND_PORT}", "--entrypoint", "/bin/sleep", image, origin_lifetime)
             awaiting_docker_create = False
             bound = await self._command("port", handle + "-origin", str(FRONTEND_PORT))
             match = re.fullmatch(r"127[.]0[.]0[.]1:([0-9]{1,5})", bound)

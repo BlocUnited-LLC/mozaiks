@@ -75,8 +75,8 @@ bindings and no mounts. Its per-preview bearer can call only
 credential. All build, workflow, edit and retry requests share the journal.
 
 Create and start the preview in Studio. On the operator machine, use the
-sandbox ID returned by Studio to open the normal preview URL in a fresh
-managed Chromium profile. The launcher uses the optional Python Playwright
+sandbox ID from the create response or the signed-in `GET /api/sandbox`
+response to open that preview URL in a fresh managed Chromium profile. The launcher uses the optional Python Playwright
 package and its Chromium installation.
 
 ```sh
@@ -89,7 +89,9 @@ identity-provider origin. Other destinations are denied before connecting.
 The app's browser origin is held by a separate, credential-free sleeping
 Docker container on host IPv4 loopback. The holder serves no HTTP content.
 Closing the model channel or losing the Studio process closes browser traffic
-while the Docker-held callback port remains reserved for identity cleanup.
+while the Docker-held callback port remains reserved. A dynamically registered
+callback keeps its inert holder through app expiry and Studio or issuer outages
+until Studio confirms revocation. The app retains its own hard runtime deadline.
 The containment test covers this managed Chromium profile and the networkless
 generated app. Qualify any other worker or browser separately before paid use.
 

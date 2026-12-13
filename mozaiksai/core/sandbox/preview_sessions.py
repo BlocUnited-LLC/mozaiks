@@ -503,6 +503,7 @@ class ArtifactPreviewSessionManager:
                         **({"preview_mode": "document"} if document_only else {}),
                         "manager_sandbox_id": sandbox_id,
                         **({"journey_instance": allocation["journey_instance"]} if allocation.get("journey_instance") else {}),
+                        **({"hold_callback_until_revoked": "true"} if allocation.get("journey_instance") and keycloak_cleanup_grace else {}),
                         **{name: allocation[name] for name in ("artifact_id", "app_id", "user_id", "target_app_id", "build_registry_id")},
                     },
                 )
