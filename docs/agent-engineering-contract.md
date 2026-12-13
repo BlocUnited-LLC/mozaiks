@@ -235,7 +235,8 @@ were billed before anyone deleted them.
 - Prefer local emulation (Docker, a local database) or an approved resource
   that already exists.
 - Do not make a paid service a requirement. Redis stays optional, so
-  `REDIS_URL` is never a required value. Staging and production Azure URLs,
+  `REDIS_URL` is never a required value; wire it in only once the product is
+  live and needs more than one instance. Staging and production Azure URLs,
   including the Front Door placeholder `fd-mozaiks-endpoint-*.azurefd.net`,
   are not live endpoints.
 - When a task needs a new paid resource, describe it with its expected cost
