@@ -15,14 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
-- Setup guidance now says builds need a Gemini API key from a Google AI Studio
-  project with billing enabled, and no longer recommends a Free Tier key. On
-  December 12, 2026 the Free Tier allowed 20 `gemini-3.8-flash` requests per
-  project per day, and every validated build recorded made at least 26, so a
-  Free Tier key stopped each build partway. The README, Getting Started, local
-  setup, model configuration, CLI reference, `.env.example`, the `.env.example`
-  and README that `mozaiks init` scaffolds, the generated agent guidance and
-  Studio's model note all changed.
+- Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
+  for supported calls and when a full build may exceed the project's model quota.
+  On December 12, 2026, one project reported a 20-request daily limit for
+  `gemini-3.8-flash`. Thirteen earlier validated builds logged 26–48 calls each.
+  [Model configuration and measurements](docs/model-configuration.md#local-oss-setup).
 - `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
   generated apps are tested in from the checkout and start the backend with
   its ID, so local app builds can be verified without setting
@@ -62,9 +59,9 @@ This project follows a practical pre-1.0 changelog format:
   `max_retries` in a Gemini model configuration now sets those re-sends
   instead of being rejected.
 
-- A Gemini key whose quota is spent for an hour or more, such as a Google AI
-  Studio Free Tier key's 20 requests a day, is now treated as a refusal of
-  the account, like running out of credits. The person whose run failed sees
+- A Gemini quota that takes an hour or more to reset, including the daily limit
+  observed for one project and model, now counts as an account refusal.
+  The person whose run failed sees
   the provider-neutral sentence instead of Google's raw error text, the
   operator gets the `MODEL_PROVIDER_REFUSED` alert naming the quota, its limit
   and its reset, and task batches stop retrying it. Structured checkpoint

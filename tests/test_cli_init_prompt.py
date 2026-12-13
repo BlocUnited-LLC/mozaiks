@@ -155,9 +155,6 @@ def test_init_command_creates_package_consumer_scaffold(tmp_path) -> None:
     assert "LLM_PRIMARY_API_TYPE=google" in env_example
     assert "LLM_PRIMARY_MODEL=gemini-3.8-flash" in env_example
     assert "MONGO_URI=mongodb://localhost:27017/mozaiks" in env_example
-    # A Free Tier key runs out partway through a build (mozaiks#1198, batch 7).
-    assert "# Builds need a Gemini key from a project with billing enabled" in env_example
-    assert "For free quota" not in env_example
 
     gitignore = (target_dir / ".gitignore").read_text(encoding="utf-8")
     assert ".venv/" in gitignore
@@ -172,15 +169,15 @@ def test_init_command_creates_package_consumer_scaffold(tmp_path) -> None:
     assert "python -m pip install -r requirements.txt" in readme
     assert "Set `MONGO_URI` before running Studio." in readme
     assert "Set `GEMINI_API_KEY` before running real workflows." in readme
-    readme_words = " ".join(readme.split())
-    assert "Use a key from a project with billing enabled" in readme_words
-    assert "runs out of daily requests partway through a build" in readme_words
-    assert "For free quota" not in readme_words
     assert "python -m mozaiks studio --dir . --open" in readme
     assert "installed `mozaiks` package" in readme
     assert "Coding Agent Guidance" in readme
 
     agents_md = (target_dir / "AGENTS.md").read_text(encoding="utf-8")
+    for setup_copy in (env_example, readme, agents_md):
+        words = " ".join(setup_copy.split())
+        assert "Free Tier" in words and "quota" in words
+        assert "a paid project only if" in words
     assert "Standalone Workspace Setup" in agents_md
     assert "Do not assume a sibling checkout" in agents_md
     assert "app/modules/" in agents_md

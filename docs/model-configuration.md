@@ -21,19 +21,27 @@ Create a key in [Google AI Studio](https://aistudio.google.com/api-keys).
 
 As verified on November 10, 2026, Google's stable `gemini-3.8-flash` model
 supports structured outputs and function calling, with no announced shutdown
-date.
+date. See the [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)
+and [model lifecycle](https://ai.google.dev/gemini-api/docs/deprecations).
 
-Builds need a key from a project with billing enabled, which Google charges for
-the tokens each request uses. Google sets request limits per project, model and tier, and shows
-them in AI Studio. A **Free Tier** key runs out partway through a build: on
-December 12, 2026, the Free Tier allowed 20 `gemini-3.8-flash` requests per
-project per day, and every validated build recorded from December 7 to 9, 2026
-made at least 26. The build then fails with a quota error, and Google rejects
-further `gemini-3.8-flash` requests from that project until its daily quota
-resets. See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
-[pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash),
-[lifecycle](https://ai.google.dev/gemini-api/docs/deprecations), and
-[rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
+An eligible Free Tier project can make supported Gemini calls within its quota.
+Google lists standard `gemini-3.8-flash` input and output as free on this tier.
+For a free-only Studio setup, use that project's key and allow only Gemini in
+workspace model settings. Use a paid project only if you accept its usage charges.
+Check your [active model limits](https://aistudio.google.com/rate-limit),
+[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) and
+[Google's billing guide](https://ai.google.dev/gemini-api/docs/billing).
+
+On December 12, 2026, one Free Tier project reported a daily limit of 20 requests
+for `gemini-3.8-flash`. In a separate December 7–9, 2026 sample, 13 validated
+Factory builds logged 26–48 model requests each (median 33). These counts are
+lower bounds because the logs omitted calls carrying tools. A full build has
+not been verified within that 20-request quota. Mozaiks stops a build on a
+long-lived quota refusal like the one this project received. Wait for that
+project's model quota to reset before trying it again.
+[Quota observation](https://github.com/BlocUnited-LLC/mozaiks/issues/1198#issuecomment-7657169359) ·
+[Build counts](https://github.com/BlocUnited-LLC/mozaiks/pull/1274) ·
+[Google's rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
 
 Google may use unpaid-service inputs and outputs to improve its products,
 including human review. Use non-sensitive examples with the free tier.
