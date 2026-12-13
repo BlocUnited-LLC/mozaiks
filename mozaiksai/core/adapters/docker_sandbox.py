@@ -26,6 +26,7 @@ from typing import Any
 
 from logs.logging_config import get_core_logger
 from mozaiksai.core.ports.sandbox import SandboxRunResult, SandboxSessionInfo
+from mozaiksai.core.sandbox import journey_preview
 
 from .local_docker_cli import _docker_cli_env, _docker_prefix
 
@@ -108,6 +109,7 @@ class DockerSandboxAdapter:
     ) -> None:
         self._image = image or _DEFAULT_IMAGE
         self._timeout = default_timeout_seconds or _DEFAULT_TIMEOUT_SECONDS
+        self._journeys = journey_preview.JourneyPreviews(self._run)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -169,6 +171,12 @@ class DockerSandboxAdapter:
         envs: dict[str, str] | None = None,
     ) -> SandboxSessionInfo:
         image = template or self._image
+        if metadata is not None and metadata.get("purpose") == "artifact_preview" and (
+            journey_preview.enabled() or metadata.get("journey_instance") is not None
+        ):
+            session = await self._journeys.create(image=image, metadata=metadata, envs=envs or {},
+                                                  ttl=timeout_seconds or self._timeout)
+            return SandboxSessionInfo(session_id=session, provider="docker", metadata={**metadata, "image": image})
         env_args: list[str] = []
         for key, val in (envs or {}).items():
             if not _ENV_KEY_RE.fullmatch(key):
@@ -429,6 +437,8 @@ class DockerSandboxAdapter:
         binding exists the method returns None — callers should warn rather
         than error.
         """
+        if journey_preview.is_handle(session_id):
+            return self._journeys.browser_url(session_id) if port == journey_preview.FRONTEND_PORT else None
         rc, stdout, _ = await self._run(
             ["docker", "port", session_id, str(port)],
             timeout=10.0,
@@ -438,6 +448,9 @@ class DockerSandboxAdapter:
         # stdout is "0.0.0.0:HOST_PORT" or ":::HOST_PORT"
         host_port = stdout.strip().split(":")[-1]
         return f"http://localhost:{host_port}"
+
+    def qualified_preview_auth(self, session_id: str, settings: dict[str, str]) -> dict[str, str]:
+        return self._journeys.auth_environment(session_id, settings)
 
     async def extend_session(
         self,
@@ -453,6 +466,8 @@ class DockerSandboxAdapter:
         return SandboxSessionInfo(session_id=session_id, provider="docker")
 
     async def terminate_session(self, *, session_id: str) -> bool:
+        if journey_preview.is_handle(session_id):
+            return await self._journeys.stop(session_id)
         stop_rc, _, _ = await self._run(
             ["docker", "stop", session_id],
             timeout=15.0,

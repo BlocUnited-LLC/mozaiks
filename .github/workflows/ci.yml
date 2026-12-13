@@ -146,6 +146,7 @@ jobs:
       - name: Run generated Docker build acceptance proof
         env:
           MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE: ${{ steps.preview_image.outputs.image_id }}
+          MOZAIKS_QUALIFICATION_TEST_IMAGE: ${{ steps.preview_image.outputs.image_id }}
         run: |
           python -m pytest -q --no-cov --reruns 0 \
             --junitxml=/tmp/generated-build-proof.xml \
@@ -153,13 +154,14 @@ jobs:
             tests/test_app_acceptance_isolation.py::test_generated_acceptance_uses_local_docker_with_poisoned_client_settings \
             tests/test_app_acceptance_isolation.py::test_generated_gate_admits_only_pinned_contained_evidence \
             tests/test_app_media_validation.py::test_media_candidate_passes_real_pinned_docker_acceptance_and_build \
-            tests/test_dependency_graph_harness_cycle.py::test_graph_refinement_cycle_passes_real_pinned_docker_validation
+            tests/test_dependency_graph_harness_cycle.py::test_graph_refinement_cycle_passes_real_pinned_docker_validation \
+            tests/test_journey_preview.py::test_studio_generated_workflow_and_edit_share_one_isolated_allowance
           python - <<'PY'
           from xml.etree import ElementTree
 
           cases = ElementTree.parse('/tmp/generated-build-proof.xml').findall('.//testcase')
-          if len(cases) != 5 or any(case.find('skipped') is not None for case in cases):
-              raise SystemExit(f'Expected five executed generated Docker cases; found {len(cases)} cases')
+          if len(cases) != 7 or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit(f'Expected seven executed generated Docker cases; found {len(cases)} cases')
           PY
 
   test:

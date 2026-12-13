@@ -19,6 +19,7 @@ import hmac
 import json
 import math
 import os
+import secrets
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -342,6 +343,7 @@ class ProviderGateway:
         self.reserve_nusd = self.ceiling.charge(self.ceiling.max_input_tokens, limits.output_tokens)
         self.committed_nusd = 0
         self.limits, self.token, self.key, self.client, self.journal = limits, token, upstream_key, client, journal
+        self.instance = secrets.token_hex(32)
         self.attempts = 0
         self.usd = 0.0
         self.stopped = False
@@ -361,9 +363,15 @@ class ProviderGateway:
             self.stopped = True
             raise
 
+    def authorized(self, request: Request) -> bool:
+        return hmac.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {self.token}".encode())
+
     async def dispatch(self, request: Request) -> Response:
-        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {self.token}"):
+        if not self.authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        expected = request.headers.get("x-mozaiks-journey-instance")
+        if expected is not None and expected != self.instance:
+            return JSONResponse({"error": "journey gateway instance changed"}, status_code=409)
         try:
             body_buffer = bytearray()
             async for chunk in request.stream():
@@ -466,6 +474,14 @@ class ProviderGateway:
 def make_app(gateway: ProviderGateway) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_api_route(ROUTES[gateway.limits.mode], gateway.dispatch, methods=["POST"])
+    if gateway.limits.mode == "responses":
+        @app.get("/_mozaiks/journey")
+        async def qualification(request: Request):
+            if not gateway.authorized(request):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            return {"instance": gateway.instance, "model": gateway.limits.model,
+                    "max_output_tokens": gateway.limits.output_tokens}
+
     return app
 
 

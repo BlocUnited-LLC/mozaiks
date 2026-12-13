@@ -63,6 +63,39 @@ private database, and `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1`. Select OpenAI for
 the build and refinement. AG2 and Ask check the local token and loopback
 route. A conflicting stored URL, provider list, model or protocol stops the call.
 
+For a generated workflow in the same journey, run one Studio process with
+`MOZAIKS_PREVIEW_PROVIDER=docker`. Set `SANDBOX_TEMPLATE` to the exact
+`sha256:…` image ID of a trusted, locally built preview image. The image
+must contain the app's dependencies, use the shipped non-root `sandbox`
+user, and have no embedded credentials or declared volumes. Studio starts
+each interactive preview with Docker networking disabled and creates no
+Docker networks, volume mounts or published Docker ports.
+
+Open the preview from Studio as usual. Its browser listener binds to a
+random port on host IPv4 loopback and carries HTTP and WebSocket traffic
+only to that preview's frontend. A separate Docker exec channel accepts
+`POST /v1/responses` with a per-preview token. Studio forwards each call to
+the gateway instance that issued the original grant. The preview receives
+neither Studio's token nor the provider key. Build, workflow, edit and all
+retries draw from the same journal. Alternate endpoints or providers
+require a separate qualification.
+
+For a signed-in preview, configure the local OIDC issuer and its public
+verification-key endpoint through the normal preview auth settings or
+local Keycloak registration. The browser signs in against that issuer.
+The isolated backend reads only its public RSA signing keys through the
+channel and checks the original issuer, audience, signature and claims.
+A local Keycloak realm uses `/realms/<realm>/protocol/openid-connect/certs`.
+A root issuer uses `/.well-known/jwks.json`.
+
+Use Studio's Stop action when finished. It closes that preview's browser
+connections and model channel, then confirms Docker removed its exact
+container. If Studio or the gateway stops, close the stale preview using
+its owned cleanup handle. Recreate a preview only against the still-running
+original grant. A lost gateway requires reconciliation of its claimed
+journal before a separately authorized run. These transports are enabled
+only by the operator's journey configuration.
+
 The Luna gateway admits standard-tier, stateless text on `/v1/responses`,
 including strict JSON schemas, local function calls and their results. Each
 physical send first reserves the full 1,050,000-token context at 550
