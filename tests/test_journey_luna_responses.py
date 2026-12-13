@@ -267,20 +267,20 @@ async def test_unfunded_first_send_never_leaves_gateway(tmp_path):
         assert received == [] and rows(journal) == []
 
 
-def cli_args(command, journal, budget=RESERVE):
+def cli_args(command, journal, budget=RESERVE, *, output_limit=OUTPUT):
     args = [command, "--model", wire.MODEL, "--pricing-file", str(meter.LUNA_PRICING), "--journal", str(journal),
-            "--max-attempts", "8", "--max-output-tokens", str(OUTPUT), "--max-usd", str(Decimal(budget) / 10**9)]
+            "--max-attempts", "8", "--max-output-tokens", str(output_limit), "--max-usd", str(Decimal(budget) / 10**9)]
     return args + (["--port", "54123"] if command == "serve" else [])
 
 
-def launch_cli(monkeypatch, journal, budget):
+def launch_cli(monkeypatch, journal, budget, *, output_limit=OUTPUT):
     apps = []
     with monkeypatch.context() as setup:
         setup.setenv("JOURNEY_GATEWAY_TOKEN", LOCAL)
         setup.setenv("JOURNEY_UPSTREAM_OPENAI_API_KEY", UPSTREAM)
         setup.setattr(uvicorn, "run", lambda app, **kw: apps.append(app))
         for command in ("authorize-responses", "serve"):
-            setup.setattr(sys, "argv", ["journey_provider_meter", *cli_args(command, journal, budget)])
+            setup.setattr(sys, "argv", ["journey_provider_meter", *cli_args(command, journal, budget, output_limit=output_limit)])
             meter.main()
     return apps[0]
 
@@ -306,7 +306,7 @@ async def loopback(app):
             await asyncio.wait_for(task, 6)
 
 
-def worker_environment(monkeypatch, url, grant):
+def worker_environment(monkeypatch, url, grant, *, output_limit=OUTPUT):
     from mozaiksai.core.workflow import llm_config
 
     for key in list(os.environ):
@@ -318,7 +318,7 @@ def worker_environment(monkeypatch, url, grant):
         "MOZAIKS_JOURNEY_ALLOWANCE_ID": grant, "MOZAIKS_JOURNEY_GATEWAY_BASE_URL": url + "/v1", "JOURNEY_GATEWAY_TOKEN": LOCAL,
         "OPENAI_API_KEY": LOCAL, "LLM_PRIMARY_API_TYPE": "openai", "LLM_PRIMARY_API_KEY": LOCAL,
         "LLM_PRIMARY_MODEL": wire.MODEL, "LLM_USE_RESPONSES_API": "true", "LLM_REASONING_EFFORT": "medium",
-        "LLM_MAX_TOKENS": str(OUTPUT), "MOZAIKS_LLM_CONFIG_SKIP_MONGO": "1", "PYTHON_DOTENV_DISABLED": "1",
+        "LLM_MAX_TOKENS": str(output_limit), "MOZAIKS_LLM_CONFIG_SKIP_MONGO": "1", "PYTHON_DOTENV_DISABLED": "1",
     }.items():
         monkeypatch.setenv(key, value)
     llm_config.clear_llm_caches()

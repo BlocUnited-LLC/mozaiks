@@ -65,6 +65,11 @@ private database, and `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1`. Select OpenAI for
 the build and refinement. AG2 and Ask check the local token and loopback
 route. A conflicting stored URL, provider list, model or protocol stops the call.
 
+The capped Studio route omits provider-hosted web search and fetch. ValueEngine
+uses supplied interview or App Intelligence evidence and labels assumptions and
+unverified figures. The ConceptBlueprint still goes through owner review. Local
+function tools remain available on this route.
+
 For a generated workflow in the same journey, set `MOZAIKS_PREVIEW_PROVIDER=docker`
 and `SANDBOX_TEMPLATE` to the exact local `sha256` ID of a trusted preview
 image. It must contain the app's dependencies, use the shipped non-root
