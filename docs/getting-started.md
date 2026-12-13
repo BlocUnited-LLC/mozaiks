@@ -79,8 +79,10 @@ workspace's `.env` privately.
 
 !!! note "LLM provider"
     Studio defaults to **Gemini 3.8 Flash** when Gemini is available. Use a key
-    from a project shown as **Free Tier** in [Google AI Studio](https://aistudio.google.com/projects)
-    for free quota. The same model can incur charges on a paid project. If only
+    from a project with billing enabled in [Google AI Studio](https://aistudio.google.com/projects);
+    Google charges that project for the tokens a build uses. A **Free Tier**
+    key runs out of daily requests partway through a build; see
+    [Model Configuration](model-configuration.md#local-oss-setup). If only
     OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`.
     Change the model behind each choice with
     `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see

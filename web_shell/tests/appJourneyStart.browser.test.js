@@ -283,7 +283,7 @@ test('registered app journeys use the normal factory selectors and shell transit
       modelCatalog: { default: 'gemini', models: [{ id: 'gemini', label: 'Gemini 3.8 Flash' }] },
     });
     await expect(page.getByText('AI model: Gemini 3.8 Flash')).toBeVisible();
-    await expect(page.getByText(/free quota depends on its Google AI Studio project/)).toBeVisible();
+    await expect(page.getByText(/a Free Tier key runs out of daily requests partway through a build/)).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'AI model' })).toHaveCount(0);
     await greenfield(page).click();
     await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
@@ -305,7 +305,7 @@ test('registered app journeys use the normal factory selectors and shell transit
   await t.test('an empty catalog shows local setup and keeps both journeys disabled', async subtest => {
     const { page, calls } = await open(subtest, { modelCatalog: { default: null, models: [] } });
     await expect(page.getByRole('status')).toContainText('No AI models are available');
-    await expect(page.getByRole('link', { name: /Free Tier project/ }))
+    await expect(page.getByRole('link', { name: /project with billing enabled/ }))
       .toHaveAttribute('href', 'https://aistudio.google.com/projects');
     await expect(greenfield(page)).toBeDisabled();
     await expect(brownfield(page)).toBeDisabled();
@@ -320,12 +320,12 @@ test('registered app journeys use the normal factory selectors and shell transit
     });
     await expect(page.getByRole('alert')).toHaveText('Could not load AI models.');
     await expect(greenfield(page)).toBeDisabled();
-    await expect(page.getByRole('link', { name: /Free Tier project/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /project with billing enabled/ })).toHaveCount(0);
     assert.equal(calls.creates.length, 0);
     assert.equal(calls.resolves.length, 0);
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('AI model: Configured OpenAI model')).toBeVisible();
-    await expect(page.getByText(/free quota depends/)).toHaveCount(0);
+    await expect(page.getByText(/Free Tier key runs out/)).toHaveCount(0);
     await greenfield(page).click();
     await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();
     assert.equal(calls.models.length, 2);
