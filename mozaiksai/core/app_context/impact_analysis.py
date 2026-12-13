@@ -42,25 +42,17 @@ def build_graph_snapshot_identity(
     provenance: dict[str, Any] | None = None,
 ) -> GraphSnapshotIdentity:
     """Return credential-free immutable identity for a graph snapshot."""
-    parser_payload = _without_timestamps(parser_manifest or {})
-    source_payload = [
-        _without_timestamps(ref.model_dump(mode="json"))
-        for ref in sorted(graph.source_refs, key=lambda item: item.source_ref_id)
-    ]
-    content_payload = _graph_content_payload(graph)
-    scan_payload = _without_timestamps(scan_health or {})
-    provenance_payload = _without_timestamps(provenance or {})
     identity_payload = {
         "repository_scope": repository_scope,
         "application_scope": application_scope or graph.app_id,
         "baseline_commit_sha": baseline_commit_sha,
         "graph_schema_version": GRAPH_SCHEMA_VERSION,
         "parser_manifest_version": PARSER_MANIFEST_VERSION,
-        "parser_manifest_digest": _digest(parser_payload),
-        "source_manifest_digest": _digest(source_payload),
-        "graph_content_digest": _digest(content_payload),
-        "scan_health": scan_payload,
-        "provenance": provenance_payload,
+        "parser_manifest_digest": _digest(parser_manifest or {}),
+        "source_manifest_digest": _digest(sorted(graph.source_refs, key=lambda ref: ref.source_ref_id)),
+        "graph_content_digest": _digest(_graph_content_payload(graph)),
+        "scan_health": _without_timestamps(scan_health or {}),
+        "provenance": _without_timestamps(provenance or {}),
     }
     return GraphSnapshotIdentity(
         **identity_payload,
@@ -503,14 +495,8 @@ def _graph_content_payload(graph: AppContextGraph) -> dict[str, Any]:
         "graph_id": graph.graph_id,
         "app_id": graph.app_id,
         "stale_status": graph.stale_status.value,
-        "nodes": sorted(
-            (_without_timestamps(node.model_dump(mode="json")) for node in graph.nodes),
-            key=lambda item: str(item["node_id"]),
-        ),
-        "edges": sorted(
-            (_without_timestamps(edge.model_dump(mode="json")) for edge in graph.edges),
-            key=lambda item: str(item.get("edge_id") or f"{item['edge_type']}:{item['source_node_id']}:{item['target_node_id']}"),
-        ),
+        "nodes": sorted(graph.nodes, key=lambda node: node.node_id),
+        "edges": sorted(graph.edges, key=_edge_key),
     }
 
 

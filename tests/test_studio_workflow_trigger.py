@@ -8,7 +8,7 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -2469,12 +2469,16 @@ def test_studio_review_reads_verified_durable_archive(monkeypatch, tmp_path, end
         version.commit_metadata.metadata.update(content_ref=version.id, content_backend="test-durable")
         path.unlink()
     backend = SimpleNamespace(backend_name="test-durable", get_bundle=AsyncMock(side_effect=lambda ref: blobs[ref]))
+    decode = Mock(wraps=studio._decode_text_bundle_entries)
+    monkeypatch.setattr(studio, "_decode_text_bundle_entries", decode)
     monkeypatch.setattr(content_store, "get_artifact_content_store", lambda: backend)
     monkeypatch.setattr(studio, "get_artifact_store", lambda: store)
     client = TestClient(studio.app)
     response = client.get(f"/api/studio/build/artifacts/av_child_1/{endpoint}?build_registry_id=appreg_1")
     assert response.status_code == 200
     assert response.json()["review"]["changed_file_count"] == 1
+    assert sorted(call.args[0] for call in backend.get_bundle.await_args_list) == sorted(blobs)
+    assert sorted(call.args[0] for call in decode.call_args_list) == sorted(blobs.values())
     blobs[store.child_version.id] += b"changed after validation"
     assert client.get(f"/api/studio/build/artifacts/av_child_1/{endpoint}?build_registry_id=appreg_1").status_code == 409
 

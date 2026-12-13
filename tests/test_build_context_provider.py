@@ -112,6 +112,50 @@ def test_build_context_does_not_project_to_unmapped_workflow(tmp_path: Path) -> 
     assert context == {}
 
 
+def test_launch_and_resume_read_each_registry_once_and_observe_changes(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from mozaiksai.core.data.persistence.persistence_manager import (
+        _context_authority_policy_for_workflow,
+    )
+    from mozaiksai.core.session.build_context import load_trusted_build_context
+
+    root = _build_context_root(tmp_path)
+    path = root / "AcmeEnterprise" / "context.yaml"
+    policy = _context_authority_policy_for_workflow("AppGenerator")
+    with patch("mozaiksai.core.session.build_context.load_build_context", wraps=load_build_context) as load:
+        initial = merge_build_context(build_context_root=root, workflow_id="AppGenerator")
+        paths = [call.args[0] for call in load.call_args_list]
+        assert path in paths and len(paths) == len(set(paths))
+
+        config = load_build_context(path)
+        config["values"]["operator_capabilities"] = ["enterprise_sso"]
+        _write_yaml(path, config)
+        load.reset_mock()
+        resumed = load_trusted_build_context(policy, build_context_root=root)
+        paths = [call.args[0] for call in load.call_args_list]
+        assert path in paths and len(paths) == len(set(paths))
+        assert resumed["operator_capabilities"] == ["enterprise_sso"]
+
+        with pytest.raises(BuildContextError, match="operator_capabilities"):
+            merge_build_context(build_context_root=root, workflow_id="AppGenerator", context_variables=initial)
+
+        path.unlink()
+        assert load_trusted_build_context(policy, build_context_root=root) == {}
+
+
+def test_writable_projection_cannot_mutate_protected_registry_values(tmp_path: Path) -> None:
+    root = _build_context_root(tmp_path)
+    path = root / "AcmeEnterprise" / "context.yaml"
+    config = load_build_context(path)
+    config["projections"]["context_variables"]["carry_forward_modules"] = {"from": "operator_capabilities"}
+    _write_yaml(path, config)
+
+    context = merge_build_context(build_context_root=root, workflow_id="AppGenerator")
+    context["carry_forward_modules"].clear()
+    assert context["operator_capabilities"] == ["enterprise_sso", "audit_export"]
+
+
 def test_existing_context_cannot_override_trusted_build_context(tmp_path: Path) -> None:
     root = _build_context_root(tmp_path)
 

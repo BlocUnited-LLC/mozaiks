@@ -14,6 +14,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cache
 from typing import Any
 
 from mozaiksai.core.artifacts.content_store import get_artifact_content_store
@@ -27,6 +28,7 @@ from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 from .context_graph import (
     build_context_graph_from_file_map,
     context_graph_parser_status,
+    extract_file_context,
     merge_context_graphs,
 )
 from .health import evaluate_context_graph_health
@@ -131,12 +133,16 @@ def index_source_scan(
             "index_schema_version": APP_CONTEXT_INDEX_SCHEMA_VERSION,
         },
     )
+    # Share successful parses of the same redacted path and text only within this scan.
+    # The corpus fallback for parser errors must never hide a graph extraction failure.
+    extract = cache(extract_file_context)
     source_corpus = build_source_corpus_bundle(
         app_id=resolved_app_id,
         scan_result=scan_result,
         source_refs=[resolved_source_ref],
         parser_status=resolved_parser_status,
         indexed_at=resolved_indexed_at,
+        _extract=extract,
     )
     safe_file_map = source_corpus_file_map(source_corpus)
     graph = build_context_graph_from_file_map(
@@ -147,7 +153,9 @@ def index_source_scan(
         file_map=safe_file_map,
         source_ref=resolved_source_ref,
         indexed_at=resolved_indexed_at,
+        _extract=extract,
     )
+    extract.cache_clear()
     parse_coverage = Counter(
         status
         for node in graph.nodes

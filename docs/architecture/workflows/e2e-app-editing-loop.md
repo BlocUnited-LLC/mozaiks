@@ -633,6 +633,11 @@ staged result.
 
 ### Studio Review UX
 
+When Studio opens a saved bundle, its file list and review use the same
+decoded archive for the selected version. Studio loads the parent separately
+and matches the request to the selected revision. Each later request checks
+its own source, including review actions that require verified snapshots.
+
 Studio is the make-or-break layer. The review surface must show:
 
 - what Mozaiks decided

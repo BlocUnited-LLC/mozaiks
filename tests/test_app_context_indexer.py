@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +14,7 @@ from mozaiksai.core.app_context import (
     APP_CONTEXT_INDEX_SCHEMA_VERSION,
     APP_INTELLIGENCE_ARTIFACT_KIND,
     SOURCE_CONTEXT_ARTIFACT_KIND,
+    context_graph,
     index_file_map,
     persist_app_context_index,
     persist_app_context_payload_artifact,
@@ -89,6 +91,31 @@ def test_index_file_map_builds_canonical_source_corpus_graph_and_health() -> Non
     assert indexed.source_corpus.file_contents["app/config/settings.js"].count("[REDACTED]") == 1
     assert any(file.role == "page" for file in indexed.source_corpus.files)
     assert any(node.metadata.get("path") == "app/ui/pages/Dashboard.jsx" for node in indexed.app_context_graph.nodes)
+
+
+def test_index_shares_only_redacted_parses_within_one_scan() -> None:
+    path = "src/config.py"
+    original = "API_TOKEN = 'private-value'\ndef read(): pass\n"
+    edited = original.replace("read()", "list_all()")
+    files = {path: original, "src/other.py": original}
+    with patch.object(context_graph, "extract_source_syntax", wraps=context_graph.extract_source_syntax) as parse:
+        for revision in (files, {path: edited}, {"src/moved.py": edited}, files):
+            parse.reset_mock()
+            indexed = index_file_map(app_id="app", artifact_version_id="v1", file_map=revision)
+            assert parse.call_count == len(revision)
+            assert all("private-value" not in call.args[1] for call in parse.call_args_list)
+            assert set(indexed.safe_file_map) == set(revision)
+            expected = context_graph.build_context_graph_from_file_map(
+                app_id="app", artifact_version_id="v1", artifact_kind="app_bundle",
+                file_map=indexed.safe_file_map, source_ref=indexed.source_ref, indexed_at=indexed.indexed_at,
+            )
+            assert indexed.app_context_graph == expected
+
+
+def test_corpus_fallback_does_not_mask_graph_parser_failure() -> None:
+    with patch.object(context_graph, "extract_source_syntax", side_effect=ValueError("parse error")):
+        with pytest.raises(ValueError, match="parse error"):
+            index_file_map(app_id="app", artifact_version_id="v1", file_map={"src/app.py": "pass"})
 
 
 def test_index_file_map_reports_incomplete_source_parsing() -> None:

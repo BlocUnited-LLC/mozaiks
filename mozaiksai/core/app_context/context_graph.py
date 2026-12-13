@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -101,6 +101,7 @@ def build_context_graph_from_file_map(
     file_map: dict[str, str],
     source_ref: SourceRef | None = None,
     indexed_at: datetime | None = None,
+    _extract: Callable[..., ExtractedFileContext] | None = None,
 ) -> AppContextGraph:
     """Build a versioned app-context graph snapshot from artifact file content."""
     resolved_app_id = str(app_id or "").strip()
@@ -158,8 +159,9 @@ def build_context_graph_from_file_map(
     graph.add_edge(artifact_node_id, resolved_source_ref.source_ref_id, GraphEdgeType.GENERATED_FROM)
 
     safe_file_map = _safe_file_map(file_map)
+    extract = _extract or extract_file_context
     extracted_by_path = {
-        path: extract_file_context(path=path, content=content)
+        path: extract(path=path, content=content)
         for path, content in sorted(safe_file_map.items())
     }
     module_action_ids_by_module = _module_action_ids_by_module(extracted_by_path)
@@ -492,7 +494,7 @@ def context_graph_parser_status() -> dict[str, Any]:
 
 
 def extract_file_context(*, path: str, content: str) -> ExtractedFileContext:
-    safe_path = _safe_relpath(path)
+    safe_path = safe_scan_relpath(path)
     if safe_path is None:
         raise ValueError(f"unsafe path: {path!r}")
     text = str(content or "")
@@ -940,7 +942,7 @@ def _add_structural_nodes(
     if contract_path == ".mozaiks/pack_provenance.json":
         for item in file_context.structured_metadata.get("pack_outputs", []):
             pack_id = str(item.get("pack_id") or "").strip()
-            output_path = _safe_relpath(str(item.get("path") or ""))
+            output_path = safe_scan_relpath(str(item.get("path") or ""))
             if not pack_id or not output_path:
                 continue
             capability_node_id = owner_node_by_key.setdefault(f"capability:{pack_id}", f"capability:{_stable_token(pack_id)}")
@@ -1743,22 +1745,10 @@ def _unique_node(candidates: list[str] | None) -> str | None:
 def _safe_file_map(file_map: dict[str, str]) -> dict[str, str]:
     safe: dict[str, str] = {}
     for raw_path, content in (file_map or {}).items():
-        path = _safe_relpath(raw_path)
+        path = safe_scan_relpath(raw_path)
         if path:
             safe[path] = str(content)
     return safe
-
-
-def _safe_relpath(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    normalized = raw.replace("\\", "/").strip().strip("/")
-    if not normalized:
-        return None
-    path = PurePosixPath(normalized)
-    if path.is_absolute() or any(part == ".." for part in path.parts):
-        return None
-    return str(path)
 
 
 def _contract_path(path: str) -> str:

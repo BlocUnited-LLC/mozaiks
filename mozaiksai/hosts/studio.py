@@ -804,38 +804,37 @@ async def _verified_review_snapshots(*, app_id: str, version, artifact_store) ->
     return snapshots
 
 
+async def _review_bundle_entries(version, snapshots: dict[str, bytes]) -> tuple[dict[str, str], list[str]] | None:
+    source: bytes | Path | None = snapshots.get(version.id)
+    if source is None:
+        source = await _bundle_source_for_review(version)
+    return _decode_text_bundle_entries(source) if source is not None else None
+
+
 async def _build_artifact_review_payload(
     *,
     app_id: str,
     version,
     artifact_store,
     verified_bundle_snapshots: dict[str, bytes] | None = None,
+    current_entries: tuple[dict[str, str], list[str]] | None = None,
 ) -> dict[str, Any]:
-    # Review mutations reuse the selected and parent records' verified snapshots.
+    # The workbench already decoded this selection. Mutations supply pre-verified bytes.
     snapshots = verified_bundle_snapshots or {}
-    current_zip: bytes | Path | None = snapshots.get(version.id)
-    if current_zip is None:
-        current_zip = await _bundle_source_for_review(version)
-    current_files: dict[str, str] = {}
-    current_skipped: list[str] = []
-    if current_zip is not None:
-        current_files, current_skipped = _decode_text_bundle_entries(current_zip)
+    if current_entries is None:
+        current_entries = await _review_bundle_entries(version, snapshots)
+    current_files, current_skipped = current_entries or ({}, [])
 
     parent_version = None
-    parent_files: dict[str, str] = {}
-    parent_skipped: list[str] = []
+    parent_entries = None
     if version.parent_build_record_id:
         parent_version = await artifact_store.get_build_record(
             app_id=app_id,
             build_record_id=version.parent_build_record_id,
         )
-        parent_zip: bytes | Path | None = None
         if parent_version is not None:
-            parent_zip = snapshots.get(parent_version.id)
-            if parent_zip is None:
-                parent_zip = await _bundle_source_for_review(parent_version)
-        if parent_zip is not None:
-            parent_files, parent_skipped = _decode_text_bundle_entries(parent_zip)
+            parent_entries = await _review_bundle_entries(parent_version, snapshots)
+    parent_files, parent_skipped = parent_entries or ({}, [])
 
     sessions = await artifact_store.list_refinement_sessions(
         app_id=app_id,
@@ -892,7 +891,7 @@ async def _build_artifact_review_payload(
         version.lifecycle_status == ArtifactLifecycleStatus.CURRENT
         and version.validation_status == ArtifactValidationStatus.PASSED
         and version.app_validation_status == "passed"
-        and current_zip is not None
+        and current_entries is not None
         and _version_metadata(version).get("bundle_mode") != "brownfield_genesis_import"
     )
     validation_override_required = _validation_override_required(version)
@@ -3061,6 +3060,7 @@ async def get_build_artifact_bundle(
         app_id=app_id,
         version=version,
         artifact_store=artifact_store,
+        current_entries=(generated_files, skipped_files),
     )
     app_record = (await _get_app_registry_service().get_app_record(
         app_id=app_id, owner_user_id=owner_user_id,

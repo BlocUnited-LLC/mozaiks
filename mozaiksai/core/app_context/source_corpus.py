@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -124,6 +125,7 @@ def build_source_corpus_bundle(
     parser_status: dict[str, Any] | None = None,
     indexed_at: datetime | None = None,
     max_chunk_chars: int = 9_000,
+    _extract: Callable[..., ExtractedFileContext] = extract_file_context,
 ) -> SourceCorpusBundle:
     """Build a bounded source corpus from an already selected source scan result."""
     resolved_app_id = str(app_id or "").strip()
@@ -137,7 +139,7 @@ def build_source_corpus_bundle(
         if safe_scan_relpath(path)
     }
     extracted_by_path = {
-        path: _safe_extract(path=path, content=content)
+        path: _safe_extract(path=path, content=content, extract=_extract)
         for path, content in redacted_file_map.items()
     }
 
@@ -175,13 +177,14 @@ def build_source_corpus_bundle(
         chunk_index.extend(chunks)
 
     imports: list[SourceCorpusImport] = []
+    known_paths = set(redacted_file_map)
     for path, file_context in extracted_by_path.items():
         for target in file_context.imports:
             imports.append(
                 SourceCorpusImport(
                     path=path,
                     target=target,
-                    resolved_path=_resolve_relative_import(path=path, target=target, known_paths=set(redacted_file_map)),
+                    resolved_path=_resolve_relative_import(path=path, target=target, known_paths=known_paths),
                 )
             )
 
@@ -471,9 +474,9 @@ def source_corpus_file_map(bundle: SourceCorpusBundle | dict[str, Any]) -> dict[
     return dict(_coerce_bundle(bundle).file_contents)
 
 
-def _safe_extract(*, path: str, content: str) -> ExtractedFileContext:
+def _safe_extract(*, path: str, content: str, extract: Callable[..., ExtractedFileContext]) -> ExtractedFileContext:
     try:
-        return extract_file_context(path=path, content=content)
+        return extract(path=path, content=content)
     except Exception:
         checksum = f"sha256:{hashlib.sha256(str(content or '').encode('utf-8')).hexdigest()}"
         return ExtractedFileContext(path=safe_scan_relpath(path) or path, language="unknown", checksum=checksum)
@@ -504,14 +507,15 @@ def _chunk_file(
         start_line = start_index + 1
         end_line = max(start_line, end_index)
         text = "\n".join(chunk_lines)
-        chunk_id = _stable_id("chunk", f"{path}:{start_line}:{end_line}:{hashlib.sha256(text.encode('utf-8')).hexdigest()}")
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        chunk_id = _stable_id("chunk", f"{path}:{start_line}:{end_line}:{digest}")
         chunks.append(
             SourceCorpusChunk(
                 chunk_id=chunk_id,
                 path=path,
                 start_line=start_line,
                 end_line=end_line,
-                checksum=f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}",
+                checksum=f"sha256:{digest}",
                 text=text,
                 symbol_ids=[
                     symbol.symbol_id

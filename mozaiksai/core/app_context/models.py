@@ -477,19 +477,14 @@ class AppContextGraph(BaseModel):
 
     @model_validator(mode="after")
     def _validate_graph_references(self) -> AppContextGraph:
-        node_ids = [node.node_id for node in self.nodes]
-        duplicate_node_ids = {node_id for node_id in node_ids if node_ids.count(node_id) > 1}
-        if duplicate_node_ids:
+        known_node_ids = {node.node_id for node in self.nodes}
+        if len(known_node_ids) != len(self.nodes):
             raise ValueError("AppContextGraph node_id values must be unique")
 
-        known_node_ids = set(node_ids)
-        dangling_edges = [
-            edge
+        if any(
+            edge.source_node_id not in known_node_ids or edge.target_node_id not in known_node_ids
             for edge in self.edges
-            if edge.source_node_id not in known_node_ids
-            or edge.target_node_id not in known_node_ids
-        ]
-        if dangling_edges:
+        ):
             raise ValueError("AppContextGraph edges must reference existing node_id values")
         return self
 

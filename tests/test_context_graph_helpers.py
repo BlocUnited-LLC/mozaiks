@@ -34,7 +34,7 @@ or test_context_graph_extraction_helpers.py:
     - empty string unchanged
     - "application/..." not stripped (wrong prefix)
 
-  _safe_relpath:
+  safe_scan_relpath:
     - valid relative path returned normalised
     - backslashes converted to forward slashes
     - absolute path → None
@@ -100,13 +100,13 @@ from mozaiksai.core.app_context.context_graph import (
     _first_text,
     _language_for_path,
     _safe_file_map,
-    _safe_relpath,
     _semantic_candidate_sort_key,
     _sha256_json,
     _stable_id,
     _stable_token,
 )
 from mozaiksai.core.app_context.models import AppContextGraphNode, GraphNodeType
+from mozaiksai.core.app_context.scan_policy import safe_scan_relpath
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 # ---------------------------------------------------------------------------
@@ -274,42 +274,42 @@ class TestContractPath:
 
 
 # ---------------------------------------------------------------------------
-# 5. _safe_relpath
+# 5. safe_scan_relpath
 # ---------------------------------------------------------------------------
 
 class TestSafeRelpath:
     def test_valid_relative_path_returned(self):
-        assert _safe_relpath("modules/tasks/module.yaml") == "modules/tasks/module.yaml"
+        assert safe_scan_relpath("modules/tasks/module.yaml") == "modules/tasks/module.yaml"
 
     def test_backslashes_converted(self):
-        assert _safe_relpath("modules\\tasks\\module.yaml") == "modules/tasks/module.yaml"
+        assert safe_scan_relpath("modules\\tasks\\module.yaml") == "modules/tasks/module.yaml"
 
     def test_leading_slash_stripped(self):
         # after strip("/"), becomes relative → safe
-        assert _safe_relpath("/modules/tasks.py") == "modules/tasks.py"
+        assert safe_scan_relpath("/modules/tasks.py") == "modules/tasks.py"
 
     def test_parent_traversal_returns_none(self):
-        assert _safe_relpath("../secret.py") is None
+        assert safe_scan_relpath("../secret.py") is None
 
     def test_embedded_parent_traversal_returns_none(self):
-        assert _safe_relpath("modules/../secret.py") is None
+        assert safe_scan_relpath("modules/../secret.py") is None
 
     def test_non_string_returns_none(self):
-        assert _safe_relpath(None) is None  # type: ignore[arg-type]
-        assert _safe_relpath(42) is None  # type: ignore[arg-type]
+        assert safe_scan_relpath(None) is None  # type: ignore[arg-type]
+        assert safe_scan_relpath(42) is None  # type: ignore[arg-type]
 
     def test_empty_string_returns_none(self):
-        assert _safe_relpath("") is None
+        assert safe_scan_relpath("") is None
 
     def test_whitespace_only_returns_none(self):
-        assert _safe_relpath("   ") is None
+        assert safe_scan_relpath("   ") is None
 
     def test_whitespace_stripped_from_path(self):
-        result = _safe_relpath("  modules/tasks.py  ")
+        result = safe_scan_relpath("  modules/tasks.py  ")
         assert result == "modules/tasks.py"
 
     def test_simple_filename_safe(self):
-        assert _safe_relpath("module.yaml") == "module.yaml"
+        assert safe_scan_relpath("module.yaml") == "module.yaml"
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from functools import cache
 from typing import Any
 
 from mozaiksai.core.app_context.context_graph import build_semantic_annotation_request
@@ -127,22 +128,27 @@ def build_context_graph_scope(
     compact: bool = False,
 ) -> dict[str, Any]:
     """Return selected files, symbols, and relationship context for coding."""
-    normalized_paths = _dedupe([_normalize_path(path) for path in selected_paths if _normalize_path(path)])
+    normalized_paths = _dedupe([_normalize_path(path) for path in selected_paths])
     by_path = {
         str(node.metadata.get("path")): node
         for node in graph.nodes
         if node.node_type == GraphNodeType.FILE and node.metadata.get("path")
     }
-    selected_node_ids = [by_path[path].node_id for path in normalized_paths if path in by_path]
-    related_node_ids = set(selected_node_ids)
+    related_node_ids = {by_path[path].node_id for path in normalized_paths if path in by_path}
+    selected_node_ids = related_node_ids.copy()
     related_file_paths: list[str] = []
+    nodes_by_id = {node.node_id: node for node in graph.nodes}
+    symbols_by_file: dict[str, list[dict[str, Any]]] = {}
 
     for edge in graph.edges:
         if edge.source_node_id in selected_node_ids or edge.target_node_id in selected_node_ids:
             related_node_ids.add(edge.source_node_id)
             related_node_ids.add(edge.target_node_id)
+        if not compact and edge.edge_type == GraphEdgeType.DEFINES and edge.source_node_id in selected_node_ids:
+            target = nodes_by_id.get(edge.target_node_id)
+            if target:
+                symbols_by_file.setdefault(edge.source_node_id, []).append(_node_hint(target))
 
-    nodes_by_id = {node.node_id: node for node in graph.nodes}
     if compact:
         return _compact_graph_scope(
             graph=graph, selected_paths=normalized_paths, file_map=file_map or {},
@@ -161,7 +167,7 @@ def build_context_graph_scope(
             "present": path in file_map,
             "node_id": by_path[path].node_id if path in by_path else None,
             "excerpt": _excerpt(file_map.get(path), max_length=900),
-            "symbols": _symbols_for_file(graph=graph, file_node_id=by_path[path].node_id if path in by_path else None),
+            "symbols": symbols_by_file.get(by_path[path].node_id, []) if path in by_path else [],
         }
         for path in normalized_paths
     }
@@ -252,6 +258,7 @@ def _rank_nodes(*, graph: AppContextGraph, keywords: list[str], file_map: dict[s
     ranked: list[tuple[int, int, str, dict[str, Any]]] = []
     wants_tests = bool({"test", "tests", "pytest", "spec"} & set(keywords))
     wants_docs = bool({"doc", "docs", "readme", "documentation"} & set(keywords))
+    priority = cache(priority_for_source_path)
     for node in graph.nodes:
         search_text = _node_search_text(node, file_map=file_map)
         matched = [term for term in keywords if term in search_text]
@@ -264,7 +271,7 @@ def _rank_nodes(*, graph: AppContextGraph, keywords: list[str], file_map: dict[s
         if node.node_type == GraphNodeType.FILE:
             score += 8
         score += _contract_role_boost(node)
-        path_priority, path_priority_label = priority_for_source_path(path) if path else (50, "unknown")
+        path_priority, path_priority_label = priority(path) if path else (50, "unknown")
         score += _path_priority_score(path_priority, path_priority_label, wants_tests=wants_tests, wants_docs=wants_docs)
         ranked.append(
             (
@@ -352,18 +359,6 @@ def _related_edge_hints(*, graph: AppContextGraph, node_ids: list[str], max_edge
         }
         for edge in edges[:max_edges]
     ]
-
-
-def _symbols_for_file(*, graph: AppContextGraph, file_node_id: str | None) -> list[dict[str, Any]]:
-    if not file_node_id:
-        return []
-    symbol_ids = [
-        edge.target_node_id
-        for edge in graph.edges
-        if edge.source_node_id == file_node_id and edge.edge_type == GraphEdgeType.DEFINES
-    ]
-    nodes_by_id = {node.node_id: node for node in graph.nodes}
-    return [_node_hint(nodes_by_id[node_id]) for node_id in symbol_ids if node_id in nodes_by_id]
 
 
 def _node_hint(node: Any) -> dict[str, Any]:

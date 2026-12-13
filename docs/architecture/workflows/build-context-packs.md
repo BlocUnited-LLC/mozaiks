@@ -959,7 +959,11 @@ For each context that applies to the target workflow:
 5. `projections.context_variables` projects selected values into workflow state.
 6. `templates` assets are materialized only for selected packs.
 
-Explicit launch context values take precedence over projected values.
+Explicit launch values take precedence for writable projections. Protected
+keys must match the trusted registry. The provider uses one validated copy of
+each declaration for both kinds of projection and isolates mutable values.
+Independent launch admission and replay each read the current registry again
+so a removed or changed declaration takes effect on the next check.
 
 Installed Community Components are consumed only through explicit selection.
 An `AppBuildPlan` may select an installed `capability_pack_id`; the existing
