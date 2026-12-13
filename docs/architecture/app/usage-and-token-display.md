@@ -16,9 +16,11 @@ receipts and their estimated subtotal. A quiet socket can yield an empty list
 even after a provider call.
 
 For each new app, start a disposable Studio target with its own Mongo instance.
-For a revision, preserve the accepted artifact and its lineage. Snapshot the
-isolated ledger before starting the revision and reconcile only new receipt IDs
-against a fresh provider journal.
+Preserve the accepted artifact and its lineage when starting a revision. Keep
+the same gateway process and journal throughout the build and its edits so
+they share one allowance. Reconcile the complete journal against all receipts
+for that isolated run. Repeat `--chat-id` for each participating chat. The
+reconciliation report includes receipt subtotals by workflow.
 The Windows operator harness in `scripts/isolated_journey_supervisor.py` starts
 new processes in a private Job. Use its context manager to own the Studio
 host, gateway and driver. Its deadline and cleanup apply to processes in that
@@ -37,12 +39,38 @@ and a single provider route. Set `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` to select the
 environment configuration. Use a fresh, empty evidence directory and the same
 pricing catalog for both processes.
 
-The gateway serializes upstream text Chat Completions and journals each
-attempt before forwarding it. Streaming requests require terminal provider
-usage. The call count and output limit bound individual attempts. The dollar
-threshold is checked between calls, so the final response can cross it.
-These controls cover requests through this gateway. Verify that every
-credentialed route in the isolated workload goes through it.
+For `serve`, the selected model's pinned pricing entry must give its verified
+`max_input_tokens` and a reviewed `standard_text_ceiling` with positive integer
+`input_nusd_per_token` and `output_nusd_per_token`. A nanodollar is one
+billionth of a dollar. The bounds must cover all provider-added inputs, cache
+charges, context lengths and allowed outputs on the standard text Chat
+Completions route. Use an operator-local copy of the pricing file supplied to
+`--pricing-file`. The ordinary display-price catalog contains estimates.
+The selected model needs ceilings that cover its highest eligible rates.
+
+For example, an offline fixture with an eight-token input ceiling and rates
+of one synthetic dollar per million tokens uses the following model entry:
+
+```json
+{
+  "provider": "openai", "mode": "chat", "max_input_tokens": 8,
+  "input_per_1m_usd": 1, "cached_input_per_1m_usd": 1, "output_per_1m_usd": 1,
+  "standard_text_ceiling": {"input_nusd_per_token": 1000, "output_nusd_per_token": 1000}
+}
+```
+
+Studio's Luna profile selects the Responses API. The gateway only registers
+`/v1/chat/completions`. Luna Responses and Gemini require separate verification
+on their own endpoints.
+
+The gateway serializes sends and journals a reservation for the model's full
+input ceiling and the configured output limit before each upstream request.
+A receipt for the selected model with a confirmed default service tier releases
+unused capacity at the ceiling rates. Missing or out-of-bounds usage keeps the
+entire reservation and stops further sends. Streaming requires a final usage-only
+chunk immediately before the end marker. A stopped gateway's journal is exclusive.
+Starting another gateway with a new journal allocates a separate allowance.
+Verify that every credentialed worker and retry uses the same gateway.
 
 After stopping the workers, read the scoped records from the private usage
 ledger, including auxiliary calls and any last receipts that arrived after the
@@ -52,9 +80,10 @@ Reconciliation checks scope, unique receipt IDs and the multiset of exact model
 and token counts. Missing usage, unmatched receipts and ambiguous matches must
 remain visible in the result. Report cached input as part of input tokens, and
 label the catalog-derived dollar amount as an estimate. Scope any chatless
-auxiliary work to its dedicated app, user and measurement interval. When
-the entire revision runs inline, supply the explicit chatless auxiliary flag
-and omit the chat ID.
+auxiliary work to its dedicated app, user and measurement interval. For a build
+with an inline edit, pass the build's chat IDs together with
+`--allow-isolated-chatless-auxiliary`. Omit `--chat-id` only when every receipt
+in the complete gateway journal belongs to chatless auxiliary work.
 
 ---
 
