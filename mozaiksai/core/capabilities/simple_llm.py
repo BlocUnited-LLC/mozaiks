@@ -9,6 +9,7 @@ from logs.logging_config import get_workflow_logger
 from mozaiksai.core.adapters.llm_fallback import (
     apply_journey_output_limit,
     create_gemini_http_client,
+    journey_headers,
     journey_responses_base_url,
     require_active_model,
     resolve_response_storage,
@@ -162,7 +163,7 @@ class SimpleLLMCapabilityService:
 
         api_base = (api_base or "https://api.openai.com/v1").rstrip("/")
 
-        headers = {"Authorization": f"Bearer {provider['api_key']}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {provider['api_key']}", "Content-Type": "application/json", **journey_headers()}
 
         if use_responses:
             return await self._generate_responses_completion(
