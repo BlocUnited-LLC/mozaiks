@@ -5,8 +5,9 @@ The caller must isolate every journey process and route all provider traffic
 through this gateway; otherwise its journal is incomplete. Only OpenAI chat
 completions with one approved model are supported. Streaming responses are
 buffered until their final usage and terminal marker have been checked.
-An in-flight call can exceed the estimated budget. Unknown-usage failures stop
-subsequent calls and leave their cost unknown.
+Serving requires a reviewed upper bound in the exact model's pricing profile.
+Each physical send reserves that amount before forwarding. Unknown usage keeps
+the reservation and stops the gateway.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import math
 import os
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -32,15 +35,51 @@ MAX_REQUEST_BYTES = 2_000_000
 MAX_RESPONSE_BYTES = 2_000_000
 
 
+# These fields affect text generation or its presentation. New chargeable
+# modalities, tool types and service tiers need their own reviewed profile.
+TEXT_CHAT_FIELDS = frozenset({
+    "model", "messages", "max_completion_tokens", "max_tokens", "n", "tools", "tool_choice",
+    "parallel_tool_calls", "response_format", "modalities", "service_tier", "stream", "stream_options",
+    "temperature", "top_p", "stop", "seed", "frequency_penalty", "presence_penalty", "reasoning_effort",
+    "store", "user", "metadata", "logit_bias", "logprobs", "top_logprobs",
+})
+
+
+@dataclass(frozen=True)
+class StandardTextCeiling:
+    max_input_tokens: int
+    input_nusd_per_token: int
+    output_nusd_per_token: int
+
+    def __post_init__(self) -> None:
+        for value in (self.max_input_tokens, self.input_nusd_per_token, self.output_nusd_per_token):
+            if type(value) is not int or value <= 0:
+                raise ValueError("the standard-text ceiling requires positive integer bounds")
+
+    @classmethod
+    def from_pricing(cls, rates: dict[str, Any]) -> StandardTextCeiling:
+        ceiling = rates.get("standard_text_ceiling")
+        if not isinstance(ceiling, dict):
+            raise ValueError("serving requires a reviewed standard_text_ceiling in the model pricing file")
+        try:
+            return cls(rates["max_input_tokens"], ceiling["input_nusd_per_token"], ceiling["output_nusd_per_token"])
+        except KeyError as exc:
+            raise ValueError(f"standard-text pricing is missing {exc.args[0]}") from exc
+
+    def charge(self, prompt: int, completion: int) -> int:
+        return prompt * self.input_nusd_per_token + completion * self.output_nusd_per_token
+
+
 @dataclass(frozen=True)
 class Limits:
     model: str
     attempts: int
     output_tokens: int
-    budget_usd: float
-    input_per_million: float
-    cached_per_million: float
-    output_per_million: float
+    budget_usd: float | Decimal
+    input_per_million: float | Decimal
+    cached_per_million: float | Decimal
+    output_per_million: float | Decimal
+    ceiling: StandardTextCeiling | None = None
 
     def __post_init__(self) -> None:
         if not self.model or type(self.attempts) is not int or self.attempts < 1:
@@ -48,13 +87,18 @@ class Limits:
         if type(self.output_tokens) is not int or self.output_tokens < 1:
             raise ValueError("output limit must be positive")
         for value in (self.budget_usd, self.input_per_million, self.cached_per_million, self.output_per_million):
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)) or not math.isfinite(value) or value < 0:
                 raise ValueError("budget and rates must be finite non-negative numbers")
+        if self.ceiling is not None:
+            input_floor = Fraction(str(max(self.input_per_million, self.cached_per_million))) * 1000
+            output_floor = Fraction(str(self.output_per_million)) * 1000
+            if self.ceiling.input_nusd_per_token < input_floor or self.ceiling.output_nusd_per_token < output_floor:
+                raise ValueError("reservation rates cannot be below the model's catalog rates")
 
     def estimated_total(self, subtotal: float, prompt: int, completion: int, cached: int) -> float:
-        total = (subtotal + (prompt - cached) * (self.input_per_million / 1_000_000)
-                 + cached * (self.cached_per_million / 1_000_000)
-                 + completion * (self.output_per_million / 1_000_000))
+        total = (subtotal + (prompt - cached) * (float(self.input_per_million) / 1_000_000)
+                 + cached * (float(self.cached_per_million) / 1_000_000)
+                 + completion * (float(self.output_per_million) / 1_000_000))
         if not math.isfinite(total):
             raise ValueError("estimated cost exceeds the supported range")
         return total
@@ -92,7 +136,8 @@ def partial_usage(usage: Any) -> dict[str, int]:
 
 def streaming_usage(body: bytes, model: str) -> tuple[tuple[str, int, int, int] | None, dict[str, int]]:
     """Read terminal OpenAI SSE usage without storing model output."""
-    values: list[tuple[str, int, int, int]] = []
+    usage = None
+    standard_tier = False
     done = False
     partial: dict[str, int] = {}
     for line in body.decode("utf-8").splitlines():
@@ -104,6 +149,8 @@ def streaming_usage(body: bytes, model: str) -> tuple[tuple[str, int, int, int] 
         if data == "[DONE]":
             done = True
             continue
+        if usage is not None:
+            return None, partial
         try:
             chunk = json.loads(data)
         except ValueError:
@@ -111,13 +158,13 @@ def streaming_usage(body: bytes, model: str) -> tuple[tuple[str, int, int, int] 
         if (not isinstance(chunk, dict) or (chunk.get("model") is not None and chunk["model"] != model)
                 or chunk.get("service_tier") not in (None, "default")):
             return None, partial
+        standard_tier = standard_tier or chunk.get("service_tier") == "default"
         if chunk.get("usage") is not None:
             partial = partial_usage(chunk["usage"])
             usage = usage_tuple(chunk.get("model"), chunk["usage"])
-            if usage is None or usage[0] != model:
+            if usage is None or usage[0] != model or chunk.get("choices") != []:
                 return None, partial
-            values.append(usage)
-    return (values[0] if done and len(values) == 1 else None), partial
+    return (usage if done and standard_tier else None), partial
 
 
 def reconcile_attempts(
@@ -195,6 +242,12 @@ class ProviderGateway:
                  pricing_sha256: str | None = None):
         if not token or not upstream_key or hmac.compare_digest(token, upstream_key):
             raise ValueError("distinct nonempty local token and upstream credential are required")
+        if limits.ceiling is None:
+            raise ValueError("serving requires a reviewed standard_text_ceiling in the model pricing file")
+        self.ceiling = limits.ceiling
+        self.budget_nusd = int(Fraction(str(limits.budget_usd)) * 1_000_000_000)
+        self.reserve_nusd = self.ceiling.charge(self.ceiling.max_input_tokens, limits.output_tokens)
+        self.committed_nusd = 0
         self.limits, self.token, self.key, self.client, self.journal = limits, token, upstream_key, client, journal
         self.attempts = 0
         self.usd = 0.0
@@ -228,18 +281,21 @@ class ProviderGateway:
             payload = json.loads(body)
         except (ValueError, UnicodeDecodeError):
             payload = None
-        if not isinstance(payload, dict) or payload.get("model") != self.limits.model:
+        if not isinstance(payload, dict) or payload.get("model") != self.limits.model or payload.keys() - TEXT_CHAT_FIELDS:
             return JSONResponse({"error": "unsupported request"}, status_code=400)
         output = payload.get("max_completion_tokens", payload.get("max_tokens"))
         tools = payload.get("tools", [])
         messages = payload.get("messages")
         def text_only(message: Any) -> bool:
-            if not isinstance(message, dict) or "audio" in message:
+            if not isinstance(message, dict) or message.keys() - {
+                "role", "name", "content", "tool_calls", "tool_call_id", "function_call", "refusal",
+            }:
                 return False
             content = message.get("content")
             return (content is None or isinstance(content, str) or (
                 isinstance(content, list) and all(
-                    isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+                    isinstance(part, dict) and part.keys() == {"type", "text"}
+                    and part["type"] == "text" and isinstance(part["text"], str)
                     for part in content
                 )
             ))
@@ -248,13 +304,18 @@ class ProviderGateway:
         if (type(stream) is not bool or type(payload.get("n", 1)) is not int or payload.get("n", 1) != 1
                 or type(output) is not int or not 0 < output <= self.limits.output_tokens
                 or ("max_completion_tokens" in payload and "max_tokens" in payload)
-                or not isinstance(tools, list) or any(not isinstance(x, dict) or x.get("type") != "function" for x in tools)
+                or not isinstance(tools, list) or any(
+                    not isinstance(tool, dict) or tool.keys() != {"type", "function"} or tool["type"] != "function"
+                    or not isinstance(tool["function"], dict)
+                    or tool["function"].keys() - {"name", "description", "parameters", "strict"} for tool in tools
+                )
                 or not isinstance(messages, list) or not messages or not all(text_only(m) for m in messages)
-                or payload.get("service_tier", "default") != "default"
+                or payload.get("store", False) is not False or payload.get("service_tier", "default") != "default"
                 or payload.get("modalities", ["text"]) != ["text"]
-                or (stream_options is not None and stream_options != {"include_usage": True})
-                or any(key in payload for key in ("audio", "web_search_options", "prediction"))):
+                or (stream_options is not None and stream_options != {"include_usage": True})):
             return JSONResponse({"error": "unsupported request limits or tools"}, status_code=400)
+        payload["service_tier"] = "default"
+        payload["store"] = False
         if stream:
             payload["stream_options"] = {"include_usage": True}
         # Forward precisely the parsed and checked values, including when the
@@ -270,13 +331,17 @@ class ProviderGateway:
 
     async def forward(self, body: bytes, *, stream: bool) -> Response:
         async with self.lock:
-            if self.stopped or self.attempts >= self.limits.attempts or self.usd >= self.limits.budget_usd:
+            if (self.stopped or self.attempts >= self.limits.attempts
+                    or self.committed_nusd + self.reserve_nusd > self.budget_nusd):
                 return JSONResponse({"error": "provider gate stopped"}, status_code=429)
+            self.committed_nusd += self.reserve_nusd
             self.attempts += 1
             number = self.attempts
             self.record({"phase": "attempt", "attempt": number, "model": self.limits.model,
                          "pricing_sha256": self.pricing_sha256, "max_attempts": self.limits.attempts,
-                         "max_output_tokens": self.limits.output_tokens, "budget_usd": self.limits.budget_usd})
+                         "max_output_tokens": self.limits.output_tokens, "budget_usd": float(self.limits.budget_usd),
+                         "budget_nusd": self.budget_nusd, "reserved_max_nusd": self.reserve_nusd,
+                         "committed_nusd": self.committed_nusd})
             response_status = None
             partial: dict[str, int] = {}
             try:
@@ -295,26 +360,33 @@ class ProviderGateway:
                         data = json.loads(chunks)
                         partial = partial_usage(data.get("usage")) if isinstance(data, dict) else {}
                         usage = usage_tuple(data.get("model"), data.get("usage")) if isinstance(data, dict) else None
-                        if isinstance(data, dict) and data.get("service_tier") not in (None, "default"):
+                        if isinstance(data, dict) and data.get("service_tier") != "default":
                             raise ValueError("provider response uses an unpriced service tier")
                     if response.status_code != 200 or usage is None or usage[0] != self.limits.model:
                         raise ValueError("provider response cannot be reconciled")
                     _, prompt, completion, cached = usage
+                    if prompt > self.ceiling.max_input_tokens or completion > self.limits.output_tokens:
+                        raise ValueError("provider receipt exceeds its reserved token bounds")
                     self.usd = self.limits.estimated_total(self.usd, prompt, completion, cached)
             except asyncio.CancelledError:
                 self.stopped = True
                 self.record({"phase": "result", "attempt": number, "model": self.limits.model, "outcome": "unknown",
-                             "status": response_status, "partial_usage": partial})
+                             "status": response_status, "partial_usage": partial, "committed_nusd": self.committed_nusd})
                 raise
             except Exception:
                 self.stopped = True
                 self.record({"phase": "result", "attempt": number, "model": self.limits.model, "outcome": "unknown",
-                             "status": response_status, "partial_usage": partial})
+                             "status": response_status, "partial_usage": partial, "committed_nusd": self.committed_nusd})
                 return JSONResponse({"error": "provider call failed or usage unavailable"}, status_code=502)
             safe_usage = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion,
                           "prompt_tokens_details": {"cached_tokens": cached}}
+            # Release unused capacity only after the completed receipt is durable.
+            charge_nusd = self.ceiling.charge(prompt, completion)
+            settled_nusd = self.committed_nusd - self.reserve_nusd + charge_nusd
             self.record({"phase": "result", "attempt": number, "model": self.limits.model,
-                         "outcome": "completed", "status": 200, "usage": safe_usage, "estimated_usd": self.usd})
+                         "outcome": "completed", "status": 200, "usage": safe_usage, "estimated_usd": self.usd,
+                         "charge_ceiling_nusd": charge_nusd, "committed_nusd": settled_nusd})
+            self.committed_nusd = settled_nusd
             return Response(content=bytes(chunks), status_code=200,
                             media_type="text/event-stream" if stream else "application/json")
 
@@ -327,7 +399,7 @@ def make_app(gateway: ProviderGateway) -> FastAPI:
 
 def pricing_rates(path: Path, model: str) -> tuple[dict[str, Any], str]:
     raw = path.read_bytes()
-    catalog = json.loads(raw)
+    catalog = json.loads(raw, parse_float=Decimal)
     rates = catalog.get("models", catalog)[model]
     if not isinstance(rates, dict) or rates.get("provider") != "openai" or rates.get("mode") != "chat":
         raise ValueError("the exact model must have an OpenAI chat catalog entry")
@@ -393,6 +465,16 @@ def summarize_reconciliation(
     }
 
 
+def _usd_argument(value: str) -> Decimal:
+    try:
+        amount = Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError("expected a dollar amount") from exc
+    if not amount.is_finite() or amount < 0:
+        raise argparse.ArgumentTypeError("expected a finite non-negative dollar amount")
+    return amount
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -400,7 +482,7 @@ def main() -> None:
     serve.add_argument("--port", required=True, type=int)
     serve.add_argument("--max-attempts", required=True, type=int)
     serve.add_argument("--max-output-tokens", required=True, type=int)
-    serve.add_argument("--max-usd", required=True, type=float)
+    serve.add_argument("--max-usd", required=True, type=_usd_argument)
     reconcile = commands.add_parser("reconcile")
     reconcile.add_argument("--ledger", required=True, type=Path)
     reconcile.add_argument("--app-id", required=True)
@@ -428,8 +510,9 @@ def main() -> None:
         raise SystemExit(0 if report["complete_estimated_usd"] is not None else 1)
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
+    ceiling = StandardTextCeiling.from_pricing(rates)
     limits = Limits(args.model, args.max_attempts, args.max_output_tokens, args.max_usd,
-                    rates["input_per_1m_usd"], rates["cached_input_per_1m_usd"], rates["output_per_1m_usd"])
+                    rates["input_per_1m_usd"], rates["cached_input_per_1m_usd"], rates["output_per_1m_usd"], ceiling)
     timeout = httpx.Timeout(90.0, connect=10.0)
     client = httpx.AsyncClient(timeout=timeout, transport=httpx.AsyncHTTPTransport(retries=0), trust_env=False)
     gateway = ProviderGateway(limits=limits, token=os.environ.get("JOURNEY_GATEWAY_TOKEN", ""),

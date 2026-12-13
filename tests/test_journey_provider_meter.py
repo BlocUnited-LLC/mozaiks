@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
+from decimal import Decimal
 
 import httpx
 import pytest
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, NotFoundError
 
 from scripts.journey_provider_meter import (
     Limits,
     ProviderGateway,
+    StandardTextCeiling,
     main,
     make_app,
     pricing_rates,
@@ -23,7 +26,7 @@ USAGE = {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
 
 
 def limits(*, attempts=2, budget=1.0):
-    return Limits(MODEL, attempts, 100, budget, 0.15, 0.075, 0.60)
+    return Limits(MODEL, attempts, 100, budget, 0.15, 0.075, 0.60, StandardTextCeiling(100, 150, 600))
 
 
 def body(**changes):
@@ -40,15 +43,20 @@ async def test_gateway_forwards_only_approved_call_and_records_no_secrets(tmp_pa
     async def upstream(request):
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
         assert request.headers["authorization"] == "Bearer UPSTREAM_SECRET"
-        assert json.loads(request.content)["messages"][0]["content"] == "SYNTHETIC_PRIVATE_PROMPT"
-        return httpx.Response(200, json={"model": MODEL, "usage": USAGE, "choices": [{"message": {"content": "PRIVATE_RESPONSE"}}]})
+        payload = json.loads(request.content)
+        assert payload["messages"][0]["content"] == "SYNTHETIC_PRIVATE_PROMPT"
+        assert payload["service_tier"] == "default" and payload["store"] is False
+        return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": USAGE, "choices": [{"message": {"content": "PRIVATE_RESPONSE"}}]})
 
     journal = tmp_path / "usage.jsonl"
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
         gateway = ProviderGateway(limits=limits(attempts=1), token="LOCAL_SECRET", upstream_key="UPSTREAM_SECRET",
                                   client=provider, journal=journal)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway)), base_url="http://test") as caller:
-            result = await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer LOCAL_SECRET"})
+            request = body(tools=[{"type": "function", "function": {
+                "name": "lookup", "parameters": {"type": "object", "properties": {}}, "strict": True,
+            }}], response_format={"type": "json_object"})
+            result = await caller.post("/v1/chat/completions", json=request, headers={"authorization": "Bearer LOCAL_SECRET"})
             denied = await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer LOCAL_SECRET"})
     assert result.status_code == 200 and denied.status_code == 429
     records = event_records(journal)
@@ -66,7 +74,7 @@ async def test_actual_openai_sdk_uses_gateway_without_retries(tmp_path):
         calls.append(request)
         return httpx.Response(200, json={
             "id": "chatcmpl_synthetic", "object": "chat.completion", "created": 1,
-            "model": MODEL, "usage": USAGE,
+            "model": MODEL, "service_tier": "default", "usage": USAGE,
             "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
         })
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
@@ -88,7 +96,7 @@ async def test_actual_openai_sdk_reads_buffered_stream(tmp_path):
         calls.append(request)
         content = (
             f'data: {{"id":"synthetic","object":"chat.completion.chunk","created":1,"model":"{MODEL}",'
-            '"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+            '"service_tier":"default","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
             f'data: {json.dumps({"id": "synthetic", "object": "chat.completion.chunk", "created": 1, "model": MODEL, "choices": [], "usage": USAGE})}\n\n'
             'data: [DONE]\n\n'
         )
@@ -112,7 +120,9 @@ async def test_actual_openai_sdk_reads_buffered_stream(tmp_path):
     {"stream": "true"}, {"model": "other"}, {"n": 2}, {"n": True}, {"max_completion_tokens": 101},
     {"max_tokens": 100},
     {"max_completion_tokens": None}, {"tools": [{"type": "web_search"}]},
-    {"service_tier": "priority"}, {"modalities": ["audio"]}, {"audio": {}},
+    {"service_tier": "priority"}, {"modalities": ["audio"]}, {"audio": {}}, {"new_chargeable_feature": True}, {"store": True},
+    {"tools": [{"type": "function", "function": {"name": "synthetic"}, "prompt_cache_breakpoint": {}}]},
+    {"messages": [{"role": "user", "content": [{"type": "text", "text": "x", "prompt_cache_breakpoint": {}}]}]},
     {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://invalid"}}]}]},
 ])
 async def test_unsupported_requests_do_not_reach_upstream(tmp_path, changes):
@@ -122,24 +132,43 @@ async def test_unsupported_requests_do_not_reach_upstream(tmp_path, changes):
                                   journal=tmp_path / "journal")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway)), base_url="http://test") as caller:
             result = await caller.post("/v1/chat/completions", json=body(**changes), headers={"authorization": "Bearer local"})
-            unknown = await caller.post("/v1/responses", json=body(), headers={"authorization": "Bearer local"})
-    assert result.status_code == 400 and unknown.status_code == 404 and not calls
+    assert result.status_code == 400 and not calls
     assert (tmp_path / "journal").read_text(encoding="utf-8") == ""
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing_usage", "http_error", "network", "wrong_model", "overflow"])
+async def test_luna_responses_has_no_gateway_route_or_fallback(tmp_path):
+    received = []
+    journal = tmp_path / "journal"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: received.append(request))) as provider:
+        gateway = ProviderGateway(limits=limits(), token="local", upstream_key="upstream", client=provider, journal=journal)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway))) as caller:
+            sdk = AsyncOpenAI(api_key="local", base_url="http://gateway/v1", http_client=caller, max_retries=2)
+            with pytest.raises(NotFoundError):
+                await sdk.responses.create(model="gpt-6-luna", input="synthetic", max_output_tokens=16)
+    assert not received and not event_records(journal)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    "missing_usage", "http_error", "network", "wrong_model", "overflow", "out_of_profile", "missing_tier", "priority",
+])
 async def test_unknown_provider_outcome_closes_gate(tmp_path, failure):
     calls = []
     def upstream(request):
         calls.append(request)
         if failure == "network":
             raise httpx.ConnectError("sensitive exception")
+        if failure == "out_of_profile":
+            return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": {
+                **USAGE, "prompt_tokens": 101, "total_tokens": 111,
+            }})
         if failure == "overflow":
-            return httpx.Response(200, json={"model": MODEL, "usage": {
+            return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": {
                 **USAGE, "prompt_tokens": 10**400, "total_tokens": 10**400 + USAGE["completion_tokens"],
             }})
         return httpx.Response(500 if failure == "http_error" else 200, json={
+            **({} if failure == "missing_tier" else {"service_tier": "priority" if failure == "priority" else "default"}),
             "model": "wrong" if failure == "wrong_model" else MODEL,
             "usage": {} if failure == "missing_usage" else USAGE,
         })
@@ -162,7 +191,7 @@ async def test_parallel_calls_are_queued_and_attempts_remain_bounded(tmp_path):
         calls.append(request)
         started.set()
         await release.wait()
-        return httpx.Response(200, json={"model": MODEL, "usage": USAGE})
+        return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": USAGE})
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
         gateway = ProviderGateway(limits=limits(), token="local", upstream_key="upstream", client=provider,
                                   journal=tmp_path / "journal")
@@ -180,32 +209,103 @@ async def test_parallel_calls_are_queued_and_attempts_remain_bounded(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_budget_stops_next_call_after_completed_response(tmp_path):
-    calls = []
-    def upstream(request):
-        calls.append(request)
-        return httpx.Response(200, json={"model": MODEL, "usage": USAGE})
+@pytest.mark.parametrize(("upstream_status", "budget_nusd", "expected_calls"), [
+    (200, 75_000, 1),   # An edit cannot reuse the capacity already consumed by the build.
+    (503, 75_000, 1),   # The provider may have charged the failed send.
+    (200, 96_000, 2),   # A settled build leaves exactly one complete reservation for an edit.
+])
+async def test_build_and_edit_share_one_presend_reservation(tmp_path, upstream_status, budget_nusd, expected_calls):
+    journal = tmp_path / "journal"
+    entered, release = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def upstream(request):
+        row = event_records(journal)[-1]
+        received.append(json.loads(request.content)["messages"][0]["content"])
+        assert row["phase"] == "attempt"
+        assert row["reserved_max_nusd"] == 75_000
+        assert row["committed_nusd"] == 75_000 + (len(received) - 1) * 21_000
+        assert row["committed_nusd"] <= row["budget_nusd"] == budget_nusd
+        assert json.loads(request.content)["service_tier"] == "default"
+        entered.set()
+        await release.wait()
+        return httpx.Response(upstream_status, json={"model": MODEL, "service_tier": "default", "usage": USAGE})
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
-        gateway = ProviderGateway(limits=limits(budget=0.00001), token="local", upstream_key="upstream", client=provider,
-                                  journal=tmp_path / "journal")
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway)), base_url="http://test") as caller:
-            assert (await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})).status_code == 200
-            assert (await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})).status_code == 429
-    assert len(calls) == 1
+        gateway = ProviderGateway(limits=limits(attempts=8, budget=Decimal(budget_nusd) / 1_000_000_000), token="local",
+                                  upstream_key="upstream", client=provider, journal=journal)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway)), base_url="http://test") as client:
+            async def post(phase):
+                return await client.post("/v1/chat/completions", json=body(messages=[{"role": "user", "content": phase}]),
+                                         headers={"authorization": "Bearer local"})
+
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                build = tasks.create_task(post("build"))
+                await entered.wait()
+                edit = tasks.create_task(post("edit"))
+                while gateway.pending < 2:
+                    await asyncio.sleep(0)
+                release.set()
+            assert build.result().status_code == (200 if upstream_status == 200 else 502)
+            assert edit.result().status_code == (200 if expected_calls == 2 else 429)
+            assert (await post("retry")).status_code == 429
+    assert received == ["build", "edit"][:expected_calls]
+    result = event_records(journal)[-1]
+    assert result["committed_nusd"] == (expected_calls * 21_000 if upstream_status == 200 else 75_000)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["valid", "missing_usage", "missing_done", "wrong_model"])
+async def test_first_call_cannot_round_an_insufficient_budget_up_to_one_reservation(tmp_path):
+    journal = tmp_path / "journal"
+    received = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: received.append(request))) as provider:
+        gateway = ProviderGateway(limits=limits(budget=Decimal("0.00007499999999999999999")), token="local",
+                                  upstream_key="upstream", client=provider, journal=journal)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gateway)), base_url="http://test") as client:
+            response = await client.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})
+    assert response.status_code == 429 and not received
+    assert event_records(journal) == []
+
+
+@pytest.mark.parametrize(("ceiling", "error"), [
+    ({}, "reviewed standard_text_ceiling"),
+    ({"standard_text_ceiling": {"input_nusd_per_token": 150, "output_nusd_per_token": 600}}, "below"),
+    ({"standard_text_ceiling": {"input_nusd_per_token": True, "output_nusd_per_token": 600}}, "positive integer"),
+])
+def test_serve_refuses_an_unqualified_model_before_starting_the_gateway(tmp_path, monkeypatch, ceiling, error):
+    prices, journal = tmp_path / "prices.json", tmp_path / "journal"
+    prices.write_text(json.dumps({"models": {MODEL: {
+        "provider": "openai", "mode": "chat", "input_per_1m_usd": 0.15,
+        "cached_input_per_1m_usd": 0.075, "output_per_1m_usd": 0.60, "max_input_tokens": 100, **ceiling,
+    }}}).replace("0.15", "0.1500000000000000001"))
+    monkeypatch.setattr(sys, "argv", ["meter", "serve", "--port", "9999", "--max-attempts", "5",
+                        "--max-output-tokens", "100", "--max-usd", "1", "--model", MODEL,
+                        "--pricing-file", str(prices), "--journal", str(journal)])
+    with pytest.raises(ValueError, match=error):
+        main()
+    assert not journal.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "valid", "missing_usage", "missing_done", "wrong_model", "after_usage", "choices_with_usage", "missing_tier", "priority",
+])
 async def test_streaming_requires_terminal_usage_and_done(tmp_path, mode):
     calls = []
     def upstream(request):
         calls.append(request)
         assert json.loads(request.content)["stream_options"] == {"include_usage": True}
         chunk = {"model": "wrong" if mode == "wrong_model" else MODEL, "choices": [{"delta": {"content": "PRIVATE"}}]}
-        usage = {"model": MODEL, "usage": USAGE, "choices": []}
+        if mode != "missing_tier":
+            chunk["service_tier"] = "default"
+        usage = {"model": MODEL, "usage": USAGE, "choices": chunk["choices"] if mode == "choices_with_usage" else []}
+        if mode == "priority":
+            usage["service_tier"] = "priority"
         parts = [f"data: {json.dumps(chunk)}\n\n"]
         if mode != "missing_usage":
             parts.append(f"data: {json.dumps(usage)}\n\n")
+        if mode == "after_usage":
+            parts.append(f"data: {json.dumps(chunk)}\n\n")
         if mode != "missing_done":
             parts.append("data: [DONE]\n\n")
         return httpx.Response(200, content="".join(parts), headers={"content-type": "text/event-stream"})
@@ -219,8 +319,40 @@ async def test_streaming_requires_terminal_usage_and_done(tmp_path, mode):
                 assert second.status_code == 429
     assert first.status_code == (200 if mode == "valid" else 502)
     assert len(calls) == 1 and "PRIVATE" not in journal.read_text(encoding="utf-8")
-    if mode == "missing_done":
+    if mode != "valid":
+        assert event_records(journal)[-1]["committed_nusd"] == 75_000
+    if mode in {"missing_done", "after_usage", "choices_with_usage", "missing_tier"}:
         assert event_records(journal)[-1]["partial_usage"]["prompt_tokens"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fail_on", "expected_sends"), [(1, 0), (2, 1)])
+async def test_failed_journal_sync_keeps_the_reservation_and_stops_sends(tmp_path, monkeypatch, fail_on, expected_sends):
+    syncs = 0
+    fsync = os.fsync
+
+    def sync(fd):
+        nonlocal syncs
+        syncs += 1
+        if syncs == fail_on:
+            raise OSError("synthetic journal write failure")
+        fsync(fd)
+
+    received = []
+    def upstream(request):
+        received.append(request)
+        return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": USAGE})
+
+    monkeypatch.setattr(os, "fsync", sync)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
+        gateway = ProviderGateway(limits=limits(), token="local", upstream_key="upstream", client=provider,
+                                  journal=tmp_path / "journal")
+        app = httpx.ASGITransport(app=make_app(gateway), raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=app, base_url="http://test") as client:
+            headers = {"authorization": "Bearer local"}
+            assert (await client.post("/v1/chat/completions", json=body(), headers=headers)).status_code == 500
+            assert (await client.post("/v1/chat/completions", json=body(), headers=headers)).status_code == 429
+    assert len(received) == expected_sends and gateway.committed_nusd == 75_000
 
 
 @pytest.mark.asyncio
