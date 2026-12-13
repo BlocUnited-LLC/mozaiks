@@ -7,7 +7,9 @@ from typing import Any
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.adapters.llm_fallback import (
+    apply_journey_output_limit,
     create_gemini_http_client,
+    journey_responses_base_url,
     require_active_model,
     resolve_response_storage,
 )
@@ -132,6 +134,13 @@ class SimpleLLMCapabilityService:
         )
 
         api_type = str(provider.get("api_type") or "openai").lower()
+        use_responses = self._should_use_responses_api(model=model, llm_config=provider)
+        configured_base = provider.get("api_base") or provider.get("base_url") or os.getenv("CAPABILITY_LLM_API_BASE")
+        entries = (llm_config or {}).get("config_list")
+        api_base = journey_responses_base_url(
+            {**provider, "model": (extra_payload or {}).get("model", model)}, responses=use_responses,
+            configured_url=configured_base, provider_count=len(entries) if isinstance(entries, list) else 1,
+        )
         if api_type != "openai":
             logger.debug(
                 "[CAPABILITY_LLM] Request",
@@ -151,12 +160,11 @@ class SimpleLLMCapabilityService:
                 extra_payload=extra_payload,
             )
 
-        api_base = provider.get("api_base") or provider.get("base_url")
-        api_base = (api_base or os.getenv("CAPABILITY_LLM_API_BASE") or "https://api.openai.com/v1").rstrip("/")
+        api_base = (api_base or "https://api.openai.com/v1").rstrip("/")
 
         headers = {"Authorization": f"Bearer {provider['api_key']}", "Content-Type": "application/json"}
 
-        if self._should_use_responses_api(model=model, llm_config=provider):
+        if use_responses:
             return await self._generate_responses_completion(
                 api_base=api_base,
                 headers=headers,
@@ -293,6 +301,7 @@ class SimpleLLMCapabilityService:
                 payload[key] = config[key]
         if extra_payload:
             payload.update(extra_payload)
+        apply_journey_output_limit(payload)
         payload["store"] = resolve_response_storage(config.get("store"))
 
         logger.debug(
@@ -312,7 +321,10 @@ class SimpleLLMCapabilityService:
         data = response.json()
         content = self._extract_responses_text(data)
         usage = data.get("usage", {}) if isinstance(data, dict) else {}
-        return {"content": content, "usage": usage}
+        result = {"content": content, "usage": usage}
+        if isinstance(data, dict) and isinstance(data.get("model"), str):
+            result["model"] = data["model"]
+        return result
 
     async def generate_json_completion(
         self,
@@ -491,6 +503,8 @@ class SimpleLLMCapabilityService:
         """Select the default provider entry with a usable API key."""
         _, llm_config = await get_llm_config(cache=True)
         config_list = llm_config.get("config_list", [])
+        if os.getenv("MOZAIKS_JOURNEY_GATEWAY_BASE_URL") is not None and len(config_list) != 1:
+            raise ValueError("journey worker requires exactly one configured provider")
         for entry in config_list:
             if entry.get("model") and (entry.get("api_key") or entry.get("api_type") == "ollama"):
                 shared = {key: value for key, value in llm_config.items() if key != "config_list"}

@@ -28,49 +28,73 @@ Job. Mark long-running hosts and gateways with `service=True` when starting
 them. Containers launched by a Docker daemon have a separate lifetime. Keep
 their exact task-owned IDs, stop them and verify their removal independently.
 
-Start `python scripts/journey_provider_meter.py serve --help` for gateway
-arguments. Give only the gateway process the upstream OpenAI key through
-`JOURNEY_UPSTREAM_OPENAI_API_KEY`. Generate a fresh `JOURNEY_GATEWAY_TOKEN`.
-The isolated Studio process receives that local token as its OpenAI credential,
-the gateway's loopback `/v1` URL as `LLM_PRIMARY_BASE_URL` and
-`OPENAI_BASE_URL`, the exact dated model, and an explicit `LLM_MAX_TOKENS`.
-Start from an allowlisted environment with dotenv disabled, a private database,
-and a single provider route. Set `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` to select the
-environment configuration. Use a fresh, empty evidence directory and the same
-pricing catalog for both processes.
+For Studio's Luna selection, authorize one allowance offline for the complete
+build and its edits. Use the model `gpt-6-luna` and the shipped
+`scripts/journey_luna_pricing.json`. Supply the same values to both commands.
 
-For `serve`, the selected model's pinned pricing entry must give its verified
-`max_input_tokens` and a reviewed `standard_text_ceiling` with positive integer
-`input_nusd_per_token` and `output_nusd_per_token`. A nanodollar is one
-billionth of a dollar. The bounds must cover all provider-added inputs, cache
-charges, context lengths and allowed outputs on the standard text Chat
-Completions route. Use an operator-local copy of the pricing file supplied to
-`--pricing-file`. The ordinary display-price catalog contains estimates.
-The selected model needs ceilings that cover its highest eligible rates.
-
-For example, an offline fixture with an eight-token input ceiling and rates
-of one synthetic dollar per million tokens uses the following model entry:
-
-```json
-{
-  "provider": "openai", "mode": "chat", "max_input_tokens": 8,
-  "input_per_1m_usd": 1, "cached_input_per_1m_usd": 1, "output_per_1m_usd": 1,
-  "standard_text_ceiling": {"input_nusd_per_token": 1000, "output_nusd_per_token": 1000}
-}
+```bash
+python scripts/journey_provider_meter.py authorize-responses --model gpt-6-luna \
+  --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
+  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD"
+python scripts/journey_provider_meter.py serve --port "$PORT" --model gpt-6-luna \
+  --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
+  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD"
 ```
 
-Studio's Luna profile selects the Responses API. The gateway only registers
-`/v1/chat/completions`. Luna Responses and Gemini require separate verification
-on their own endpoints.
+Keep the journal, its `.allowance.json` and its `.claimed` file together in a
+persistent operator-owned directory. The grant binds the absolute journal
+path, exact pricing bytes, model, endpoint, output limit, attempt count and
+dollar cap. The first gateway claims it exclusively. After a crash, stop the
+workers and reconcile the original journal before considering a new, separately
+authorized run. An interrupted send retains its whole reservation. A restarted
+gateway refuses the consumed grant even if the journal has been archived.
+This recovery guarantee assumes intact persistent storage. Restoring an older
+volume snapshot invalidates the evidence for that allowance.
 
-The gateway serializes sends and journals a reservation for the model's full
-input ceiling and the configured output limit before each upstream request.
-A receipt for the selected model with a confirmed default service tier releases
-unused capacity at the ceiling rates. Missing or out-of-bounds usage keeps the
-entire reservation and stops further sends. Streaming requires a final usage-only
-chunk immediately before the end marker. A stopped gateway's journal is exclusive.
-Starting another gateway with a new journal allocates a separate allowance.
-Verify that every credentialed worker and retry uses the same gateway.
+Give the gateway its own `JOURNEY_UPSTREAM_OPENAI_API_KEY` and a distinct
+`JOURNEY_GATEWAY_TOKEN`. Start Studio and all workers with only the local
+token as `JOURNEY_GATEWAY_TOKEN`, `OPENAI_API_KEY` and `LLM_PRIMARY_API_KEY`.
+Set `MOZAIKS_JOURNEY_GATEWAY_BASE_URL=http://127.0.0.1:<port>/v1`,
+`LLM_PRIMARY_API_TYPE=openai`, `LLM_PRIMARY_MODEL=gpt-6-luna`,
+`LLM_USE_RESPONSES_API=true`, `LLM_REASONING_EFFORT=medium` and
+`LLM_MAX_TOKENS` equal to the grant's output limit (16 through 128,000). Use an allowlisted
+environment with dotenv disabled, no proxy or extra provider credentials, a
+private database, and `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1`. Select OpenAI for
+the build and refinement. AG2 and Ask check the local token and loopback
+route. A conflicting stored URL, provider list, model or protocol stops the call.
+
+The Luna gateway admits standard-tier, stateless text on `/v1/responses`,
+including strict JSON schemas, local function calls and their results. Each
+physical send first reserves the full 1,050,000-token context at 550
+nanodollars per input token, plus the configured output allowance at 825
+nanodollars per token. One nanodollar is one billionth of a US dollar. Hidden
+reasoning counts toward the same output limit. These upper bounds cover long
+context, eligible regional processing and the highest cache-write multiplier
+for every input. A 16-token output allowance therefore needs at least
+$0.577513200 available **before each send**. An eight-input, four-output
+receipt retains $0.000007700 of that hold. Reconciliation reports a
+conservative usage estimate. Actual provider charges can be lower.
+Review the dated profile when pricing changes. [Model prices](https://developers.openai.com/api/docs/models/gpt-6-luna)
+and [cache-write billing](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+For a streamed response, the gateway buffers the stream and checks its
+`response.completed` against the original response ID. A nonstreamed result
+must also be complete and confirm the model and default tier. Missing usage,
+inconsistent counts, failed or incomplete responses, and uncertain transport
+outcomes keep the full reservation and stop further sends. Paid hosted tools,
+media, background jobs and remote response history are outside this profile.
+Provider monthly limits can take time to take effect, so the local gateway
+enforces admission before upstream transmission.
+[Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+and [spend limits](https://developers.openai.com/api/docs/guides/spend-limits).
+
+An independently reviewed Chat Completions profile registers only
+`/v1/chat/completions`. Supply its own pricing entry with verified
+`max_input_tokens` and integer `standard_text_ceiling` rates, provide its
+loopback URL as both `LLM_PRIMARY_BASE_URL` and `OPENAI_BASE_URL`, and use
+one gateway process and journal for its complete run. Chat streams require
+a final usage-only chunk before the end marker. Gemini needs its own
+endpoint and pricing proof.
 
 After stopping the workers, read the scoped records from the private usage
 ledger, including auxiliary calls and any last receipts that arrived after the
