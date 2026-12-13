@@ -297,12 +297,32 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await page.evaluate(() => window.changeWorkflow('Other'));
     await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
 
-    // The sole configured default skips the picker; additional options restore it.
+    // Keep each review's deliberate choice when both use the same paid workspace default.
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      default:'openai', models:[{id:'gemini', label:'Gemini'}, {id:'openai', label:'OpenAI'}],
+    }}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await select.selectOption('gemini');
+    await page.evaluate(() => window.changeChat('another-review'));
+    await expect(select).toHaveValue('openai');
+    await select.selectOption('gemini');
+    await select.selectOption('openai');
+    await page.evaluate(() => window.changeChat('other-chat'));
+    await expect(select).toHaveValue('gemini');
+    await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('gemini');
+
+    // A removed choice needs confirmation, even when the new catalog has a default.
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    // A fresh review with a sole configured default can still start directly.
     await page.unroute('**/api/studio/refinement/models');
     await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
       default:'only', models:[{id:'only', label:'Only model'}],
     }}));
     await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(select).toHaveValue('');
+    await expect(send).toBeDisabled();
+    await page.evaluate(() => window.changeChat('fresh-default-review'));
     // A hidden picker looks like a loading one; the selected model shows the list arrived.
     await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('only');
     await expect(page.getByText('No models available.')).toHaveCount(0);

@@ -5312,9 +5312,9 @@ async def trigger_workflow(
     launch_source_chat_id = body.source_chat_id
     if (
         body.trigger_source == "manual" and body.workflow_id in {"ValueEngine", "ExistingAppDiscovery"}
-        and not launch_source_chat_id and not body.retry_failed
+        and not body.retry_failed
     ):
-        if body.build_registry_id:
+        if not launch_source_chat_id and body.build_registry_id:
             record = (await _get_app_registry_service().get_app_record(
                 build_registry_id=body.build_registry_id, owner_user_id=user_id,
             )).get("app")
@@ -5323,7 +5323,13 @@ async def trigger_workflow(
             launch_source_chat_id = record.get("active_chat_id")
             if not launch_source_chat_id and record.get("lifecycle_state") != "draft":
                 raise HTTPException(409, "This build has no active conversation to continue.")
-        if not launch_source_chat_id:
+        if launch_source_chat_id:
+            saved = await _get_app_registry_service().repo.get_owned_chat_binding(
+                app_id=app_id, owner_user_id=user_id, chat_id=launch_source_chat_id,
+            )
+            if not saved:
+                raise HTTPException(404, "Source build session not found")
+        else:
             genesis_model = await select_studio_model(principal, body.refinement_model)
     if body.refinement_model is not None and genesis_model is None:
         raise HTTPException(422, "A build model can only be selected for a new Factory build.")

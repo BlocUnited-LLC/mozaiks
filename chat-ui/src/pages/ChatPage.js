@@ -366,12 +366,14 @@ const ChatPage = () => {
   const [currentWorkflowName, setCurrentWorkflowName] = useState(defaultWorkflow);
   const [refinementCatalog, setRefinementCatalog] = useState(null);
   const [refinementModelsAttempt, setRefinementModelsAttempt] = useState(0);
-  const [refinementChoice, setRefinementChoice] = useState(null);
+  const [refinementChoices, setRefinementChoices] = useState(() => new Map());
+  const refinementScope = JSON.stringify([appId, currentChatId]);
   const appCatalog = refinementCatalog?.appId === appId ? refinementCatalog : null;
   const refinementModels = appCatalog?.models;
-  const chosenRefinementModel = refinementChoice && refinementChoice.appId === appId
-    && refinementChoice.chatId === currentChatId ? refinementChoice.model : '';
-  const refinementModel = chosenRefinementModel || appCatalog?.defaultModel || '';
+  const chosenRefinementModel = refinementChoices.get(refinementScope);
+  const refinementModel = chosenRefinementModel
+    ? refinementModels?.find(model => model.id === chosenRefinementModel)?.id || ''
+    : appCatalog?.defaultModel || '';
   const [boundChatModels, setBoundChatModels] = useState(() => new Map());
   const refinementModelRef = useRef('');
   refinementModelRef.current = refinementModel;
@@ -391,12 +393,10 @@ const ChatPage = () => {
         if (!Array.isArray(policy?.models)) throw new Error('Invalid refinement model catalog.');
         const models = policy.models;
         const defaultModel = models.find(model => model.id === policy?.default)?.id || '';
-        setRefinementChoice(previous => models.some(model => model.id === previous?.model) ? previous : null);
         setRefinementCatalog({appId, models, defaultModel});
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setRefinementChoice(null);
           setRefinementCatalog({appId, models: [], defaultModel: '', failed: true});
         }
       });
@@ -429,12 +429,12 @@ const ChatPage = () => {
   const waitingForRefinementModel = showRefinementModelPicker
     && (!appCatalog || appCatalog.failed || (refinementModels.length > 0 && !refinementModel));
   const showRefinementChoices = refinementModels?.length > 1
-    || (refinementModels?.length === 1 && !appCatalog.defaultModel);
+    || (refinementModels?.length === 1 && (!appCatalog.defaultModel || !refinementModel));
   const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (
     <ModelSelect
       value={refinementModel}
       disabled={loading || Boolean(pendingHarnessDecision)}
-      onChange={model => setRefinementChoice({appId, chatId: currentChatId, model})}
+      onChange={model => setRefinementChoices(previous => new Map(previous).set(refinementScope, model))}
     >
       {!refinementModel && <option value="" disabled>Choose a model</option>}
       {refinementModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
