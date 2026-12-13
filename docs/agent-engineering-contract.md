@@ -217,6 +217,26 @@ Do **not** publish this repo yet.
 
 Normal code pushes are fine. Public release actions are not.
 
+## Paid Resources
+
+Do not create, start or scale up anything that bills money unless the
+maintainer approved that specific resource and its expected cost. This covers
+cloud resources of any kind (compute, databases, CDN or Front Door profiles,
+registries, storage, domains), paid plans and add-ons, and provider top-ups.
+It applies to short-lived probes and test resources too: on 2026-12-06 agent
+probes created eight Azure Front Door Standard profiles that were billed
+before anyone deleted them.
+
+- Read-only inspection (list, show, cost and usage queries) is fine.
+- Prefer local emulation (Docker, a local database) or an approved resource
+  that already exists.
+- When a task needs a new paid resource, describe it with its expected cost
+  and stop. The maintainer decides.
+- An approval covers the named resource and the stated cost, not later ones.
+  Delete what you created when the task ends, and say so in the handoff.
+- Paid model calls follow the same rule. Run paid live builds or evaluations
+  only on a budget the maintainer approved, and stop at its cap.
+
 ## Repository Settings And Merge Authority
 
 Branch protection, rulesets, and repository settings are not yours to change.
