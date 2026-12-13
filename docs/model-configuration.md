@@ -105,14 +105,18 @@ with their own model configuration continue to use it. Factory builds and
 refinements retain the model bound to their run. See the
 [Studio model settings](guides/configs/refinement.md#studio-ai-models).
 
-A workflow embedded with `WorkflowChat` can opt into `chooseRunModel`. In
-this mode, the composer displays the workspace's allowed and configured
-[Studio models](#studio-models) before starting the conversation, not the
-provider list above. With only one such model, the composer shows **Start**
-without a model choice and uses that model. Gemini is the built-in default
-when available. The
-authenticated start request carries the chosen model ID, and the runtime binds
-it to the new workflow run before any agents execute. Refreshing or
+A new build from **My Apps** uses the same workspace policy as the Studio build picker.
+If Gemini is unavailable and the workspace has no available default, choose a model
+before the build opens. Project Documents, Settings, and the App Workbench offer
+the same choice when preparing a new edit. The selection applies to that edit.
+
+An embedded `WorkflowChat` can opt into `chooseRunModel`. Its composer offers
+the workspace's allowed and configured [Studio models](#studio-models).
+If the catalog supplies an available default, **Start** uses it. Gemini is
+the built-in default. When Gemini is unavailable and OpenAI is the only
+option, choose OpenAI before starting, unless the workspace or operator has
+already set OpenAI as the default. The authenticated start request carries
+the chosen model ID, and the runtime binds it before any agents execute. Refreshing or
 reconnecting displays that model in the composer. Starting a new conversation
 allows a new selection. Restore the configured provider if it becomes
 unavailable during an active run.

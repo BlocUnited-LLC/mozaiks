@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chooseOpenAIForStart } from './studioModelChoiceFixture.js';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -163,7 +164,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page).toHaveURL(/first-dashboard\/billing$/);
       await page.getByRole('button', { name: 'Edit subscription', exact: true }).click();
       await page.getByRole('textbox').fill('Change the customer plan.');
-      await page.getByRole('button', { name: 'Prepare edit', exact: true }).click();
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare edit', exact: true }));
       await expect(page.getByText('Review the proposed customer-plan edit.', { exact: true })).toBeVisible();
       assert.deepEqual(posts[0].body.settings_selection, selection);
       assert.equal(posts[0].body.app_id, 'studio-host');
@@ -273,7 +274,8 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await page.reload();
       await expect(page.getByText('#123456', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Edit branding', exact: true }).click();
-      await page.getByRole('textbox').fill('Use a darker primary color.');await page.getByRole('button', { name: 'Prepare edit', exact: true }).click();
+      await page.getByRole('textbox').fill('Use a darker primary color.');
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare edit', exact: true }));
       await expect(page.getByRole('link', { name: 'Review saved builds', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/activity');
       assert.equal(posts.at(-1).body.settings_selection.artifact_version_id, 'selected-bundle');
       assert.ok(posts.every(post => !/accept|promote|publish|activate/.test(post.path)));

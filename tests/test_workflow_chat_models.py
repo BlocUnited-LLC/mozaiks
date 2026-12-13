@@ -182,13 +182,21 @@ async def test_settled_chat_cannot_change_models(room, status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured,default", [({"gemini", "openai"}, "gemini"), ({"openai"}, "openai"), ({"gemini"}, "gemini")])
-async def test_run_model_options_share_the_studio_default_and_provider_availability(room, monkeypatch, configured, default):
+@pytest.mark.parametrize(("configured", "policy_default", "expected_default"), [
+    ({"gemini", "openai"}, "gemini", "gemini"),
+    ({"openai"}, "gemini", None),
+    ({"gemini"}, "gemini", "gemini"),
+    ({"openai"}, "openai", "openai"),
+])
+async def test_run_model_options_share_the_studio_default_and_provider_availability(
+    room, monkeypatch, configured, policy_default, expected_default,
+):
     _, (app_id, workflow, _, principal) = room
-    monkeypatch.setattr(studio_model_policy, "_load_policy", AsyncMock(return_value=(studio_model_policy.StudioModelPolicy(), False)))
+    policy = studio_model_policy.StudioModelPolicy(default=policy_default)
+    monkeypatch.setattr(studio_model_policy, "_load_policy", AsyncMock(return_value=(policy, False)))
     monkeypatch.setattr(studio_model_policy, "_configured_models", lambda: configured)
     options = await chat.get_workflow_run_model_options(app_id, workflow, principal)
-    assert options["default"] == default
+    assert options["default"] == expected_default
     assert {model["id"] for model in options["models"]} == configured
     assert all(set(model) == {"label", "id"} for model in options["models"])
     with pytest.raises(HTTPException) as exc:
