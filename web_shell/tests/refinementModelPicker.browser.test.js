@@ -314,6 +314,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
 
     // An empty catalog must also hold a draft whose explicit model is gone.
     await page.evaluate(() => window.changeWorkflow('Other'));
+    await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
     await page.unroute('**/api/studio/refinement/models');
     await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{default:null, models:[]}}));
     await page.evaluate(() => window.changeWorkflow('AppReview'));
@@ -323,14 +324,13 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await page.locator('textarea').press('Enter');
     await expect(page.locator('textarea')).toHaveValue('Keep the edit until my model returns');
 
-    // A removed choice needs confirmation, even when the new catalog has a default.
-    await page.evaluate(() => window.changeWorkflow('Other'));
-    // A fresh review with a sole configured default can still start directly.
+    // Reload the catalog from the actual empty-state control.
     await page.unroute('**/api/studio/refinement/models');
     await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
       default:'only', models:[{id:'only', label:'Only model'}],
     }}));
-    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await page.getByRole('button', {name:'Reload models'}).click();
+    await expect(select.locator('option[value="only"]')).toHaveCount(1);
     await expect(select).toHaveValue('');
     await expect(send).toBeDisabled();
     await page.evaluate(() => window.changeChat('fresh-default-review'));
@@ -340,6 +340,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await expect(select).toHaveCount(0);
     await page.unroute('**/api/studio/refinement/models');
     await page.evaluate(() => window.changeWorkflow('Other'));
+    await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
     await page.evaluate(() => window.changeWorkflow('AppReview'));
     await expect(select).toHaveValue('default');
 
