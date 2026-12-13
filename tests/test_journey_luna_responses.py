@@ -94,7 +94,7 @@ async def exchange(tmp_path, response, *, budget=RESERVE, output_limit=OUTPUT):
     journal = tmp_path / "attempts.jsonl"
     policy, digest = limits(budget, output_limit=output_limit)
     reserve = 1_050_000 * 550 + output_limit * 825
-    meter.authorize_responses(journal, policy, digest)
+    grant = meter.authorize_responses(journal, policy, digest)
     received = []
 
     async def provider(request):
@@ -110,7 +110,7 @@ async def exchange(tmp_path, response, *, budget=RESERVE, output_limit=OUTPUT):
         gate = meter.ProviderGateway(limits=policy, token=LOCAL, upstream_key=UPSTREAM,
                                      client=upstream, journal=journal, pricing_sha256=digest)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=meter.make_app(gate)),
-                                     base_url="http://fixture", headers=HEADERS) as worker:
+                                     base_url="http://fixture", headers={**HEADERS, "X-Mozaiks-Journey-Instance": grant}) as worker:
             yield worker, received, journal
 
 
@@ -306,7 +306,7 @@ async def loopback(app):
             await asyncio.wait_for(task, 6)
 
 
-def worker_environment(monkeypatch, url):
+def worker_environment(monkeypatch, url, grant):
     from mozaiksai.core.workflow import llm_config
 
     for key in list(os.environ):
@@ -315,7 +315,7 @@ def worker_environment(monkeypatch, url):
         ))):
             monkeypatch.delenv(key)
     for key, value in {
-        "MOZAIKS_JOURNEY_GATEWAY_BASE_URL": url + "/v1", "JOURNEY_GATEWAY_TOKEN": LOCAL,
+        "MOZAIKS_JOURNEY_ALLOWANCE_ID": grant, "MOZAIKS_JOURNEY_GATEWAY_BASE_URL": url + "/v1", "JOURNEY_GATEWAY_TOKEN": LOCAL,
         "OPENAI_API_KEY": LOCAL, "LLM_PRIMARY_API_TYPE": "openai", "LLM_PRIMARY_API_KEY": LOCAL,
         "LLM_PRIMARY_MODEL": wire.MODEL, "LLM_USE_RESPONSES_API": "true", "LLM_REASONING_EFFORT": "medium",
         "LLM_MAX_TOKENS": str(OUTPUT), "MOZAIKS_LLM_CONFIG_SKIP_MONGO": "1", "PYTHON_DOTENV_DISABLED": "1",
@@ -417,7 +417,7 @@ async def test_bound_build_and_edit_share_one_physical_allowance(
     try:
         async with loopback(upstream) as origin, loopback(gate_app) as gateway:
             monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", origin)
-            worker_environment(monkeypatch, gateway)
+            worker_environment(monkeypatch, gateway, gate.instance)
             build = await factory_agent(monkeypatch, "genesis")
             edit = await factory_agent(monkeypatch, "refinement")
             answers = await asyncio.gather(build.ask("synthetic build"), edit.ask("synthetic edit"), return_exceptions=True)
@@ -482,7 +482,7 @@ async def test_studio_refinement_ask_stream_and_local_tool_turns_share_one_journ
     try:
         async with loopback(upstream) as origin, loopback(gate_app) as gateway:
             monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", origin)
-            worker_environment(monkeypatch, gateway)
+            worker_environment(monkeypatch, gateway, gate.instance)
             root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
             policy = load_control_plane_config(root).for_refinement_model("openai")
             profile = policy.resolve_capability_llm_config("classifier")
@@ -526,7 +526,7 @@ async def test_worker_rejects_conflicting_routes_models_and_credentials(monkeypa
     from mozaiksai.core.capabilities.simple_llm import SimpleLLMCapabilityService
     from mozaiksai.core.tokens.guard import TokenUsageGuard
 
-    worker_environment(monkeypatch, "http://127.0.0.1:54123")
+    worker_environment(monkeypatch, "http://127.0.0.1:54123", "a" * 64)
     monkeypatch.setattr(TokenUsageGuard, "check_or_raise", AsyncMock())
     entry = {"api_type": "openai", "model": wire.MODEL, "api_key": LOCAL,
              "use_responses_api": True, "reasoning": {"effort": "medium"}}
@@ -553,7 +553,7 @@ async def test_worker_rejects_conflicting_routes_models_and_credentials(monkeypa
             await direct(config)
         with pytest.raises(ValueError):
             await direct({"config_list": [entry]}, model="gpt-5-mini")
-        for key, value in (("OPENAI_BASE_URL", "http://127.0.0.1:54124/v1"), ("HTTPS_PROXY", "http://invalid.test"),
+        for key, value in (("MOZAIKS_JOURNEY_ALLOWANCE_ID", ""), ("OPENAI_BASE_URL", "http://127.0.0.1:54124/v1"), ("HTTPS_PROXY", "http://invalid.test"),
                            ("JOURNEY_UPSTREAM_OPENAI_API_KEY", UPSTREAM),
                            ("MOZAIKS_JOURNEY_GATEWAY_BASE_URL", "https://invalid.test/v1")):
             with monkeypatch.context() as changed:
@@ -637,7 +637,8 @@ async def test_process_loss_after_physical_receive_cannot_refresh_the_grant(monk
     # Only the child process's upstream destination is replaced, with the fixture's literal loopback address.
     start = ("import sys; sys.path.insert(0,sys.argv.pop(1)); from scripts import journey_provider_meter as m; "
              "m.UPSTREAM_ORIGIN=sys.argv.pop(1); m.main()")
-    async with loopback(upstream) as origin, httpx.AsyncClient(headers=HEADERS, trust_env=False) as client:
+    grant = json.loads(meter._allowance_path(journal).read_text())["grant_id"]
+    async with loopback(upstream) as origin, httpx.AsyncClient(headers={**HEADERS, "X-Mozaiks-Journey-Instance": grant}, trust_env=False) as client:
         proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", start, str(script.parents[1]), origin, *args],
                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         send = None

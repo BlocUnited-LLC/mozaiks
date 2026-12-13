@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -201,6 +202,16 @@ def _supported_provider(value: Any) -> str:
     if api_type not in MODEL_API_KEY_ENV_NAMES:
         raise ValueError("Unsupported LLM provider api_type")
     return api_type
+
+
+def journey_headers() -> dict[str, str]:
+    """Every Responses send in a qualified Studio inherits the original grant."""
+    if "MOZAIKS_JOURNEY_GATEWAY_BASE_URL" not in os.environ:
+        return {}
+    grant_id = os.getenv("MOZAIKS_JOURNEY_ALLOWANCE_ID", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", grant_id):
+        raise ValueError("Journey workers require the original authorized allowance ID")
+    return {"X-Mozaiks-Journey-Instance": grant_id}
 
 
 def journey_responses_base_url(
@@ -568,6 +579,8 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             response_kwargs["timeout"] = timeout
         if temperature is not None:
             response_kwargs["temperature"] = temperature
+        if headers := journey_headers():
+            response_kwargs["default_headers"] = headers
         apply_journey_output_limit(response_kwargs)
         response_kwargs["store"] = resolve_response_storage(llm_config.get("store", entry.get("store")))
         for key in ("max_tool_calls", "parallel_tool_calls", "reasoning"):
