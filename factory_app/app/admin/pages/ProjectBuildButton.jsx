@@ -1,4 +1,4 @@
-import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
+import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 
 import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
 
@@ -14,7 +14,7 @@ import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
  */
 export default function ProjectBuildButton({ action, size = 'sm', className = '' }) {
   const buttonClass = ['font-semibold', className].filter(Boolean).join(' ')
-  const { startWorkflow, starting, error } = useWorkflowStart()
+  const { startWorkflow, starting, error, modelPicker, needsModel } = useStudioWorkflowStart(action?.buildRegistryId)
   if (!action) return null
   if (action.type === 'link') {
     return <LinkButton to={action.href} variant="secondary" size={size} className={buttonClass}>{action.label}</LinkButton>
@@ -22,11 +22,12 @@ export default function ProjectBuildButton({ action, size = 'sm', className = ''
   if (action.type === 'start') {
     return (
       <span className="inline-flex flex-col items-start gap-1">
+        {modelPicker}
         <ActionButton
           variant="secondary"
           size={size}
           className={buttonClass}
-          disabled={starting}
+          disabled={starting || needsModel}
           onClick={() => startWorkflow(action.workflowId, {}, {
             trigger_source: 'manual',
             build_registry_id: action.buildRegistryId,

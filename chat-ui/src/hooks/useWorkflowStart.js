@@ -112,6 +112,7 @@ export function useWorkflowStart() {
           ...(source_chat_id ? { source_chat_id } : {}),
           ...(retry_failed ? { retry_failed: true } : {}),
           ...(settings_selection ? { settings_selection } : {}),
+          ...(options.refinement_model ? { refinement_model: options.refinement_model } : {}),
           // workflow_id is optional for refinement triggers — backend router resolves it
           ...(workflowId ? { workflow_id: workflowId } : {}),
           ...(action_id ? { action_id } : {}),
@@ -128,7 +129,9 @@ export function useWorkflowStart() {
 
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
-          throw new Error(err.detail || 'Failed to trigger workflow');
+          if (signal?.aborted) return null;
+          options.onRejected?.(res.status, err.detail);
+          throw new Error(err.detail?.message || err.detail || 'Failed to trigger workflow');
         }
 
         const payload = await res.json();

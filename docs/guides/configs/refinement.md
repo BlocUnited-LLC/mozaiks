@@ -68,7 +68,8 @@ is GPT-6 Luna. See [Studio models](../../model-configuration.md#studio-models).
 
 App Review shows its model picker beside **Send** when a choice is available
 or required. If the only available model is the configured default, Studio uses
-it directly. The chat composer shows the model attached to an active build.
+it directly. A model picked in one review applies to that chat. The chat
+composer shows the model attached to an active build.
 Studio saves that choice with the run so routed workflows and approval use it.
 
 For file-based configuration, `model_override: gemini` or

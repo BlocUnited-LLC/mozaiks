@@ -366,9 +366,12 @@ const ChatPage = () => {
   const [currentWorkflowName, setCurrentWorkflowName] = useState(defaultWorkflow);
   const [refinementCatalog, setRefinementCatalog] = useState(null);
   const [refinementModelsAttempt, setRefinementModelsAttempt] = useState(0);
-  const [chosenRefinementModel, setChosenRefinementModel] = useState('');
-  const refinementModels = refinementCatalog?.models;
-  const refinementModel = chosenRefinementModel || refinementCatalog?.defaultModel || '';
+  const [refinementChoice, setRefinementChoice] = useState(null);
+  const appCatalog = refinementCatalog?.appId === appId ? refinementCatalog : null;
+  const refinementModels = appCatalog?.models;
+  const chosenRefinementModel = refinementChoice && refinementChoice.appId === appId
+    && refinementChoice.chatId === currentChatId ? refinementChoice.model : '';
+  const refinementModel = chosenRefinementModel || appCatalog?.defaultModel || '';
   const [boundChatModels, setBoundChatModels] = useState(() => new Map());
   const refinementModelRef = useRef('');
   refinementModelRef.current = refinementModel;
@@ -379,22 +382,26 @@ const ChatPage = () => {
     const controller = new AbortController();
     setRefinementCatalog(null);
     authFetch('/api/studio/refinement/models', { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
+      .then(response => {
+        if (!response.ok) throw new Error('Could not load refinement models.');
+        return response.json();
+      })
       .then(policy => {
         if (controller.signal.aborted) return;
-        const models = Array.isArray(policy?.models) ? policy.models : [];
+        if (!Array.isArray(policy?.models)) throw new Error('Invalid refinement model catalog.');
+        const models = policy.models;
         const defaultModel = models.find(model => model.id === policy?.default)?.id || '';
-        setChosenRefinementModel(previous => models.some(model => model.id === previous) ? previous : '');
-        setRefinementCatalog({models, defaultModel});
+        setRefinementChoice(previous => models.some(model => model.id === previous?.model) ? previous : null);
+        setRefinementCatalog({appId, models, defaultModel});
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setChosenRefinementModel('');
-          setRefinementCatalog({models: [], defaultModel: ''});
+          setRefinementChoice(null);
+          setRefinementCatalog({appId, models: [], defaultModel: '', failed: true});
         }
       });
     return () => controller.abort();
-  }, [showRefinementModelPicker, refinementModelsAttempt]);
+  }, [appId, showRefinementModelPicker, refinementModelsAttempt]);
 
   const activeRunModel = conversationMode === 'workflow'
     ? boundChatModels.get(currentChatId)
@@ -420,21 +427,21 @@ const ChatPage = () => {
   }, [loadingRunModelLabels]);
   const activeRunModelLabel = activeRunModel ? runModelLabels?.get(activeRunModel) || null : null;
   const waitingForRefinementModel = showRefinementModelPicker
-    && (!refinementCatalog || (refinementModels.length > 0 && !refinementModel));
+    && (!appCatalog || appCatalog.failed || (refinementModels.length > 0 && !refinementModel));
   const showRefinementChoices = refinementModels?.length > 1
-    || (refinementModels?.length === 1 && !refinementCatalog.defaultModel);
+    || (refinementModels?.length === 1 && !appCatalog.defaultModel);
   const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (
     <ModelSelect
       value={refinementModel}
       disabled={loading || Boolean(pendingHarnessDecision)}
-      onChange={setChosenRefinementModel}
+      onChange={model => setRefinementChoice({appId, chatId: currentChatId, model})}
     >
       {!refinementModel && <option value="" disabled>Choose a model</option>}
       {refinementModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
     </ModelSelect>
   ) : showRefinementModelPicker && refinementModels?.length === 0 ? (
     <span role="status" className="text-xs text-muted-foreground">
-      No models available.{' '}
+      {appCatalog.failed ? 'Could not load models.' : 'No models available.'}{' '}
       <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
     </span>
   ) : showRefinementModelPicker && refinementModels?.length === 1 ? (

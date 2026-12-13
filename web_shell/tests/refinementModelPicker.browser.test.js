@@ -28,6 +28,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
       import {ModelSelect, useWorkflowModelPicker} from ${JSON.stringify(path.join(ui, 'components/chat/WorkflowModelPicker.jsx'))};
       const authFetch = (url, options) => fetch(url, options);
       function Fixture() {
+        const appId = 'app';
         const [currentWorkflowName, setCurrentWorkflowName] = useState('AppReview');
         const pendingHarnessDecision = null;
         const [currentChatId, changeChat] = useState('fixture-chat');
@@ -246,7 +247,11 @@ test('the AppReview composer lets the user select a model and preserves it acros
     });
     await page.route('**/api/studio/refinement/models', route => route.fulfill({status:503}));
     await page.evaluate(() => window.changeWorkflow('AppReview'));
-    await expect(page.getByText('No models available.')).toBeVisible();
+    await expect(page.getByText('Could not load models.')).toBeVisible();
+    await page.locator('textarea').fill('Keep this draft through reload');
+    await expect(page.getByRole('button', {name:'Send message'})).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    await expect(page.locator('textarea')).toHaveValue('Keep this draft through reload');
     await expect(select).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.selectedModel()), '');
     assert.equal(fallbackRequests.length, 0);
@@ -281,6 +286,14 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await send.click();
     assert.equal(await page.evaluate(() => window.sent || 0), sendsBefore + 1);
     assert.equal(await page.evaluate(() => window.selectedModel()), 'openai');
+    await page.evaluate(() => window.changeChat('another-review'));
+    await expect(select).toHaveValue('');
+    await page.locator('textarea').fill('A separate edit');
+    await expect(send).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    assert.equal(await page.evaluate(() => window.sent || 0), sendsBefore + 1);
+    await page.evaluate(() => window.changeChat('other-chat'));
+    await expect(select).toHaveValue('openai');
     await page.evaluate(() => window.changeWorkflow('Other'));
     await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
 

@@ -18,6 +18,8 @@ export function RefinementControls({
   onSubmit,
   onDismiss,
   busy = false,
+  modelPicker = null,
+  submitDisabled = false,
   error = null,
   showRequestInput = true,
   title = 'Refine this artifact',
@@ -30,7 +32,7 @@ export function RefinementControls({
 }) {
   const selectedMode = modes.find((mode) => mode.id === selectedClass || mode.changeClass === selectedClass) || null
   const normalizedRequest = typeof request === 'string' ? request : ''
-  const canSubmit = normalizedRequest.trim().length > 0 && !busy && (selectedMode?.available !== false)
+  const canSubmit = normalizedRequest.trim().length > 0 && !busy && !submitDisabled && (selectedMode?.available !== false)
   const wrapperClass = surface === 'plain'
     ? 'w-full'
     : 'w-full rounded-3xl border border-border bg-background/70 p-5'
@@ -143,6 +145,7 @@ export function RefinementControls({
         </div>
       )}
 
+      {modelPicker}
       {showActions && (
         <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
           {onDismiss && (

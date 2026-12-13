@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { matchRoutes } from 'react-router-dom'
-import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
+import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 import { NavigationContext } from '@mozaiks/chat-ui/providers/NavigationProvider'
 import { getShellRoutes } from '@mozaiks/chat-ui/navigation/shellRoutes.js'
 import HarnessDecisionCard from '../../ui/components/HarnessDecisionCard.jsx'
@@ -64,7 +64,6 @@ export function SettingsResume({ resume, appId, onReturned }) {
 }
 
 export default function SettingsRefinement({ descriptor, appId }) {
-  const { startWorkflow, starting, error: startError } = useWorkflowStart()
   const [open, setOpen] = useState(false)
   const [request, setRequest] = useState('')
   const [pending, setPending] = useState(null)
@@ -77,6 +76,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
   const navigation = useContext(NavigationContext)
   const active = useRef(null)
   const key = JSON.stringify(descriptor?.selection)
+  const { startWorkflow, starting, error: startError, modelPicker, needsModel } = useStudioWorkflowStart(open && !pending ? key : null)
   const selection = descriptor?.selection
   const label = selection?.kind === 'branding' ? 'branding' : 'subscription'
 
@@ -178,7 +178,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
   return <div className="space-y-4">
     {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={settingsPagePath(navigation?.pages, otherPending, appId, matchRoutes, getShellRoutes(navigation?.pages).coreRoutes)}>Open pending edit</LinkButton></div>}
     {!otherPending && !open && !result && <ActionButton variant="outline" className="rounded-full" disabled={!stateReady} onClick={() => setOpen(true)}>Edit {label}</ActionButton>}
-    {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest}
+    {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest} modelPicker={modelPicker} submitDisabled={needsModel}
       title={'Edit ' + label} description="Describe the change to this app. The existing refinement flow stages a saved candidate for review."
       helperText="Review the result in its saved build session before accepting it."
       onSubmit={() => submit()} onDismiss={busy ? null : cancel} busy={busy} error={error || startError}

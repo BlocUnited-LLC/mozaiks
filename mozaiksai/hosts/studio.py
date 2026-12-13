@@ -182,6 +182,7 @@ from mozaiksai.core.session.build_binding import (
     BuildIdentity,
     BuildTargetReference,
     ExpectedBuildBaseline,
+    RefinementModel,
     RetryPlanSource,
     RunBuildBinding,
 )
@@ -4087,6 +4088,7 @@ class WorkflowTriggerRequest(BaseModel):
     build_registry_id: BuildIdentity | None = None
     source_chat_id: BuildIdentity | None = None
     retry_failed: StrictBool = False
+    refinement_model: RefinementModel | None = None
     settings_selection: SettingsRefinementSelection | None = None
 
     @field_validator("trigger_source")
@@ -5306,6 +5308,25 @@ async def trigger_workflow(
         or body.context_variables or body.action_id or body.artifact_key
     ):
         raise HTTPException(status_code=400, detail="Settings edits must use the app's bounded refinement entry.")
+    genesis_model = None
+    launch_source_chat_id = body.source_chat_id
+    if (
+        body.trigger_source == "manual" and body.workflow_id in {"ValueEngine", "ExistingAppDiscovery"}
+        and not launch_source_chat_id and not body.retry_failed
+    ):
+        if body.build_registry_id:
+            record = (await _get_app_registry_service().get_app_record(
+                build_registry_id=body.build_registry_id, owner_user_id=user_id,
+            )).get("app")
+            if not record or record.get("chat_app_id") != app_id:
+                raise HTTPException(404, "Build context not found")
+            launch_source_chat_id = record.get("active_chat_id")
+            if not launch_source_chat_id and record.get("lifecycle_state") != "draft":
+                raise HTTPException(409, "This build has no active conversation to continue.")
+        if not launch_source_chat_id:
+            genesis_model = await select_studio_model(principal, body.refinement_model)
+    if body.refinement_model is not None and genesis_model is None:
+        raise HTTPException(422, "A build model can only be selected for a new Factory build.")
     retry_contribution = None
     if body.retry_failed:
         try:
@@ -6183,6 +6204,7 @@ async def trigger_workflow(
             if (current_source.build_family != document_origin.build_family or current_source.canonical_inputs_version != source_version.canonical_inputs_version
                     or current_source.lifecycle_status in {ArtifactLifecycleStatus.STALE, ArtifactLifecycleStatus.ARCHIVED, ArtifactLifecycleStatus.DELETED}):
                 raise HTTPException(status_code=409, detail="The selected document changed. Reload it before revising")
+        launch_model = refinement_request.refinement_model if refinement_request is not None else genesis_model
         launch = await prepare_routed_workflow_launch(
             workflow_id=body.workflow_id,
             app_id=app_id,
@@ -6192,12 +6214,11 @@ async def trigger_workflow(
             context_variables=body.context_variables or {},
             trigger_payload=trigger_payload,
             build_registry_id=build_registry_id,
-            source_chat_id=body.source_chat_id,
+            source_chat_id=launch_source_chat_id,
             **({"expected_baseline": ExpectedBuildBaseline(build_id=settings_selection.build_id, artifact_version_id=settings_selection.app_bundle_id)} if settings_selection else {}),
             **({"expected_baseline": document_expected_baseline} if document_expected_baseline is not None else {}),
             session_router=session_router,
-            **({"refinement_model": refinement_request.refinement_model}
-               if refinement_request is not None and refinement_request.refinement_model is not None else {}),
+            **({"refinement_model": launch_model} if launch_model is not None else {}),
             routing_contribution=(
                 TriggerRoutingContribution(
                     workflow_id=refinement_decision.workflow_id,

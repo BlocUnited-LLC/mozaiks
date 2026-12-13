@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
-import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js'
+import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 import { useNavigate } from 'react-router-dom'
 
 import HarnessDecisionCard from '../../ui/components/HarnessDecisionCard.jsx'
@@ -37,7 +37,6 @@ function ResumeDocument({ appId, descriptor }) {
 }
 
 function DocumentRevision({ descriptor, appId }) {
-  const { startWorkflow, starting, error: startError } = useWorkflowStart()
   const [request, setRequest] = useState('')
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(null)
@@ -47,6 +46,8 @@ function DocumentRevision({ descriptor, appId }) {
   const [cancelling, setCancelling] = useState(false)
   const active = useRef(null)
   const revision = descriptor.refinement
+  const scope = open && !pending ? JSON.stringify([revision.build_registry_id, revision.artifact_version_id]) : null
+  const { startWorkflow, starting, error: startError, modelPicker, needsModel } = useStudioWorkflowStart(scope)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -116,7 +117,7 @@ function DocumentRevision({ descriptor, appId }) {
   return <div className="space-y-3">
     {!currentProposal ? <p role="status">Another saved edit needs a decision. Return to its workspace before starting this revision.</p> : <>
       {!open && !result && <ActionButton disabled={!ready} onClick={() => setOpen(true)}>Revise this version</ActionButton>}
-      {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest}
+      {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest} modelPicker={modelPicker} submitDisabled={needsModel}
         title="Revise this version" description="Describe the change. The saved version and its exact inputs stay attached to this new revision."
         helperText="The workflow proposes a revision for review. Dependent build steps may need to run again."
         onSubmit={() => submit()} onDismiss={busy ? null : cancel} busy={busy} error={error || startError} submitLabel="Prepare revision" />}

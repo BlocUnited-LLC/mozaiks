@@ -117,7 +117,11 @@ async def select_studio_model(
         return requested
     default = _effective_default(policy, available)
     if default is None and available:
-        raise HTTPException(422, "Gemini is unavailable. Configure its provider key or choose an available model.")
+        raise HTTPException(422, detail={
+            "code": "studio_model_choice_required",
+            "message": "Gemini is unavailable. Configure its provider key or choose an available model.",
+            "models": [{"id": model, "label": studio_model_label(model)} for model in available],
+        })
     if default is None and (require_available or saved):
         raise HTTPException(422, "Configure an allowed model provider key before starting a build.")
     return default

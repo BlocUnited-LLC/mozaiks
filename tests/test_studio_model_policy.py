@@ -58,6 +58,8 @@ async def test_unavailable_configured_gemini_requires_explicit_choice(monkeypatc
     with pytest.raises(HTTPException, match="Gemini is unavailable") as error:
         await policy.select_studio_model(principal, None)
     assert error.value.status_code == 422
+    assert error.value.detail["code"] == "studio_model_choice_required"
+    assert error.value.detail["models"] == catalog["models"]
     assert await policy.select_studio_model(principal, "openai") == "openai"
 
 
