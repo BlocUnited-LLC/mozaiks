@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -88,10 +89,12 @@ def _supports_ag2_native_web_tools(
 ) -> bool:
     """Return whether AG2 native hosted web tools fit the active provider.
 
-    AG2's WebSearchTool/WebFetchTool are provider-native tool schemas, not
-    normal Python function tools. OpenAI Chat Completions rejects those schemas;
-    OpenAI Responses accepts them.
+    AG2 web tools use provider-specific schemas. The capped Studio gateway
+    and OpenAI Chat Completions accept only local function declarations here.
     """
+    if "MOZAIKS_JOURNEY_GATEWAY_BASE_URL" in os.environ:
+        # The capped Luna route funds text and local function calls only.
+        return False
 
     config = dict(llm_config or {})
     entry = ((config.get("config_list") or [{}])[0] or {})
@@ -972,7 +975,7 @@ async def create_agents(
         elif not auto_tool_call_enabled and agent_config.get("web_search"):
             logger.warning(
                 "[AGENTS] web_search requested for '%s' but skipped: provider-native "
-                "AG2 web tools require a supported Responses-style provider",
+                "web tools are unavailable on the selected route",
                 agent_name,
             )
 
@@ -992,7 +995,7 @@ async def create_agents(
         elif not auto_tool_call_enabled and agent_config.get("web_fetch"):
             logger.warning(
                 "[AGENTS] web_fetch requested for '%s' but skipped: provider-native "
-                "AG2 web tools require a supported Responses-style provider",
+                "web tools are unavailable on the selected route",
                 agent_name,
             )
 

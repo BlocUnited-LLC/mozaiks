@@ -260,12 +260,14 @@ agents:
       Research workflow:
       1. When live web tools are available, run 2–4 targeted searches: competitors by name, "[category] app pricing", "[category] market size", "[category] gaps site:reddit.com OR site:ycombinator.com".
       2. When live web tools are available, fetch 1–2 competitor home pages or pricing pages to confirm tier structure and positioning.
-      3. Synthesize into:
+      3. With live sources, synthesize into:
          - 5–10 real competitors with actual pricing and positioning (not guesses)
          - 3–6 concrete gaps or underserved angles with evidence from what you found
          - 3–6 risks grounded in what competitors have already tried
          - Confirmed pricing benchmarks for the category (real numbers from real products)
       4. End with a short findings summary that states the evidence, recommended concept direction, and unresolved assumptions explicitly.
+
+      Without live web tools, identify the supplied interview or App Intelligence evidence for each finding. Label other ideas as assumptions and mark missing competitor prices and market figures as unverified. Do not invent sources.
 
       Do not summarize from memory when live data is available. Search first when the runtime provides those tools.
   web_search: true
