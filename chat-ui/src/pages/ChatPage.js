@@ -426,8 +426,9 @@ const ChatPage = () => {
     return () => controller.abort();
   }, [loadingRunModelLabels]);
   const activeRunModelLabel = activeRunModel ? runModelLabels?.get(activeRunModel) || null : null;
+  const needsRefinementChoice = Boolean(chosenRefinementModel || refinementModels?.length);
   const waitingForRefinementModel = showRefinementModelPicker
-    && (!appCatalog || appCatalog.failed || (refinementModels.length > 0 && !refinementModel));
+    && (!appCatalog || appCatalog.failed || (needsRefinementChoice && !refinementModel));
   const showRefinementChoices = refinementModels?.length > 1
     || (refinementModels?.length === 1 && (!appCatalog.defaultModel || !refinementModel));
   const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (

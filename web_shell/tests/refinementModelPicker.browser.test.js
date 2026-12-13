@@ -312,6 +312,17 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await expect(select).toHaveValue('gemini');
     await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('gemini');
 
+    // An empty catalog must also hold a draft whose explicit model is gone.
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{default:null, models:[]}}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(page.getByText('No models available.')).toBeVisible();
+    await page.locator('textarea').fill('Keep the edit until my model returns');
+    await expect(send).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    await expect(page.locator('textarea')).toHaveValue('Keep the edit until my model returns');
+
     // A removed choice needs confirmation, even when the new catalog has a default.
     await page.evaluate(() => window.changeWorkflow('Other'));
     // A fresh review with a sole configured default can still start directly.
