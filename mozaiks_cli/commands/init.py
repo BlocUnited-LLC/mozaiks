@@ -450,10 +450,9 @@ def _current_mozaiks_version() -> str:
 
 def _env_example() -> str:
     return """# Mozaiks runtime
-# Builds need a Gemini key from a project with billing enabled, which Google
-# charges for the tokens it uses. A Free Tier project runs out of daily
-# requests partway through a build. Check your project:
-# https://aistudio.google.com/projects
+# A Gemini Free Tier key supports eligible calls within the project's model quota.
+# A full build may exceed it. Use a paid project only if you accept its charges.
+# Check your model quota at https://aistudio.google.com/rate-limit
 # Get a key: https://aistudio.google.com/api-keys
 GEMINI_API_KEY=
 LLM_PRIMARY_API_TYPE=google
@@ -508,10 +507,10 @@ Copy-Item .env.example .env
 ```
 
 Set `MONGO_URI` before running Studio. Set `GEMINI_API_KEY` before running real workflows.
-The default is Google `gemini-3.8-flash`. Use a key from a project with billing
-enabled in [Google AI Studio](https://aistudio.google.com/projects); Google charges
-that project for the tokens builds use. A **Free Tier** project runs out of daily
-requests partway through a build.
+The default is Google `gemini-3.8-flash`. For supported calls, use a
+[Google AI Studio Free Tier key](https://aistudio.google.com/api-keys).
+A full build may exceed your project's [model quota](https://aistudio.google.com/rate-limit).
+Use a paid project only if you accept its charges.
 [Google's API terms](https://ai.google.dev/gemini-api/terms) say how Google may use
 your inputs and outputs.
 

@@ -19,9 +19,9 @@ Copy-Item .env.example .env
 ```
 
 Set `MONGO_URI` before running Studio. The default workflow model is Google
-`gemini-3.8-flash`; set `GEMINI_API_KEY` before running workflows, using a key
-from a project with billing enabled. A Free Tier key runs out of daily requests
-partway through a build. Google's data terms apply.
+`gemini-3.8-flash`. Set `GEMINI_API_KEY` to a Free Tier project key for supported
+calls. A full build may exceed its model quota. Use a paid project only if the
+operator accepts its charges. Google's data terms apply.
 Other providers use `LLM_PRIMARY_API_TYPE`, `LLM_PRIMARY_MODEL`, and their API
 key in `.env`. Refinement models are configured separately in
 `app/config/refinement_policy.yaml`.
