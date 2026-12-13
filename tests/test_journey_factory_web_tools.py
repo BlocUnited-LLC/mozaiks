@@ -18,7 +18,16 @@ from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_
 from tests.factory_context import factory_context
 from tests.test_factory_auto_tool_acceptance import _payload_for, factory_manager  # noqa: F401
 from tests.test_journey_luna_responses import (
-    SETTLED, UPSTREAM, completed, launch_cli, loopback, meter, only_loopback, rows, wire, worker_environment,
+    SETTLED,
+    UPSTREAM,
+    completed,
+    launch_cli,
+    loopback,
+    meter,
+    only_loopback,  # noqa: F401 - registered as a pytest fixture
+    rows,
+    wire,
+    worker_environment,
 )
 
 OUTPUT_LIMIT = 4096
@@ -53,9 +62,11 @@ def concept_store(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp_path, factory_manager, concept_store, only_loopback):
+@pytest.mark.usefixtures("only_loopback")
+async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp_path, request, concept_store):
+    manager = request.getfixturevalue("factory_manager")
     for workflow in ("ValueEngine", "DesignDocs"):
-        assert not factory_manager.reload_workflow(workflow).get("error")
+        assert not manager.reload_workflow(workflow).get("error")
     _, value_models = load_workflow_structured_outputs("ValueEngine")
     _, design_models = load_workflow_structured_outputs("DesignDocs")
     blueprint = _payload_for(value_models["GapAnalysisAgent"])
@@ -97,13 +108,13 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 await _dispatch_agent_packet_output(
                     agent_name=agent_name, packet=packet, workflow_name="ValueEngine", chat_id="concept-chat",
                     app_id=context["app_id"], user_id="reader", context_bridge=bridge, structured_registry=value_models,
-                    auto_tool_agents=factory_manager.get_auto_tool_agents("ValueEngine"), wf_logger=logging.getLogger(__name__),
+                    auto_tool_agents=manager.get_auto_tool_agents("ValueEngine"), wf_logger=logging.getLogger(__name__),
                 )
 
             value = await network.AG2NetworkRunner().run(network.AG2NetworkRunnerRequest(
                 workflow_name="ValueEngine", app_id=context["app_id"], chat_id="concept-chat", agents=agents,
                 initial_agent_name="ResearchAgent", initial_message=BRIEF,
-                transition_rules=factory_manager.get_config("ValueEngine")["transition_graph"]["transition_rules"],
+                transition_rules=manager.get_config("ValueEngine")["transition_graph"]["transition_rules"],
                 context_variables=bridge.snapshot(), knowledge_store=MemoryKnowledgeStore(), agent_output_handler=dispatch,
                 max_turns=3, idle_timeout_seconds=20,
             ))
@@ -140,7 +151,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             assert design_context["concept_blueprint"] == blueprint and design_context["concept_overview"] == OVERVIEW
             designers = await create_agents("DesignDocs", context_variables=design_context)
             agents_to_close.append(designers)
-            design_entry = factory_manager.get_config("DesignDocs")
+            design_entry = manager.get_config("DesignDocs")
             assert design_entry["initial_agent"] == "DesignPackSelectionAgent"
             await designers[design_entry["initial_agent"]].ask(design_entry["initial_message"])
             await designers["DesignDocsAgent"].ask("Design the approved concept.")
@@ -154,6 +165,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                     assert body["text"]["format"]["strict"] is True
                 if schema in {"DesignPackSelection", "DesignDocsBundle"}:
                     assert OVERVIEW in body["instructions"]
+                    assert "Save books privately" in body["instructions"]
             assert rows(journal)[-1]["committed_nusd"] == len(received) * SETTLED
     finally:
         for agents in agents_to_close:
