@@ -404,7 +404,8 @@ def is_excluded_source_directory_path(path: str, *, policy: SourceScanPolicy | N
 
 
 def priority_for_source_path(path: str, *, policy: SourceScanPolicy | None = None) -> tuple[int, str]:
-    return _priority_for_path(path, policy or default_context_graph_scan_policy())
+    safe = safe_scan_relpath(path) or ""
+    return _priority_for_path(safe, policy or default_context_graph_scan_policy())
 
 
 def _iter_source_candidates(root: Path, policy: SourceScanPolicy) -> Iterable[Path]:
