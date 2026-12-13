@@ -219,21 +219,31 @@ Normal code pushes are fine. Public release actions are not.
 
 ## Paid Resources
 
+Mozaiks is pre-launch. Paid hosted infrastructure is stopped or not yet
+provisioned, so nothing bills before the product is live.
+
 Do not create, start or scale up anything that bills money unless the
 maintainer approved that specific resource and its expected cost. This covers
-cloud resources of any kind (compute, databases, CDN or Front Door profiles,
-registries, storage, domains), paid plans and add-ons, and provider top-ups.
-It applies to short-lived probes and test resources too: on 2026-12-06 agent
-probes created eight Azure Front Door Standard profiles that were billed
-before anyone deleted them.
+cloud resources of any kind (compute, databases, caches, registries, storage,
+CDN or Front Door profiles, domains), paid plans and add-ons, and provider
+top-ups. It applies to short-lived probes and test resources too: on
+2026-12-06 agent probes created eight Azure Front Door Standard profiles that
+were billed before anyone deleted them.
 
-- Read-only inspection (list, show, cost and usage queries) is fine.
+- Read-only inspection (list, show, cost and usage queries) is fine, and so
+  is this public repository's CI.
 - Prefer local emulation (Docker, a local database) or an approved resource
   that already exists.
+- Do not make a paid service a requirement. Redis stays optional, so
+  `REDIS_URL` is never a required value. Staging and production Azure URLs,
+  including the Front Door placeholder `fd-mozaiks-endpoint-*.azurefd.net`,
+  are not live endpoints.
 - When a task needs a new paid resource, describe it with its expected cost
-  and stop. The maintainer decides.
-- An approval covers the named resource and the stated cost, not later ones.
-  Delete what you created when the task ends, and say so in the handoff.
+  and stop. The maintainer decides. An approval covers only the named
+  resource and the stated cost.
+- Delete temporary probes and test resources you created when the task ends,
+  and say so in the handoff. A resource approved for continued use follows
+  the lifecycle the maintainer approved.
 - Paid model calls follow the same rule. Run paid live builds or evaluations
   only on a budget the maintainer approved, and stop at its cap.
 
