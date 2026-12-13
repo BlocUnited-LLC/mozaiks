@@ -1,12 +1,4 @@
-"""AppPlanAgent persistent projects/tasks planning smoke tests.
-
-Live LLM mode is manual only:
-    python scripts/smoke_appplan_persistent_projects.py
-    python scripts/smoke_appplan_persistent_projects.py --save-fixture
-
-Fixture replay is CI-compatible and skips until
-tests/fixtures/appplan_persistent_projects_output.json exists.
-"""
+"""Verify the checked projects plan, prompt hooks, and Factory validation."""
 
 from __future__ import annotations
 
@@ -57,17 +49,6 @@ def _task_text(plan: dict[str, Any]) -> str:
                 chunks.append(str(task[key]))
         chunks.extend(str(path) for path in task.get("owned_paths") or [])
     return "\n".join(chunks)
-
-
-@pytest.mark.skip(
-    reason=(
-        "Live LLM test is manual. Run: "
-        "python scripts/smoke_appplan_persistent_projects.py --save-fixture"
-    )
-)
-class TestLiveAppPlanPersistentProjectsRun:
-    def test_live_run_placeholder(self) -> None:
-        raise AssertionError("Run the smoke script manually instead of CI.")
 
 
 def test_app_build_plan_accepts_persistence_contract_task() -> None:
@@ -132,13 +113,6 @@ def test_appplan_prompt_injects_persistence_contract_for_planning() -> None:
     assert "data/contract.json" in agent.system_message
 
 
-@pytest.mark.skipif(
-    not FIXTURE_PATH.exists(),
-    reason=(
-        "Fixture not present. Generate with: "
-        "python scripts/smoke_appplan_persistent_projects.py --save-fixture"
-    ),
-)
 class TestAppPlanPersistentProjectsFixtureReplay:
     @pytest.fixture(autouse=True)
     def _load(self) -> None:

@@ -364,34 +364,33 @@ const ChatPage = () => {
 
   const defaultWorkflow = resolveWorkflow(urlWorkflowName) || '';
   const [currentWorkflowName, setCurrentWorkflowName] = useState(defaultWorkflow);
-  const [refinementModels, setRefinementModels] = useState(null);
+  const [refinementCatalog, setRefinementCatalog] = useState(null);
   const [refinementModelsAttempt, setRefinementModelsAttempt] = useState(0);
-  const [refinementModel, setRefinementModel] = useState('');
+  const [chosenRefinementModel, setChosenRefinementModel] = useState('');
+  const refinementModels = refinementCatalog?.models;
+  const refinementModel = chosenRefinementModel || refinementCatalog?.defaultModel || '';
   const [boundChatModels, setBoundChatModels] = useState(() => new Map());
   const refinementModelRef = useRef('');
+  refinementModelRef.current = refinementModel;
   const submittedRefinementModelRef = useRef(null);
   const showRefinementModelPicker = conversationMode === 'workflow' && currentWorkflowName === 'AppReview';
   useEffect(() => {
     if (!showRefinementModelPicker) return undefined;
     const controller = new AbortController();
-    setRefinementModels(null);
+    setRefinementCatalog(null);
     authFetch('/api/studio/refinement/models', { signal: controller.signal })
       .then(response => response.ok ? response.json() : null)
       .then(policy => {
         if (controller.signal.aborted) return;
         const models = Array.isArray(policy?.models) ? policy.models : [];
-        const selected = models.some(model => model.id === refinementModelRef.current)
-          ? refinementModelRef.current
-          : models.some(model => model.id === policy?.default) ? policy.default : models[0]?.id || '';
-        setRefinementModels(models);
-        setRefinementModel(selected);
-        refinementModelRef.current = selected;
+        const defaultModel = models.find(model => model.id === policy?.default)?.id || '';
+        setChosenRefinementModel(previous => models.some(model => model.id === previous) ? previous : '');
+        setRefinementCatalog({models, defaultModel});
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setRefinementModels([]);
-          setRefinementModel('');
-          refinementModelRef.current = '';
+          setChosenRefinementModel('');
+          setRefinementCatalog({models: [], defaultModel: ''});
         }
       });
     return () => controller.abort();
@@ -420,15 +419,17 @@ const ChatPage = () => {
     return () => controller.abort();
   }, [loadingRunModelLabels]);
   const activeRunModelLabel = activeRunModel ? runModelLabels?.get(activeRunModel) || null : null;
-  const refinementModelPicker = showRefinementModelPicker && refinementModels?.length > 1 ? (
+  const waitingForRefinementModel = showRefinementModelPicker
+    && (!refinementCatalog || (refinementModels.length > 0 && !refinementModel));
+  const showRefinementChoices = refinementModels?.length > 1
+    || (refinementModels?.length === 1 && !refinementCatalog.defaultModel);
+  const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (
     <ModelSelect
       value={refinementModel}
       disabled={loading || Boolean(pendingHarnessDecision)}
-      onChange={value => {
-        refinementModelRef.current = value;
-        setRefinementModel(value);
-      }}
+      onChange={setChosenRefinementModel}
     >
+      {!refinementModel && <option value="" disabled>Choose a model</option>}
       {refinementModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
     </ModelSelect>
   ) : showRefinementModelPicker && refinementModels?.length === 0 ? (
@@ -437,7 +438,7 @@ const ChatPage = () => {
       <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
     </span>
   ) : showRefinementModelPicker && refinementModels?.length === 1 ? (
-    // A single available model is sent with the refinement without offering a choice.
+    // The only available model is the configured default.
     null
   ) : loadingRunModelLabels ? (
     <span role="status" className="text-xs text-muted-foreground">Loading model…</span>
@@ -6245,7 +6246,7 @@ const ChatPage = () => {
       transportType={transportType}
       workflowName={currentWorkflowName}
       modelPicker={refinementModelPicker || workflowModel.picker}
-      modelSaving={workflowModel.saving || (showRefinementModelPicker && refinementModels === null)}
+      modelSaving={workflowModel.saving || waitingForRefinementModel}
       composerValue={composerDraft}
       onComposerChange={changeDraft}
       rejectedDraft={recoveredWorkflowDraft}
@@ -6487,7 +6488,7 @@ const ChatPage = () => {
         transportType={transportType}
         workflowName={currentWorkflowName}
         modelPicker={refinementModelPicker || workflowModel.picker}
-        modelSaving={workflowModel.saving || (showRefinementModelPicker && refinementModels === null)}
+        modelSaving={workflowModel.saving || waitingForRefinementModel}
         composerValue={composerDraft}
         onComposerChange={changeDraft}
         rejectedDraft={recoveredWorkflowDraft}

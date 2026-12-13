@@ -24,6 +24,11 @@
 .pkg-venv/
 __pycache__/
 *.py[cod]
+# Unprefixed patterns match only at the context root. Bytecode that a host
+# backend or test run writes under the copied packages would otherwise change
+# the COPY layers and force a full rebuild of an unchanged checkout.
+**/__pycache__/
+**/*.py[cod]
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/

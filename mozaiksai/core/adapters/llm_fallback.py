@@ -32,8 +32,10 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -178,6 +180,8 @@ def configured_default_model(api_type: str) -> str | None:
 
 
 def require_active_model(model: str) -> None:
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("A nonempty model is required for the selected provider")
     model_id = model.strip().lower()
     if model_id == "gpt-5-nano" or model_id.startswith("gpt-5-nano-"):
         raise ValueError(
@@ -191,6 +195,72 @@ MODEL_API_KEY_ENV_NAMES: dict[str, tuple[str, ...]] = {
     "openai": ("LLM_PRIMARY_API_KEY", "OPENAI_API_KEY"),
     "ollama": (),
 }
+
+
+def _supported_provider(value: Any) -> str:
+    api_type = value.strip().lower() if isinstance(value, str) else ""
+    if api_type not in MODEL_API_KEY_ENV_NAMES:
+        raise ValueError("Unsupported LLM provider api_type")
+    return api_type
+
+
+def journey_headers() -> dict[str, str]:
+    """Every Responses send in a qualified Studio inherits the original grant."""
+    if "MOZAIKS_JOURNEY_GATEWAY_BASE_URL" not in os.environ:
+        return {}
+    grant_id = os.getenv("MOZAIKS_JOURNEY_ALLOWANCE_ID", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", grant_id):
+        raise ValueError("Journey workers require the original authorized allowance ID")
+    return {"X-Mozaiks-Journey-Instance": grant_id}
+
+
+def journey_responses_base_url(
+    provider: Mapping[str, Any], *, responses: bool, configured_url: str | None, provider_count: int,
+) -> str | None:
+    """In an isolated acceptance worker, require the selected route and its local credential."""
+    pinned = os.getenv("MOZAIKS_JOURNEY_GATEWAY_BASE_URL")
+    if pinned is None:
+        return configured_url
+    parsed = urlsplit(pinned)
+    if (parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "::1") or not parsed.port
+            or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
+            or parsed.path.rstrip("/") != "/v1"):
+        raise ValueError("journey provider gateway requires a loopback /v1 endpoint")
+    local_token = os.getenv("JOURNEY_GATEWAY_TOKEN")
+    expected_model = os.getenv("LLM_PRIMARY_MODEL")
+    if (provider_count != 1 or not expected_model or provider.get("model") != expected_model
+            or provider.get("api_type", "openai") != "openai" or responses is not True
+            or not local_token or provider.get("api_key") != local_token or os.getenv("JOURNEY_UPSTREAM_OPENAI_API_KEY")):
+        raise ValueError("journey worker requires one approved Responses model and its local gateway token")
+    if any(os.getenv(key) for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")):
+        raise ValueError("journey workers require direct loopback transport")
+    pinned = pinned.rstrip("/")
+    routes = (configured_url, provider.get("api_base"), provider.get("base_url"), os.getenv("OPENAI_BASE_URL"),
+              os.getenv("CAPABILITY_LLM_API_BASE"), os.getenv("LLM_PRIMARY_BASE_URL"))
+    if any(value and (not isinstance(value, str) or value.rstrip("/") != pinned) for value in routes):
+        raise ValueError("provider configuration conflicts with the pinned journey gateway")
+    return pinned
+
+
+def apply_journey_output_limit(options: dict[str, Any]) -> None:
+    """Bound both workflow and flat refinement profiles in an isolated Responses worker."""
+    if os.getenv("MOZAIKS_JOURNEY_GATEWAY_BASE_URL") is None:
+        return
+    try:
+        maximum = int(os.environ["LLM_MAX_TOKENS"])
+    except (KeyError, ValueError):
+        raise ValueError("journey workers require a positive LLM_MAX_TOKENS") from None
+    value = options.setdefault("max_output_tokens", maximum)
+    if type(value) is not int or not 16 <= value <= maximum:
+        raise ValueError("Responses output limit exceeds the journey allowance or is invalid")
+
+
+def resolve_response_storage(value: Any) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError("OpenAI Responses store must be a boolean")
+    return value
 
 
 def _optional_secret(env_name: str) -> str:
@@ -218,9 +288,9 @@ def resolve_model_api_key(
     provider calls exclude the primary provider's generic key handle. Ollama
     needs no key.
     """
+    names = MODEL_API_KEY_ENV_NAMES[_supported_provider(api_type)]
     if explicit_key:
         return explicit_key
-    names = MODEL_API_KEY_ENV_NAMES.get(api_type, MODEL_API_KEY_ENV_NAMES["openai"])
     for env_name in names:
         if env_name == "LLM_PRIMARY_API_KEY" and not include_primary_key:
             continue
@@ -245,8 +315,6 @@ def build_fallback_config_list(
     fallback_models: list[str] | None = None,
     fallback_api_keys: list[str] | None = None,
     fallback_base_urls: list[str] | None = None,
-    temperature: float | None = None,
-    timeout: int | None = None,
     include_primary_key: bool = True,
 ) -> list[dict[str, Any]]:
     """Build an AG2-compatible ``config_list`` with a primary model and fallbacks.
@@ -272,9 +340,9 @@ def build_fallback_config_list(
     fallback_enabled = _env("LLM_FALLBACK_ENABLED", "true").lower() != "false"
 
     # ---- Primary ----
-    resolved_api_type = (primary_api_type or _env("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE)).lower()
-    if resolved_api_type not in MODEL_API_KEY_ENV_NAMES:
-        raise ValueError("Unsupported LLM provider api_type")
+    resolved_api_type = _supported_provider(
+        primary_api_type or _env("LLM_PRIMARY_API_TYPE", DEFAULT_LLM_API_TYPE)
+    )
     resolved_primary = (
         primary_model or _env("LLM_PRIMARY_MODEL") or configured_default_model(resolved_api_type)
         or DEFAULT_MODELS_BY_API_TYPE.get(resolved_api_type)
@@ -366,15 +434,21 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     in the first ``config_list`` entry.  Supported api_type values:
 
     - ``"openai"`` (default) → ``OpenAICompletionsConfig``
-    - ``"google"``           → ``GeminiConfig``  (Google AI Studio free tier or Vertex AI)
+    - ``"google"``           → ``RetryingGeminiConfig``  (Google AI Studio)
     - ``"anthropic"``        → ``AnthropicConfig``
     - ``"ollama"``           → ``OllamaConfig``  (local inference)
 
-    Any unrecognised api_type falls through to ``OpenAICompletionsConfig``.
+    An omitted provider selects OpenAI. An unsupported provider raises before client creation.
 
     Explicit output/retry limits use the provider's native AG2 field names.
     Provider-entry values override shared defaults. Unsupported, ambiguous,
     or invalid limit declarations fail before constructing a provider client.
+
+    Every provider SDK backs off and retries a busy or failing provider inside
+    one AG2 attempt: OpenAI and Anthropic through AG2's own ``max_retries``,
+    Gemini through google-genai's retry policy, which AG2 1.4.1 cannot set
+    (``RetryingGeminiConfig``, ``AG2-WP-018``). For Gemini, ``max_retries`` is
+    the number of SDK re-sends; omitted, it is two, as for OpenAI and Anthropic.
 
     Provider calls do not stream unless ``streaming`` is set: no Mozaiks
     consumer reads provider chunks, and AG2's ``RetryMiddleware`` cannot repeat
@@ -384,11 +458,15 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
     if not config_list:
         raise ValueError("llm_config has no config_list entries")
     entry = config_list[0]
-    api_type = (entry.get("api_type") or "openai").lower()
-    model = entry.get("model") or "gpt-4o-mini"
+    api_type = _supported_provider(entry.get("api_type", "openai"))
+    model = entry.get("model")
     require_active_model(model)
     api_key = entry.get("api_key") or None
-    base_url = entry.get("base_url") or None
+    use_responses = llm_config.get(
+        "use_responses_api", llm_config.get("responses_api", entry.get("use_responses_api", entry.get("responses_api", False))),
+    )
+    base_url = journey_responses_base_url(entry, responses=use_responses, configured_url=entry.get("base_url") or None,
+                                         provider_count=len(config_list))
     temperature = llm_config.get("temperature")
     streaming_raw = llm_config.get("streaming")
     streaming = False if streaming_raw is None else bool(streaming_raw)
@@ -403,20 +481,38 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
         raise ValueError("thinking_level is only supported by the Gemini model configuration")
 
     if api_type == "google":
-        from ag2.config import GeminiConfig  # type: ignore[attr-defined]
+        from mozaiksai.core.adapters.gemini_retry import RetryingGeminiConfig, gemini_retry_options
+
+        limits = _model_call_limits(llm_config, entry, ("max_output_tokens", "max_retries"))
+        retry_options = gemini_retry_options(limits.pop("max_retries", None))
         kwargs: dict[str, Any] = {
             "model": model,
             "api_key": api_key,
             "temperature": temperature,
             "streaming": streaming,
-            **_model_call_limits(llm_config, entry, ("max_output_tokens",)),
+            **limits,
         }
+        if "max_output_tokens" in kwargs:
+            # The SDK otherwise follows a continuation token with another billable request.
+            kwargs["automatic_continuation"] = False
+        api_version = entry.get("api_version", llm_config.get("api_version"))
+        if api_version is None and not _env("GOOGLE_GENAI_API_VERSION"):
+            model_id = model.removeprefix("models/")
+            beta_alias = model_id.startswith("gemini-") and (
+                model_id.endswith("-latest") or "preview" in model_id.split("-")
+            )
+            if model_id == DEFAULT_LLM_MODEL or beta_alias:
+                api_version = "v1beta"
+        if api_version is not None:
+            if api_version not in ("v1", "v1beta"):
+                raise ValueError("Gemini api_version must be v1 or v1beta")
+            kwargs["api_version"] = api_version
         thinking_level = entry["thinking_level"] if "thinking_level" in entry else llm_config.get("thinking_level")
         if thinking_level is not None:
             if not isinstance(thinking_level, str) or thinking_level not in {"low", "medium", "high"}:
                 raise ValueError("thinking_level must be low, medium, or high")
             kwargs["thinking_level"] = thinking_level
-        # AG2 1.3 exposes an httpx client for Gemini rather than a timeout
+        # AG2 exposes an HTTP client for Gemini rather than a timeout
         # field. Caller-supplied clients remain caller-owned; workflow configs
         # get a client using the shared AG2 timeout's seconds unit.
         http_client = llm_config.get("http_client")
@@ -444,7 +540,7 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             kwargs["response_modalities"] = llm_config["response_modalities"]
         if llm_config.get("image_config") is not None:
             kwargs["image_config"] = llm_config["image_config"]
-        return GeminiConfig(**kwargs)
+        return RetryingGeminiConfig(**kwargs, retry_options=retry_options)
     if api_type == "anthropic":
         from ag2.config import AnthropicConfig  # type: ignore[attr-defined]
         kwargs = {
@@ -467,13 +563,9 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             "streaming": streaming,
             **_model_call_limits(llm_config, entry, ("max_tokens",)),
         }
-        # AG2 1.2.2 inherits the Files API rejection stub, which mypy treats as abstract.
-        return OllamaConfig(**kwargs)  # type: ignore[abstract]
-    # openai / azure / default
-    use_responses = llm_config.get(
-        "use_responses_api", llm_config.get("responses_api", entry.get("use_responses_api", entry.get("responses_api", False))),
-    )
-    if api_type == "openai" and use_responses:
+        return OllamaConfig(**kwargs)
+
+    if use_responses:
         from ag2.config import OpenAIResponsesConfig
 
         response_kwargs: dict[str, Any] = {
@@ -487,7 +579,11 @@ def llm_config_to_ag2_config(llm_config: dict[str, Any]) -> Any:
             response_kwargs["timeout"] = timeout
         if temperature is not None:
             response_kwargs["temperature"] = temperature
-        for key in ("max_tool_calls", "parallel_tool_calls", "store", "reasoning"):
+        if headers := journey_headers():
+            response_kwargs["default_headers"] = headers
+        apply_journey_output_limit(response_kwargs)
+        response_kwargs["store"] = resolve_response_storage(llm_config.get("store", entry.get("store")))
+        for key in ("max_tool_calls", "parallel_tool_calls", "reasoning"):
             if key in llm_config:
                 response_kwargs[key] = llm_config[key]
             elif key in entry:
@@ -516,6 +612,7 @@ __all__ = [
     "DEFAULT_MODELS_BY_API_TYPE",
     "MODEL_API_KEY_ENV_NAMES",
     "resolve_model_api_key",
+    "resolve_response_storage",
     "build_fallback_config_list",
     "llm_config_to_ag2_config",
     "resolve_structured_output_mode",

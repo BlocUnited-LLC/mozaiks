@@ -30,6 +30,14 @@
 .PARAMETER SkipBackendWait
     Start the frontend immediately after launching the backend terminal.
 
+.PARAMETER SkipValidatorImage
+    Do not build or check the local image generated apps are tested in.
+    Without one, app builds end unverified and cannot be exported. A
+    MOZAIKS_APP_RUNTIME_IMAGE_ID already set in the shell or .env still applies.
+    By default, when no ID is set there, the image is built from this checkout
+    before the backend starts (see validator-image.ps1): seconds when nothing
+    changed, several minutes the first time or after an update.
+
 .EXAMPLE
     .\scripts\run-studio.ps1
 
@@ -48,11 +56,14 @@ param(
     [int]$BackendReadyTimeoutSeconds = 90,
     [switch]$ForceStop,
     [switch]$SkipInfra,
-    [switch]$SkipBackendWait
+    [switch]$SkipBackendWait,
+    [switch]$SkipValidatorImage
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+. "$ScriptDir/validator-image.ps1"
+. "$ScriptDir/listening-ports.ps1"
 
 $_pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
 $shellExe = if ($_pwsh) { $_pwsh.Source } else { $null }
@@ -103,21 +114,6 @@ function Wait-ForHttpOk {
     throw "$Name readiness timed out."
 }
 
-function Get-ListeningProcessIds {
-    param([int]$LocalPort)
-
-    $procIds = @()
-    try {
-        $procIds = Get-NetTCPConnection -State Listen -LocalPort $LocalPort -ErrorAction Stop |
-            Select-Object -ExpandProperty OwningProcess -Unique
-    } catch {
-        $lines = netstat -ano | Select-String ":$LocalPort\s+.*LISTENING"
-        $procIds = $lines | ForEach-Object { ($_ -split '\s+')[-1] } | Sort-Object -Unique
-    }
-
-    return $procIds | Where-Object { $_ -and $_ -ne 0 } | ForEach-Object { [int]$_ }
-}
-
 function Stop-ListeningPorts {
     param([int[]]$Ports)
 
@@ -165,6 +161,20 @@ if ($AppWorkspacePath) { $backendCmd += " -AppWorkspacePath $(Quote-PowerShellAr
 if ($ForceStop) {
     Stop-ListeningPorts -Ports @($BackendPort, $FrontendPort)
     Clear-PreviousRunFiles
+}
+
+# Resolved here, before the backend's readiness wait starts, so a first build
+# that takes minutes cannot time that wait out.
+if ($SkipValidatorImage) {
+    Write-Host "[studio] App test image skipped: app builds end unverified unless MOZAIKS_APP_RUNTIME_IMAGE_ID is set." -ForegroundColor Yellow
+    $backendCmd += " -SkipValidatorImage"
+} else {
+    $validatorImageId = Resolve-ValidatorImage -RepoRoot (Split-Path -Parent $ScriptDir) -LogPrefix "[studio]"
+    if ($validatorImageId) {
+        $backendCmd += " -ValidatorImageId $(Quote-PowerShellArgument $validatorImageId)"
+    } else {
+        $backendCmd += " -SkipValidatorImage"
+    }
 }
 
 Write-Host "[studio] Opening backend terminal (port $BackendPort)..." -ForegroundColor Cyan

@@ -2419,36 +2419,26 @@ router's. This is current truthful behavior, documented by the smoke.
 - `BuildRecordStore` — returns a synthetic CRM build record pointing to the temp dir
 - `carry_forward_decisions` — fixture (settings/notifications=reuse, contacts/pipeline=drop)
 
-**Distinction from full live LLM benchmark:** this smoke does not call any
-language model. It validates the routing, context seeding, auto-extraction, and
-preservation pipeline deterministically. For live AppPlanAgent quality
-validation, see the live benchmark below.
+## Offline Factory planning replays
 
----
+Both developer commands require an explicit replay flag and output limit. They
+use the checked plans, the installed OpenAI Responses client and an in-memory
+HTTP transport. The requests use `gpt-6-luna` with medium reasoning. Replay
+reads the original recordings without modifying them and works without an API key.
 
-## Live LLM Conceptual Replan Benchmark
+```bash
+python scripts/smoke_appplan_persistent_projects.py --replay --max-output-tokens 8192
+python scripts/smoke_live_conceptual_replan.py --replay --max-output-tokens 8192
+```
 
-A single-agent live benchmark that validates end-to-end AppPlanAgent reasoning
-for a conceptual_replan scenario using a real OpenAI model.
-
-**What is live:**
-
-- `RefinementTriggerRouteResolver` with real refinement harness (routing deterministic, no LLM)
-- `AppPlanAgent` called directly via OpenAI with conceptual_replan context injected
-- `resolve_carry_forward_preservation` Phase 7A with the LLM's actual `carry_forward_decisions`
-
-**What is stubbed:**
-
-- Change classifier — `_DeterministicChangeClassifier(change_class="core")`
-- `BuildRecordStore` — synthetic CRM build record + temp dir
-
-This is a single-agent benchmark, not a full `ValueEngine → AppGenerator` workflow sequence run.
-
-**Scenario:** CRM → Marketplace pivot. Prior modules: contacts, pipeline, settings, notifications.
-The LLM must not blindly reuse all candidates — domain-generic modules (settings, notifications)
-should be reused; CRM-specific modules (contacts, pipeline) should be dropped or regenerated.
-
-**17 required assertions:**
+The persistent-projects replay applies the current Factory prompt hooks and
+validates the checked plan against the approved data contract and persistence
+rules. The CRM-to-marketplace replay builds a request from the current
+AppPlanAgent role, runs the refinement router with a deterministic classifier,
+and applies the recorded decisions to a temporary CRM workspace through
+`resolve_carry_forward_preservation`. Its 17 checks cover the route, the
+recorded plan and the files the current preservation code retains. The replay also
+compares the generated workspace with the expected file contents.
 
 | # | Assertion |
 |---|-----------|
@@ -2462,28 +2452,21 @@ should be reused; CRM-specific modules (contacts, pipeline) should be dropped or
 | 8 | `notifications` → `reuse` or `adapt` (domain-generic) |
 | 9 | `contacts` → `drop` or `regenerate` (CRM-specific) |
 | 10 | `pipeline` → `drop` or `regenerate` (CRM-specific) |
-| 11 | Marketplace-oriented modules appear in capability_packs |
-| 12 | `carry_forward_report` exists (Phase 7A ran) |
-| 13 | `preserved_paths` only Phase 7A allowlisted files |
+| 11 | The serialized plan includes marketplace-oriented terms |
+| 12 | Phase 7A loaded the prior CRM workspace |
+| 13 | The report lists exactly the six expected files from settings and notifications |
 | 14 | No backend Python in `preserved_paths` |
 | 15 | No `runtime_extensions.yaml` in `preserved_paths` |
 | 16 | No custom React in `preserved_paths` |
 | 17 | `carry_forward_report` shape valid |
 
-**Live benchmark.** Use a qualified provider route with an explicit approved
-output limit and the existing spending controls. Fixture replay is available
-independently of live qualification.
-
-**Running the fixture replay tests (no API key required):**
+The former direct, single-agent model-quality benchmark is retired. For live
+Factory build or revision acceptance, use the isolated Studio journey with its
+approved model, explicit spending limits and receipt reconciliation. Both replay
+commands print the operator guide's path with `--help`. To inspect the gateway
+and driver options, run
 
 ```bash
-python -m pytest tests/test_live_conceptual_replan_benchmark.py -v
+python scripts/journey_provider_meter.py serve --help
+python scripts/live_journey_driver.py --help
 ```
-
-**Common failure modes:**
-
-- `carry_forward_decisions is NoneType` — model ignored the requirement; check prompt injection
-- `settings not in carry_forward_decisions` — model renamed the module_id; prompt must list exact IDs
-- `contacts decision=reuse` — model blindly reused; check carry_forward_classification hints in prompt
-- `preserved_paths contains backend Python` — Phase 7A allowlist is too permissive; inspect `_PHASE_7A_MODULE_ALLOWLIST`
-- `OPENAI_API_KEY quota exceeded` — fund the account or use a different API key

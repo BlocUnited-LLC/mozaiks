@@ -326,3 +326,83 @@ async def test_anthropic_large_output_budget_reaches_the_provider_without_stream
 
     assert reply.body == "Done."
     assert [(body.get("stream"), body["max_tokens"]) for body in requests] == [(None, 32000)]
+
+
+def test_every_gemini_config_carries_the_sdk_retry_policy() -> None:
+    from mozaiksai.core.adapters.gemini_retry import RetryingGeminiConfig
+
+    gemini = {"config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "test-key"}]}
+    config = llm_config_to_ag2_config(gemini)
+
+    assert isinstance(config, RetryingGeminiConfig)
+    # Two re-sends, the budget AG2 gives OpenAI and Anthropic; 429 is never re-sent.
+    assert config.retry_options.attempts == 3
+    assert config.retry_options.http_status_codes == [408, 500, 502, 503, 504]
+    assert llm_config_to_ag2_config({**gemini, "max_retries": 0}).retry_options.attempts == 1
+    assert llm_config_to_ag2_config({**gemini, "max_retries": 3}).retry_options.attempts == 4
+    entry_override = {"config_list": [{**gemini["config_list"][0], "max_retries": 1}], "max_retries": 4}
+    assert llm_config_to_ag2_config(entry_override).retry_options.attempts == 2
+    copied = config.copy(temperature=0.5)
+    assert isinstance(copied, RetryingGeminiConfig) and copied.retry_options == config.retry_options
+
+
+@pytest.mark.asyncio
+async def test_sustained_gemini_high_demand_backs_off_inside_each_ag2_attempt() -> None:
+    """Batch 7 run 92: three back-to-back sends all met the same spike."""
+    import time
+    from itertools import pairwise
+
+    from google.genai import types
+    from google.genai.errors import ServerError
+
+    from mozaiksai.core.adapters.gemini_retry import RETRYABLE_HTTP_STATUSES, RetryingGeminiConfig
+
+    sent: list[float] = []
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        sent.append(time.monotonic())
+        return httpx.Response(503, json=_HIGH_DEMAND)
+
+    config = RetryingGeminiConfig(
+        model="gemini-3.8-flash", api_key="test-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(busy)),
+        retry_options=types.HttpRetryOptions(
+            attempts=3, initial_delay=0.05, max_delay=1, exp_base=2, jitter=0,
+            http_status_codes=list(RETRYABLE_HTTP_STATUSES),
+        ),
+    )
+    agent = Agent("DesignDocsAgent", prompt="Design the app.", config=config,
+                  middleware=[RetryMiddleware(max_retries=2)])
+
+    with pytest.raises(ServerError, match="UNAVAILABLE"):
+        await agent.ask("Design it.")
+
+    # Three google-genai sends inside each of AG2's three attempts.
+    assert len(sent) == 9
+    gaps = [later - earlier for earlier, later in pairwise(sent)]
+    for attempt in range(3):
+        first_wait, second_wait = gaps[3 * attempt], gaps[3 * attempt + 1]
+        assert first_wait >= 0.04 and second_wait >= 0.08
+
+
+@pytest.mark.asyncio
+async def test_a_backed_off_gemini_retry_keeps_the_callers_client_and_timeout() -> None:
+    # The retry policy travels per request; the client's httpx client and timeout must survive it.
+    read_timeouts: list[float] = []
+
+    def busy_then_done(request: httpx.Request) -> httpx.Response:
+        read_timeouts.append(request.extensions["timeout"]["read"])
+        if len(read_timeouts) == 1:
+            return httpx.Response(503, json=_HIGH_DEMAND)
+        return httpx.Response(200, json=_gemini_reply("Done."))
+
+    model_config = llm_config_to_ag2_config({
+        "config_list": [{"api_type": "google", "model": "gemini-3.8-flash", "api_key": "test-key"}],
+        "http_client": httpx.AsyncClient(timeout=47, transport=httpx.MockTransport(busy_then_done)),
+    })
+
+    # No RetryMiddleware: the second send can only be google-genai's.
+    reply = await Agent("Writer", prompt="Write it.", config=model_config).ask("Write it.")
+
+    assert reply.body == "Done."
+    assert read_timeouts == [47, 47]

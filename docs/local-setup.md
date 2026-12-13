@@ -26,7 +26,9 @@ checkout installed, use a separate workspace environment as described under
 Studio requires MongoDB at startup. Docker Desktop is not required when you use
 MongoDB Atlas or a native local MongoDB server, but the repo convenience scripts
 start Docker Compose infra by default. If you already have MongoDB available,
-set `MONGO_URI` and launch repo scripts with `-SkipInfra`.
+set `MONGO_URI` and launch repo scripts with `-SkipInfra`. Generated apps are
+tested in a local Docker image, so without Docker app builds end unverified and
+cannot be exported.
 
 !!! tip "Want the full stack — MongoDB + Keycloak + app — all in one command?"
     Use the Docker Compose stack in `infra/compose/`. See the
@@ -123,9 +125,10 @@ Set the minimum required environment:
     ```
 
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
-For no-cost testing, use a key from a project shown as **Free Tier** in
-[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
-Google applies the project’s billing tier. The same model can incur charges on a paid project.
+For a free-only setup, configure a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys)
+and allow only Gemini in Studio's workspace model settings. Supported calls use the
+project's model quota. A full build can exceed it. Use a paid project only if you
+accept its charges. See [model configuration and measured build usage](model-configuration.md#local-oss-setup).
 If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
 `MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
 behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).
@@ -160,6 +163,15 @@ Start the repo development Studio from Windows PowerShell:
 The script opens the backend in a separate terminal, waits for
 `http://localhost:8000/api/shell-config`, then starts the Vite frontend in the
 current terminal.
+
+Before the backend starts, the script builds the image that generated apps are
+tested in (`infra/docker/Dockerfile.preview`, tagged `mozaiks-sandbox:local`)
+from this checkout and starts the backend with its ID in
+`MOZAIKS_APP_RUNTIME_IMAGE_ID`. This needs Docker Desktop. The first build, or
+the first after an update, takes several minutes; later starts take seconds. An
+ID already set in your shell or `.env` is used instead, and `-SkipValidatorImage`
+skips the build. Without an image, app builds end unverified and cannot be
+exported.
 
 If Docker Desktop is not running because you are using MongoDB another way:
 

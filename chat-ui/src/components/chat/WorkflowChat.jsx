@@ -104,8 +104,8 @@ function WorkflowConversation({
   transcriptLabel,
 }) {
   const [chatId, setChatId] = useState(null);
-  const [runModels, setRunModels] = useState(null);
-  const [runModel, setRunModel] = useState('');
+  const [runCatalog, setRunCatalog] = useState(null);
+  const [chosenRunModel, setChosenRunModel] = useState('');
   const [runModelError, setRunModelError] = useState('');
   const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
   const [requestedRunModel, setRequestedRunModel] = useState(null);
@@ -187,8 +187,8 @@ function WorkflowConversation({
   useEffect(() => {
     if (!chooseRunModel || !resolvedAppId || !workflow || !userId) return undefined;
     const controller = new AbortController();
-    setRunModels(null);
-    setRunModel('');
+    setRunCatalog(null);
+    setChosenRunModel('');
     setRunModelError('');
     const path = '/api/chats/model-options/' + [resolvedAppId, workflow].map(encodeURIComponent).join('/');
     authFetch(path, { headers: { 'X-User-ID': userId }, signal: controller.signal }, workflowApi.config)
@@ -199,24 +199,25 @@ function WorkflowConversation({
       .then(catalog => {
         if (controller.signal.aborted) return;
         const models = Array.isArray(catalog?.models) ? catalog.models.filter(model => model?.id && model?.label) : [];
-        const selected = models.some(model => model.id === catalog.default) ? catalog.default : models[0]?.id || '';
-        setRunModels(models);
-        setRunModel(selected);
-        if (!selected) setRunModelError('No models are available.');
+        const defaultModel = models.find(model => model.id === catalog.default)?.id || '';
+        setRunCatalog({models, defaultModel});
+        if (!models.length) setRunModelError('No models are available.');
       })
-      .catch(() => { if (!controller.signal.aborted) { setRunModels([]); setRunModelError('Could not load models.'); } });
+      .catch(() => { if (!controller.signal.aborted) setRunModelError('Could not load models.'); });
     return () => controller.abort();
   }, [chooseRunModel, resolvedAppId, workflow, userId, workflowApi, modelLoadAttempt]);
 
   const workflowModel = useWorkflowModelPicker({ api: workflowApi, appId: resolvedAppId, userId, chatId, workflow, disabled: ended });
   const choosingRunModel = chooseRunModel && !chatId;
-  // A single available model starts the run without offering a choice.
-  const prestartPicker = runModels?.length === 1 ? (
+  const runModels = runCatalog?.models;
+  const runModel = chosenRunModel || runCatalog?.defaultModel || '';
+  const prestartPicker = runModels?.length === 1 && runCatalog.defaultModel ? (
     runModelError ? <span role="alert" className="text-xs text-destructive">{runModelError}</span> : null
   ) : runModels?.length ? (
     <div className="flex items-center gap-2">
       {runModelError && <span role="alert" className="text-xs text-destructive">{runModelError}</span>}
-      <ModelSelect value={runModel} onChange={setRunModel} disabled={Boolean(requestedRunModel)}>
+      <ModelSelect value={runModel} onChange={setChosenRunModel} disabled={Boolean(requestedRunModel)}>
+        {!runModel && <option value="" disabled>Choose a model</option>}
         {runModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
       </ModelSelect>
     </div>

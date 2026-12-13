@@ -56,6 +56,7 @@ class RefinementReviewPackage(BaseModel):
 
     schema_version: str = REVIEW_PACKAGE_SCHEMA_VERSION
     request_id: str | None = None
+    raw_user_request: str | None = None
     app_id: str
     artifact_kind: str
     artifact_key: str
@@ -327,6 +328,7 @@ def build_refinement_review_package(
 
     return RefinementReviewPackage(
         request_id=request_id,
+        raw_user_request=change_request_payload.get("raw_user_request") or None,
         app_id=app_id,
         artifact_kind=artifact_kind,
         artifact_key=artifact_key,

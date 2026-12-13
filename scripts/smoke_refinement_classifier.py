@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from mozaiksai.control_plane import (
+    ChangeClassifierResult,
     LLMChangeClassifier,
     RefinementTriggerRouteResolver,
     load_control_plane_config,
@@ -22,7 +23,6 @@ from mozaiksai.control_plane import (
 from mozaiksai.core.workflow.pack.config import get_workflow_sequence, load_global_pack_graph
 
 APP_ROOT = REPO_ROOT / "factory_app" / "app"
-FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "refinement_classifier_smoke_output.json"
 VALID_CHANGE_CLASSES = {"patch", "design", "feature", "core"}
 PROPRIETARY_TERMS = ("app zero", "app_zero", "mozaiks-app", "blocunited")
 SECRET_PATH_TERMS = (
@@ -45,6 +45,7 @@ class SmokeCase:
     request: str
     files_manifest: list[dict[str, Any]]
     allowed_change_classes: tuple[str, ...]
+    synthetic_change_class: str
 
 
 def base_manifest() -> list[dict[str, Any]]:
@@ -103,6 +104,7 @@ def managed_manifest() -> list[dict[str, Any]]:
 SMOKE_CASES: tuple[SmokeCase, ...] = (
     SmokeCase(
         id="ui_experience_spec",
+        synthetic_change_class="design",
         label="UI / ExperienceSpec",
         request="Change the dashboard experience to highlight reports first.",
         files_manifest=base_manifest(),
@@ -110,6 +112,7 @@ SMOKE_CASES: tuple[SmokeCase, ...] = (
     ),
     SmokeCase(
         id="module_backend",
+        synthetic_change_class="feature",
         label="Module/backend",
         request="Add an archive_project action to the projects module API.",
         files_manifest=base_manifest(),
@@ -117,6 +120,7 @@ SMOKE_CASES: tuple[SmokeCase, ...] = (
     ),
     SmokeCase(
         id="external_integration",
+        synthetic_change_class="patch",
         label="External integration",
         request="Change the analytics_provider connector sync behavior.",
         files_manifest=base_manifest(),
@@ -124,6 +128,7 @@ SMOKE_CASES: tuple[SmokeCase, ...] = (
     ),
     SmokeCase(
         id="data_model_migration",
+        synthetic_change_class="feature",
         label="Data model migration",
         request="Add a required project phase field and migrate existing project records.",
         files_manifest=base_manifest(),
@@ -131,6 +136,7 @@ SMOKE_CASES: tuple[SmokeCase, ...] = (
     ),
     SmokeCase(
         id="managed_capability_facade",
+        synthetic_change_class="design",
         label="Managed capability facade",
         request="Change managed analytics dashboard display.",
         files_manifest=managed_manifest(),
@@ -215,30 +221,48 @@ def _request_payload(case: SmokeCase) -> dict[str, Any]:
     }
 
 
-async def run_smoke() -> dict[str, Any]:
-    _load_dotenv()
+class _SyntheticClassifier:
+    """Supply fixed classifications while the real harness computes routes and impacts."""
 
-    control_plane_config = load_control_plane_config(APP_ROOT)
-    classifier_llm_config = control_plane_config.resolve_capability_llm_config("classifier")
-    llm_profile_used = str(control_plane_config.classifier.llm_profile)
-    provider_ok, provider_message = _provider_available()
-    if not provider_ok:
-        return {
-            "schema_version": "mozaiks.refinement_classifier_smoke.v1",
-            "success": False,
-            "error": provider_message,
-            "llm_profile_used": llm_profile_used,
-            "classifier_llm_config": _safe_llm_config(classifier_llm_config),
-            "cases": [],
-        }
+    def __init__(self) -> None:
+        self._classes = {case.request: case.synthetic_change_class for case in SMOKE_CASES}
+
+    async def classify(self, *, raw_user_request: str, **_: Any) -> ChangeClassifierResult:
+        return ChangeClassifierResult(
+            change_class=self._classes[raw_user_request],
+            rationale="Fixed classification for the routing smoke.",
+            confidence=1.0,
+            signals=[],
+        )
+
+
+async def run_smoke(*, synthetic: bool = False) -> dict[str, Any]:
+    if not synthetic:
+        _load_dotenv()
+    config = load_control_plane_config(APP_ROOT)
 
     def pack_loader():
         return load_refinement_harness(app_root=APP_ROOT)
 
-    classifier = LLMChangeClassifier(
-        config_loader=lambda: control_plane_config,
-        pack_loader=pack_loader,
-    )
+    llm_profile_used = None
+    classifier_llm_config = None
+    if synthetic:
+        classifier = _SyntheticClassifier()
+    else:
+        llm_profile_used = str(config.classifier.llm_profile)
+        classifier_llm_config = _safe_llm_config(config.resolve_capability_llm_config("classifier"))
+        provider_ok, provider_message = _provider_available()
+        if not provider_ok:
+            return {
+                "schema_version": "mozaiks.refinement_classifier_smoke.v1",
+                "mode": "live",
+                "success": False,
+                "error": provider_message,
+                "llm_profile_used": llm_profile_used,
+                "classifier_llm_config": classifier_llm_config,
+                "cases": [],
+            }
+        classifier = LLMChangeClassifier(config_loader=lambda: config, pack_loader=pack_loader)
     resolver = RefinementTriggerRouteResolver(classifier=classifier, pack_loader=pack_loader)
 
     generated_before = _git_generated_status()
@@ -271,7 +295,7 @@ async def run_smoke() -> dict[str, Any]:
             "allowed_change_classes": list(case.allowed_change_classes),
             "classifier": {
                 "change_class": decision.change_intent.change_class.value,
-                "source": decision.change_intent.source,
+                "source": "synthetic" if synthetic else decision.change_intent.source,
                 "rationale": decision.change_intent.rationale,
                 "confidence": decision.change_intent.confidence,
                 "signals": list(decision.change_intent.signals),
@@ -291,7 +315,7 @@ async def run_smoke() -> dict[str, Any]:
             },
             "llm_profile_used": llm_profile_used,
         }
-        violations = validate_case(case_payload)
+        violations = validate_case(case_payload, synthetic=synthetic)
         case_payload["success"] = not violations
         case_payload["violations"] = violations
         cases.append(case_payload)
@@ -300,9 +324,10 @@ async def run_smoke() -> dict[str, Any]:
     payload = {
         "schema_version": "mozaiks.refinement_classifier_smoke.v1",
         "success": False,
-        "control_plane_profile": control_plane_config.schema_version,
+        "mode": "synthetic" if synthetic else "live",
+        "control_plane_profile": config.schema_version,
         "llm_profile_used": llm_profile_used,
-        "classifier_llm_config": _safe_llm_config(classifier_llm_config),
+        "classifier_llm_config": classifier_llm_config,
         "cases": cases,
         "generated_status_before": generated_before,
         "generated_status_after": generated_after,
@@ -318,7 +343,7 @@ async def run_smoke() -> dict[str, Any]:
     return payload
 
 
-def validate_case(case: dict[str, Any]) -> list[str]:
+def validate_case(case: dict[str, Any], *, synthetic: bool = False) -> list[str]:
     violations: list[str] = []
     case_id = str(case.get("id") or "")
     allowed = set(case.get("allowed_change_classes") or [])
@@ -339,8 +364,8 @@ def validate_case(case: dict[str, Any]) -> list[str]:
         violations.append(f"{case_id}: missing workflow_sequence")
     elif not _sequence_exists(sequence_id):
         violations.append(f"{case_id}: workflow_sequence does not exist")
-    if case.get("llm_profile_used") != "classifier":
-        violations.append(f"{case_id}: llm_profile_used is not classifier")
+    if case.get("llm_profile_used") != (None if synthetic else "classifier"):
+        violations.append(f"{case_id}: unexpected classifier profile for this smoke mode")
     for path in paths:
         if _path_has_secret_marker(path):
             violations.append(f"{case_id}: secret-bearing path emitted: {path}")
@@ -408,8 +433,9 @@ def validate_smoke_output(payload: dict[str, Any]) -> list[str]:
     violations: list[str] = []
     if payload.get("schema_version") != "mozaiks.refinement_classifier_smoke.v1":
         violations.append("Unexpected or missing schema_version")
-    if payload.get("llm_profile_used") != "classifier":
-        violations.append("Top-level llm_profile_used is not classifier")
+    synthetic = payload.get("mode") == "synthetic"
+    if payload.get("llm_profile_used") != (None if synthetic else "classifier"):
+        violations.append("Unexpected classifier profile for this smoke mode")
     cases = payload.get("cases")
     if not isinstance(cases, list):
         return violations + ["cases must be a list"]
@@ -422,7 +448,7 @@ def validate_smoke_output(payload: dict[str, Any]) -> list[str]:
         if not isinstance(case, dict):
             violations.append("Case entry is not an object")
             continue
-        violations.extend(validate_case(case))
+        violations.extend(validate_case(case, synthetic=synthetic))
     if _rendered_has_proprietary_term(payload):
         violations.append("Smoke output includes a proprietary term")
     if payload.get("generated_files_unchanged") is False:
@@ -431,12 +457,12 @@ def validate_smoke_output(payload: dict[str, Any]) -> list[str]:
 
 
 def _print_human(payload: dict[str, Any]) -> None:
-    print("Refinement classifier live smoke:", "PASS" if payload.get("success") else "FAIL")
+    print(f"Refinement classifier {payload['mode']} smoke:", "PASS" if payload.get("success") else "FAIL")
     if payload.get("error"):
         print(f"Error: {payload['error']}")
-    print(f"LLM profile: {payload.get('llm_profile_used')}")
-    classifier_config = payload.get("classifier_llm_config") or {}
-    if isinstance(classifier_config, dict):
+    classifier_config = payload.get("classifier_llm_config")
+    if classifier_config:
+        print(f"LLM profile: {payload['llm_profile_used']}")
         print(f"Classifier model: {classifier_config.get('model', 'unknown')}")
     for case in payload.get("cases") or []:
         if not isinstance(case, dict):
@@ -462,30 +488,16 @@ def _print_human(payload: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the live refinement classifier smoke harness.")
+    parser = argparse.ArgumentParser(description="Exercise refinement classification, routing, and impact selection.")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON only.")
-    parser.add_argument(
-        "--save-fixture",
-        action="store_true",
-        help=f"Save output to {FIXTURE_PATH.relative_to(REPO_ROOT)} for fixture replay tests.",
-    )
+    parser.add_argument("--synthetic", action="store_true", help="Exercise the routes with fixed classifications offline.")
     args = parser.parse_args(argv)
 
-    payload = asyncio.run(run_smoke())
-    if args.save_fixture and payload.get("success"):
-        FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        FIXTURE_PATH.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        payload["fixture_saved"] = str(FIXTURE_PATH.relative_to(REPO_ROOT))
-    elif args.save_fixture:
-        payload["fixture_saved"] = None
-
+    payload = asyncio.run(run_smoke(synthetic=args.synthetic))
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         _print_human(payload)
-        if args.save_fixture:
-            saved = payload.get("fixture_saved") or "not saved"
-            print(f"\nFixture: {saved}")
     return 0 if payload.get("success") else 1
 
 

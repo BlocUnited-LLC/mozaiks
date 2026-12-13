@@ -2413,6 +2413,7 @@ def test_studio_artifact_review_endpoint_returns_diff_and_session_context(monkey
     assert body["review"]["write_back_label"] == "Update app version"
     assert body["review"]["route_decision"]["execution_mode"] == "coding_worker"
     assert body["review"]["route_decision"]["scope_summary"] == "Update the dashboard bundle output."
+    assert body["review"]["raw_user_request"] == store.change_request.raw_user_request
     assert body["review"]["can_accept"] is True
     assert body["review"]["can_promote"] is False
     assert body["review"]["actions"][0]["id"] == "accept"
@@ -2421,6 +2422,34 @@ def test_studio_artifact_review_endpoint_returns_diff_and_session_context(monkey
     assert "Builder Workspace" in body["review"]["changed_files"][0]["diff_preview"]
     assert body["refinement_session"]["status"] == "validated"
     assert any(action["id"] == "reroute" and action["enabled"] is False for action in body["review"]["actions"])
+
+
+@pytest.mark.parametrize("has_result_session", [False, True], ids=["unlinked-child", "missing-request"])
+def test_artifact_review_does_not_borrow_a_siblings_change_request(monkeypatch, tmp_path, has_result_session):
+    from mozaiksai.core.auth import reset_auth_adapter
+    from mozaiksai.hosts import studio
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    reset_auth_adapter()
+    store = _build_review_store(tmp_path, lifecycle_status=ArtifactLifecycleStatus.DRAFT)
+    # The latest request on this parent belongs to a different revision.
+    sibling_request = store.change_request.model_copy(update={"id": "cr_sibling", "raw_user_request": "Rename the inbox."})
+    monkeypatch.setattr(store, "list_change_requests", AsyncMock(return_value=[sibling_request]))
+    if has_result_session:
+        monkeypatch.setattr(store, "get_change_request", AsyncMock(return_value=None))
+    else:
+        monkeypatch.setattr(store, "list_refinement_sessions", AsyncMock(return_value=[]))
+    monkeypatch.setattr(studio, "get_artifact_store", lambda: store)
+
+    response = TestClient(studio.app).get("/api/studio/build/artifacts/av_child_1/review?build_registry_id=appreg_1")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["change_request"] is None
+    assert body["review"]["raw_user_request"] is None
+    assert body["review"]["request_id"] == (store.session.change_request_id if has_result_session else None)
+    assert body["review"]["route_decision"]["scope_summary"] is None
+    assert body["review"]["changed_files"][0]["path"] == "src/App.jsx"
 
 
 @pytest.mark.parametrize("endpoint", ["review", "bundle"])

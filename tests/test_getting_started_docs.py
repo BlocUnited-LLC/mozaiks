@@ -31,6 +31,9 @@ def test_getting_started_explains_how_to_start_again() -> None:
     assert doc.index("git clone https://github.com/BlocUnited-LLC/mozaiks.git") < doc.index(old_install)
     assert "in a separate environment only if you" in doc
     assert "python -m pip install mozaiks" not in doc
+    model_setup = _read("docs/model-configuration.md").split("## Local OSS setup", 1)[1].split("\n## ", 1)[0]
+    assert "(getting-started.md#1-install)" in model_setup
+    assert "pip install mozaiks" not in model_setup
     assert "python -m mozaiks quickstart --dir .\\my-workspace" in doc
     assert "python -m mozaiks studio --dir .\\my-workspace --open" in doc
     assert "You can open Studio without a key but builds will not run." in doc

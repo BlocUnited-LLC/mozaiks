@@ -29,6 +29,15 @@ from mozaiksai.core.usage.context import AuxiliaryUsageContext
 _USAGE_CONTEXT = AuxiliaryUsageContext(app_id="host", user_id="owner")
 
 
+@pytest.mark.parametrize("options", [{}, {"api_type": "openai"}, {"config_list": [{"api_type": "google"}]}])
+def test_auxiliary_missing_model_fails_before_provider_selection(options, monkeypatch):
+    from mozaiksai.core.adapters import ag2_agent_runner
+
+    monkeypatch.setattr(ag2_agent_runner, "resolve_configured_provider_key", lambda _: pytest.fail("Unexpected key lookup"))
+    with pytest.raises(ValueError, match="nonempty model"):
+        AG2StructuredAgentRunner()._make_agent(agent_name="fixture", system_prompt="s", llm_config=options, middleware=[])
+
+
 @pytest.mark.parametrize("flat", [False, True])
 def test_auxiliary_config_preserves_responses_api_and_provider_controls(monkeypatch, flat):
     from copy import deepcopy
@@ -237,7 +246,7 @@ async def test_ag2_structured_agent_runner_calls_agent_with_schema_and_defaults(
     assert created[0].calls[0]["stream"] == "stream"
     assert created[0].calls[0]["response_schema"] is _RunnerResponse
     assert "middleware" not in created[0].calls[0]
-    assert len(created[0].middleware) == 2
+    assert len(created[0].middleware) == 3
     assert created[0].calls[0]["observers"]
 
 
@@ -453,11 +462,20 @@ async def test_retry_middleware_and_content_retries_are_configured_separately() 
     # Verify RetryMiddleware received retry_count=3. It is outermost, so the
     # usage middleware (and its wallet preflight) runs inside every attempt.
     middleware_list = created[0].middleware
-    assert len(middleware_list) == 2
+    assert len(middleware_list) == 3
     retry_mw = middleware_list[0]
     assert isinstance(retry_mw, RetryMiddleware)
     assert retry_mw._max_retries == 3  # noqa: SLF001
     assert not isinstance(middleware_list[1], RetryMiddleware)
+    # Innermost, as on workflow agents: a refusal is classified before AG2 retries it.
+    from mozaiksai.core.adapters.provider_refusal import ProviderRefusalMiddleware
+
+    refusal_mw = middleware_list[2]
+    assert refusal_mw.cls is ProviderRefusalMiddleware
+    # An empty profile selects OpenAI, as llm_config_to_ag2_config does.
+    assert {key: refusal_mw.options[key] for key in ("provider", "model", "agent_name")} == {
+        "provider": "openai", "model": None, "agent_name": "Agent",
+    }
 
     # Verify content() received schema_validation_retries=5
     assert reply.retries_received == 5
@@ -639,6 +657,60 @@ async def test_saved_model_preserves_only_matching_profile_limits(mismatch, capa
     assert created[0].middleware[0]._max_retries == expected_retries  # noqa: SLF001
     assert reply.retries_received == expected_retries
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_model", "version", "expected"),
+    [
+        ("gemini-flash-latest", "v1", "v1"),
+        ("gemini-flash-latest", None, "v1beta"),
+        ("models/gemini-flash-latest", None, "v1beta"),
+    ],
+)
+async def test_saved_gemini_model_preserves_matching_profile_endpoint_and_limits(
+    monkeypatch, profile_model, version, expected,
+):
+    from pathlib import Path
+
+    import httpx
+    from ag2 import Agent
+
+    from mozaiksai.control_plane.config import ControlPlaneConfig, load_control_plane_config_yaml
+    from mozaiksai.core.adapters.llm_fallback import (
+        close_ag2_session_http_client,
+        llm_config_to_ag2_config,
+    )
+
+    monkeypatch.setenv("MOZAIKS_STUDIO_GEMINI_MODEL", "gemini-flash-latest")
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
+    raw = load_control_plane_config_yaml(Path(__file__).resolve().parents[1] / "factory_app" / "app")
+    profile = raw["llm_profiles"][raw["coding"]["llm_profile"]]["llm_config"]
+    profile.update(
+        model=profile_model, max_output_tokens=256, thinking_level="low",
+        retry_count=0, schema_validation_retries=0,
+    )
+    if version is not None:
+        profile["api_version"] = version
+    options = ControlPlaneConfig.model_validate(raw).for_refinement_model("gemini").resolve_capability_llm_config("coding")
+    assert options == {**profile, "model": "gemini-flash-latest"}
+
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "Done"}]}, "finishReason": "STOP"}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        typed = llm_config_to_ag2_config({"config_list": [{**options, "api_key": "test-key"}], "http_client": client})
+        try:
+            assert (typed.max_output_tokens, typed.thinking_level, typed.automatic_continuation) == (256, "low", False)
+            await Agent("fixture", config=typed).ask("Reply once")
+        finally:
+            await close_ag2_session_http_client(typed.http_client)
+    assert paths == [f"/{expected}/models/gemini-flash-latest:generateContent"]
 
 
 @pytest.mark.parametrize("profile_responses", [True, False])

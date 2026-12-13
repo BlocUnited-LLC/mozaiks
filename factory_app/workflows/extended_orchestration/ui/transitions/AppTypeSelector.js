@@ -191,9 +191,9 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
       {catalogStatus === 'ready' && models.length === 0 && (
         <p role="status" className="w-full text-sm text-muted-foreground">
           No AI models are available. Configure an allowed provider to continue.
-          {' '}For local Gemini setup,{' '}
+          {' '}For supported Gemini calls, use a key from an eligible{' '}
           <a className="underline" href="https://aistudio.google.com/projects" target="_blank" rel="noreferrer">
-            check your Free Tier project in Google AI Studio
+            Google AI Studio Free Tier project
           </a>.
         </p>
       )}
@@ -222,7 +222,8 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
       )}
       {selectedModel?.id === 'gemini' && (
         <p className="w-full text-xs text-muted-foreground">
-          If you use your own Gemini API key, free quota depends on its Google AI Studio project.
+          Try supported Gemini calls with a Free Tier key. Your free quota depends on the project and model.
+          A full build may exceed it. Use a paid project only if you accept the charges.
         </p>
       )}
       {error && <p role="alert" className="w-full text-sm text-destructive">{error}</p>}

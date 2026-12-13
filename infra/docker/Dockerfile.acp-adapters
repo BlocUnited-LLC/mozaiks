@@ -16,7 +16,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/acp/node_modules/.bin:$PATH \
     HOME=/home/sandbox
 RUN python -m pip install --no-cache-dir --no-compile \
-        "ag2[acp]==1.3.4" "agent-client-protocol==1.0.0" \
+        "ag2[acp]==1.4.1" "agent-client-protocol==1.1.0" \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin sandbox \
     && mkdir /workspace \
     && chown sandbox:sandbox /workspace

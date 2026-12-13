@@ -9,7 +9,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.3.4-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Qnsywad9kp)
 
 [![Studio](https://img.shields.io/badge/Studio-management%20interface-7c3aed)](https://docs.mozaiks.ai/studio/)
@@ -120,9 +120,11 @@ If you need to start a local database, follow
 
 You can open Studio without a key, but set an LLM API key before running builds.
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
-For no-cost testing, use a key from a project shown as **Free Tier** in
-[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
-Google applies the project’s billing tier. The same model can incur charges on a paid project.
+For supported Gemini calls, use a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys).
+A full build may exceed your project's model quota. Check the
+[active limits](https://aistudio.google.com/rate-limit) before starting.
+Use a paid project only if you accept its usage charges.
+[Measured build usage and setup](https://docs.mozaiks.ai/model-configuration/#local-oss-setup).
 
 **Windows (PowerShell)**
 

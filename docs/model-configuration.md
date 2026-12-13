@@ -7,11 +7,8 @@ records remain authoritative; upgrading does not rewrite them.
 
 ## Local OSS setup
 
-Install Mozaiks and configure the workspace `.env`:
-
-```sh
-python -m pip install mozaiks
-```
+Follow [Getting Started’s source install](getting-started.md#1-install), then
+configure the workspace `.env`:
 
 ```dotenv
 LLM_PRIMARY_API_TYPE=google
@@ -24,13 +21,27 @@ Create a key in [Google AI Studio](https://aistudio.google.com/api-keys).
 
 As verified on November 10, 2026, Google's stable `gemini-3.8-flash` model
 supports structured outputs and function calling, with no announced shutdown
-date. Its Developer API offers free input/output quota; a key on a paid project
-uses that project's billing terms. Free quota is not an unlimited service:
-request and token limits depend on the project and are shown in AI Studio.
-See Google's [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
-[pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash),
-[lifecycle](https://ai.google.dev/gemini-api/docs/deprecations), and
-[rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
+date. See the [model reference](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)
+and [model lifecycle](https://ai.google.dev/gemini-api/docs/deprecations).
+
+An eligible Free Tier project can make supported Gemini calls within its quota.
+Google lists standard `gemini-3.8-flash` input and output as free on this tier.
+For a free-only Studio setup, use that project's key and allow only Gemini in
+workspace model settings. Use a paid project only if you accept its usage charges.
+Check your [active model limits](https://aistudio.google.com/rate-limit),
+[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) and
+[Google's billing guide](https://ai.google.dev/gemini-api/docs/billing).
+
+On December 12, 2026, one Free Tier project reported a daily limit of 20 requests
+for `gemini-3.8-flash`. In a separate December 7–9, 2026 sample, 13 validated
+Factory builds logged 26–48 model requests each (median 33). These counts are
+lower bounds because the logs omitted calls carrying tools. A full build has
+not been verified within that 20-request quota. Mozaiks stops a build on a
+long-lived quota refusal like the one this project received. Wait for that
+project's model quota to reset before trying it again.
+[Quota observation](https://github.com/BlocUnited-LLC/mozaiks/issues/1198#issuecomment-7657169359) ·
+[Build counts](https://github.com/BlocUnited-LLC/mozaiks/pull/1274) ·
+[Google's rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
 
 Google may use unpaid-service inputs and outputs to improve its products,
 including human review. Use non-sensitive examples with the free tier.
@@ -94,14 +105,13 @@ with their own model configuration continue to use it. Factory builds and
 refinements retain the model bound to their run. See the
 [Studio model settings](guides/configs/refinement.md#studio-ai-models).
 
-A workflow embedded with `WorkflowChat` can opt into `chooseRunModel`. In
-this mode, the composer displays the workspace's allowed and configured
-[Studio models](#studio-models) before starting the conversation, not the
-provider list above. With only one such model, the composer shows **Start**
-without a model choice and uses that model. Gemini is the built-in default
-when available. The
-authenticated start request carries the chosen model ID, and the runtime binds
-it to the new workflow run before any agents execute. Refreshing or
+An embedded `WorkflowChat` can opt into `chooseRunModel`. Its composer offers
+the workspace's allowed and configured [Studio models](#studio-models).
+If the catalog supplies an available default, **Start** uses it. Gemini is
+the built-in default. When Gemini is unavailable and OpenAI is the only
+option, choose OpenAI before starting, unless the workspace or operator has
+already set OpenAI as the default. The authenticated start request carries
+the chosen model ID, and the runtime binds it before any agents execute. Refreshing or
 reconnecting displays that model in the composer. Starting a new conversation
 allows a new selection. Restore the configured provider if it becomes
 unavailable during an active run.

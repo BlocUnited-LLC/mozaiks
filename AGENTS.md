@@ -58,23 +58,8 @@ mozaiks serve ./my-app --host studio    # Studio management host (requires facto
 
 ## No Paid Infrastructure Until Launch
 
-**Do not provision, recommend, or assume any paid cloud service is running.**
-
-This project is pre-launch. All paid Azure infrastructure (Container Apps,
-Redis Cache, Container Registry, Log Analytics, Front Door) has been stopped
-or is not yet provisioned to avoid billing before the product is live.
-
-Rules for agents:
-- Do not add `REDIS_URL` to `.env.example` or any config as a required value.
-  Redis is **optional** — the app runs fine without it using in-memory fallbacks.
-  Wire it only when the product is actually live and multi-instance scaling is needed.
-- Do not suggest provisioning Azure Container Apps, Redis, or any other
-  paid Azure service as part of a task. Those decisions belong to the operator.
-- Do not reference staging or production Azure URLs as live endpoints.
-  The Front Door URL (`fd-mozaiks-endpoint-*.azurefd.net`) is a config
-  placeholder — it is not currently provisioned.
-- If a task requires a cloud service that costs money, note it as a
-  pre-launch prerequisite and stop — do not provision it.
+Apply the shared [Paid Resources](docs/agent-engineering-contract.md#paid-resources)
+rule: nothing that bills money without the maintainer's approval.
 
 ## Clean Code Standard
 

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import site
 import stat
 import subprocess
@@ -23,6 +24,7 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -631,6 +633,103 @@ def test_imported_smoke_rejects_existing_staging_path(tmp_path):
     with pytest.raises(FileExistsError):
         app_runtime_smoke._copy_imported_app(app_root, destination)
     assert sentinel.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.fixture
+def stock_posts_module(tmp_path):
+    from mozaiksai.resources import resolve_factory_app_root
+
+    template = resolve_factory_app_root() / "build_context/social/templates/modules/user_posts"
+    module = tmp_path / "app/modules/user_posts"
+    shutil.copytree(template, module, ignore=shutil.ignore_patterns("__pycache__"))
+    return module
+
+
+@pytest.mark.parametrize("change", ["file", "extra", "missing"])
+def test_only_host_verified_stock_posts_reaches_observer(tmp_path, stock_posts_module, change):
+    app = tmp_path / "app"
+    proof = app_runtime_smoke._STOCK_USER_POSTS_PROOF
+    (stock_posts_module / "contracts/fixtures.yaml").write_text("fixtures: []\n", encoding="utf-8")
+    app_runtime_smoke._copy_probe_plan(app, tmp_path / "verified")
+    assert (tmp_path / "verified" / proof).is_file()
+    assert not (tmp_path / "verified/modules/user_posts/backend").exists()
+
+    (app / proof).touch()
+    if change == "file":
+        (stock_posts_module / "backend/repo.py").write_text("# changed", encoding="utf-8")
+    elif change == "extra":
+        (stock_posts_module / "backend/helper.py").touch()
+    else:
+        (stock_posts_module / "backend/service.py").unlink()
+    app_runtime_smoke._copy_probe_plan(app, tmp_path / "unverified")
+    assert not (tmp_path / "unverified" / proof).exists()
+
+
+@pytest.mark.parametrize(("status", "code", "changed", "passed"), [
+    (403, "PERMISSION_DENIED", False, True),
+    (403, "OTHER_DENIAL", False, False),
+    (403, "PERMISSION_DENIED", True, False),
+    (200, None, False, False),
+])
+async def test_stock_posts_withheld_checks_http_denial_and_stored_data(
+    tmp_path, stock_posts_module, status, code, changed, passed,
+):
+    app = tmp_path / "app"
+    plan = tmp_path / "plan"
+    app_runtime_smoke._copy_probe_plan(app, plan)
+    run = app_runtime_smoke._SmokeRun(plan, None, "unused", lambda *_args, **_kwargs: None)
+    run.external_probe = True
+    module = SimpleNamespace(
+        name="user_posts", action_api_surface_map={"create_post": "public", "list_posts": "public_readonly"},
+        action_permissions_map={"create_post": ["user_posts.create"], "list_posts": ["user_posts.read"]},
+        action_schemas_map={},
+    )
+    auth = SimpleNamespace(authorization=SimpleNamespace(roles=[SimpleNamespace(id="user", permissions=["messages.read"])]))
+    run.load = SimpleNamespace(modules=[module], auth_contract=auth)
+    run._request = AsyncMock(return_value=(status, {"detail": {"error_code": code}}, str(status)))
+    run._data_snapshot = AsyncMock(side_effect=[{"posts": []}, {"posts": [1] if changed else []}] * 2)
+    entity = app_runtime_smoke._Entity("user_posts", {"name": "posts"}, "Post", "post_id", "author_id", "per_user",
+                                       {"create": "create_post", "list": "list_posts"})
+    await app_runtime_smoke._crud(run, entity)
+    assert [result.passed for result in run.outcomes] == [passed, passed]
+    assert [call.args[:3] for call in run._request.await_args_list] == [
+        ("POST", "user_posts", "create_post"), ("GET", "user_posts", "list_posts"),
+    ]
+    assert all(not call.args[3].extra_scopes for call in run._request.await_args_list)
+
+
+@pytest.mark.parametrize(("operation", "before_status", "after_status", "passed"), [
+    ("delete_post", "published", "deleted", True),
+    ("delete_post", "published", "published", False),
+    ("delete_post", "deleted", "deleted", False),
+    ("delete_post", "published", None, False),
+    ("delete_comment", "published", "deleted", False),
+    ("delete_comment", "published", None, True),
+])
+async def test_stock_posts_checks_granted_deletion_semantics(
+    tmp_path, stock_posts_module, monkeypatch, operation, before_status, after_status, passed,
+):
+    comment = operation == "delete_comment"
+    create = "add_comment" if comment else "create_post"
+    identifier = "comment_id" if comment else "post_id"
+    module = SimpleNamespace(
+        name="user_posts", action_api_surface_map={}, action_entitlement_map={},
+        action_permissions_map={create: ["user_posts.create"], operation: ["user_posts.create"]},
+        action_schemas_map={create: {"output": {"type": "object", "properties": {identifier: {"type": "string"}}}}},
+    )
+    run = app_runtime_smoke._SmokeRun(tmp_path / "app", None, "unused", lambda *_args, **_kwargs: None)
+    role = SimpleNamespace(id="user", permissions=["user_posts.create"])
+    auth = SimpleNamespace(authorization=SimpleNamespace(roles=[role]))
+    run.load = SimpleNamespace(modules=[module], subscriptions_config=None, auth_contract=auth)
+    run.call = AsyncMock(side_effect=[(200, {identifier: "one"}, "200"), (200, {}, "200")])
+    record = {identifier: "one", "status": before_status}
+    remaining = {**record, "status": after_status} if after_status else None
+    monkeypatch.setattr(app_runtime_smoke, "_stored", AsyncMock(side_effect=[record, record, record, remaining]))
+    entity = app_runtime_smoke._Entity("user_posts", {"name": "comments" if comment else "posts"}, "Record",
+                                       identifier, None, "shared", {"create": create, "delete": operation})
+    await app_runtime_smoke._crud(run, entity)
+    assert [result.passed for result in run.outcomes] == [True, passed]
+    assert [call.args[2] for call in run.call.await_args_list] == [create, operation]
 
 
 def test_imported_probe_mount_excludes_app_python(tmp_path):

@@ -304,9 +304,6 @@ class MongoAG2StreamStorage(Storage):
             "stream_id": stream_id,
             "last_updated_at": now,
         }
-        # Mongo rejects update specs that touch the same field in multiple
-        # operators. Keep the counter exclusively under $inc.
-        set_fields.pop("next_sequence", None)
         head = await heads.find_one_and_update(
             {
                 "stream_id": stream_id,

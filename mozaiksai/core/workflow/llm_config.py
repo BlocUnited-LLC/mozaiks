@@ -88,7 +88,6 @@ logger.info("LLM_CONFIG_DEFAULT_CACHE_SEED_SELECTED seed=%s randomized=%s env_ov
 PRICE_MAP: dict[str, list[float]] = {
     "o3-mini": [0.0011, 0.0044],
     "gpt-4.1-nano": [0.0001, 0.0004],
-    "gpt-5-nano": [0.00015, 0.0006],
     "gpt-6-luna": [0.0001, 0.0005],
 }
 
@@ -202,7 +201,7 @@ async def _load_raw_config_list(force: bool = False) -> list[ProviderConfig]:
                 for name in (
                     "max_tokens", "max_completion_tokens", "max_output_tokens", "max_retries",
                     "use_responses_api", "responses_api", "reasoning", "reasoning_effort",
-                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level",
+                    "max_tool_calls", "parallel_tool_calls", "store", "thinking_level", "api_version",
                 ):
                     if name in provider:
                         entry[name] = provider[name]

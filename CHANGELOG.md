@@ -15,6 +15,26 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
+  for supported calls and when a full build may exceed the project's model quota.
+  On December 12, 2026, one project reported a 20-request daily limit for
+  `gemini-3.8-flash`. Thirteen earlier validated builds logged 26–48 calls each.
+  [Model configuration and measurements](docs/model-configuration.md#local-oss-setup).
+- `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
+  generated apps are tested in from the checkout and start the backend with
+  its ID, so local app builds can be verified without setting
+  `MOZAIKS_APP_RUNTIME_IMAGE_ID` by hand. The first build, or the first after
+  an update, takes several minutes; later starts take seconds. An ID already
+  set in the shell or `.env` is used instead, and `-SkipValidatorImage` skips
+  the build. When `MOZAIKS_APP_VALIDATION_STRATEGY=docker` is set and no image
+  ID is configured, an app build now stops after planning with a message that
+  names the fix, instead of building the whole app and ending unverified.
+
+- Factory and generated-app workflows use AG2 1.4.1. Saved Gemini endpoints
+  and matching refinement budgets reach the SDK. An explicit output cap stops
+  automatic continuation requests. Studio Ask and workflow agents request
+  OpenAI Responses storage only when explicitly enabled.
+
 - When an app's module refuses a request because the input breaks one of its
   rules, the person now sees the module's own reason, such as "Tool is not
   available for the requested date range", instead of "Invalid parameters for
@@ -29,6 +49,28 @@ This project follows a practical pre-1.0 changelog format:
   booking conflict from the code, because it too saw only the generic text.
 
 ### Fixed
+
+- A build no longer fails the moment Gemini reports that it is busy ("503
+  UNAVAILABLE: This model is currently experiencing high demand"). AG2 sent
+  the call again twice at once, so all three requests met the same spike;
+  google-genai now waits and retries busy or failing requests (408 and 5xx)
+  with growing, jittered waits inside each AG2 attempt: three attempts by
+  default, the budget AG2 already gives OpenAI and Anthropic.
+  `max_retries` in a Gemini model configuration now sets those re-sends
+  instead of being rejected.
+
+- A Gemini quota that takes an hour or more to reset, including the daily limit
+  observed for one project and model, now counts as an account refusal.
+  The person whose run failed sees
+  the provider-neutral sentence instead of Google's raw error text, the
+  operator gets the `MODEL_PROVIDER_REFUSED` alert naming the quota, its limit
+  and its reset, and task batches stop retrying it. Structured checkpoint
+  calls classify refusals too.
+
+- Every failed model call from a workflow agent or a structured checkpoint
+  that is not a refusal is now logged as `MODEL_PROVIDER_CALL_FAILED` with its
+  status and error class, so overload and rate limits show up in the server
+  log.
 
 - A build left open on its last screen no longer stops later builds from
   starting. Each build step holds one of `MOZAIKS_MAX_PARALLEL_WORKFLOWS`
@@ -491,6 +533,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- A new guide, "How the Factory builds your app", follows an app through each
+  Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can
   replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP

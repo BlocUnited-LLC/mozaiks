@@ -283,7 +283,10 @@ test('registered app journeys use the normal factory selectors and shell transit
       modelCatalog: { default: 'gemini', models: [{ id: 'gemini', label: 'Gemini 3.8 Flash' }] },
     });
     await expect(page.getByText('AI model: Gemini 3.8 Flash')).toBeVisible();
-    await expect(page.getByText(/free quota depends on its Google AI Studio project/)).toBeVisible();
+    const geminiHelp = page.getByText(/Try supported Gemini calls with a Free Tier key/);
+    await expect(geminiHelp).toBeVisible();
+    await expect(geminiHelp).toContainText('A full build may exceed it.');
+    await expect(geminiHelp).toContainText('Use a paid project only if you accept the charges.');
     await expect(page.getByRole('combobox', { name: 'AI model' })).toHaveCount(0);
     await greenfield(page).click();
     await expect(page.getByRole('heading', { name: 'Workflow opened' })).toBeVisible();

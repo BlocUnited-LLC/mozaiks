@@ -625,3 +625,26 @@ async def test_reporting_returns_before_the_database_answers() -> None:
     ledger.hold.set()
     await asyncio.wait_for(task, timeout=2)
     assert len(ledger.records) == 1                # so its write is never overtaken by the next one.
+
+
+def test_the_operator_notice_names_a_spent_quota_its_limit_and_its_reset() -> None:
+    from mozaiksai.core.adapters.provider_refusal import ModelProviderRefused, ProviderQuota
+    from mozaiksai.core.usage.provider_alerts import operator_notice
+
+    spent = ModelProviderRefused(
+        "billing", 429, provider="google", model="gemini-3.8-flash",
+        quota=ProviderQuota("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "20", 57918.0),
+    )
+    notice = operator_notice(spent, agent_name="ValueInterviewAgent", workflow_name="ValueEngine")
+
+    assert notice.startswith(
+        "Google AI Studio refused gemini-3.8-flash (HTTP 429, billing) for ValueEngine/ValueInterviewAgent. "
+        "Quota GenerateRequestsPerDayPerProjectPerModel-FreeTier (limit 20) is spent; it resets in about 16 h. "
+    )
+    assert notice.endswith("https://ai.studio/projects")
+    # Without a name, limit or delay the sentence says only what is known.
+    assert "The provider's quota is spent. " in operator_notice(
+        ModelProviderRefused("billing", 429, provider="google", model="m", quota=ProviderQuota()),
+    )
+    # A refusal without a quota keeps the notice it always had.
+    assert "is spent" not in operator_notice(ModelProviderRefused("billing", 402, provider="google", model="m"))

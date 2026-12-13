@@ -16,9 +16,11 @@ receipts and their estimated subtotal. A quiet socket can yield an empty list
 even after a provider call.
 
 For each new app, start a disposable Studio target with its own Mongo instance.
-For a revision, preserve the accepted artifact and its lineage. Snapshot the
-isolated ledger before starting the revision and reconcile only new receipt IDs
-against a fresh provider journal.
+Preserve the accepted artifact and its lineage when starting a revision. Keep
+the same gateway process and journal throughout the build and its edits so
+they share one allowance. Reconcile the complete journal against all receipts
+for that isolated run. Repeat `--chat-id` for each participating chat. The
+reconciliation report includes receipt subtotals by workflow.
 The Windows operator harness in `scripts/isolated_journey_supervisor.py` starts
 new processes in a private Job. Use its context manager to own the Studio
 host, gateway and driver. Its deadline and cleanup apply to processes in that
@@ -26,23 +28,117 @@ Job. Mark long-running hosts and gateways with `service=True` when starting
 them. Containers launched by a Docker daemon have a separate lifetime. Keep
 their exact task-owned IDs, stop them and verify their removal independently.
 
-Start `python scripts/journey_provider_meter.py serve --help` for gateway
-arguments. Give only the gateway process the upstream OpenAI key through
-`JOURNEY_UPSTREAM_OPENAI_API_KEY`. Generate a fresh `JOURNEY_GATEWAY_TOKEN`.
-The isolated Studio process receives that local token as its OpenAI credential,
-the gateway's loopback `/v1` URL as `LLM_PRIMARY_BASE_URL` and
-`OPENAI_BASE_URL`, the exact dated model, and an explicit `LLM_MAX_TOKENS`.
-Start from an allowlisted environment with dotenv disabled, a private database,
-and a single provider route. Set `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` to select the
-environment configuration. Use a fresh, empty evidence directory and the same
-pricing catalog for both processes.
+For Studio's Luna selection, authorize one allowance offline for the complete
+build and its edits. Use the model `gpt-6-luna` and the shipped
+`scripts/journey_luna_pricing.json`. Supply the same values to both commands.
 
-The gateway serializes upstream text Chat Completions and journals each
-attempt before forwarding it. Streaming requests require terminal provider
-usage. The call count and output limit bound individual attempts. The dollar
-threshold is checked between calls, so the final response can cross it.
-These controls cover requests through this gateway. Verify that every
-credentialed route in the isolated workload goes through it.
+```bash
+GRANT_ID=$(python scripts/journey_provider_meter.py authorize-responses --model gpt-6-luna \
+  --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
+  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD")
+python scripts/journey_provider_meter.py serve --port "$PORT" --model gpt-6-luna \
+  --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
+  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD"
+```
+
+Keep the journal, its `.allowance.json` and its `.claimed` file together in a
+persistent operator-owned directory. The grant binds the absolute journal
+path, exact pricing bytes, model, endpoint, output limit, attempt count and
+dollar cap. The first gateway claims it exclusively. After a crash, stop the
+workers and reconcile the original journal before considering a new, separately
+authorized run. An interrupted send retains its whole reservation. A restarted
+gateway refuses the consumed grant even if the journal has been archived.
+This recovery guarantee assumes intact persistent storage. Restoring an older
+volume snapshot invalidates the evidence for that allowance.
+
+Give the gateway its own `JOURNEY_UPSTREAM_OPENAI_API_KEY` and a distinct
+`JOURNEY_GATEWAY_TOKEN`. Start Studio and all workers with only the local
+token as `JOURNEY_GATEWAY_TOKEN`, `OPENAI_API_KEY` and `LLM_PRIMARY_API_KEY`.
+Pass the public `GRANT_ID` printed at authorization to each of these workers as
+`MOZAIKS_JOURNEY_ALLOWANCE_ID`. Every Responses request must carry that original ID.
+Set `MOZAIKS_JOURNEY_GATEWAY_BASE_URL=http://127.0.0.1:<port>/v1`,
+`LLM_PRIMARY_API_TYPE=openai`, `LLM_PRIMARY_MODEL=gpt-6-luna`,
+`LLM_USE_RESPONSES_API=true`, `LLM_REASONING_EFFORT=medium` and
+`LLM_MAX_TOKENS` equal to the grant's output limit (16 through 128,000). Use an allowlisted
+environment with dotenv disabled, no proxy or extra provider credentials, a
+private database, and `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1`. Select OpenAI for
+the build and refinement. AG2 and Ask check the local token and loopback
+route. A conflicting stored URL, provider list, model or protocol stops the call.
+
+For a generated workflow in the same journey, set `MOZAIKS_PREVIEW_PROVIDER=docker`
+and `SANDBOX_TEMPLATE` to the exact local `sha256` ID of a trusted preview
+image. It must contain the app's dependencies, use the shipped non-root
+`sandbox` user, and have no embedded credentials or declared volumes.
+The generated app runs with Docker networking disabled, no Docker port
+bindings and no mounts. Its per-preview bearer can call only
+`POST /v1/responses`. Studio supplies the original grant ID and gateway
+credential. All build, workflow, edit and retry requests share the journal.
+
+Create and start the preview in Studio. On the operator machine, use the
+sandbox ID from the create response or the signed-in `GET /api/sandbox`
+response to open that preview URL in a fresh managed Chromium profile. The launcher uses the optional Python Playwright
+package and its Chromium installation.
+
+```sh
+python scripts/journey_preview_browser.py "$SANDBOX_ID"
+```
+
+The browser routes HTTP and WebSockets through that preview's loopback
+SOCKS endpoint. It admits the generated frontend and its configured local
+identity-provider origin. Other destinations are denied before connecting.
+The app's browser origin is held by a separate, credential-free sleeping
+Docker container on host IPv4 loopback. The holder serves no HTTP content.
+Closing the model channel or losing the Studio process closes browser traffic
+while the Docker-held callback port remains reserved. A dynamically registered
+callback keeps its inert holder through app expiry and Studio or issuer outages
+until Studio confirms revocation. The app retains its own hard runtime deadline.
+The containment test covers this managed Chromium profile and the networkless
+generated app. Qualify any other worker or browser separately before paid use.
+
+Configure the local OIDC issuer and its public verification-key endpoint
+through the normal preview auth settings or local Keycloak registration.
+The isolated backend reads current public RSA signing keys and validates
+the original issuer, audience, signature and claims. A local Keycloak realm
+uses `/realms/<realm>/protocol/openid-connect/certs`. A root issuer uses
+`/.well-known/jwks.json`.
+
+Stop the preview in Studio. It revokes a managed callback before releasing
+the reserved port and verifies both containers are gone. If an original
+gateway process is lost, reconcile its claimed journal. Keep its public
+allowance ID fixed for the whole Studio process and all its workers.
+
+The Luna gateway admits standard-tier, stateless text on `/v1/responses`,
+including strict JSON schemas, local function calls and their results. Each
+physical send first reserves the full 1,050,000-token context at 550
+nanodollars per input token, plus the configured output allowance at 825
+nanodollars per token. One nanodollar is one billionth of a US dollar. Hidden
+reasoning counts toward the same output limit. These upper bounds cover long
+context, eligible regional processing and the highest cache-write multiplier
+for every input. A 16-token output allowance therefore needs at least
+$0.577513200 available **before each send**. An eight-input, four-output
+receipt retains $0.000007700 of that hold. Reconciliation reports a
+conservative usage estimate. Actual provider charges can be lower.
+Review the dated profile when pricing changes. [Model prices](https://developers.openai.com/api/docs/models/gpt-6-luna)
+and [cache-write billing](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+For a streamed response, the gateway buffers the stream and checks its
+`response.completed` against the original response ID. A nonstreamed result
+must also be complete and confirm the model and default tier. Missing usage,
+inconsistent counts, failed or incomplete responses, and uncertain transport
+outcomes keep the full reservation and stop further sends. Paid hosted tools,
+media, background jobs and remote response history are outside this profile.
+Provider monthly limits can take time to take effect, so the local gateway
+enforces admission before upstream transmission.
+[Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+and [spend limits](https://developers.openai.com/api/docs/guides/spend-limits).
+
+An independently reviewed Chat Completions profile registers only
+`/v1/chat/completions`. Supply its own pricing entry with verified
+`max_input_tokens` and integer `standard_text_ceiling` rates, provide its
+loopback URL as both `LLM_PRIMARY_BASE_URL` and `OPENAI_BASE_URL`, and use
+one gateway process and journal for its complete run. Chat streams require
+a final usage-only chunk before the end marker. Gemini needs its own
+endpoint and pricing proof.
 
 After stopping the workers, read the scoped records from the private usage
 ledger, including auxiliary calls and any last receipts that arrived after the
@@ -52,9 +148,10 @@ Reconciliation checks scope, unique receipt IDs and the multiset of exact model
 and token counts. Missing usage, unmatched receipts and ambiguous matches must
 remain visible in the result. Report cached input as part of input tokens, and
 label the catalog-derived dollar amount as an estimate. Scope any chatless
-auxiliary work to its dedicated app, user and measurement interval. When
-the entire revision runs inline, supply the explicit chatless auxiliary flag
-and omit the chat ID.
+auxiliary work to its dedicated app, user and measurement interval. For a build
+with an inline edit, pass the build's chat IDs together with
+`--allow-isolated-chatless-auxiliary`. Omit `--chat-id` only when every receipt
+in the complete gateway journal belongs to chatless auxiliary work.
 
 ---
 
@@ -90,7 +187,7 @@ for auxiliary calls. It does not synthesize an owner from the app or build ID.
 Usage and retry middleware are registered on the AG2 agent so native
 `AgentReply.content(retries=...)` correction turns retain both. Usage sits
 inside RetryMiddleware, so admission is checked before every AG2 attempt,
-a retry included. An SDK's own retries (OpenAI and Anthropic `max_retries`)
+a retry included. An SDK's own retries (OpenAI, Anthropic and Gemini `max_retries`)
 happen inside one checked attempt and are not checked again; set
 `max_retries: 0` to have AG2 retry, and check, every provider request. SDK and
 provider retry controls are preserved through the existing config adapter.

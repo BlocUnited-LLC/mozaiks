@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 from ag2.context import ConversationContext
 from ag2.events.task_events import (
@@ -259,19 +259,6 @@ def _create_task(
         "chat_id": request.chat_id,
         "app_id": request.app_id,
     }
-    task_factory = getattr(request.agent, "task", None)
-    if callable(task_factory):
-        return cast(
-            Task,
-            task_factory(
-                title,
-                description=description,
-                payload=payload,
-                capability=capability,
-                ttl_seconds=request.timeout_seconds,
-                context=context,
-            ),
-        )
     return Task(
         owner_id=request.agent_name,
         spec=TaskSpec(

@@ -28,9 +28,6 @@ class _ReplyToolConfig(ModelConfig):
     def model(self) -> str:
         return "reply_tool"
 
-    def create_files_client(self) -> Never:
-        raise NotImplementedError("Local reply tools do not use a files provider.")
-
     def copy(self) -> Self:
         return self
 

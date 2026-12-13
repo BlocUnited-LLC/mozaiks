@@ -78,10 +78,11 @@ only for the current session. In a new terminal, set them again or configure the
 workspace's `.env` privately.
 
 !!! note "LLM provider"
-    Studio defaults to **Gemini 3.8 Flash** when Gemini is available. Use a key
-    from a project shown as **Free Tier** in [Google AI Studio](https://aistudio.google.com/projects)
-    for free quota. The same model can incur charges on a paid project. If only
-    OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`.
+    Studio defaults to **Gemini 3.8 Flash** when Gemini is available. Try supported
+    calls with a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys).
+    A full build may exceed your project's model quota. Use a paid project only if
+    you accept its charges. See [model configuration and measured build usage](model-configuration.md#local-oss-setup).
+    If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`.
     Change the model behind each choice with
     `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see
     [Studio models](model-configuration.md#studio-models). Other workflows use
@@ -129,6 +130,9 @@ Studio in your browser at `http://127.0.0.1:3000/apps`. While it runs,
    it's right, then promote it to make it active
 
 In-progress builds stay in **Apps** so you can always pick up where you left off.
+
+To see what each agent contributes, which files come from templates and where
+you review the result, read [How the Factory builds your app](getting-started/how-the-factory-builds-your-app.md).
 
 This first build is your app's **Genesis Build**; after that, every change you
 ask for is a **Refinement Run** against the app you already have. See

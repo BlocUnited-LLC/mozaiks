@@ -61,16 +61,15 @@ workspace administrator. Configure provider keys in the workspace secret policy
 before enabling them. Studio displays provider availability without returning
 key values.
 
-Factory prefers Gemini 3.8 Flash. A workspace with only an allowed OpenAI key
-can start builds with GPT-6 Luna. The host operator can change the model behind
-each choice; see [Studio models](../../model-configuration.md#studio-models).
-Choose a model when starting an app build.
-The chat composer shows the model attached to an active build. In App Review,
-use the dropdown inside the composer, below the message text and beside Send,
-to choose the model for a new refinement. Studio saves the choice with the run
-so routed workflows and approval continue with that model. When only one model
-is available, Studio uses it without showing a model choice. The choice appears
-once a second model is available.
+Factory defaults to Gemini 3.8 Flash. If Gemini is unavailable, select an
+allowed OpenAI model before starting a build or submitting an edit in App Review.
+A workspace or operator can also set OpenAI as the default. Its built-in model
+is GPT-6 Luna. See [Studio models](../../model-configuration.md#studio-models).
+
+App Review shows its model picker beside **Send** when a choice is available
+or required. If the only available model is the configured default, Studio uses
+it directly. The chat composer shows the model attached to an active build.
+Studio saves that choice with the run so routed workflows and approval use it.
 
 For file-based configuration, `model_override: gemini` or
 `model_override: openai` in `app/config/refinement_policy.yaml` supplies
