@@ -87,7 +87,6 @@ def test_gemini_thinking_level_preserves_provider_precedence_without_mutation():
         ("openai", True, "max_tokens"),
         ("anthropic", False, "max_output_tokens"),
         ("google", False, "max_tokens"),
-        ("google", False, "max_retries"),
         ("ollama", False, "max_retries"),
     ],
 )

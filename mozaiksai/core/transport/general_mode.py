@@ -306,14 +306,22 @@ class GeneralModeMixin:
         try:
             from mozaiksai.core.tokens.manager import TokenManager
 
-            prompt_tokens = int(usage.get("prompt_tokens") or 0)
-            completion_tokens = int(usage.get("completion_tokens") or 0)
+            if "input_tokens" in usage:
+                prompt_tokens = int(usage["input_tokens"])
+                completion_tokens = int(usage["output_tokens"])
+                details = usage.get("input_tokens_details") or {}
+            else:
+                prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                completion_tokens = int(usage.get("completion_tokens") or 0)
+                details = usage.get("prompt_tokens_details") or {}
             await TokenManager.emit_usage_delta(
                 chat_id=str(general_chat_id),
                 app_id=str(app_id),
                 user_id=str(user_id) if user_id else "anonymous",
                 workflow_name="GeneralCapability",
                 agent_name="assistant",
+                model_name=response.get("model"),
+                cached_tokens=int(details.get("cached_tokens") or 0),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 total_tokens=int(usage.get("total_tokens") or (prompt_tokens + completion_tokens)),

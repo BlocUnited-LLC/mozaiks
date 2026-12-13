@@ -39,7 +39,9 @@ class _CapturingService:
 
     async def generate_response(self, **kwargs) -> dict[str, Any]:
         self.calls.append(kwargs)
-        return {"content": "grounded answer", "usage": {}}
+        return {"content": "grounded answer", "model": "gpt-6-luna",
+                "usage": {"input_tokens": 8, "output_tokens": 4, "total_tokens": 12,
+                          "input_tokens_details": {"cached_tokens": 2}, "output_tokens_details": {"reasoning_tokens": 3}}}
 
 
 class _StubTransport(GeneralModeMixin):
@@ -103,10 +105,8 @@ async def test_general_exchange_uses_session_snapshot_and_ask_context_hook(monke
     monkeypatch.setattr(hooks_module, "get_platform_hooks", lambda: _FakeHooks())
     monkeypatch.setattr(general_mode_module, "_load_general_agent_service", lambda: service)
 
-    async def _no_usage(**kwargs) -> None:
-        return None
-
-    monkeypatch.setattr(TokenManager, "emit_usage_delta", _no_usage)
+    emit = AsyncMock()
+    monkeypatch.setattr(TokenManager, "emit_usage_delta", emit)
 
     transport = _StubTransport()
     await transport._handle_general_agent_exchange(
@@ -116,6 +116,9 @@ async def test_general_exchange_uses_session_snapshot_and_ask_context_hook(monke
         ui_context={"page_context": "Apps page", "page_path": "/apps"},
     )
 
+    usage = emit.await_args.kwargs
+    assert (usage["model_name"], usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"],
+            usage["cached_tokens"]) == ("gpt-6-luna", 8, 4, 12, 2)
     assert len(service.calls) == 1
     call = service.calls[0]
     assert call["workflows"] == [

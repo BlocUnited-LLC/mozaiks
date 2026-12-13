@@ -102,7 +102,8 @@ One page per app, in plain language and read-only:
   whether it is Current, Draft, Replaced, Out of date, or didn't pass checks.
   Opening a card shows the document as headings, paragraphs, and lists, with
   colours as swatches; "Show raw" shows the saved JSON. The App card links to
-  the build review page.
+  the build review page. [How the Factory builds your app](../getting-started/how-the-factory-builds-your-app.md)
+  names the workflow and agents that produce each document.
 - **All versions**, collapsed, one row per saved version.
 
 My Apps shows the same status and button for up to five apps whose build is

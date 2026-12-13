@@ -1,0 +1,23 @@
+{
+  "models": {
+    "gpt-6-luna": {
+      "provider": "openai",
+      "mode": "responses",
+      "max_input_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "input_per_1m_usd": 0.1,
+      "cached_input_per_1m_usd": 0.01,
+      "output_per_1m_usd": 0.5,
+      "standard_text_ceiling": {
+        "input_nusd_per_token": 550,
+        "output_nusd_per_token": 825
+      }
+    }
+  },
+  "reviewed_on": "2026-12-13",
+  "sources": [
+    "https://developers.openai.com/api/docs/models/gpt-6-luna",
+    "https://developers.openai.com/api/docs/guides/prompt-caching",
+    "https://developers.openai.com/api/docs/pricing"
+  ]
+}
