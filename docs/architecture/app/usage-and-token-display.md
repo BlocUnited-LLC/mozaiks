@@ -33,9 +33,9 @@ build and its edits. Use the model `gpt-6-luna` and the shipped
 `scripts/journey_luna_pricing.json`. Supply the same values to both commands.
 
 ```bash
-python scripts/journey_provider_meter.py authorize-responses --model gpt-6-luna \
+GRANT_ID=$(python scripts/journey_provider_meter.py authorize-responses --model gpt-6-luna \
   --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
-  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD"
+  --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD")
 python scripts/journey_provider_meter.py serve --port "$PORT" --model gpt-6-luna \
   --pricing-file scripts/journey_luna_pricing.json --journal "$JOURNAL" \
   --max-attempts "$ATTEMPTS" --max-output-tokens "$OUTPUT_TOKENS" --max-usd "$APPROVED_USD"
@@ -54,6 +54,8 @@ volume snapshot invalidates the evidence for that allowance.
 Give the gateway its own `JOURNEY_UPSTREAM_OPENAI_API_KEY` and a distinct
 `JOURNEY_GATEWAY_TOKEN`. Start Studio and all workers with only the local
 token as `JOURNEY_GATEWAY_TOKEN`, `OPENAI_API_KEY` and `LLM_PRIMARY_API_KEY`.
+Pass the public `GRANT_ID` printed at authorization to each of these workers as
+`MOZAIKS_JOURNEY_ALLOWANCE_ID`. Every Responses request must carry that original ID.
 Set `MOZAIKS_JOURNEY_GATEWAY_BASE_URL=http://127.0.0.1:<port>/v1`,
 `LLM_PRIMARY_API_TYPE=openai`, `LLM_PRIMARY_MODEL=gpt-6-luna`,
 `LLM_USE_RESPONSES_API=true`, `LLM_REASONING_EFFORT=medium` and
@@ -63,38 +65,45 @@ private database, and `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1`. Select OpenAI for
 the build and refinement. AG2 and Ask check the local token and loopback
 route. A conflicting stored URL, provider list, model or protocol stops the call.
 
-For a generated workflow in the same journey, run one Studio process with
-`MOZAIKS_PREVIEW_PROVIDER=docker`. Set `SANDBOX_TEMPLATE` to the exact
-`sha256:…` image ID of a trusted, locally built preview image. The image
-must contain the app's dependencies, use the shipped non-root `sandbox`
-user, and have no embedded credentials or declared volumes. Studio starts
-each interactive preview with Docker networking disabled and creates no
-Docker networks, volume mounts or published Docker ports.
+For a generated workflow in the same journey, set `MOZAIKS_PREVIEW_PROVIDER=docker`
+and `SANDBOX_TEMPLATE` to the exact local `sha256` ID of a trusted preview
+image. It must contain the app's dependencies, use the shipped non-root
+`sandbox` user, and have no embedded credentials or declared volumes.
+The generated app runs with Docker networking disabled, no Docker port
+bindings and no mounts. Its per-preview bearer can call only
+`POST /v1/responses`. Studio supplies the original grant ID and gateway
+credential. All build, workflow, edit and retry requests share the journal.
 
-Open the preview from Studio as usual. Its browser listener binds to a
-random port on host IPv4 loopback and carries HTTP and WebSocket traffic
-only to that preview's frontend. A separate Docker exec channel accepts
-`POST /v1/responses` with a per-preview token. Studio forwards each call to
-the gateway instance that issued the original grant. The preview receives
-neither Studio's token nor the provider key. Build, workflow, edit and all
-retries draw from the same journal. Alternate endpoints or providers
-require a separate qualification.
+Create and start the preview in Studio. On the operator machine, use the
+sandbox ID returned by Studio to open the normal preview URL in a fresh
+managed Chromium profile. The launcher uses the optional Python Playwright
+package and its Chromium installation.
 
-For a signed-in preview, configure the local OIDC issuer and its public
-verification-key endpoint through the normal preview auth settings or
-local Keycloak registration. The browser signs in against that issuer.
-The isolated backend reads only its public RSA signing keys through the
-channel and checks the original issuer, audience, signature and claims.
-A local Keycloak realm uses `/realms/<realm>/protocol/openid-connect/certs`.
-A root issuer uses `/.well-known/jwks.json`.
+```sh
+python scripts/journey_preview_browser.py "$SANDBOX_ID"
+```
 
-Use Studio's Stop action when finished. It closes that preview's browser
-connections and model channel, then confirms Docker removed its exact
-container. If Studio or the gateway stops, close the stale preview using
-its owned cleanup handle. Recreate a preview only against the still-running
-original grant. A lost gateway requires reconciliation of its claimed
-journal before a separately authorized run. These transports are enabled
-only by the operator's journey configuration.
+The browser routes HTTP and WebSockets through that preview's loopback
+SOCKS endpoint. It admits the generated frontend and its configured local
+identity-provider origin. Other destinations are denied before connecting.
+The app's browser origin is held by a separate, credential-free sleeping
+Docker container on host IPv4 loopback. The holder serves no HTTP content.
+Closing the model channel or losing the Studio process closes browser traffic
+while the Docker-held callback port remains reserved for identity cleanup.
+The containment test covers this managed Chromium profile and the networkless
+generated app. Qualify any other worker or browser separately before paid use.
+
+Configure the local OIDC issuer and its public verification-key endpoint
+through the normal preview auth settings or local Keycloak registration.
+The isolated backend reads current public RSA signing keys and validates
+the original issuer, audience, signature and claims. A local Keycloak realm
+uses `/realms/<realm>/protocol/openid-connect/certs`. A root issuer uses
+`/.well-known/jwks.json`.
+
+Stop the preview in Studio. It revokes a managed callback before releasing
+the reserved port and verifies both containers are gone. If an original
+gateway process is lost, reconcile its claimed journal. Keep its public
+allowance ID fixed for the whole Studio process and all its workers.
 
 The Luna gateway admits standard-tier, stateless text on `/v1/responses`,
 including strict JSON schemas, local function calls and their results. Each

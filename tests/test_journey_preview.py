@@ -28,7 +28,7 @@ async def test_gateway_identity_never_spends_and_a_replacement_rejects_old_previ
         gateway = app.routes[0].endpoint.__self__
         try:
             async with luna.loopback(app) as origin:
-                luna.worker_environment(monkeypatch, origin)
+                luna.worker_environment(monkeypatch, origin, gateway.instance)
                 instance = await route.gateway_instance()
                 async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
                     assert (await client.get("/_mozaiks/journey")).status_code == 401
@@ -42,6 +42,85 @@ async def test_gateway_identity_never_spends_and_a_replacement_rejects_old_previ
                 assert luna.rows(tmp_path / label) == []
         finally:
             await gateway.client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("only_loopback")
+async def test_running_studio_cannot_adopt_a_replacement_grant(monkeypatch, tmp_path):
+    from openai import ConflictError
+    from openai._base_client import BaseClient
+
+    from mozaiksai.core.capabilities.simple_llm import SimpleLLMCapabilityService
+    from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager
+    from mozaiksai.core.sandbox.preview_store import MongoPreviewStore
+    from mozaiksai.core.tokens.guard import TokenUsageGuard
+    from tests.helpers.preview_mongo import FakePreviewDatabase
+
+    first = luna.launch_cli(monkeypatch, tmp_path / "original", luna.RESERVE + luna.SETTLED)
+    second = luna.launch_cli(monkeypatch, tmp_path / "separate", luna.RESERVE)
+    old, replacement = (app.routes[0].endpoint.__self__ for app in (first, second))
+    selected = [first]
+    upstream = FastAPI()
+    visits = []
+
+    @upstream.post("/v1/responses")
+    async def respond():
+        visits.append(1)
+        return JSONResponse(luna.completed())
+
+    async def listener(scope, receive, send):
+        await selected[0](scope, receive, send)
+
+    service = SimpleLLMCapabilityService()
+    monkeypatch.setattr(TokenUsageGuard, "check_or_raise", AsyncMock())
+    monkeypatch.setattr(BaseClient, "_calculate_retry_timeout", lambda *a, **kw: 0)
+    try:
+        async with luna.loopback(upstream) as origin, luna.loopback(listener) as gateway:
+            monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", origin)
+            luna.worker_environment(monkeypatch, gateway, old.instance)
+            assert (await (await luna.factory_agent(monkeypatch, "genesis")).ask("build")).body == "ok"
+            selected[0] = second  # same listener, port, local token, model and ceiling
+            with pytest.raises(ConflictError):
+                await (await luna.factory_agent(monkeypatch, "refinement")).ask("edit")
+            profile = {"api_type": "openai", "api_key": luna.LOCAL, "model": "gpt-6-luna",
+                       "use_responses_api": True, "reasoning": {"effort": "medium"}}
+            with pytest.raises((httpx.HTTPStatusError, RuntimeError)):
+                await service.generate_chat_completion(messages=[{"role": "user", "content": "ask"}],
+                      app_id="fixture", user_id="fixture", llm_config={"config_list": [profile]})
+            store = MongoPreviewStore(FakePreviewDatabase())
+            manager = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", AsyncMock()), store=store)
+            with pytest.raises(httpx.HTTPStatusError) as denied:
+                await manager.create_or_reuse("new-artifact", app_id="studio", user_id="owner", target_app_id="app",
+                                              build_registry_id="same-build")
+            assert denied.value.response.status_code == 409 and await store.list() == []
+            async with httpx.AsyncClient(trust_env=False) as raw:
+                assert (await raw.post(gateway + "/v1/responses", headers=luna.HEADERS, json=luna.request_body())).status_code == 409
+            assert visits == [1] and luna.rows(tmp_path / "separate") == []
+    finally:
+        await service.aclose()
+        await old.client.aclose()
+        await replacement.client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", ["absent", "cancelled", "unknown"])
+async def test_manager_releases_only_a_confirmed_empty_qualification(monkeypatch, result):
+    from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager
+    from mozaiksai.core.sandbox.preview_store import MongoPreviewStore
+    from tests.helpers.preview_mongo import FakePreviewDatabase
+
+    store = MongoPreviewStore(FakePreviewDatabase())
+    adapter = AsyncMock()
+    monkeypatch.setenv("MOZAIKS_JOURNEY_GATEWAY_BASE_URL", "http://127.0.0.1:50000/v1")
+    monkeypatch.setattr(route, "gateway_instance", AsyncMock(return_value="1" * 64))
+    error = {"absent": route.EmptyAllocation(), "cancelled": route.EmptyAllocationCancelled(),
+             "unknown": RuntimeError("Docker create unconfirmed")}[result]
+    adapter.create_session.side_effect = error
+    manager = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", adapter), store=store)
+    with pytest.raises(type(error)):
+        await manager.create_or_reuse("artifact", app_id="studio", user_id="owner", target_app_id="app", build_registry_id="build")
+    entries = await store.list()
+    assert [entry["phase"] for entry in entries] == (["provisioning"] if result == "unknown" else [])
 
 
 @pytest.mark.asyncio
@@ -122,7 +201,7 @@ async def test_failed_startup_reaps_only_the_qualified_allocation(monkeypatch):
         if args[1:3] == ["image", "inspect"]:
             return 0, "sandbox 0\nPATH\n", ""
         if args[1] == "ps":
-            assert "name=^/" + handle + "$" in args and "label=mozaiks.journey.preview=" + handle in args
+            assert "name=^/" + handle + "(-origin)?$" in args and "label=mozaiks.journey.preview=" + handle in args
             return 0, "" if any(call[1] == "stop" for call in calls) else "fixture-container", ""
         return 0, "", ""
 
@@ -130,7 +209,7 @@ async def test_failed_startup_reaps_only_the_qualified_allocation(monkeypatch):
     monkeypatch.setattr(route, "_gateway", lambda: ("http://127.0.0.1:8686/v1", "fixture-studio-only", 16))
     monkeypatch.setattr(route.PreviewChannel, "start", AsyncMock(side_effect=RuntimeError("fixture interrupted")))
     previews = route.JourneyPreviews(docker)
-    with pytest.raises(RuntimeError, match="interrupted"):
+    with pytest.raises(route.EmptyAllocation, match="resources were removed"):
         await previews.create(image="sha256:" + "0" * 64, metadata={"manager_sandbox_id": "1" * 32,
                               "journey_instance": "a" * 64}, envs={}, ttl=60)
     [launch] = [call for call in calls if call[1] == "run"]
@@ -178,6 +257,56 @@ def _preview_identity(monkeypatch, issuer):
               "iat": now, "exp": now + 600, "scope": "user", "email": "reader@example.invalid"}
     token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "fixture"})
     return token, json.dumps({"keys": [public]})
+
+
+def _managed_socket(proxy_port, url):
+    import socket
+    import struct
+
+    address = urlsplit(url)
+    with socket.create_connection(("127.0.0.1", proxy_port), timeout=12) as sock:
+        def read(count):
+            data = bytearray()
+            while len(data) < count:
+                part = sock.recv(count - len(data))
+                if not part:
+                    raise ConnectionError("Qualified browser connection closed")
+                data.extend(part)
+            return bytes(data)
+        sock.sendall(b"\x05\x01\x00")
+        assert read(2) == b"\x05\x00"
+        host = address.hostname.encode("ascii")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + struct.pack("!H", address.port))
+        if read(10)[1] != 0:
+            raise PermissionError("Destination outside this preview")
+        return sock.dup()
+
+
+class _ManagedClient:
+    def __init__(self):
+        self.proxies = {}
+
+    async def send(self, method, url, *, headers=None, json=None):
+        from http.client import HTTPConnection
+
+        def request():
+            dest = urlsplit(url)
+            http = HTTPConnection(dest.hostname, dest.port, timeout=18)
+            http.sock = _managed_socket(self.proxies[dest.netloc], url)
+            try:
+                body = __import__("json").dumps(json).encode() if json is not None else None
+                http.request(method, dest.path or "/", body=body, headers={"Content-Type": "application/json", **(headers or {})})
+                response = http.getresponse()
+                return httpx.Response(response.status, content=response.read(), headers=response.getheaders())
+            finally:
+                http.close()
+        return await asyncio.to_thread(request)
+
+    async def get(self, url):
+        return await self.send("GET", url)
+
+    async def post(self, url, **kwargs):
+        return await self.send("POST", url, **kwargs)
 
 
 async def _inside(adapter, handle, source, *, payload=b""):
@@ -264,14 +393,20 @@ async def test_studio_generated_workflow_and_edit_share_one_isolated_allowance(m
         return await call_next(request)
 
     monkeypatch.setattr(BaseClient, "_calculate_retry_timeout", lambda *a, **kw: 0)
-    async with (httpx.AsyncClient(transport=httpx.ASGITransport(app=studio), base_url="http://studio.invalid") as client,
-                httpx.AsyncClient(trust_env=False, timeout=12) as browser):
+    browser = _ManagedClient()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=studio), base_url="http://studio.invalid") as client:
         try:
             async with (luna.loopback(fake) as upstream, luna.loopback(gate_app) as gateway,
                         luna.loopback(issuer_app) as issuer):
+                from types import SimpleNamespace
+
+                from mozaiksai.core.sandbox import preview_sessions
                 app_token, public_jwks = _preview_identity(monkeypatch, issuer + "/realms/fixture")
+                registry = SimpleNamespace(issuer=issuer + "/realms/fixture", register=AsyncMock(return_value={}), remove=AsyncMock())
+                monkeypatch.setattr(preview_sessions, "keycloak_preview_registration_configured", lambda: True)
+                monkeypatch.setattr(preview_sessions, "resolve_keycloak_preview_registrar", lambda: registry)
                 monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", upstream)
-                luna.worker_environment(monkeypatch, gateway)
+                luna.worker_environment(monkeypatch, gateway, gate.instance)
                 # The Factory test substitutes a local wallet fixture. The gateway's durable allowance is real.
                 monkeypatch.setattr(TokenUsageGuard, "check_or_raise", AsyncMock())
                 build = await luna.factory_agent(monkeypatch, "genesis")
@@ -293,6 +428,12 @@ print(json.dumps({'key':os.environ['JOURNEY_GATEWAY_TOKEN'],'host_key':'JOURNEY_
                     info = await adapter._journeys._command("inspect", "--format",
                             "{{.HostConfig.NetworkMode}} {{len .NetworkSettings.Ports}} {{len .Mounts}}", handle)
                     assert info == "none 0 0"
+                    from scripts.journey_preview_browser import browser_endpoints
+                    origin, proxy = await asyncio.to_thread(browser_endpoints, handle.removeprefix("mz-journey-"))
+                    browser.proxies[urlsplit(origin).netloc] = urlsplit(proxy).port
+                    assert origin == await adapter.get_preview_url(session_id=handle, port=3000)
+                    with pytest.raises(PermissionError):
+                        await asyncio.to_thread(_managed_socket, urlsplit(proxy).port, upstream)
                     assert await adapter.get_preview_url(session_id=handle, port=8000) is None
                 second_url = await adapter.get_preview_url(session_id=second, port=3000)
                 marker = "from http.server import BaseHTTPRequestHandler,HTTPServer\n" + (
@@ -310,20 +451,54 @@ print(json.dumps({'key':os.environ['JOURNEY_GATEWAY_TOKEN'],'host_key':'JOURNEY_
                 trigger = {"workflow_id": "ResearchWorkflow", "trigger_source": "page"}
                 assert (await browser.post(url + "/api/workflows/trigger", json=trigger)).status_code == 401
                 auth = {"Authorization": "Bearer " + app_token}
-                result = await browser.post(url + "/api/workflows/trigger", json=trigger, headers=auth)
-                assert result.status_code == 200, (result.text, len(jwks_reads))
+                browser_binary = os.environ.get("MOZAIKS_QUALIFICATION_PLAYWRIGHT_PYTHON")
+                if browser_binary and allow_fourth:
+                    # A separate reachable loopback server records physical connections,
+                    # including attempts that a browser's CORS policy might conceal.
+                    rejected = []
+                    async def unexpected(reader, writer):
+                        rejected.append(1)
+                        writer.close()
+
+                    recipient = await asyncio.start_server(unexpected, "127.0.0.1", 0)
+                    try:
+                        driver = Path(__file__).parent / "helpers/journey_preview_chromium.py"
+                        proc = await asyncio.create_subprocess_exec(browser_binary, "-B", str(driver),
+                            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                        packet = {"url": url, "token": app_token, "issuer": registry.issuer,
+                                  "proxy": f"socks5://127.0.0.1:{browser.proxies[urlsplit(url).netloc]}",
+                                  "denied_origin": f"http://127.0.0.1:{recipient.sockets[0].getsockname()[1]}"}
+                        try:
+                            stdout, stderr = await asyncio.wait_for(proc.communicate(json.dumps(packet).encode()), 125)
+                        finally:
+                            if proc.returncode is None:
+                                proc.kill()
+                                await proc.wait()
+                        assert proc.returncode == 0, stderr.decode(errors="replace")[-1600:]
+                        report = json.loads(stdout)
+                        assert report["terminal"] == "chat.run_complete" and not rejected
+                        report["disallowed_recipient_connections"] = len(rejected)
+                        (tmp_path / "browser.json").write_text(json.dumps(report), "utf8")
+                        events = [{"type": report["terminal"]}]
+                    finally:
+                        recipient.close()
+                        await recipient.wait_closed()
+                else:
+                    result = await browser.post(url + "/api/workflows/trigger", json=trigger, headers=auth)
+                    assert result.status_code == 200, (result.text, len(jwks_reads))
+                    assert jwks_reads
+                    ws_url = "ws://" + urlsplit(url).netloc + result.json()["websocket_url"]
+                    protocol_token = base64.urlsafe_b64encode(app_token.encode()).decode().rstrip("=")
+                    events = []
+                    async with (asyncio.timeout(50), websockets.connect(ws_url, subprotocols=["mozaiks.bearer.v1", protocol_token],
+                                                                       proxy=None, sock=await asyncio.to_thread(_managed_socket, browser.proxies[urlsplit(url).netloc], ws_url)) as ws):
+                        async for message in ws:
+                            frame = json.loads(message)
+                            events.append(frame)
+                            if frame.get("type") in {"chat.run_complete", "chat.error"}:
+                                break
+                    assert events[-1].get("type") == "chat.run_complete", [f.get("type") for f in events]
                 assert jwks_reads
-                ws_url = "ws://" + urlsplit(url).netloc + result.json()["websocket_url"]
-                protocol_token = base64.urlsafe_b64encode(app_token.encode()).decode().rstrip("=")
-                events = []
-                async with (asyncio.timeout(50), websockets.connect(ws_url, subprotocols=["mozaiks.bearer.v1", protocol_token],
-                                                                   proxy=None) as ws):
-                    async for message in ws:
-                        frame = json.loads(message)
-                        events.append(frame)
-                        if frame.get("type") in {"chat.run_complete", "chat.error"}:
-                            break
-                assert events[-1].get("type") == "chat.run_complete", [f.get("type") for f in events]
                 assert len(received) == 2 and received[1]["text"]["format"]["type"] == "json_schema"
                 assert received[1]["text"]["format"]["strict"] is True
                 edit = await luna.factory_agent(monkeypatch, "refinement")
@@ -332,6 +507,7 @@ print(json.dumps({'key':os.environ['JOURNEY_GATEWAY_TOKEN'],'host_key':'JOURNEY_
                     await edit.ask("one further edit")
                 assert len(received) == expected_sends and len(arrivals) > len(received)
                 assert all(x["model"] == "gpt-6-luna" for x in received)
+                assert arrivals and all(pin == gate.instance for pin in arrivals)
                 committed = luna.rows(journal)[-1]["committed_nusd"]
                 assert committed == (budget if allow_fourth else 3 * luna.SETTLED)
                 if not allow_fourth:
@@ -341,7 +517,7 @@ print(json.dumps({'key':os.environ['JOURNEY_GATEWAY_TOKEN'],'host_key':'JOURNEY_
 from urllib.parse import urlsplit
 u=urlsplit(os.environ['MOZAIKS_JOURNEY_GATEWAY_BASE_URL'])
 payload=json.load(sys.stdin);c=http.client.HTTPConnection(u.hostname,u.port,timeout=4)
-c.request('POST',payload['path'],json.dumps(payload['body']),{'Content-Type':'application/json','Authorization':'Bearer '+payload['token']})
+c.request('POST',payload['path'],json.dumps(payload['body']),{'Content-Type':'application/json','Authorization':'Bearer '+payload['token'],'X-Mozaiks-Journey-Instance':os.environ['MOZAIKS_JOURNEY_ALLOWANCE_ID']})
 r=c.getresponse();print(r.status);c.close()"""
                 async def request(handle, token, path):
                     data = json.dumps({"token": token, "path": path, "body": luna.request_body()}).encode()
@@ -356,18 +532,27 @@ r=c.getresponse();print(r.status);c.close()"""
                         "s=socket.socket();s.settimeout(1);print(s.connect_ex((a,p))!=0);s.close()",
                         payload=json.dumps([address,port]).encode())
                     assert denied == "True"
+                # Losing Studio's model task must never release a registered OIDC origin.
+                channel = adapter._journeys.channels[first]
+                channel.model.cancel()
+                await asyncio.gather(channel.model, return_exceptions=True)
+                registry.remove.side_effect = preview_sessions.KeycloakPreviewRegistrationError("fixture issuer unavailable")
+                assert (await client.post(f"/api/sandbox/{active[0]}/stop")).status_code == 503
+                assert await adapter._journeys._command("port", first + "-origin", "3000") == urlsplit(url).netloc
+                assert (await manager._store.get(active[0]))["keycloak_issuer"] == registry.issuer
+                registry.remove.side_effect = None
                 stopped = await client.post(f"/api/sandbox/{active[0]}/stop")
                 assert stopped.status_code == 200, stopped.text
                 active.pop(0)
                 assert not await adapter._journeys._command("ps", "-aq", "--filter", "label=mozaiks.journey.preview=" + first)
-                with pytest.raises(httpx.ConnectError):
+                with pytest.raises(OSError):
                     await browser.get(url)
                 assert (await browser.get(second_url)).text == "second preview"
                 assert await request(second, a["key"], "/v1/responses") == "401"
                 assert len(received) == expected_sends
                 (tmp_path / "proof.json").write_text(json.dumps({
                     "physical_responses_posts": len(received), "gateway_responses_posts": len(arrivals),
-                    "preview_posts": sum(value is not None for value in arrivals),
+                    "pinned_responses_posts": sum(value == gate.instance for value in arrivals),
                     "workflow_terminal": events[-1]["type"], "strict_schema": received[1]["text"]["format"]["strict"],
                     "retry_exception": type(error.value).__module__ + "." + type(error.value).__name__,
                     "fake_provider_statuses": [200, 200, 200] + ([503] if allow_fourth else []), "cap_nusd": budget, "journal_nusd": luna.rows(journal)[-1]["committed_nusd"],
@@ -380,3 +565,71 @@ r=c.getresponse();print(r.status);c.close()"""
                 assert await adapter.get_preview_url(session_id=handle, port=3000) is None
                 assert not await adapter._journeys._command("ps", "-aq", "--filter", "label=mozaiks.journey.preview=" + handle)
             await gate.client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("only_loopback")
+@pytest.mark.skipif(not os.getenv("MOZAIKS_QUALIFICATION_TEST_IMAGE"), reason="requires a pinned local preview image")
+async def test_stopping_preview_with_queued_model_request_never_sends_it(monkeypatch, tmp_path):
+    from mozaiksai.core.adapters.docker_sandbox import DockerSandboxAdapter
+    from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager
+    from mozaiksai.core.sandbox.preview_store import MongoPreviewStore
+    from mozaiksai.core.tokens.guard import TokenUsageGuard
+    from tests.helpers.preview_mongo import FakePreviewDatabase
+
+    image = os.environ["MOZAIKS_QUALIFICATION_TEST_IMAGE"]
+    monkeypatch.setenv("SANDBOX_TEMPLATE", image)
+    monkeypatch.setattr(TokenUsageGuard, "check_or_raise", AsyncMock())
+    adapter = DockerSandboxAdapter(image=image)
+    store = MongoPreviewStore(FakePreviewDatabase())
+    manager = ArtifactPreviewSessionManager(provider_resolver=lambda: ("docker", adapter), store=store)
+    journal = tmp_path / "queued.jsonl"
+    app = luna.launch_cli(monkeypatch, journal, luna.RESERVE + 2 * luna.SETTLED)
+    gate = app.routes[0].endpoint.__self__
+    arrived, release = asyncio.Event(), asyncio.Event()
+    receives = []
+    upstream = FastAPI()
+
+    @upstream.post("/v1/responses")
+    async def provider():
+        receives.append(1)
+        arrived.set()
+        await release.wait()
+        return JSONResponse(luna.completed())
+
+    sid = None
+    tasks = []
+    try:
+        async with luna.loopback(app) as gateway, luna.loopback(upstream) as origin:
+            luna.worker_environment(monkeypatch, gateway, gate.instance)
+            monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", origin)
+            state = await manager.create_or_reuse("fixture", app_id="studio", user_id="owner",
+                                                  target_app_id="queued-app", build_registry_id="build")
+            sid = state.sandbox_id
+            build = await luna.factory_agent(monkeypatch, "genesis")
+            tasks.append(asyncio.create_task(build.ask("hold first build")))
+            await asyncio.wait_for(arrived.wait(), 10)
+            worker = """import json, os, sys, urllib.request
+headers={'Content-Type':'application/json', 'Authorization':'Bearer '+os.environ['JOURNEY_GATEWAY_TOKEN'],
+         'X-Mozaiks-Journey-Instance':os.environ['MOZAIKS_JOURNEY_ALLOWANCE_ID']}
+url=os.environ['MOZAIKS_JOURNEY_GATEWAY_BASE_URL']+'/responses'
+urllib.request.urlopen(urllib.request.Request(url,data=sys.stdin.buffer.read(),headers=headers), timeout=25).read()"""
+            tasks.append(asyncio.create_task(adapter._run(["docker", "exec", "-i", route.allocation_handle(sid),
+                               "python3", "-ISu", "-c", worker], input_data=json.dumps(luna.request_body()).encode(), timeout=35)))
+            async with asyncio.timeout(12):
+                while gate.pending != 2:
+                    await asyncio.sleep(0.03)
+            await manager.stop(sid)
+            release.set()
+            async with asyncio.timeout(15):
+                while gate.pending:
+                    await asyncio.sleep(0.03)
+            assert (await tasks[0]).body == "ok"
+            assert receives == [1] and [r["phase"] for r in luna.rows(journal)] == ["attempt", "result"]
+            assert gate.committed_nusd == luna.SETTLED and await store.get(sid) is None
+    finally:
+        release.set()
+        if sid:
+            await manager.stop(sid)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await gate.client.aclose()

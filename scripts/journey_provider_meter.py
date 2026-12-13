@@ -19,6 +19,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import sys
 from collections import Counter
@@ -308,15 +309,18 @@ def _allowance(journal: Path, limits: Limits, price_hash: str | None) -> dict:
             "budget_nusd": int(Fraction(str(limits.budget_usd)) * 1_000_000_000)}
 
 
-def authorize_responses(journal: Path, limits: Limits, price_hash: str) -> None:
+def authorize_responses(journal: Path, limits: Limits, price_hash: str) -> str:
     """Bind the operator allowance to one journal before a gateway can serve."""
     if limits.mode != "responses" or journal.exists() or _claim_path(journal).exists():
         raise ValueError("Responses authorization requires an unused journal path")
+    grant_id = secrets.token_hex(32)
     fd = os.open(_allowance_path(journal), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(_allowance(journal, limits, price_hash), handle)
+        json.dump({**_allowance(journal, limits, price_hash), "grant_id": grant_id}, handle)
         handle.flush()
         os.fsync(handle.fileno())
+
+    return grant_id
 
 
 class ProviderGateway:
@@ -326,10 +330,15 @@ class ProviderGateway:
             raise ValueError("distinct nonempty local token and upstream credential are required")
         if limits.ceiling is None:
             raise ValueError("serving requires a reviewed standard_text_ceiling in the model pricing file")
+        self.instance: str | None = None
         if limits.mode == "responses":
             if not pricing_sha256 or not _allowance_path(journal).exists():
                 raise ValueError("Responses requires an existing allowance for this journal")
             approved = json.loads(_allowance_path(journal).read_bytes())
+            grant_id = approved.pop("grant_id", None) if isinstance(approved, dict) else None
+            if not isinstance(grant_id, str) or not re.fullmatch(r"[a-f0-9]{64}", grant_id):
+                raise ValueError("Responses allowance lacks its original grant ID")
+            self.instance = grant_id
             if approved != _allowance(journal, limits, pricing_sha256):
                 raise ValueError("journal, pricing or limits differ from the Responses allowance")
             # A consumed grant stays consumed even if the evidence journal moves.
@@ -343,7 +352,6 @@ class ProviderGateway:
         self.reserve_nusd = self.ceiling.charge(self.ceiling.max_input_tokens, limits.output_tokens)
         self.committed_nusd = 0
         self.limits, self.token, self.key, self.client, self.journal = limits, token, upstream_key, client, journal
-        self.instance = secrets.token_hex(32)
         self.attempts = 0
         self.usd = 0.0
         self.stopped = False
@@ -370,7 +378,7 @@ class ProviderGateway:
         if not self.authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         expected = request.headers.get("x-mozaiks-journey-instance")
-        if expected is not None and expected != self.instance:
+        if self.limits.mode == "responses" and expected != self.instance:
             return JSONResponse({"error": "journey gateway instance changed"}, status_code=409)
         try:
             body_buffer = bytearray()
@@ -401,12 +409,16 @@ class ProviderGateway:
             return JSONResponse({"error": "provider queue full"}, status_code=429)
         self.pending += 1
         try:
-            return await self.forward(body, stream=stream, output_limit=output_limit)
+            return await self.forward(body, stream=stream, output_limit=output_limit, request=request)
         finally:
             self.pending -= 1
 
-    async def forward(self, body: bytes, *, stream: bool, output_limit: int) -> Response:
+    async def forward(self, body: bytes, *, stream: bool, output_limit: int, request: Request) -> Response:
         async with self.lock:
+            # A worker may have disconnected while another send held the lock.
+            # Past this point an interrupted upstream request retains its reservation.
+            if await request.is_disconnected():
+                return JSONResponse({"error": "worker disconnected before admission"}, status_code=499)
             if (self.stopped or self.attempts >= self.limits.attempts
                     or self.committed_nusd + self.reserve_nusd > self.budget_nusd):
                 return JSONResponse({"error": "provider gate stopped"}, status_code=429)
@@ -479,6 +491,8 @@ def make_app(gateway: ProviderGateway) -> FastAPI:
         async def qualification(request: Request):
             if not gateway.authorized(request):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
+            if request.headers.get("x-mozaiks-journey-instance") != gateway.instance:
+                return JSONResponse({"error": "original journey grant required"}, status_code=409)
             return {"instance": gateway.instance, "model": gateway.limits.model,
                     "max_output_tokens": gateway.limits.output_tokens}
 
@@ -614,7 +628,7 @@ def main() -> None:
     limits = Limits(args.model, args.max_attempts, args.max_output_tokens, args.max_usd,
                     rates["input_per_1m_usd"], rates["cached_input_per_1m_usd"], rates["output_per_1m_usd"], ceiling, rates["mode"])
     if args.command == "authorize-responses":
-        authorize_responses(args.journal, limits, pricing_sha256)
+        print(authorize_responses(args.journal, limits, pricing_sha256))
         return
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")

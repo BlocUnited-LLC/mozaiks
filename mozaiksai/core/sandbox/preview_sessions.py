@@ -506,6 +506,13 @@ class ArtifactPreviewSessionManager:
                         **{name: allocation[name] for name in ("artifact_id", "app_id", "user_id", "target_app_id", "build_registry_id")},
                     },
                 )
+        except (journey_preview.EmptyAllocation, journey_preview.EmptyAllocationCancelled):
+            await asyncio.shield(self._store.release(sandbox_id, allocation_token=token, provider_absent=True))
+            raise
+        except TimeoutError as exc:
+            if isinstance(exc.__cause__, journey_preview.EmptyAllocationCancelled):
+                await self._store.release(sandbox_id, allocation_token=token, provider_absent=True)
+            raise
         except (Exception, asyncio.CancelledError):
             # A timeout can follow successful remote allocation. The durable claim
             # continues counting against capacity until its conservative hard deadline.

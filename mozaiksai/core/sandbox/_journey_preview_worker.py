@@ -32,6 +32,9 @@ class PreviewHandler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.local_bearer):
             self.send_error(401)
             return
+        if self.headers.get("X-Mozaiks-Journey-Instance") != os.environ["MOZAIKS_JOURNEY_ALLOWANCE_ID"]:
+            self.send_error(409)
+            return
         values = self.headers.get_all("Content-Length", [])
         if (self.headers.get("Transfer-Encoding") or len(values) != 1 or not values[0].isascii()
                 or not values[0].isdecimal() or len(values[0]) > 8 or not 0 < int(values[0]) <= MAX_BODY):
