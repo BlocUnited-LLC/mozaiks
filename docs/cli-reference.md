@@ -91,9 +91,10 @@ read those workspace display values. Runtime builds use `LLM_PRIMARY_API_TYPE`
 and `LLM_PRIMARY_MODEL` with the selected provider's credential. Without an
 explicit provider, Google and `gemini-3.8-flash` are the defaults.
 Generated workspaces install `mozaiks[gemini]` and include the matching `.env.example`.
-Supply `GEMINI_API_KEY`; Google's free-tier quotas and data terms apply.
-See [model configuration](model-configuration.md) for provider overrides,
-refinement profiles, and the distinction between free quota and paid API usage.
+Supply a `GEMINI_API_KEY` from a project with billing enabled; a Free Tier key
+runs out of daily requests partway through a build. See
+[model configuration](model-configuration.md) for provider overrides, refinement
+profiles, and Google's request limits and data terms.
 
 === "Windows"
 

@@ -15,6 +15,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Setup guidance now says builds need a Gemini API key from a Google AI Studio
+  project with billing enabled, and no longer recommends a Free Tier key. On
+  December 12, 2026 the Free Tier allowed 20 `gemini-3.8-flash` requests per
+  project per day, and every validated build recorded made at least 26, so a
+  Free Tier key stopped each build partway. The README, Getting Started, local
+  setup, model configuration, CLI reference, `.env.example`, the `.env.example`
+  and README that `mozaiks init` scaffolds, the generated agent guidance and
+  Studio's model note all changed.
 - `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
   generated apps are tested in from the checkout and start the backend with
   its ID, so local app builds can be verified without setting

@@ -120,9 +120,11 @@ If you need to start a local database, follow
 
 You can open Studio without a key, but set an LLM API key before running builds.
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
-For no-cost testing, use a key from a project shown as **Free Tier** in
-[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
-Google applies the project’s billing tier. The same model can incur charges on a paid project.
+Use a key from a project with billing enabled in
+[Google AI Studio](https://aistudio.google.com/projects); Google charges that
+project for the tokens a build uses. A **Free Tier** key runs out partway
+through a build: on December 12, 2026, the Free Tier allowed 20 Gemini 3.8 Flash
+requests per project per day, and every validated build we recorded made at least 26.
 
 **Windows (PowerShell)**
 
