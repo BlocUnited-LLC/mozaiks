@@ -66,9 +66,15 @@ RELOAD_RECEIPT = (
 
 BOOKS_VIEW_PREFIX = r"reading_plan_v2_books_reader=[ab] view=(?:initial|reload) "
 BOOKS_TIMING = r"(?:identity|schema|list|cell|timeout_loading|timeout_other|late_cell|still_missing)"
+BOOKS_SIGNAL = (
+    r"(?:external|shell|theme|me|books|schema|api|document|script|asset|module_error|react_error|page_error"
+    r"|at_books|at_login|at_callback|at_other|at_issuer|body|blank|vite_overlay|mounted|alert|status"
+    r"|button|auth_adapter|loading_app|sign_in|title|denied|closed)"
+)
 BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
     r"(?:target=(?:schema|list) (?:event=start|event=response http=[1-5][0-9]{2}"
     r"|event=failed category=(?:aborted|timeout|network))"
+    rf"|event=signal kind={BOOKS_SIGNAL} code=(?:0|[1-5][0-9]{{2}}) remaining=(?:none|[0-9]{{1,4}}) ms=[0-9]{{1,6}}"
     rf"|event=timing point={BOOKS_TIMING} elapsed_ms=[0-9]{{1,6}}"
     r"|event=view loading=[01] error=[01] table=[01] own=[01] peer=[01])"
 )
@@ -107,7 +113,15 @@ def browser_receipt(output, *, expected_phase=None):
             if reader not in ("a", "b") or view not in ("initial", "reload"):
                 continue
             prefix = f"reading_plan_v2_books_reader={reader} view={view}"
-            if event == "timing":
+            if event == "signal":
+                kind, code, remaining, ms = (value.get(key) for key in ("kind", "code", "remaining", "ms"))
+                if (isinstance(kind, str) and re.fullmatch(BOOKS_SIGNAL, kind)
+                        and type(code) is int and (code == 0 or 100 <= code <= 599)
+                        and (remaining is None or type(remaining) is int and 0 <= remaining <= 9999)
+                        and type(ms) is int and 0 <= ms <= 999999):
+                    count = remaining if remaining is not None else "none"
+                    print(f"{prefix} event=signal kind={kind} code={code} remaining={count} ms={ms}", flush=True)
+            elif event == "timing":
                 point, elapsed = value.get("point"), value.get("elapsed")
                 if (view == "reload" and isinstance(point, str) and re.fullmatch(BOOKS_TIMING, point)
                         and type(elapsed) is int and 0 <= elapsed <= 999999):

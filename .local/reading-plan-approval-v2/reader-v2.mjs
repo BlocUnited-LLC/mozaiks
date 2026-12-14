@@ -189,6 +189,77 @@ async function inspectBooksBody(response, entry, emit, markers) {
   }
 }
 
+// Emit only classifications. No URLs, console messages, page text or book values leave the browser.
+function traceBrowser(page, origin, emit) {
+  let view = 'initial';
+  const seen = new Set();
+  const started = performance.now();
+  const signal = (kind, code = 0, remaining = null) => {
+    const key = [view, kind, code].join('/');
+    if (seen.has(key) || seen.size >= 48) return;
+    seen.add(key);
+    emit({view, event: 'signal', kind, code, remaining, ms: Math.round(performance.now() - started)});
+  };
+  const resource = req => {
+    const url = new URL(req.url());
+    if (url.origin !== origin) return 'external';
+    const path = url.pathname;
+    if (path === '/api/shell-config') return 'shell';
+    if (path === '/api/theme-config' || path.startsWith('/api/themes/')) return 'theme';
+    if (path === '/api/me') return 'me';
+    if (path.startsWith('/api/modules/books/')) return 'books';
+    if (path === '/api/pages/books') return 'schema';
+    if (path.startsWith('/api/')) return 'api';
+    if (req.resourceType() === 'document') return 'document';
+    if (req.resourceType() === 'script') return 'script';
+    return 'asset';
+  };
+  const response = res => {
+    const kind = resource(res.request());
+    const remaining = res.headers()['x-ratelimit-remaining'];
+    if (res.status() >= 400 || ['shell','theme','me','schema','books'].includes(kind)) {
+      signal(kind, res.status(), /^[0-9]{1,4}$/.test(remaining) ? Number(remaining) : null);
+    }
+  };
+  const failed = req => signal(resource(req));
+  const pageError = error => {
+    const text = String(error.message);
+    if (/dynamically imported module|importing a module|chunk/i.test(text)) signal('module_error');
+    else if (/minified react error|maximum update depth|rendered (more|fewer) hooks/i.test(text)) signal('react_error');
+    else signal('page_error');
+  };
+  const navigated = frame => {
+    if (frame !== page.mainFrame()) return;
+    const url = new URL(frame.url());
+    const known = {'/books': 'at_books', '/login': 'at_login', '/auth/callback': 'at_callback'};
+    signal(url.origin === origin ? known[url.pathname] || 'at_other' : 'at_issuer');
+  };
+  const listeners = {response, requestfailed: failed, pageerror: pageError, framenavigated: navigated};
+  for (const [event, handler] of Object.entries(listeners)) page.on(event, handler);
+  return {
+    reload() { view = 'reload'; },
+    async close() {
+      for (const [event, handler] of Object.entries(listeners)) page.off(event, handler);
+      const states = await page.evaluate(() => {
+        const text = document.body?.innerText?.trim() || '';
+        const states = [text ? 'body' : 'blank'];
+        if (document.querySelector('vite-error-overlay')) states.push('vite_overlay');
+        if (document.querySelector('#root')?.childElementCount) states.push('mounted');
+        if (document.querySelector('[role="alert"]')) states.push('alert');
+        if (document.querySelector('[role="status"]')) states.push('status');
+        if (document.querySelector('button')) states.push('button');
+        if (window.mozaiksAuth) states.push('auth_adapter');
+        if (text.includes('Loading app…')) states.push('loading_app');
+        if (text.includes('Sign in')) states.push('sign_in');
+        if (text.includes('Reading List')) states.push('title');
+        if (text.includes('You do not have access')) states.push('denied');
+        return states;
+      }).catch(() => ['closed']);
+      for (const state of states) signal(state);
+    },
+  };
+}
+
 export function observeBooksViews(page, origin, emit, expectedMarkers) {
   let view = 'initial';
   let freshList = false;
@@ -617,9 +688,13 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         if (evidence.view === 'reload' && evidence.event === 'start') mark(evidence.target);
       };
       let observer;
+      let trace;
       try {
         const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
-          current => { observer = observeBooksViews(current, origin, emit, [markers[index], markers[1 - index]]); });
+          current => {
+            observer = observeBooksViews(current, origin, emit, [markers[index], markers[1 - index]]);
+            trace = traceBrowser(current, origin, emit);
+          });
         let primary;
         try {
           await assertVisiblePlan(page, ownPlan, peerPlan);
@@ -634,6 +709,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
           };
           const start = () => {
             reloadStart = performance.now();
+            trace.reload();
             observer.reload();
           };
           await readPlanAfterReload(page, origin, reader.subject, ownPlan, peerPlan, report, start);
@@ -655,6 +731,7 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         }
         if (primary) throw primary;
       } finally {
+        await trace?.close();
         await observer?.close();
       }
     });
