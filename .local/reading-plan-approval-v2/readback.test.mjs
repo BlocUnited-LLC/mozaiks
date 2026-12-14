@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {classifyBooksPayload, observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {assertIdentity, classifyBooksPayload, observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -208,7 +208,7 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
         }
       },
       waitForResponse: async () => ({status: () => 200}),
-      waitForFunction: async (_, expectedOrigin) => assert.equal(expectedOrigin, origin),
+      waitForFunction: async (_, args) => assert.deepEqual(args, {expectedOrigin: origin, pathname: '/books'}),
       getByRole: (_, {name} = {}) => {
         if (!name) return {};
         assert.equal(name, 'Sign in');
@@ -324,4 +324,27 @@ test('a different signed-in reader after reload never reaches the plan assertion
   };
   await assert.rejects(readPlanAfterReload(page, origin, 'reader-a', 'own', 'peer'), /session mismatch/);
   assert(reloaded);
+});
+
+test('workflow approval requires the correct subject and a token on the chat route', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  const originalWindow = globalThis.window;
+  const originalLocation = globalThis.location;
+  const page = {
+    waitForFunction: async (predicate, args) => assert.equal(predicate(args), true),
+    evaluate: (verify, args) => verify(args),
+  };
+  try {
+    globalThis.location = {origin, pathname: '/chat'};
+    for (const [id, token] of [['a', 'fixture'], ['b', 'fixture'], ['a', '']]) {
+      globalThis.window = {mozaiksAuth: {getCurrentUser: async () => ({id}), getAccessToken: async () => token}};
+      const check = assertIdentity(page, origin, 'a', {pathname: '/chat', requireToken: true});
+      if (id === 'a' && token) await check;
+      else await assert.rejects(check, /session mismatch/);
+    }
+    await assert.rejects(assertIdentity(page, origin, 'a'), {name: 'AssertionError'});
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.location = originalLocation;
+  }
 });

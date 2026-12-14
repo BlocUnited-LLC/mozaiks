@@ -39,7 +39,7 @@ def browser_command(*, job, network, preview, identity, image, browser_image):
         "docker", "create", "-i", "--name", job + "-browser", "--label", f"{LABEL}={job}",
         "--pull=never", "--network", f"container:{preview_id}", "--read-only",
         "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--pids-limit=256", "--memory=1g", "--shm-size=256m", "--tmpfs",
+        "--pids-limit=256", "--memory=1g", "--shm-size=512m", "--tmpfs",
         "/tmp:rw,nosuid,nodev,size=128m,mode=1777", "-e", "HOME=/tmp",
         "-e", f"READING_PREVIEW_ORIGIN={PREVIEW_ORIGIN}",
         "-e", f"READING_BROWSER_RESOLVER=MAP identity {address}, EXCLUDE localhost, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND",

@@ -70,6 +70,16 @@ jobs:
       - name: Install pinned product tooling
         working-directory: joined-product
         run: timeout 120s python3 -m pip install --timeout 12 --retries 1 -e '.[dev]'
+      - name: Verify reader session, receipt filtering and reload controls
+        working-directory: joined-product
+        run: |
+          node --test .local/reading-plan-approval-v2/readback.test.mjs
+          python3 -B -m pytest -q -o addopts= --disable-warnings \
+            .local/reading-plan-approval/test_browser_namespace.py::test_browser_joins_exact_preview_namespace_without_host_access \
+            .local/reading-plan-approval/test_browser_namespace.py::test_untrusted_browser_namespace_refuses \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_seed_browser_failure_survives_both_filters \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_reload_waits_for_exact_reader_and_checks_visible_plan \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_navigation_failure_is_redacted_and_still_checks_second_reader
       - name: Run isolated seeded reader persistence display check
         working-directory: joined-product
         env:

@@ -27,6 +27,9 @@ def test_browser_joins_exact_preview_namespace_without_host_access():
     command = browser_command(**options)
     assert command[command.index("--network") + 1] == "container:" + options["preview"]["Id"]
     assert not set(command) & {"-p", "--publish", "-v", "--mount", "--privileged"}
+    assert "--shm-size=512m" in command and "--memory=1g" in command
+    assert "--read-only" in command and "--cap-drop=ALL" in command
+    assert not any(arg.startswith("--ipc") for arg in command)
     assert f"READING_PREVIEW_ORIGIN={PREVIEW_ORIGIN}" in command
     assert ("READING_BROWSER_RESOLVER=MAP identity 172.28.0.3, EXCLUDE localhost, "
             "EXCLUDE 127.0.0.1, MAP * ~NOTFOUND") in command

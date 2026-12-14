@@ -62,20 +62,22 @@ async function signIn(browser, origin, issuer, identity, seedRole, observePage) 
   return {context, page};
 }
 
-async function assertIdentity(page, origin, subject, requireToken = false) {
+export async function assertIdentity(page, origin, subject, {
+  pathname = '/books', requireToken = false, timeout = 6000,
+} = {}) {
   assert(typeof subject === 'string' && subject.length > 0);
   // Playwright polls the predicate synchronously. A Promise resolving to false
   // is a truthy object. Await the authenticated identity separately.
-  await page.waitForFunction(expectedOrigin =>
-    location.origin === expectedOrigin && location.pathname === '/books'
+  await page.waitForFunction(({expectedOrigin, pathname}) =>
+    location.origin === expectedOrigin && location.pathname === pathname
       && typeof window.mozaiksAuth?.getCurrentUser === 'function',
-  origin, {timeout: 6000});
-  const matched = await page.evaluate(async ({expectedOrigin, expectedSubject, requireToken}) => {
+  {expectedOrigin: origin, pathname}, {timeout});
+  const matched = await page.evaluate(async ({expectedOrigin, pathname, expectedSubject, requireToken}) => {
     const auth = window.mozaiksAuth;
     const user = await auth?.getCurrentUser?.();
-    return location.origin === expectedOrigin && location.pathname === '/books'
+    return location.origin === expectedOrigin && location.pathname === pathname
       && user?.id === expectedSubject && (!requireToken || Boolean(await auth.getAccessToken()));
-  }, {expectedOrigin: origin, expectedSubject: subject, requireToken});
+  }, {expectedOrigin: origin, pathname, expectedSubject: subject, requireToken});
   assert.equal(matched, true, 'Reading List reader session mismatch');
 }
 
@@ -583,7 +585,8 @@ async function approve(page, origin, index, accepted, subject) {
       });
       return;
     }
-    await milestone('v2_approve_own_session', () => assertIdentity(page, origin, subject, true));
+    await milestone('v2_approve_own_session', () =>
+      assertIdentity(page, origin, subject, {pathname: '/chat', requireToken: true}));
     await milestone('v2_approve_terminal_reply', async () => {
       // This is the admitted terminal reply after the approval-tool result.
       for (let attempt = 0; attempt < 15; attempt += 1) {

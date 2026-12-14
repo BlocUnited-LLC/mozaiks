@@ -39,7 +39,7 @@ try {
   phase = 'credentialless_browser_start';
   browser = await chromium.launch({
     headless: true,
-    // Keep Chromium shared memory on the browser's private 256 MiB /dev/shm.
+    // Keep Chromium shared memory on the browser's private /dev/shm.
     // Playwright otherwise redirects it into the 128 MiB profile tmpfs.
     ignoreDefaultArgs: ['--disable-dev-shm-usage'],
     args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server'],
@@ -79,8 +79,8 @@ try {
   await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 15000});
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'authorized_preview_read';
-  await page.waitForFunction(async sub => (await window.mozaiksAuth?.getCurrentUser?.())?.id === sub,
-    receipt.ownerSubject, {timeout: 8000});
+  const {assertIdentity} = await import('./reader-v2.mjs');
+  await assertIdentity(page, origin, receipt.ownerSubject, {timeout: 8000});
   const status = await page.evaluate(async () => {
     const token = await window.mozaiksAuth.getAccessToken();
     if (!token) return 0;

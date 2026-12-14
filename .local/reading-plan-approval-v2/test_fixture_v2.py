@@ -236,13 +236,19 @@ const browser = {newContext: async () => {
   return {newPage: async () => ({
     goto: async () => ({status: () => 200}),
     waitForURL: async () => {},
-    waitForFunction: async () => { authenticated++; },
+    waitForFunction: async predicate => {
+      if (predicate.constructor.name === 'AsyncFunction') throw new Error('async polling result');
+    },
     getByRole: () => ({click: async () => {
       if (fault === 'login' && index === 0) throw Object.assign(new Error('do not forward'), {name:'TimeoutError'});
     }}),
     locator: () => ({fill: async () => {}, click: async () => {}}),
     waitForResponse: async () => ({status: () => fault === 'token' && index === 1 ? 401 : 200}),
     evaluate: async (_, payload) => {
+      if (payload.expectedSubject) {
+        authenticated++;
+        return payload.expectedSubject === ['owner','a','b'][index];
+      }
       if (authenticated !== 3) throw new Error("insert before sign-in completes");
       if (payload.name === 'save_plan') {
         if (inserts !== 2) throw new Error('write probe before both rows were seeded');
@@ -318,12 +324,15 @@ const page = {
     delete window.mozaiksAuth;
     return {status: () => 200};
   },
-  waitForFunction: async (predicate, subject) => {
-    assert.equal(await predicate(subject), false);
+  waitForFunction: async (predicate, args) => {
+    assert.equal(predicate(args), false);
     window.mozaiksAuth = {getCurrentUser: async () => ({id:'wrong-reader'})};
-    assert.equal(await predicate(subject), false);
+    assert.equal(predicate(args), true);
+  },
+  evaluate: async (verify, args) => {
+    assert.equal(await verify(args), false);
     window.mozaiksAuth = {getCurrentUser: async () => ({id:'right-reader'})};
-    assert.equal(await predicate(subject), true);
+    return verify(args);
   },
   getByText: (text, {exact}) => {
     assert(exact);
