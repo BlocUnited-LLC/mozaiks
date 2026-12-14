@@ -174,11 +174,11 @@ TABLE_PRIMITIVES = frozenset({"DataTable", "ResourceTable"})
 
 
 def planned_table_bindings(app_build_plan: Any) -> frozenset[tuple[str, str]]:
-    """The (module_id, action_id) pairs the approved plan binds to a table section."""
+    """Declarative table bindings. Custom React pages can retain hints but supply their own query."""
     pages = app_build_plan.get("pages") if isinstance(app_build_plan, dict) else None
     return frozenset(
         (source["module_id"], source["action_id"])
-        for page in pages or [] if isinstance(page, dict)
+        for page in pages or [] if isinstance(page, dict) and page.get("ui_surface") != "custom_react_page"
         for section in page.get("sections_hint") or []
         if isinstance(section, dict) and section.get("primitive") in TABLE_PRIMITIVES
         and isinstance(source := section.get("data_source"), dict)
@@ -194,10 +194,21 @@ def _required_properties(schema: Any) -> dict[str, Any]:
             row["name"]: row for row in properties
             if isinstance(row, dict) and isinstance(row.get("name"), str) and row.get("required") is True
         }
-    if not isinstance(properties, dict):
+    if not isinstance(properties, dict) or not isinstance(required := schema.get("required"), list):
         return {}
-    required = schema.get("required") or []
-    return {name: row for name, row in properties.items() if name in required}
+    # JSON Schema can require a name even without a corresponding properties entry.
+    return {name: properties.get(name) for name in required if isinstance(name, str)}
+
+
+def _table_required_input_error(schema: dict[str, Any]) -> str | None:
+    extra = _required_properties(schema).keys() - {name for name, _ in TABLE_QUERY_INPUTS}
+    if not extra:
+        return None
+    return (
+        f"Server-paged tables cannot supply required inputs: {', '.join(sorted(extra))}. "
+        "They send only page, page_size and search. Preserve approved filters and access restrictions. "
+        "If these inputs are required by design, repair the approved plan before changing the binding."
+    )
 
 
 def _named_properties(schema: Any) -> dict[str, Any]:
@@ -244,6 +255,8 @@ def paged_read_query_error(action: Any) -> str | None:
         return None
     if not _returns_rows_and_total(action.get("output_schema")):
         return None
+    if error := _table_required_input_error(action["input_schema"]):
+        return error
     search = inputs.get("search")
     if isinstance(search, dict) and search.get("type") == "string":
         return None
@@ -274,6 +287,8 @@ def _server_table_contract_error(config: dict[str, Any], action: dict[str, Any])
             declaration = properties.get(field, {})
             if declaration.get("type") != expected:
                 return f"Server paging requires an explicit {expected} input named {field}."
+        if error := _table_required_input_error(inputs):
+            return error
         validator = Draft202012Validator(inputs)
         queries = [(1, ""), (2, "")]
         # The renderer shows the search box unless the table turns it off

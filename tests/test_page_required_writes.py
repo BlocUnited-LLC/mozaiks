@@ -16,16 +16,51 @@ from mozaiksai.core.workflow.generator_support.module_read_grants import (
     ReviewedPageReadGrants,
 )
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
+    page_input_binding_errors,
     planned_page_writes,
     reachable_page_action_keys,
     validate_required_page_writes,
 )
+from mozaiksai.core.workflow.generator_support.page_plan_utils import compile_page_data_sources
 from mozaiksai.core.workflow.task_batches import execute_task_batches_for_trigger
 from tests.test_appschema_scoped_manifest import _batch_config, _task
 
 
 def _write(action, action_type="submit"):
     return {"label": action, "action_type": action_type, "href": f"/api/modules/content/{action}"}
+
+
+def test_compiler_returns_incomplete_explicit_submission_to_page_owner():
+    action = {"action_type": "submit", "data_source": {"module_id": "content", "action_id": "create_entry"},
+              "payload": {"title": "{form.title}"}}
+    page = {"name": "editor", "sections": [{"primitive": "Form", "id": "add", "config": {
+        "fields": [{"name": "title"}, {"name": "status"}], "submit_action": action,
+    }}]}
+    modules = {"content": {"create_entry": {"input_schema": {
+        "type": "object", "properties": {"title": {"type": "string"}, "status": {"type": "string"}},
+        "required": ["title", "status"],
+    }}}}
+    before = deepcopy(modules)
+    with pytest.raises(ValueError, match=r"editor/add.submit_action.*content/create_entry.*required inputs: status"):
+        compile_page_data_sources(deepcopy(page), modules)
+    action["payload"]["status"] = "open"
+    compile_page_data_sources(page, modules)
+    assert modules == before
+
+
+def test_explicit_write_inputs_cover_nested_actions_and_leave_implicit_row_binding_alone():
+    action = _write("archive_entry", "delete")
+    page = {"sections": [{"primitive": "Modal", "config": {"children": [
+        {"primitive": "DataTable", "config": {"actions": [action]}},
+    ]}}]}
+    contracts = {"content/archive_entry": {"input_schema": {"properties": [
+        {"name": "id", "required": True}, {"name": "notify", "required": True}, {"name": "reason", "required": False},
+    ]}}}
+    assert not page_input_binding_errors(page, contracts)
+    action["payload"] = {}
+    assert "required inputs: id, notify" in page_input_binding_errors(page, contracts)[0]
+    action["payload"] = [{"key": "id", "value": "{selected_row.id}"}, {"key": "notify", "value": False}]
+    assert not page_input_binding_errors(page, contracts)
 
 
 def _editor():

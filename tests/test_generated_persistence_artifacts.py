@@ -81,6 +81,55 @@ def test_index_name_identity_includes_key_order_and_options_and_preserves_explic
     assert names[-1] == "chosen_name"
 
 
+def _index_build(*, options=None, depends_on=True, baseline=False, entity="tasks"):
+    contract = _contract()
+    path = "data/migrations/tasks_unique.json"
+    operation = {
+        "type": "ensure_index", "module_id": "tasks", "entity_name": entity,
+        "index": {"name": "worker_name", "keys": [["user_id", 1]], "unique": True, **(options or {})},
+    }
+    migration = json.dumps({"migration_id": "tasks_unique", "operations": [operation]})
+    outputs = [{"code_files": [
+        {"filename": "data/contract.json", "content": json.dumps(contract)},
+        {"filename": path, "content": migration},
+    ]}]
+    plan = {"build_tasks": [
+        {"task_type": "persistence_contract", "task_id": "contract", "owned_paths": ["data/contract.json"]},
+        {"task_type": "data_migrations", "task_id": "migration", "owned_paths": [path],
+         "depends_on": ["contract"] if depends_on else []},
+    ]}
+    before = deepcopy(outputs)
+    compiled = _merge_code_files(
+        outputs, app_build_plan=plan, data_contract=contract,
+        revision_baseline={"data/migrations/old_filename.json": migration} if baseline else None,
+    )
+    assert outputs == before
+    files = {item["filename"]: json.loads(item["content"]) for item in compiled}
+    index = files["data/contract.json"]["surfaces"][0]["collections"][0]["indexes"][0]
+    return index, files[path]["operations"][0]["index"]
+
+
+def test_assembly_uses_declared_index_name_for_equivalent_planned_migration():
+    declared, ensured = _index_build(options={"sparse": False})
+    assert declared["name"].startswith("idx_")
+    assert ensured == {"name": declared["name"], "keys": [["user_id", 1]], "unique": True, "sparse": False}
+
+
+@pytest.mark.parametrize("change", [{"unique": False}, {"sparse": True}])
+def test_assembly_rejects_conflicting_migration_index_options(change):
+    with pytest.raises(ValueError, match=r"tasks_unique.json.operations\[0\].index conflicts"):
+        _index_build(options=change)
+
+
+@pytest.mark.parametrize("case", [
+    {"depends_on": False}, {"baseline": True}, {"entity": "other"},
+    {"options": {"keys": [["user_id", -1]]}},
+])
+def test_assembly_preserves_unrelated_and_historical_index_names(case):
+    _, ensured = _index_build(**case)
+    assert ensured["name"] == "worker_name"
+
+
 def test_assembly_stamps_real_shape_of_managed_facade_migration(tmp_path):
     path = "data/migrations/001_billing_portal_collections.json"
     migration = {"migration_id": "billing_portal_001_collections", "surfaces": [{

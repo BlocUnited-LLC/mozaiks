@@ -73,6 +73,23 @@ def _rows(actions):
     return actions["list_orders"]["output_schema"]["properties"]["orders"]["items"]["properties"]
 
 
+def test_contract_repair_cannot_break_an_explicit_form_without_a_read_endpoint():
+    files = _generated_build_files()
+    page = yaml.safe_load(files[PAGE_PATH])
+    form = next(section for section in page["sections"] if section["primitive"] == "Form")
+    form["config"]["submit_action"]["payload"] = {"customer_name": "{form.customer_name}", "status": "new"}
+    files[PAGE_PATH] = yaml.safe_dump(page)
+    context = _context(files)
+
+    def extra(actions):
+        schema = actions["create_order"]["input_schema"]
+        schema["properties"]["category"] = {"type": "string"}
+        schema["required"].append("category")
+
+    with pytest.raises(RepairOwnershipError, match="required inputs: category"):
+        validate_repair_candidate(context, {MODULE_PATH: _module(files, extra)}, existing=files)
+
+
 def test_contract_repair_cannot_drop_a_column_an_accepted_page_shows():
     files = _generated_build_files()
     context = _context(files)

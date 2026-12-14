@@ -24,7 +24,9 @@ execution.
 import importlib
 import importlib.util
 import inspect
+import keyword
 import sys
+import unicodedata
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from types import ModuleType
@@ -127,6 +129,15 @@ def _normalize_notifications_yaml(raw: dict[str, Any]) -> dict[str, Any]:
     if not changed:
         return raw
     return {**raw, "notifications": normalized}
+
+
+def is_handler_method_name(name: str) -> bool:
+    """Can a Python method be defined and looked up by this exact manifest name?"""
+    return (
+        name.isidentifier() and not keyword.iskeyword(name) and name != "__debug__"
+        and unicodedata.normalize("NFKC", name) == name
+        and not (name.startswith("__") and not name.endswith("__"))
+    )
 
 
 def _validate_entrypoint(entrypoint: str) -> tuple[str, str]:
@@ -1270,8 +1281,21 @@ class LoadedModule:
         return f"<LoadedModule name={self.name!r} handler={type(self.handler).__name__}>"
 
 
+def module_diagnostic_path(module_id: str, source: str | None) -> str | None:
+    """Only exact, local source filenames can identify a module repair owner."""
+    if not source or "/" in module_id or any(char in module_id or char in source for char in "\\:*?[]\x00"):
+        return None
+    if any(part in {"", ".", ".."} for part in (module_id, *source.split("/"))):
+        return None
+    return f"modules/{module_id}/{source}"
+
+
 class ModuleLoadError(Exception):
-    """Raised when a module cannot be loaded."""
+    """A loader diagnostic with an optional module-relative source selected by the loader."""
+
+    def __init__(self, message: str, *, source_path: str | None = None) -> None:
+        super().__init__(message)
+        self.source_path = source_path
 
 
 class ModuleLoader:
@@ -1300,6 +1324,7 @@ class ModuleLoader:
                 self._module_roots.append(defaults_root)
         self._taxonomy_advisory = taxonomy_advisory
         self.load_errors: dict[str, str] = {}
+        self.load_error_paths: dict[str, str] = {}
         import_roots = [self._base.parent, self._base] if self._base.name == "app" else [self._base]
         for root in import_roots:
             root_text = str(root.resolve())
@@ -1347,6 +1372,7 @@ class ModuleLoader:
         loaded: list[LoadedModule] = []
         failed: list[str] = []
         self.load_errors.clear()
+        self.load_error_paths.clear()
         names = module_names if module_names is not None else self.discover_module_names()
         for name in names:
             try:
@@ -1354,6 +1380,8 @@ class ModuleLoader:
                 loaded.append(mod)
             except ModuleLoadError as exc:
                 self.load_errors[name] = str(exc)
+                if path := module_diagnostic_path(name, exc.source_path):
+                    self.load_error_paths[name] = path
                 logger.error("MODULE_LOAD_FAILED: %s — %s", name, exc, exc_info=True)
                 failed.append(name)
         return loaded, failed
@@ -1369,12 +1397,12 @@ class ModuleLoader:
 
         yaml_path = module_dir / self.YAML_FILENAME
         if not yaml_path.exists():
-            raise ModuleLoadError(f"module.yaml not found in {module_dir}")
+            raise ModuleLoadError(f"module.yaml not found in {module_dir}", source_path=self.YAML_FILENAME)
 
         try:
             definition = ModuleDefinition.model_validate(_load_yaml_file(yaml_path))
         except Exception as exc:
-            raise ModuleLoadError(f"Invalid module.yaml for {name!r}: {exc}") from exc
+            raise ModuleLoadError(f"Invalid module.yaml for {name!r}: {exc}", source_path=self.YAML_FILENAME) from exc
 
         if self._taxonomy_advisory:
             try:
@@ -1392,18 +1420,23 @@ class ModuleLoader:
                             advisory=True,
                         )
             except ValueError as exc:
-                raise ModuleLoadError(f"Invalid module.yaml taxonomy for {name!r}: {exc}") from exc
+                raise ModuleLoadError(
+                    f"Invalid module.yaml taxonomy for {name!r}: {exc}", source_path=self.YAML_FILENAME
+                ) from exc
 
         if definition.name != name:
             raise ModuleLoadError(
-                f"module.yaml module.id {definition.name!r} must match folder name {name!r}"
+                f"module.yaml module.id {definition.name!r} must match folder name {name!r}",
+                source_path=self.YAML_FILENAME,
             )
 
         manifests = self._load_companion_manifests(module_dir, definition)
         handler_path_rel, class_name = _validate_entrypoint(definition.module.handler)
         handler_path = module_dir / handler_path_rel
         if not handler_path.exists():
-            raise ModuleLoadError(f"handler entrypoint file not found: {handler_path_rel}")
+            raise ModuleLoadError(
+                f"handler entrypoint file not found: {handler_path_rel}", source_path=handler_path_rel
+            )
 
         # Defense-in-depth: verify the resolved path stays within module_dir.
         # _validate_entrypoint rejects ".." segments, but this explicit check
@@ -1437,7 +1470,7 @@ class ModuleLoader:
         handler_file = module_dir / relative_path
         if not handler_file.is_file():
             raise ModuleLoadError(
-                f"modules/{module_id}/{relative_path}: required by user_data_scope=true"
+                f"modules/{module_id}/{relative_path}: required by user_data_scope=true", source_path=relative_path
             )
         try:
             handler_file.resolve().relative_to(module_dir.resolve())
@@ -1479,7 +1512,8 @@ class ModuleLoader:
             logger.info("ACCOUNT_HANDLER_REGISTERED: module=%s class=%s", module_id, handler_cls.__name__)
         except Exception as exc:
             raise ModuleLoadError(
-                f"modules/{module_id}/{relative_path}: invalid account-data implementation: {exc}"
+                f"modules/{module_id}/{relative_path}: invalid account-data implementation: {exc}",
+                source_path=relative_path,
             ) from exc
 
     def _load_companion_manifests(
@@ -1502,7 +1536,9 @@ class ModuleLoader:
             try:
                 parsed["reactions"] = ModuleReactionsManifest.model_validate(_load_yaml_file(reactions_path))
             except Exception as exc:
-                raise ModuleLoadError(f"Invalid reactions.yaml for {definition.name!r}: {exc}") from exc
+                raise ModuleLoadError(
+                    f"Invalid reactions.yaml for {definition.name!r}: {exc}", source_path="contracts/reactions.yaml"
+                ) from exc
 
         for key, (filename, model) in self.OPTIONAL_MANIFESTS.items():
             if key == "reactions":
@@ -1516,7 +1552,9 @@ class ModuleLoader:
                     raw_manifest = _normalize_notifications_yaml(raw_manifest)
                 parsed[key] = model.model_validate(raw_manifest)  # type: ignore[attr-defined]
             except Exception as exc:
-                raise ModuleLoadError(f"Invalid {filename} for {definition.name!r}: {exc}") from exc
+                raise ModuleLoadError(
+                    f"Invalid {filename} for {definition.name!r}: {exc}", source_path=f"contracts/{filename}"
+                ) from exc
 
         ext_yaml = module_dir / "runtime_extensions.yaml"
         # Warn loudly when runtime_extensions.yaml is accidentally placed inside
@@ -1540,7 +1578,8 @@ class ModuleLoader:
                 )
             except Exception as exc:
                 raise ModuleLoadError(
-                    f"Invalid runtime_extensions.yaml for {definition.name!r}: {exc}"
+                    f"Invalid runtime_extensions.yaml for {definition.name!r}: {exc}",
+                    source_path="runtime_extensions.yaml",
                 ) from exc
 
         manifests = ModuleCompanionManifests.model_validate(parsed)
@@ -1555,21 +1594,24 @@ class ModuleLoader:
                     )
             except ValueError as exc:
                 raise ModuleLoadError(
-                    f"Invalid events.yaml taxonomy for {definition.name!r}: {exc}"
+                    f"Invalid events.yaml taxonomy for {definition.name!r}: {exc}",
+                    source_path="contracts/events.yaml",
                 ) from exc
         if manifests.events is not None:
             for event in manifests.events.events:
                 if event.producer != definition.name:
                     raise ModuleLoadError(
                         f"events.yaml event {event.type!r} producer {event.producer!r} "
-                        f"must match module id {definition.name!r}"
+                        f"must match module id {definition.name!r}",
+                        source_path="contracts/events.yaml",
                     )
 
         for action in definition.actions:
             for event_type in action.emits:
                 if event_type not in declared_events:
                     raise ModuleLoadError(
-                        f"module.yaml action {action.id!r} emits undeclared event {event_type!r}"
+                        f"module.yaml action {action.id!r} emits undeclared event {event_type!r}",
+                        source_path="contracts/events.yaml",
                     )
 
         self._validate_manifest_event_references(definition, manifests)
@@ -1602,11 +1644,13 @@ class ModuleLoader:
                         )
                     except ValueError as exc:
                         raise ModuleLoadError(
-                            f"reactions.yaml references unknown event {event_type!r}: {exc}"
+                            f"reactions.yaml references unknown event {event_type!r}: {exc}",
+                            source_path="contracts/reactions.yaml",
                         ) from exc
                 if event_type and not self._is_known_or_canonical_event(event_type, declared_events):
                     raise ModuleLoadError(
-                        f"reactions.yaml references non-canonical event {event_type!r}"
+                        f"reactions.yaml references non-canonical event {event_type!r}",
+                        source_path="contracts/reactions.yaml",
                     )
                 for permission_id in reaction.permissions:
                     if permission_id not in declared_permission_ids:
@@ -1622,7 +1666,8 @@ class ModuleLoader:
                         )
                     except ValueError as exc:
                         raise ModuleLoadError(
-                            f"reactions.yaml references unknown capability {capability_id!r}: {exc}"
+                            f"reactions.yaml references unknown capability {capability_id!r}: {exc}",
+                            source_path="contracts/reactions.yaml",
                         ) from exc
 
         if manifests.notifications is not None:
@@ -1635,11 +1680,13 @@ class ModuleLoader:
                         )
                     except ValueError as exc:
                         raise ModuleLoadError(
-                            f"notifications.yaml references unknown event {event_type!r}: {exc}"
+                            f"notifications.yaml references unknown event {event_type!r}: {exc}",
+                            source_path="contracts/notifications.yaml",
                         ) from exc
                 if event_type and not self._is_known_or_canonical_event(event_type, declared_events):
                     raise ModuleLoadError(
-                        f"notifications.yaml references non-canonical event {event_type!r}"
+                        f"notifications.yaml references non-canonical event {event_type!r}",
+                        source_path="contracts/notifications.yaml",
                     )
 
         # Check 6: notification reactions must reference a notification_id
@@ -1652,7 +1699,8 @@ class ModuleLoader:
                 if manifests.notifications is None:
                     raise ModuleLoadError(
                         f"reactions.yaml reaction {notification_reactions[0].id!r} has "
-                        "target.kind=notification but contracts/notifications.yaml does not exist"
+                        "target.kind=notification but contracts/notifications.yaml does not exist",
+                        source_path="contracts/notifications.yaml",
                     )
                 declared_notification_ids = {n.id for n in manifests.notifications.notifications}
                 for reaction in notification_reactions:
@@ -1660,7 +1708,8 @@ class ModuleLoader:
                     if nid and nid not in declared_notification_ids:
                         raise ModuleLoadError(
                             f"reactions.yaml reaction {reaction.id!r} target.notification_id "
-                            f"{nid!r} is not declared in contracts/notifications.yaml"
+                            f"{nid!r} is not declared in contracts/notifications.yaml",
+                            source_path="contracts/notifications.yaml",
                         )
 
     @staticmethod
@@ -1679,7 +1728,9 @@ class ModuleLoader:
     ) -> Any:
         """Import backend/handler.py and instantiate the declared handler class."""
         package_root = f"mozaiks_runtime_module_{name.replace('.', '_').replace('-', '_')}"
-        relative_module = handler_path.relative_to(module_dir).with_suffix("")
+        relative_path = handler_path.relative_to(module_dir)
+        relative_module = relative_path.with_suffix("")
+        source = relative_path.as_posix()
         module_key = ".".join((package_root, *relative_module.parts))
 
         self._clear_registered_module_package(package_root)
@@ -1696,7 +1747,7 @@ class ModuleLoader:
 
         spec = importlib.util.spec_from_file_location(module_key, handler_path)
         if spec is None or spec.loader is None:
-            raise ModuleLoadError(f"Cannot create import spec for {handler_path}")
+            raise ModuleLoadError(f"Cannot create import spec for {handler_path}", source_path=source)
 
         mod = importlib.util.module_from_spec(spec)
         mod.__package__ = module_key.rpartition(".")[0]
@@ -1704,30 +1755,33 @@ class ModuleLoader:
 
         try:
             spec.loader.exec_module(mod)
+            # Attribute lookups can execute handler code too. Only the loader assigns the source.
+            cls = getattr(mod, class_name, None)
+            missing = [
+                action.handler_method
+                for action in definition.actions
+                if not hasattr(cls, action.handler_method)
+            ] if inspect.isclass(cls) else []
         except Exception as exc:
-            raise ModuleLoadError(f"Error executing handler for {name!r}: {exc}") from exc
+            raise ModuleLoadError(f"Error executing handler for {name!r}: {exc}", source_path=source) from exc
 
-        cls = getattr(mod, class_name, None)
-        if cls is None or not inspect.isclass(cls):
+        if not inspect.isclass(cls):
             raise ModuleLoadError(
-                f"Handler class {class_name!r} not found in {self._display_path(handler_path)}"
+                f"Handler class {class_name!r} not found in {self._display_path(handler_path)}",
+                source_path=source,
             )
-
-        missing = [
-            action.handler_method
-            for action in definition.actions
-            if not hasattr(cls, action.handler_method)
-        ]
         if missing:
             raise ModuleLoadError(
-                f"Handler class {class_name!r} is missing action method(s): {', '.join(sorted(missing))}"
+                f"Handler class {class_name!r} is missing action method(s): {', '.join(sorted(missing))}",
+                source_path=source if all(map(is_handler_method_name, missing)) else self.YAML_FILENAME,
             )
 
         try:
             return cls()
         except Exception as exc:
             raise ModuleLoadError(
-                f"Failed to instantiate handler class {class_name!r} for module {name!r}: {exc}"
+                f"Failed to instantiate handler class {class_name!r} for module {name!r}: {exc}",
+                source_path=source,
             ) from exc
 
     @staticmethod

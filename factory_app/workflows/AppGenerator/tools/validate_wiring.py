@@ -48,6 +48,7 @@ from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     PAGE_ACTION_FIELDS,
     generated_workflow_names,
     generated_workflow_sequences,
+    page_input_binding_errors,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
     reachable_page_action_keys,
@@ -571,6 +572,8 @@ async def validate_wiring(
         for test, errors, suggestion in (
             ("wiring_page_output", page_data_binding_errors(page, action_contracts),
              "Select KPI keys, table response keys and columns from the bound action's declared output_schema."),
+            ("wiring_page_input", page_input_binding_errors(page, action_contracts),
+             "Supply the action's required inputs in the page payload. Preserve the declared module contract."),
             ("wiring_page_refresh", page_refresh_binding_errors(page),
              "Target a bound table by component_id; refresh does not accept query or filter fields."),
             ("wiring_page_workflow", page_workflow_binding_errors(page, workflow_names, workflow_sequences=workflow_sequences),

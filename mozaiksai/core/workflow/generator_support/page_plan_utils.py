@@ -42,6 +42,7 @@ from .module_read_grants import ReviewedPageReadGrants
 from .page_action_bindings import (
     generated_workflow_names,
     generated_workflow_sequences,
+    page_input_binding_errors,
     page_refresh_binding_errors,
     page_workflow_binding_errors,
     validate_page_read_grants,
@@ -752,6 +753,7 @@ def compile_page_data_sources(
         validate_page_read_grants(document, route, read_grants, label)
     errors = page_data_binding_errors(document, contracts)
     errors.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
+    errors.extend(page_input_binding_errors(document, contracts))
     errors.extend(page_refresh_binding_errors(document))
     errors.extend(page_workflow_binding_errors(document, workflow_names or set(), workflow_sequences=workflow_sequences))
     messages = list(reference_errors)
@@ -1143,6 +1145,7 @@ def pack_template_page_errors(
     contracts = {f"{module_id}/{action_id}": action for module_id, actions in modules.items() for action_id, action in actions.items()}
     bindings = page_data_binding_errors(document, contracts)
     bindings.extend(failure["error"] for failure in page_query_binding_errors(document, contracts))
+    bindings.extend(page_input_binding_errors(document, contracts))
     bindings.extend(page_refresh_binding_errors(document))
     bindings.extend(page_workflow_binding_errors(document, workflow_names or set(), workflow_sequences=workflow_sequences))
     if bindings:

@@ -22,6 +22,7 @@ import yaml
 from mozaiksai.core.runtime.app.module_loader import (
     CANONICAL_EVENT_PREFIXES,
     ModuleDefinition,
+    is_handler_method_name,
     validate_collection_write_actions,
 )
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, normalize_app_path
@@ -304,6 +305,13 @@ def _check_handler_dependency(module_id: str, manifest: Mapping[str, Any], plan:
     consumer = _module_file_owner(plan, "business_services", f"modules/{module_id}/backend/handler.py")
     if consumer and producer["task_id"] in (consumer.get("depends_on") or []):
         canonical_handler_class(module_id, manifest["module"].get("handler"))
+        for action in manifest.get("actions") or []:
+            method = str(action.get("handler_method") or "").strip()
+            if not is_handler_method_name(method):
+                raise ValueError(
+                    f"modules/{module_id}/module.yaml: action {action.get('id')!r} requires "
+                    f"handler_method to be a valid Python method name, got {method!r}"
+                )
 
 
 def assert_generated_action_permissions(
@@ -1076,7 +1084,6 @@ def close_module_actions(
     module_id = str(bundle.get("module_id") or "")
     if manifest.get("module", {}).get("id") != module_id:
         raise ValueError("Write action closure requires matching module_contract and module.yaml identities")
-    _check_handler_dependency(module_id, manifest, plan)
     companions = {
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
@@ -1131,6 +1138,7 @@ def close_module_actions(
 
     if receiver_schemas := (result_action_schemas or {}).get(module_id):
         _close_result_actions(closed["module_yaml"], receiver_schemas)
+    _check_handler_dependency(module_id, closed["module_yaml"], plan)
     _require_declared_design_actions(module_id, closed["module_yaml"], design_surface_map)
     _close_user_data_scope(module_id, closed["module_yaml"], plan, contract)
     if validate_generated_permissions:

@@ -142,17 +142,22 @@ def _closed(output=None, contract=None, plan=None, **kwargs):
     )
 
 
-@pytest.mark.parametrize("handler", [
-    "backend.handler:TaskModule small?", "backend.handler:class", "backend.handler:__debug__", None,
-])
-@pytest.mark.parametrize("typed", [True, False])
-def test_generated_handler_rejected_at_manifest_owner(typed, handler):
+def _handler_plan():
     plan = _plan()
     plan["build_tasks"] = [
         {"task_id": "producer", "task_type": "module_contract", "owned_paths": [MANIFEST]},
         {"task_id": "consumer", "task_type": "business_services", "owned_paths": [f"{BACKEND}/handler.py"],
          "depends_on": ["producer"]},
     ]
+    return plan
+
+
+@pytest.mark.parametrize("handler", [
+    "backend.handler:TaskModule small?", "backend.handler:class", "backend.handler:__debug__", None,
+])
+@pytest.mark.parametrize("typed", [True, False])
+def test_generated_handler_rejected_at_manifest_owner(typed, handler):
+    plan = _handler_plan()
     output = _output()
     manifest = output["module_contract"]["module_yaml"]
     if handler is None:
@@ -163,6 +168,28 @@ def test_generated_handler_rejected_at_manifest_owner(typed, handler):
         output = {"code_files": [{"filename": MANIFEST, "content": yaml.safe_dump(manifest)}]}
     with pytest.raises(ValueError, match=f"{MANIFEST}: set module.handler"):
         _closed(output, plan=plan)
+
+
+@pytest.mark.parametrize("method", ["complete task", "class", "__debug__", "__hidden", "Key"])
+@pytest.mark.parametrize("typed", [True, False])
+def test_invalid_generated_method_rejected_at_manifest_owner(typed, method):
+    output = _output([{"id": "complete_task", "handler_method": method, "permissions": [], "emits": []}])
+    if not typed:
+        manifest = output["module_contract"]["module_yaml"]
+        output = {"code_files": [{"filename": MANIFEST, "content": yaml.safe_dump(manifest)}]}
+    with pytest.raises(ValueError, match=f"{MANIFEST}: action 'complete_task'.*valid Python method name"):
+        _closed(output, plan=_handler_plan())
+
+
+@pytest.mark.parametrize("method", ["finish", "match", "_", "terminé"])
+def test_generated_method_checks_final_names_and_keeps_aliases(method):
+    output = _output([
+        {"id": "complete_task", "handler_method": method, "permissions": [], "emits": []},
+        {"id": "create_task", "handler_method": "replace me", "permissions": [], "emits": []},
+    ])
+    actions = _actions(_closed(output, plan=_handler_plan()))
+    assert actions["complete_task"]["handler_method"] == method
+    assert actions["create_task"]["handler_method"] == "create_task"
 
 
 @pytest.mark.parametrize(("path", "dependencies"), [

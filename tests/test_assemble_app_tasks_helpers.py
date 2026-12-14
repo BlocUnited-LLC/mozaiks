@@ -210,6 +210,29 @@ class TestApplyModuleHandlerMethodAlignment:
         loaded = yaml.safe_load(result_map["modules/tasks/module.yaml"])
         assert loaded["actions"][0]["handler_method"] == "list_tasks"
 
+    def test_invalid_method_is_left_for_manifest_validation(self):
+        files = _make_files({
+            "modules/tasks/module.yaml": yaml.safe_dump({
+                "module": {"handler": "backend.handler:TasksModule"},
+                "actions": [{"id": "list_tasks", "handler_method": "list tasks"}],
+            }),
+            "modules/tasks/backend/handler.py": "class TasksModule:\n    def list_tasks(self): pass\n",
+        })
+        assert _files_to_map(_apply_module_handler_method_alignment(files)) == _files_to_map(files)
+
+    def test_inherited_alias_is_not_replaced_by_action_id(self):
+        files = _make_files({
+            "modules/tasks/module.yaml": yaml.safe_dump({
+                "module": {"handler": "backend.handler:TasksModule"},
+                "actions": [{"id": "list_tasks", "handler_method": "list_visible"}],
+            }),
+            "modules/tasks/backend/handler.py": (
+                "class Base:\n    def list_visible(self): pass\n"
+                "class TasksModule(Base):\n    def list_tasks(self): pass\n"
+            ),
+        })
+        assert _files_to_map(_apply_module_handler_method_alignment(files)) == _files_to_map(files)
+
     def test_wrong_handler_method_corrected_when_action_id_matches(self):
         handler_py = "class TasksModule:\n    def list_tasks(self): pass\n"
         module_yaml = yaml.safe_dump({
