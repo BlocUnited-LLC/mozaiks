@@ -31,6 +31,7 @@ from mozaiksai.core.workflow.context.authority import (
     ContextAuthorityPolicy,
     ScopedContextWriter,
 )
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from mozaiksai.core.workflow.execution.middleware import TaskPromptProjection
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     reply_body_to_data,
@@ -55,7 +56,7 @@ class AG2TaskBatchRunnerRequest:
     context_authority_policy: ContextAuthorityPolicy | None = None
     timeout_seconds: int | None = None
     response_model: type[BaseModel] | None = None
-    prompt_projection: TaskPromptProjection | None = None
+    prompt_projection: TaskPromptProjection | TaskBatchEnvelope | None = None
 
 
 @dataclass(slots=True)
@@ -92,7 +93,7 @@ class AG2TaskBatchRunner:
                 context_vars=dict(request.context_variables),
             )
         }
-        if request.prompt_projection is not None:
+        if isinstance(request.prompt_projection, TaskPromptProjection):
             dependencies[TaskPromptProjection] = request.prompt_projection
         if request.context_authority_policy is not None:
             dependencies[CONTEXT_AUTHORITY_WRITER_DEP] = ScopedContextWriter(
@@ -125,11 +126,16 @@ class AG2TaskBatchRunner:
                     )
 
                     async def _ask_and_correct() -> Any:
+                        # The correction twin receives a different message without the assignment.
+                        worker_dependencies = dependencies
+                        envelope = request.prompt_projection
+                        if isinstance(envelope, TaskBatchEnvelope) and envelope.payload in request.prompt:
+                            worker_dependencies = {**dependencies, TaskBatchEnvelope: envelope}
                         reply = await request.agent.ask(
                             request.prompt,
                             stream=stream,
                             variables=dict(request.context_variables),
-                            dependencies=dependencies,
+                            dependencies=worker_dependencies,
                             **ask_options,
                         )
                         if correction_agent is None or structured_model is None:

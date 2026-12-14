@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from mozaiksai.control_plane.config import RefinementModel
 from mozaiksai.core.session.build_binding import BuildIdentity, RunBuildBinding
@@ -121,6 +121,9 @@ class ControlPlaneToolCall(BaseModel):
 
 class ControlPlaneToolContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    # One checkpoint's derived views, never accepted as tool input or persisted.
+    _verified_app_index: tuple[bytes, dict[str, Any]] | None = PrivateAttr(default=None)
 
     checkpoint: str | None = None
     app_id: str | None = None

@@ -617,6 +617,18 @@ Only add this file if the workflow uses workflow-local task batches. Task
 batches execute a typed list of work items with AG2 agents and merge results
 into one declared context key.
 
+AppGenerator keeps the reviewed plan in workflow state. Each task receives
+its assignment and the accepted outputs of its declared prerequisites in one
+compact JSON envelope. If a dispatch row embeds an exact copy of the task,
+the envelope omits that copy. Admission still uses the original row.
+
+The worker's AG2 call carries the envelope as a typed dependency. Default
+system prompt fields can point to the assignment in that message only when
+the batch, task and prerequisite data match. Custom templates, prompt hooks
+and schema correction calls retain their original inputs. Keep agent
+variables scoped to the role. Declaring a variable in workflow state does
+not make it an input to every worker.
+
 **Minimal form:**
 
 ```yaml

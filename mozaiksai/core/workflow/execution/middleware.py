@@ -26,7 +26,7 @@ from ag2.middleware.base import MiddlewareFactory
 
 from mozaiksai.core.utils.context_vars import context_get
 
-from ..context.context_utils import apply_context_exposures, context_to_dict
+from ..context.context_utils import TaskBatchEnvelope, apply_context_exposures, context_to_dict
 from ..declarative import parse_middleware_config
 
 logger = logging.getLogger("middleware_loader")
@@ -102,13 +102,17 @@ class MozaiksPromptMiddleware(BaseMiddleware):
         if not (self._middleware_functions or self._context_exposures or self._context_variables):
             return await call_next(events, context)
 
-        captured_prompt = await self._run_prompt_middleware(context)
+        captured_prompt = await self._run_prompt_middleware(
+            context, envelope=context.dependencies.get(TaskBatchEnvelope)
+        )
         if captured_prompt is not None:
             context.prompt[:] = [captured_prompt]
 
         return await call_next(events, context)
 
-    async def _run_prompt_middleware(self, context: Context) -> str | None:
+    async def _run_prompt_middleware(
+        self, context: Context, *, envelope: TaskBatchEnvelope | None = None,
+    ) -> str | None:
         class _PromptCapture:
             def __init__(self, name: str, ctx: Any, base_message: str) -> None:
                 self.name = name
@@ -130,10 +134,17 @@ class MozaiksPromptMiddleware(BaseMiddleware):
         for key in self._context_variables:
             if key in invocation_context:
                 prompt_context[key] = invocation_context[key]
+        exposure_context = prompt_context
+        if (
+            isinstance(envelope, TaskBatchEnvelope)
+            and not self._context_exposures
+            and ("current_build_task" in self._context_variables or "dependency_task_outputs" in self._context_variables)
+        ):
+            exposure_context = envelope.exposure_context(prompt_context, invocation_context)
         projected_message = apply_context_exposures(
             self._base_system_message,
             self._context_exposures,
-            prompt_context,
+            exposure_context,
             self._context_variables,
         )
         capture = _PromptCapture(

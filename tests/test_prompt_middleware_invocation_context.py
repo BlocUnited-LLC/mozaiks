@@ -6,7 +6,42 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from mozaiksai.core.workflow.execution.middleware import MozaiksPromptMiddleware
+
+
+def test_worker_references_only_declared_mirrors_and_keeps_typed_hooks_and_templates():
+    task = {"task_id": "a", "owned_paths": ["page.yaml"]}
+    variables = {
+        "current_task_batch_id": "build", "current_task_id": "a", "current_task": task,
+        "current_build_task": task, "dependency_task_outputs": {"module": "accepted"},
+    }
+    envelope = TaskBatchEnvelope.from_context(variables)
+    seen = []
+
+    def render(*, exposures=(), batch="build"):
+        runner = MozaiksPromptMiddleware(
+            None, None, agent_name="Worker", base_system_message="Generate.",
+            middleware_functions=[lambda agent, history: seen.append(agent.context_variables)],
+            context_bridge=ContextVariablesBridge({}), context_variables=["current_build_task"],
+            context_exposures=exposures,
+        )
+        call = SimpleNamespace(
+            variables={**variables, "current_task_batch_id": batch},
+            dependencies={TaskBatchEnvelope: envelope}, prompt=[],
+        )
+
+        async def receive(_events, run):
+            return run.prompt[0]
+
+        return asyncio.run(runner.on_llm_call(receive, [], call))
+
+    message = render()
+    assert "See current_task" in message and "page.yaml" not in message
+    assert "DEPENDENCY_TASK_OUTPUTS" not in message and "accepted" not in message
+    assert seen == [{"current_build_task": task}]
+    assert "page.yaml" in render(batch="another")
+    assert "page.yaml" in render(exposures=[{"variables": ["current_build_task"], "template": "{current_build_task}"}])
 
 
 def test_first_planner_call_carries_verified_login_and_module_task_ownership(tmp_path, monkeypatch):

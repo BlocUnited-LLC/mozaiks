@@ -17,17 +17,76 @@ Extracted from agents/factory.py to improve modularity and maintainability.
 
 from __future__ import annotations
 
+import json
 import logging
 import string
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    'TaskBatchEnvelope',
     'context_to_dict',
     'apply_context_exposures',
 ]
+
+
+def _task_json(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+@dataclass(frozen=True)
+class TaskBatchEnvelope:
+    """One immutable rendering of the assignment sent to an AG2 worker."""
+
+    payload: str
+
+    @classmethod
+    def from_context(cls, context: dict[str, Any], *, task_key: str = "current_task") -> TaskBatchEnvelope:
+        task = context.get(task_key)
+        if isinstance(task, dict) and task.get("task_run_mode") is True and "current_build_task" in task:
+            # Reviewed dispatch rows embed the original task for admission. Keep
+            # differing evidence, including JSON distinctions such as true vs 1.
+            dispatch_keys = {"current_build_task", "current_build_task_id", "current_build_task_type", "task_run_mode"}
+            original = task["current_build_task"]
+            if (
+                isinstance(original, dict)
+                and original.get("task_id")
+                and task.get("current_build_task_id") == original["task_id"]
+                and task.get("current_build_task_type") == original.get("task_type")
+                and _task_json(original) == _task_json({k: v for k, v in task.items() if k not in dispatch_keys})
+            ):
+                task = {k: v for k, v in task.items() if k != "current_build_task"}
+        return cls(_task_json({
+            "current_task_batch_id": context.get("current_task_batch_id"),
+            "current_task_id": context.get("current_task_id"),
+            "current_task": task,
+            "dependency_task_outputs": context.get("dependency_task_outputs") or {},
+        }))
+
+    def prompt(self, instructions: str) -> str:
+        return (
+            f"{instructions}\n\n[TASK BATCH CONTEXT]\n"
+            "This JSON envelope is authoritative for the worker response. "
+            "The response `task_id` MUST equal `current_task_id`; the response `kind` MUST equal `current_task.kind`.\n"
+            f"{self.payload}"
+        )
+
+    def exposure_context(self, context: dict[str, Any], invocation: dict[str, Any]) -> dict[str, Any]:
+        """Reference exact mirrors only. Hooks keep the original typed inputs."""
+        if not isinstance(invocation.get("current_build_task"), dict) or not isinstance(
+            invocation.get("dependency_task_outputs"), dict
+        ):
+            return context
+        if self != self.from_context(invocation, task_key="current_build_task"):
+            return context
+        return {
+            **context,
+            "current_build_task": "See current_task in the task envelope.",
+            "dependency_task_outputs": "See dependency_task_outputs in the task envelope.",
+        }
 
 
 # ==============================================================================
@@ -132,20 +191,16 @@ def render_exposure_fragment(
         return ""
 
     null_label = exposure.get("null_label")
-    mapping = defaultdict(lambda: stringify_context_value(None, null_label))
-
-    for key, value in context_dict.items():
-        mapping[key] = stringify_context_value(value, null_label if key in variables else None)
-
-    for var in variables:
-        if var not in mapping:
-            mapping[var] = stringify_context_value(context_dict.get(var), null_label)
-
     template = exposure.get("template")
     if template:
+        mapping = defaultdict(lambda: stringify_context_value(None, null_label))
+        for key, value in context_dict.items():
+            mapping[key] = stringify_context_value(value, null_label if key in variables else None)
         rendered_body = format_template(str(template), mapping)
     else:
-        rendered_body = "\n".join(f"{var.upper()}: {mapping[var]}" for var in variables)
+        rendered_body = "\n".join(
+            f"{var.upper()}: {stringify_context_value(context_dict.get(var), null_label)}" for var in variables
+        )
 
     if not isinstance(rendered_body, str) or not rendered_body.strip():
         return ""

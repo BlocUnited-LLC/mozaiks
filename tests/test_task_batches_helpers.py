@@ -13,7 +13,7 @@ Covers:
     - path through non-dict/non-list → None
     - BaseModel payload traversal
 
-  _build_scoped_worker_prompt:
+  TaskBatchEnvelope:
     - returns string containing original prompt
     - contains [TASK BATCH CONTEXT] marker
     - includes current_task_id from task_context
@@ -46,11 +46,13 @@ Covers:
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import BaseModel
 
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope, apply_context_exposures
 from mozaiksai.core.workflow.task_batches import (
-    _build_scoped_worker_prompt,
     _planned_pages,
     _reject_task_output_identity_drift,
     _stamp_task_output_identity,
@@ -117,7 +119,7 @@ class TestResolvePathValue:
 
 
 # ---------------------------------------------------------------------------
-# 2. _build_scoped_worker_prompt
+# 2. TaskBatchEnvelope
 # ---------------------------------------------------------------------------
 
 class TestBuildScopedWorkerPrompt:
@@ -130,34 +132,45 @@ class TestBuildScopedWorkerPrompt:
             **kwargs,
         }
 
-    def test_contains_original_prompt(self):
-        result = _build_scoped_worker_prompt("Do the thing.", self._ctx())
-        assert "Do the thing." in result
-
-    def test_contains_task_batch_context_marker(self):
-        result = _build_scoped_worker_prompt("prompt", self._ctx())
-        assert "[TASK BATCH CONTEXT]" in result
-
-    def test_contains_current_task_id(self):
-        ctx = self._ctx(current_task_id="my-task-42")
-        result = _build_scoped_worker_prompt("prompt", ctx)
-        assert "my-task-42" in result
-
-    def test_contains_current_task(self):
-        ctx = self._ctx(current_task={"kind": "build_page"})
-        result = _build_scoped_worker_prompt("prompt", ctx)
-        assert "build_page" in result
-
-    def test_dependency_outputs_defaulted_empty(self):
-        ctx = {"current_task_batch_id": None, "current_task_id": "t", "current_task": None}
-        result = _build_scoped_worker_prompt("prompt", ctx)
-        # dependency_task_outputs defaults to {} → serialized as "{}"
-        assert '"dependency_task_outputs": {}' in result
+    def test_authoritative_envelope_preserves_all_task_inputs(self):
+        ctx = self._ctx(dependency_task_outputs={"module": {"content": "café\n  x  = True\n"}})
+        prompt = TaskBatchEnvelope.from_context(ctx).prompt("Do the thing.")
+        assert prompt.startswith("Do the thing.\n\n[TASK BATCH CONTEXT]")
+        assert json.loads(prompt.splitlines()[-1]) == ctx
 
     def test_missing_context_keys_produce_none_not_error(self):
-        # Should not raise even if keys are absent
-        result = _build_scoped_worker_prompt("prompt", {})
-        assert "[TASK BATCH CONTEXT]" in result
+        assert json.loads(TaskBatchEnvelope.from_context({}).payload) == {
+            "current_task_batch_id": None, "current_task_id": None, "current_task": None, "dependency_task_outputs": {},
+        }
+
+    def test_dispatch_mirror_only_collapses_for_exact_values(self):
+        task = {"task_id": "task-1", "task_type": "module", "owned_paths": ["one.py"], "context_variables": {"value": True}}
+        row = {**task, "current_build_task": dict(task), "task_run_mode": True,
+               "current_build_task_id": "task-1", "current_build_task_type": "module"}
+        context = self._ctx(current_task=row, current_build_task=row)
+        sent = TaskBatchEnvelope.from_context(context)
+        assert json.loads(sent.payload)["current_task"] == {k: v for k, v in row.items() if k != "current_build_task"}
+        assert row["current_build_task"] == task
+        row["current_build_task"]["context_variables"] = {"value": 1}
+        changed = json.loads(TaskBatchEnvelope.from_context(context).payload)["current_task"]
+        assert type(changed["current_build_task"]["context_variables"]["value"]) is int
+        assert sent.exposure_context(context, context) is context
+        row["current_build_task"] = {"task_id": "task-1", "task_type": "module"}
+        assert json.loads(TaskBatchEnvelope.from_context(context).payload)["current_task"] == row
+
+    def test_changed_or_missing_dependencies_keep_full_exposures(self):
+        ctx = self._ctx(current_build_task={"kind": "generate_module"}, dependency_task_outputs={"a": ["old"]})
+        sent = TaskBatchEnvelope.from_context(ctx)
+        ctx["dependency_task_outputs"]["a"][0] = "new"
+        assert sent.exposure_context(ctx, ctx) is ctx
+        assert sent.exposure_context(ctx, {}) is ctx
+
+    def test_default_exposure_never_formats_unselected_values(self):
+        class Private:
+            def __str__(self):
+                raise AssertionError("unselected input rendered")
+
+        assert apply_context_exposures("", [], {"private": Private(), "selected": True}, ["selected"]) == "SELECTED: true"
 
 
 # ---------------------------------------------------------------------------

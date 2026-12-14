@@ -24,6 +24,7 @@ from mozaiksai.core.adapters.structured_reply_correction import (
     RefuseToolsDuringCorrection,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from tests.test_task_batch_contracts import _Reply, _runner_request
 
 
@@ -85,12 +86,16 @@ async def test_run_61s_wrapped_entry_is_corrected_inside_the_attempt():
     twin = _Twin(_VALID)
     worker = _Worker(_WRAPPED, twin)
 
-    result = await AG2TaskBatchRunner().run(_request(worker))
+    envelope = TaskBatchEnvelope.from_context({"current_task_id": "review_a"})
+    result = await AG2TaskBatchRunner().run(_request(
+        worker, prompt=envelope.prompt("Review."), prompt_projection=envelope,
+    ))
 
     assert result.status is RunStatus.COMPLETED
     assert result.output["items_properties"][1]["name"] == "is_occupied"
     assert worker.asks == 1 and len(twin.calls) == 1
     request = twin.calls[0]
+    assert TaskBatchEnvelope not in request["dependencies"]
     assert _WRAPPED in request["message"] and "items_properties.1" in request["message"]
     # The twin is offered no tool, and none may run while it corrects.
     assert [m.cls for m in request["middleware"]] == [RefuseToolsDuringCorrection]
