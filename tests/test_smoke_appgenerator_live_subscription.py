@@ -113,7 +113,6 @@ def test_module_contract_validator_rejects_optional_list_response_fields(optiona
 
 def test_model_schema_compiles_to_the_report_metric_binding() -> None:
     output = deterministic_module_contract_output()
-    output["code_files"] = []
     action = output["module_contract"]["module_yaml"]["actions"][0]
     action["output_schema"] = {
         "type": "object", "description": None, "items_type": None,
@@ -147,7 +146,6 @@ def test_model_schema_compiles_to_the_report_metric_binding() -> None:
 def test_config_middleware_rejects_uppercase_action_description() -> None:
     registry = _load_appgenerator_structured_registry()
     output = deterministic_module_contract_output()
-    output.pop("code_files")
     for action in output["module_contract"]["module_yaml"]["actions"]:
         for key in ("input_schema", "output_schema"):
             schema = action.get(key)
@@ -274,7 +272,6 @@ def test_config_middleware_schema_defaults_omitted_deleted_files() -> None:
 def test_config_middleware_schema_defaults_omitted_module_optional_fields() -> None:
     registry = _load_appgenerator_structured_registry()
     output = deterministic_module_contract_output()
-    output.pop("code_files")
     output["module_contract"]["notifications_yaml"] = {
         "schema_version": "mozaiks.notifications.v1",
         "notifications": [],
@@ -360,12 +357,19 @@ def test_config_middleware_schema_defaults_omitted_module_optional_fields() -> N
     assert all(action["api_surface"] is None for action in validated_actions)
 
 
+def test_module_contract_validator_checks_typed_files_for_provider_drift() -> None:
+    output = deterministic_module_contract_output()
+    assert "code_files" not in output
+    output["module_contract"]["module_yaml"]["module"]["description"] = "Read provider_customer_id"
+
+    _, errors = validate_module_contract_output(output)
+
+    assert any("modules/reports/module.yaml" in e and "provider_customer_id" in e for e in errors)
+
+
 def test_module_contract_validator_uses_typed_contract_over_raw_file_drift() -> None:
     output = deterministic_module_contract_output()
-    output["code_files"][0]["content"] = output["code_files"][0]["content"].replace(
-        "  handler_method: generate_report",
-        "handler_method: generate_report",
-    )
+    output["code_files"] = [{"filename": "modules/reports/module.yaml", "content": "actions: ["}]
 
     content, errors = validate_module_contract_output(output)
 

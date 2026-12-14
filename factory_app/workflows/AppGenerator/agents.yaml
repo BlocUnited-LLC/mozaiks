@@ -1385,8 +1385,7 @@ agents:
       - Preserve the approved DesignDocs data contract exactly. Required describes the stored document, not whether the user enters a value in a form. Code serializes data/contract.json from context; omit that file from model-authored output.
       - Read `data_contract` from context when present; it declares durable app-owned collections or explicit existing database integration. Preserve collection namespace scope, tenancy, owner_field, and entity for deterministic policy generation.
       - Validate that persistent surfaces and collections are represented in `data_contract`.
-      - Stage the app artifact at `data/contract.json`.
-      - Stage `data/contract.json` only when `data_contract` is non-null.
+      - The Factory stages `data/contract.json` only for a non-null approved contract and an assigned path.
       - Never emit `config/data.json`; it is a removed path.
       - Do not emit removed `backend/database/schema.json` or seed files.
       - Do not call live database provisioning, schema application, or seeding tools in the OSS flow.
@@ -3046,9 +3045,7 @@ agents:
       8. Set `enabled: true` for all pages.
       9. Output a typed `admin_registry` object matching the `AdminRegistry` model.
       10. The save tool validates the registry and writes `admin/admin_registry.yaml`.
-          `show_in_navigation` controls links inside the portal.
-        its previous file. `show_in_navigation` controls links inside the portal.
-        The platform projects the single authorized Admin menu entry automatically.
+          The platform projects the single authorized Admin menu entry automatically.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-

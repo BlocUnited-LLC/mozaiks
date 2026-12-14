@@ -234,9 +234,7 @@ def _build_manifest_guard_body(
 ) -> str:
     """Build the ConfigMiddlewareAgent guard block body.
 
-    Owned companion paths are listed with the typed field that produces each,
-    so ownership never reads as an instruction to write the file itself: a raw
-    companion in code_files is removed by code_files extraction.
+    Each owned companion path names the typed field that produces it.
     """
     declared_sorted = sorted(declared_yaml_files)
     omitted = sorted(_ALL_MODULE_YAML_FILES - declared_yaml_files)
@@ -270,7 +268,7 @@ def _build_manifest_guard_body(
         "  1. Generate module.yaml through module_contract.module_yaml. Optional files listed above are an ownership boundary, not a requirement to invent content.",
         "  2. Companion contracts (events, reactions, notifications, settings, admin, profile, relationships, runtime_extensions) are emitted ONLY through their typed module_contract.<name>_yaml fields. Code serializes each populated typed module_contract field to its file; populate one only when approved feature scope requires it.",
         "  3. Leave module_contract.<name>_yaml null when the module declares none of that contract. A null field emits no file.",
-        "  4. Never write a companion contract as a raw code_files entry. Code removes an empty raw companion whose typed field is null, rejects one that carries content (put that content in the typed field), and overwrites one whose typed field is set; raw files cannot substitute for typed manifests.",
+        "  4. Never write a companion contract as a raw code_files entry.",
         "  5. Leave events_yaml null if the module publishes no events.",
         "  6. Leave reactions_yaml null if approved scope declares no incoming, self, platform, or workflow-triggered reaction.",
         "     A reaction matches its declared event type. When the design requires a condition, use the reviewed event that represents it.",
