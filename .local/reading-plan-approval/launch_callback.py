@@ -249,6 +249,10 @@ async def main(root):
             else:
                 modes = ("seed", "confirm") if positive_only else ("seed", "cancel", "confirm")
             for mode in modes:
+                if mode in {"confirm", "persistence_display"}:
+                    # Setup and decline share the preview's 60-request rolling window.
+                    # Let these synthetic requests expire before timing reader actions.
+                    await asyncio.sleep(61)
                 try:
                     run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                                  issuer=issuer, readers=readers, mode=mode, **inventory)
@@ -313,9 +317,6 @@ with urllib.request.urlopen('http://127.0.0.1:18763/receipt', timeout=1) as rece
                                   app_id=receipt["appId"], readers=readers, settled=(mode == "confirm" or persistence_only),
                                   diagnose=(mode == "confirm"))
                 print(f"reading_plan_browser_phase=v2_mongo_{mode} result=passed", flush=True)
-                if mode == "persistence_seed":
-                    # Close the seed browser and let its rolling-window traffic expire.
-                    await asyncio.sleep(61)
         else:
             run_callback(docker, receipt=receipt, active_preview=active, actor=actor,
                          issuer=issuer, **inventory)
