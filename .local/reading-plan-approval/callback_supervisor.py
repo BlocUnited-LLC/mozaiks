@@ -80,6 +80,7 @@ BOOKS_SIGNAL = (
 BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
     r"(?:target=(?:schema|list) (?:event=start|event=response http=[1-5][0-9]{2}"
     r"|event=failed category=(?:aborted|timeout|network))"
+    r"|event=space tmp_mib=[0-9]{1,4} shm_mib=[0-9]{1,4}"
     rf"|event=signal kind={BOOKS_SIGNAL} code=(?:0|[1-5][0-9]{{2}}) remaining=(?:none|[0-9]{{1,4}}) ms=[0-9]{{1,6}}"
     rf"|event=timing point={BOOKS_TIMING} elapsed_ms=[0-9]{{1,6}}"
     r"|event=view loading=[01] error=[01] table=[01] own=[01] peer=[01])"
@@ -119,7 +120,11 @@ def browser_receipt(output, *, expected_phase=None):
             if reader not in ("a", "b") or view not in ("initial", "reload"):
                 continue
             prefix = f"reading_plan_v2_books_reader={reader} view={view}"
-            if event == "signal":
+            if event == "space":
+                tmp, shm = value.get("tmp"), value.get("shm")
+                if all(type(v) is int and 0 <= v <= 9999 for v in (tmp, shm)):
+                    print(f"{prefix} event=space tmp_mib={tmp} shm_mib={shm}", flush=True)
+            elif event == "signal":
                 kind, code, remaining, ms = (value.get(key) for key in ("kind", "code", "remaining", "ms"))
                 if (isinstance(kind, str) and re.fullmatch(BOOKS_SIGNAL, kind)
                         and type(code) is int and (code == 0 or 100 <= code <= 599)

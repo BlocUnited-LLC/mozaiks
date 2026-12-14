@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { statfsSync } from 'node:fs';
 
 async function milestone(phase, action) {
   try {
@@ -279,11 +280,29 @@ function traceBrowser(page, origin, emit) {
     else if (/preload|module script/i.test(text)) signal('load_error');
     else signal('console_error');
   };
+  // Numeric high-water marks only, inside this disposable browser namespace.
+  const usedMiB = dir => {
+    const {blocks, bfree, bsize} = statfsSync(dir);
+    return Math.ceil((blocks - bfree) * bsize / 1048576);
+  };
+  let tmp = 0, shm = 0;
+  const sample = () => {
+    tmp = Math.max(tmp, usedMiB('/tmp'));
+    shm = Math.max(shm, usedMiB('/dev/shm'));
+  };
+  const reportSpace = () => {
+    sample();
+    emit({view, event: 'space', tmp, shm});
+    tmp = shm = 0;
+  };
+  const sampling = setInterval(sample, 10);
   const listeners = {response, requestfailed: failed, pageerror: pageError, framenavigated: navigated, console: message};
   for (const [event, handler] of Object.entries(listeners)) page.on(event, handler);
   return {
-    reload() { view = 'reload'; },
+    reload() { reportSpace(); view = 'reload'; },
     async close() {
+      clearInterval(sampling);
+      reportSpace();
       for (const [event, handler] of Object.entries(listeners)) page.off(event, handler);
       const states = await page.evaluate(() => {
         const text = document.body?.innerText?.trim() || '';

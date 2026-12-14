@@ -37,7 +37,13 @@ try {
   assert.equal(preflight.status, 200);
   console.log(JSON.stringify({phase, status: 'passed'}));
   phase = 'credentialless_browser_start';
-  browser = await chromium.launch({headless: true, args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server']});
+  browser = await chromium.launch({
+    headless: true,
+    // Keep Chromium shared memory on the browser's private 256 MiB /dev/shm.
+    // Playwright otherwise redirects it into the 128 MiB profile tmpfs.
+    ignoreDefaultArgs: ['--disable-dev-shm-usage'],
+    args: [`--host-resolver-rules=${resolver}`, '--no-proxy-server'],
+  });
   if (mode) {
     phase = 'v2_' + mode;
     const {exerciseReaderV2} = await import('./reader-v2.mjs');
