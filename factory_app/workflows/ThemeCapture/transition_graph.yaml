@@ -46,6 +46,14 @@ transition_rules:
   transition_target: AgentTarget
 
 - source_agent: ThemeConfigAssemblerAgent
+  target_agent: ThemeBackgroundImageAgent
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: theme_save_outcome
+  condition_value: generate
+  transition_target: AgentTarget
+
+- source_agent: ThemeConfigAssemblerAgent
   target_agent: terminate
   transition_type: condition
   condition_type: context_equals
@@ -64,6 +72,43 @@ transition_rules:
   termination_reason: workflow_failed
 
 - source_agent: ThemeConfigAssemblerAgent
+  target_agent: terminate
+  transition_type: after_turn
+  transition_target: TerminateTarget
+  termination_reason: workflow_failed
+
+- source_agent: ThemeBackgroundImageAgent
+  target_agent: ThemeBackgroundReviewAgent
+  transition_type: after_turn
+  transition_target: AgentTarget
+
+- source_agent: ThemeBackgroundReviewAgent
+  target_agent: ThemeBackgroundImageAgent
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: theme_background_review_outcome
+  condition_value: generate
+  transition_target: AgentTarget
+
+- source_agent: ThemeBackgroundReviewAgent
+  target_agent: terminate
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: theme_background_review_outcome
+  condition_value: saved
+  transition_target: TerminateTarget
+  termination_reason: workflow_complete
+
+- source_agent: ThemeBackgroundReviewAgent
+  target_agent: terminate
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: theme_background_review_outcome
+  condition_value: blocked
+  transition_target: TerminateTarget
+  termination_reason: workflow_failed
+
+- source_agent: ThemeBackgroundReviewAgent
   target_agent: terminate
   transition_type: after_turn
   transition_target: TerminateTarget

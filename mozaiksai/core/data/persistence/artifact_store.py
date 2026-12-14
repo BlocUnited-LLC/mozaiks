@@ -274,12 +274,25 @@ class BuilderArtifactStore:
                     "app_url": app_url,
                     "identity": identity,
                     "theme_config": theme_config,
+                    "artifact_version_id": None,
                     "updated_at": now,
                 },
                 "$setOnInsert": {"created_at": now},
             },
             upsert=True,
         )
+
+    async def pin_theme_capture_asset(
+        self, *, app_id: str, chat_id: str, theme_config: dict[str, Any], artifact_version_id: str,
+    ) -> None:
+        """Pin background bytes only while this exact capture still owns the projection."""
+        coll = await self._collection(BuilderCollections.THEME_CAPTURES)
+        result = await coll.update_one(
+            {"app_id": str(app_id), "chat_id": str(chat_id), "theme_config": theme_config},
+            {"$set": {"artifact_version_id": artifact_version_id}},
+        )
+        if result.matched_count != 1:
+            raise ValueError("The theme capture changed before its background was pinned")
 
     async def record_workflow_export(
         self,

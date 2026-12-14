@@ -25,6 +25,7 @@ from factory_app.app.modules.app_registry.backend.service import AppRegistryServ
 from factory_app.workflows._shared.pack_selection import record_reviewed_pack_rows
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows._shared.platform.current_build import resolve_current_build_artifact
+from factory_app.workflows._shared.theme_background import read_theme_background_assets
 from factory_app.workflows.AppGenerator.tools.app_validation import run_app_bundle_acceptance_gate
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     admitted_app_file_map,
@@ -1006,16 +1007,20 @@ async def generate_and_download(
         }
 
     binary_assets: dict[str, bytes] = {}
-    if revision_baseline_required(context_variables):
-        try:
+    try:
+        if revision_baseline_required(context_variables):
             binary_assets, source_evidence = await revision_asset_evidence(context_variables, files_map)
             if source_evidence != _context_get(context_variables, "revision_asset_evidence"):
                 raise ValueError("revision source assets differ from accepted evidence")
-        except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
-            return {
-                "status": "error", "outcome": "blocked",
-                "message": f"Revision source assets are unavailable: {exc}",
-            }
+        for path, data in (await read_theme_background_assets(context_variables, files_map)).items():
+            if path in binary_assets and binary_assets[path] != data:
+                raise ValueError("The approved background conflicts with a source asset")
+            binary_assets[path] = data
+    except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
+        return {
+            "status": "error", "outcome": "blocked",
+            "message": f"App bundle assets are unavailable: {exc}",
+        }
 
     bundle_name = str(_context_get(context_variables, "app_name") or "GeneratedApp")
 

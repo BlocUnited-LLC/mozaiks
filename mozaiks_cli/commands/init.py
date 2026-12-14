@@ -1078,6 +1078,10 @@ def _load_default_brand_theme_config(app_name: str) -> dict:
     if not isinstance(payload, dict):
         raise ValueError(f"Default brand theme config must be a JSON object: {template_path}")
 
+    assets = payload.get("assets")
+    if isinstance(assets, dict):
+        assets["chatbackgroundImage"] = None
+
     identity = payload.get("identity")
     if isinstance(identity, dict):
         identity["name"] = app_name

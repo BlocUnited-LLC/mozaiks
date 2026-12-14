@@ -8,6 +8,10 @@ from typing import Any
 from factory_app.workflows._shared.brand_revision import stage_brand_revision
 from factory_app.workflows._shared.hook_utils import merge_config_mapping
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.theme_background import (
+    ThemeBackgroundAsset,
+    apply_theme_background,
+)
 from mozaiksai.core.artifacts import get_artifact_store, persist_summary_artifact
 from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH, validate_page_title_theme
 from mozaiksai.core.workflow.agents.factory import active_workflow_tool_run
@@ -26,7 +30,10 @@ def apply_visual_tokens(parent: dict[str, Any], captured: dict[str, Any]) -> dic
     return theme
 
 
-async def stage_app_theme(context: Any, captured: dict[str, Any]) -> tuple[dict[str, Any], str]:
+async def stage_app_theme(
+    context: Any, captured: dict[str, Any], *, background_mode: str = "keep",
+    background_asset: ThemeBackgroundAsset | None = None,
+) -> tuple[dict[str, Any], str]:
     run = active_workflow_tool_run()
     workflow, _, chat, user = run
     binding = require_build_binding(context)
@@ -36,7 +43,7 @@ async def stage_app_theme(context: Any, captured: dict[str, Any]) -> tuple[dict[
     parent = detach(context.get("parent_theme_config"))
     if not isinstance(parent, dict):
         raise ValueError("The saved app theme is unavailable")
-    theme = apply_visual_tokens(parent, captured)
+    theme = apply_theme_background(apply_visual_tokens(parent, captured), background_mode, background_asset)
     store = get_artifact_store()
     prior = await store.list_build_records(
         app_id=binding.target_app_id, build_family="theme_capture", build_key="theme_capture", source_chat_id=chat, limit=1,
@@ -64,6 +71,10 @@ async def stage_app_theme(context: Any, captured: dict[str, Any]) -> tuple[dict[
         if json.loads(files.get(APP_THEME_PATH, "{}")) != parent:
             raise ValueError("ThemeCapture input no longer matches the selected app theme")
         files[APP_THEME_PATH] = json.dumps(theme, indent=2, ensure_ascii=False) + "\n"
+        if background_asset is not None:
+            if files.get(background_asset.path, background_asset.content) != background_asset.content:
+                raise ValueError("A different asset already uses the chosen background path")
+            files[background_asset.path] = background_asset.content
         return {"path": APP_THEME_PATH}
 
     draft = await stage_brand_revision(
