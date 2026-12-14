@@ -392,12 +392,21 @@ async function reportBooksView(page, ownPlan, peerPlan, view, emit) {
 
 export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPlan, report, beforeReload) {
   const step = (name, phase, run) => milestone(name, () => diagnoseReloadStep(page, origin, phase, report, run));
-  await step('v2_reload_goto', 'navigation', () => {
-    if (page.url?.() === origin + '/books') return;
-    return page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
+  const current = new URL(page.url());
+  await step('v2_reload_goto', 'navigation', async () => {
+    assert.equal(current.origin, origin);
+    if (current.pathname === '/books') return;
+    // Starting the selected-row workflow pushes /chat onto browser history.
+    // Take the reader's Back action before doing the single hard reload.
+    assert.equal(current.pathname, '/chat');
+    await page.goBack({timeout: 8000, waitUntil: 'domcontentloaded'});
+    await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 8000});
   });
   const booksReady = () => assertIdentity(page, origin, subject);
-  await step('v2_reload_books_ready', 'session', booksReady);
+  await step('v2_reload_books_ready', 'session', async () => {
+    await booksReady();
+    if (current.pathname === '/chat') await assertVisiblePlan(page, ownPlan, peerPlan);
+  });
   await step('v2_reload_document', 'reload', async () => {
     beforeReload?.();
     const response = await page.reload({timeout: 8000, waitUntil: 'load'});

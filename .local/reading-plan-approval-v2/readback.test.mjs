@@ -398,3 +398,26 @@ test('browser reclamation cannot ignore the remaining journey deadline or wait f
     assert.equal(time, stop);
   }
 });
+
+test('workflow reader returns via Back and sees their own plan before and after a single hard reload', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  const events = [];
+  let path = '/chat?mode=workflow';
+  const page = {
+    url: () => origin + path,
+    goBack: async () => { events.push('back'); path = '/books'; },
+    waitForURL: async predicate => assert(predicate(new URL(page.url()))),
+    waitForFunction: async (_, args) => assert.equal(args.pathname, path),
+    evaluate: async (_, args) => { events.push('identity'); return args.expectedSubject === 'reader-a'; },
+    getByText: value => ({filter: () => ({
+      waitFor: async () => {assert.equal(value, 'own'); events.push('own');},
+      count: async () => {assert.equal(value, 'peer'); events.push('no-peer'); return 0;},
+    })}),
+    reload: async () => {events.push('reload'); return {status: () => 200};},
+  };
+  await readPlanAfterReload(page, origin, 'reader-a', 'own', 'peer');
+  assert.deepEqual(events, ['back','identity','own','no-peer','reload','identity','own','no-peer']);
+  path = '/login';
+  await assert.rejects(readPlanAfterReload(page, origin, 'reader-a', 'own', 'peer'), {name: 'AssertionError'});
+  assert.equal(events.length, 8);
+});

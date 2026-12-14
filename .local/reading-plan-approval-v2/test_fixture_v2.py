@@ -318,7 +318,7 @@ let reloads = 0;
 let checkedOwn = false;
 let checkedPeer = false;
 const page = {
-  goto: async () => {},
+  url: () => location.origin + '/books',
   reload: async () => {
     reloads++;
     delete window.mozaiksAuth;
