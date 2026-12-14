@@ -255,8 +255,10 @@ async def _save_theme(
     now = datetime.now(UTC)
 
     if not bounded_revision:
-        store = BuilderArtifactStore()
         source_chat_id = str(chat_id) if chat_id else None
+        if background_asset is not None and source_chat_id is None:
+            raise ValueError("A theme background requires an active ThemeCapture chat")
+        store = BuilderArtifactStore()
         await store.save_theme_capture(
             app_id=persistence_id,
             chat_id=source_chat_id,
@@ -272,7 +274,7 @@ async def _save_theme(
                 artifact_key="theme_capture",
                 summary_payload={
                     "app_id": persistence_id,
-                    "chat_id": str(chat_id) if chat_id else None,
+                    "chat_id": source_chat_id,
                     "app_url": app_url,
                     "identity": identity,
                     "theme_config": theme_config,
@@ -290,7 +292,7 @@ async def _save_theme(
         except Exception as exc:
             logger.warning("[ThemeCapture] Generic theme artifact persistence failed: %s", exc)
             raise
-        if background:
+        if background and source_chat_id is not None:
             await store.pin_theme_capture_asset(
                 app_id=persistence_id, chat_id=source_chat_id, theme_config=theme_config, artifact_version_id=summary.id,
             )
