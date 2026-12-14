@@ -87,6 +87,20 @@ def test_native_default_keeps_canonical_anthropic_model(contract):
     assert response_schema_to_ag2(contract, {}) is contract
 
 
+@pytest.mark.parametrize("agent", ["AppPlanAgent", "AppSchemaAgent", "ConfigMiddlewareAgent", "ControllerAgent"])
+def test_large_prompted_app_contract_changes_only_json_whitespace(contract, agent):
+    model = get_structured_outputs_for_workflow("AppGenerator")[agent]
+    original = PromptedSchema(model)
+    compact = response_schema_to_ag2(model, {"structured_output_mode": "prompted"})
+    assert compact.json_schema is None
+    assert compact.name == original.name
+    before, block = original.system_prompt.split("```json\n", 1)
+    schema, after = block.rsplit("\n```", 1)
+    expected = json.dumps(json.loads(schema), separators=(",", ":"))
+    assert compact.system_prompt == f"{before}```json\n{expected}\n```{after}"
+    assert len(compact.system_prompt) < len(original.system_prompt)
+
+
 @pytest.mark.asyncio
 async def test_prompted_preserves_exact_model_and_rejects_extra_fields(contract):
     schema = _factory_schema(contract, "prompted")

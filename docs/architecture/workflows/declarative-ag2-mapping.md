@@ -315,6 +315,14 @@ and `ControllerAgent`. Their schemas (56 to 104 KB) exceed Gemini 3.8 Flash's
 native compiler ("too many states for serving"); every other Factory schema
 (28 KB or less) compiles.
 
+Prompted mode sends the complete AG2 JSON schema as compact JSON. Whitespace
+inside descriptions, examples and source strings is preserved. Native OpenAI
+and Gemini projections omit automatically generated field labels that repeat
+the property name. A property named `title`, model names, descriptions,
+required fields, references and allowed values keep their original meaning.
+These changes apply only to provider requests. The declared workflow model
+still controls validation and the typed inputs to file generation.
+
 Prompted mode preserves workflow context projection and local typed validation.
 Factory output must still pass the canonical acceptance model before an
 automatic save/tool event is emitted. Provider-native constraints are absent,
