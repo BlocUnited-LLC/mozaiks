@@ -23,6 +23,7 @@ from mozaiksai.core.session.build_context import (
     load_contract_descriptors,
     load_trusted_build_context,
     resolve_build_context_root,
+    reuse_build_context_parses,
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.module_role_grants import (
@@ -51,7 +52,8 @@ def reviewed_pack_read_operation(function):
     def invoke(*args, **kwargs):
         token = _PACK_READS.set((kwargs.get("context_variables"), {}))
         try:
-            return function(*args, **kwargs)
+            with reuse_build_context_parses():
+                return function(*args, **kwargs)
         finally:
             _PACK_READS.reset(token)
     return invoke

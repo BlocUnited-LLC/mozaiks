@@ -13,8 +13,11 @@ Env vars:
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +31,40 @@ if TYPE_CHECKING:
 
 class BuildContextError(RuntimeError):
     """Raised when a workspace build-context file is invalid."""
+
+
+_YAML_READER: ContextVar[Callable[[str], Any] | None] = ContextVar("build_context_yaml_reader", default=None)
+
+
+@contextmanager
+def reuse_build_context_parses() -> Iterator[None]:
+    """Share only the parse of identical YAML during one synchronous operation."""
+    parse: Callable[[str], Any] | None = lru_cache(maxsize=32)(yaml.safe_load)
+
+    def read(text: str) -> Any:
+        loader = parse
+        if loader is None or len(text) > 16_384:
+            return yaml.safe_load(text)
+        value = loader(text)
+        try:
+            return deepcopy(value)
+        except RecursionError:
+            # PyYAML can parse alias chains deeper than deepcopy can traverse.
+            return yaml.safe_load(text)
+
+    token = _YAML_READER.set(read)
+    try:
+        yield
+    finally:
+        # A copied context may outlive the operation that populated it.
+        parse = None
+        _YAML_READER.reset(token)
+
+
+def read_build_context_yaml(path: Path) -> Any:
+    """Read the current file on every call. Callers own validation and admission."""
+    text = path.read_text(encoding="utf-8")
+    return (_YAML_READER.get() or yaml.safe_load)(text)
 
 
 def resolve_build_context_root(
@@ -81,7 +118,7 @@ def discover_build_context_files(root: Path, workflow_id: str | None = None) -> 
 
 def _load_yaml_mapping(path: Path, *, label: str) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = read_build_context_yaml(path) or {}
     except Exception as exc:
         raise BuildContextError(f"{label} is invalid YAML: {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -522,6 +559,8 @@ __all__ = [
     "merge_build_context",
     "normalize_pack_descriptor",
     "project_build_context",
+    "read_build_context_yaml",
     "resolve_build_context_root",
     "resolve_context_asset_path",
+    "reuse_build_context_parses",
 ]

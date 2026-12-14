@@ -1,4 +1,5 @@
 """Read reuse cannot turn a prior admitted source into later authority."""
+from contextvars import copy_context
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
@@ -27,6 +28,61 @@ def _revoke(path):
     declaration = yaml.safe_load(path.read_text())
     declaration["values"]["operator_capabilities"] = []
     path.write_text(yaml.safe_dump(declaration))
+
+
+def test_pack_verification_reuses_only_identical_yaml_and_rechecks_changed_files(tmp_path, monkeypatch):
+    resolver = import_module("factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates")
+    pack = copytree(Path(__file__).resolve().parents[1] / "factory_app/build_context/commerce", tmp_path / "commerce")
+    declaration = pack / "context.yaml"
+    source = declaration.read_text(encoding="utf-8")
+    contract = (pack / "contract.yaml").read_text(encoding="utf-8")
+    parse = Mock(wraps=yaml.safe_load)
+    monkeypatch.setattr(yaml, "safe_load", parse)
+
+    @selection.reviewed_pack_read_operation
+    def review(*, context_variables):
+        config = selection.load_build_context(declaration)
+        config["pack"].clear()
+        first = resolver.verify_pack_integrity(pack, "commerce")
+        assert resolver._read_pack_contract(pack)["contract_type"] == "build_pack_instructions"
+        with selection.fresh_pack_reads():
+            assert resolver.verify_pack_integrity(pack, "commerce") == first
+        texts = [call.args[0] for call in parse.call_args_list]
+        assert texts.count(source) == texts.count(contract) == 1
+
+        updated = source.replace("status: active", "status: paused")
+        assert updated != source and len(updated) == len(source)
+        declaration.write_text(updated, encoding="utf-8")
+        with pytest.raises(resolver.ManagedCapabilityTemplateError, match="schema validation"):
+            resolver.verify_pack_integrity(pack, "commerce")
+        declaration.unlink()
+        with pytest.raises(resolver.ManagedCapabilityTemplateError, match="not found"):
+            resolver.verify_pack_integrity(pack, "commerce")
+
+    review(context_variables={})
+
+
+def test_nested_pack_parses_are_isolated_and_expire_even_in_copied_contexts(managed_registry, monkeypatch):
+    parse = Mock(wraps=yaml.safe_load)
+    monkeypatch.setattr(yaml, "safe_load", parse)
+    captured = []
+
+    @selection.reviewed_pack_read_operation
+    def read(*, context_variables):
+        selection.load_build_context(managed_registry)
+        if context_variables == "outer":
+            captured.append(copy_context())
+            read(context_variables="inner")
+        selection.load_build_context(managed_registry)
+        if context_variables == "outer":
+            raise RuntimeError("aborted review")
+
+    with pytest.raises(RuntimeError, match="aborted review"):
+        read(context_variables="outer")
+    assert parse.call_count == 2
+    for _ in range(2):
+        captured[0].run(selection.load_build_context, managed_registry)
+    assert parse.call_count == 4
 
 
 def test_reads_are_copied_once_per_operation_and_registry_is_fresh_next_time(managed_registry, monkeypatch):

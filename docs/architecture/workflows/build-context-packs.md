@@ -965,6 +965,13 @@ each declaration for both kinds of projection and isolates mutable values.
 Independent launch admission and replay each read the current registry again
 so a removed or changed declaration takes effect on the next check.
 
+During a plan review or assembly, each reader still opens the current file
+and runs its usual validation, integrity and permission checks. Identical
+YAML text can share parsing work within that operation. The reader keeps
+at most 32 documents of up to 16,384 characters each and gives each caller
+an independent copy. Larger documents are parsed on every read. The reader
+discards its entries when the operation ends, including on failure.
+
 Installed Community Components are consumed only through explicit selection.
 An `AppBuildPlan` may select an installed `capability_pack_id`; the existing
 materializer then resolves the pinned local source through

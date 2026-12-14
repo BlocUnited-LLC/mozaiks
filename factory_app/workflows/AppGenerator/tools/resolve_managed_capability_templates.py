@@ -22,6 +22,7 @@ from mozaiksai.core.session.build_context import (
     BuildContextError,
     iter_context_assets,
     load_trusted_build_context,
+    read_build_context_yaml,
     resolve_build_context_root,
     resolve_context_asset_path,
 )
@@ -227,7 +228,7 @@ def _read_pack_context(pack_source_path: Path, pack_id: str) -> dict[str, Any]:
     if not context_path.exists():
         raise ManagedCapabilityTemplateError(f"Managed capability pack context not found: {context_path}")
     try:
-        data = yaml.safe_load(context_path.read_text(encoding="utf-8")) or {}
+        data = read_build_context_yaml(context_path) or {}
     except Exception as exc:
         raise ManagedCapabilityTemplateError(f"Cannot read pack context at {context_path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -259,7 +260,7 @@ def _read_pack_contract(pack_source_path: Path) -> dict[str, Any]:
     if not contract_path.exists():
         return {}
     try:
-        data = yaml.safe_load(contract_path.read_text(encoding="utf-8")) or {}
+        data = read_build_context_yaml(contract_path) or {}
     except Exception as exc:
         raise ManagedCapabilityTemplateError(f"Cannot read pack contract at {contract_path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -686,14 +687,14 @@ def verify_pack_integrity(pack_source_path: Path, pack_id: str) -> dict[str, Any
         path = resolve_context_asset_path(context_root, asset)
         if not path.is_file():
             raise PackIntegrityError(f"Catalog asset must be a file: {path}")
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = read_build_context_yaml(path) or {}
         if not isinstance(data, dict):
             raise PackIntegrityError(f"Catalog asset must be a YAML mapping: {path}")
     for asset in iter_context_assets(context, kind="contract"):
         path = resolve_context_asset_path(context_root, asset)
         if not path.is_file():
             raise PackIntegrityError(f"Contract asset must be a file: {path}")
-        contract_data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        contract_data = read_build_context_yaml(path) or {}
         if not isinstance(contract_data, dict):
             raise PackIntegrityError(f"Contract asset must be a YAML mapping: {path}")
         _validate_pack_contract_schema(context_root, contract_data)
@@ -994,7 +995,7 @@ def _factory_catalog_source(pack_id: str) -> Path | None:
     if candidate.parent != catalog or not context_path.is_file():
         return None
     try:
-        context = yaml.safe_load(context_path.read_text(encoding="utf-8")) or {}
+        context = read_build_context_yaml(context_path) or {}
     except (OSError, yaml.YAMLError):
         return None
     return candidate if isinstance(context, dict) and isinstance(context.get("pack"), dict) else None

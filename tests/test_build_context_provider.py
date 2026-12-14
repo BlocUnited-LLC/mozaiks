@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -11,6 +12,8 @@ from mozaiksai.core.session.build_context import (
     BuildContextError,
     load_build_context,
     merge_build_context,
+    read_build_context_yaml,
+    reuse_build_context_parses,
 )
 from mozaiksai.core.session.launcher import apply_launch_context_provider
 from mozaiksai.core.workflow.context.projection import inject_build_context_projections
@@ -19,6 +22,46 @@ from mozaiksai.core.workflow.context.projection import inject_build_context_proj
 def _write_yaml(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def test_yaml_reuse_is_bounded_and_does_not_remember_failures(tmp_path):
+    path = tmp_path / "context.yaml"
+    with patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse, reuse_build_context_parses():
+        for i in range(33):
+            path.write_text(f"id: {i}", encoding="utf-8")
+            assert read_build_context_yaml(path) == {"id": i}
+        assert read_build_context_yaml(path) == {"id": 32}
+        assert parse.call_count == 33
+        path.write_text("id: 0", encoding="utf-8")
+        assert read_build_context_yaml(path) == {"id": 0}
+        assert parse.call_count == 34
+
+        path.write_text("x" * 16_385, encoding="utf-8")
+        for _ in range(2):
+            assert len(read_build_context_yaml(path)) == 16_385
+        assert parse.call_count == 36
+
+        path.write_text("broken: [", encoding="utf-8")
+        for _ in range(2):
+            with pytest.raises(yaml.YAMLError):
+                read_build_context_yaml(path)
+        assert parse.call_count == 38
+
+
+def test_parse_reuse_preserves_deep_yaml_aliases_without_sharing_mutations(tmp_path):
+    path = tmp_path / "context.yaml"
+    path.write_text(
+        "root: null\na0: &a0 []\n"
+        + "".join(f"a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 600))
+        + "root: *a599\n",
+        encoding="utf-8",
+    )
+    with reuse_build_context_parses():
+        first = read_build_context_yaml(path)
+        first["root"].clear()
+        assert first["a599"] == []
+        second = read_build_context_yaml(path)
+        assert second["root"][0] is second["a598"]
 
 
 def _build_context_root(tmp_path: Path) -> Path:
