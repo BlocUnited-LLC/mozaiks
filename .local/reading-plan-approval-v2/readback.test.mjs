@@ -151,8 +151,12 @@ test('ordinary Books reload checks each distinct plan and rejects a visible peer
         return {status: () => 200};
       };
       globalThis.window = {mozaiksAuth: {getCurrentUser: async () => ({id: own})}};
-      page.waitForFunction = async (predicate, args) => assert(await predicate(args));
-      page.evaluate = () => assert.fail('no manual token or API fetch');
+      page.waitForFunction = async (predicate, args) => assert.equal(predicate(args), true);
+      page.evaluate = (read, args) => {
+        assert.equal(args.expectedSubject, own);
+        assert.equal(args.requireToken, false);
+        return read(args);
+      };
       page.getByText = (text, options) => {
         assert(reloaded);
         assert.deepEqual(options, {exact: true});
@@ -204,14 +208,16 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
         }
       },
       waitForResponse: async () => ({status: () => 200}),
-      waitForFunction: async (_, subject) => assert.equal(subject.expectedSubject ?? subject, reader.subject),
+      waitForFunction: async (_, expectedOrigin) => assert.equal(expectedOrigin, origin),
       getByRole: (_, {name} = {}) => {
         if (!name) return {};
         assert.equal(name, 'Sign in');
         return {click: async () => {}};
       },
       locator: () => ({fill: async () => {}, click: async () => {}}),
-      evaluate: async (_, {name, fields}) => {
+      evaluate: async (_, {name, fields, expectedSubject} = {}) => {
+        if (expectedSubject) return expectedSubject === reader.subject;
+        if (!name) return ['body', 'mounted'];
         assert(index < 2, 'display context must not manually fetch or write');
         if (name === 'add_book') {
           assert.equal(fields.book_id, reader.book_id);
@@ -304,4 +310,18 @@ test('Books observer correlates body shape to the request view and omits body da
   assert.deepEqual(receipts.at(-1), {view:'initial',target:'list',event:'shape',
     envelope:'items',rows:1,own:true,peer:false,cell:'null'});
   assert(!JSON.stringify(receipts).includes('private'));
+});
+
+test('a different signed-in reader after reload never reaches the plan assertion', async () => {
+  const origin = 'http://127.0.0.1:3000';
+  let reloaded = false;
+  const page = {
+    url: () => origin + '/books',
+    waitForFunction: async predicate => assert.notEqual(predicate.constructor.name, 'AsyncFunction'),
+    evaluate: async (_read, args) => !reloaded && args.expectedSubject === 'reader-a',
+    reload: async () => { reloaded = true; return {status: () => 200}; },
+    getByText: () => assert.fail('wrong session reached the plan'),
+  };
+  await assert.rejects(readPlanAfterReload(page, origin, 'reader-a', 'own', 'peer'), /session mismatch/);
+  assert(reloaded);
 });

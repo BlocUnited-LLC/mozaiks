@@ -56,14 +56,26 @@ async function signIn(browser, origin, issuer, identity, seedRole, observePage) 
   });
   await step('identity', async () => {
     await page.waitForURL(url => url.origin === origin && url.pathname === '/books', {timeout: 10000});
-    await assertIdentity(page, identity.subject);
+    await assertIdentity(page, origin, identity.subject);
   });
   return {context, page};
 }
 
-async function assertIdentity(page, subject) {
-  await page.waitForFunction(async expected => (await window.mozaiksAuth?.getCurrentUser?.())?.id === expected,
-    subject, {timeout: 6000});
+async function assertIdentity(page, origin, subject, requireToken = false) {
+  assert(typeof subject === 'string' && subject.length > 0);
+  // Playwright polls the predicate synchronously. A Promise resolving to false
+  // is a truthy object. Await the authenticated identity separately.
+  await page.waitForFunction(expectedOrigin =>
+    location.origin === expectedOrigin && location.pathname === '/books'
+      && typeof window.mozaiksAuth?.getCurrentUser === 'function',
+  origin, {timeout: 6000});
+  const matched = await page.evaluate(async ({expectedOrigin, expectedSubject, requireToken}) => {
+    const auth = window.mozaiksAuth;
+    const user = await auth?.getCurrentUser?.();
+    return location.origin === expectedOrigin && location.pathname === '/books'
+      && user?.id === expectedSubject && (!requireToken || Boolean(await auth.getAccessToken()));
+  }, {expectedOrigin: origin, expectedSubject: subject, requireToken});
+  assert.equal(matched, true, 'Reading List reader session mismatch');
 }
 
 function action(page, name, fields, timeout = 4000, observeLimit = false) {
@@ -217,11 +229,34 @@ function traceBrowser(page, origin, emit) {
   const response = res => {
     const kind = resource(res.request());
     const remaining = res.headers()['x-ratelimit-remaining'];
+    if (kind === 'script' && res.status() === 200) {
+      const type = res.headers()['content-type'] || '';
+      if (!/javascript|ecmascript|json|wasm/i.test(type)) signal(type.includes('html') ? 'mime_html' : 'mime_other');
+    }
     if (res.status() >= 400 || ['shell','theme','me','schema','books'].includes(kind)) {
       signal(kind, res.status(), /^[0-9]{1,4}$/.test(remaining) ? Number(remaining) : null);
     }
   };
-  const failed = req => signal(resource(req));
+  const knownErrors = new Set([
+    'aborted', 'connection_refused', 'connection_closed', 'connection_reset',
+    'connection_aborted', 'insufficient_resources', 'out_of_memory', 'cache_miss',
+    'failed', 'file_not_found', 'content_length_mismatch', 'invalid_chunked_encoding',
+    'empty_response', 'timed_out', 'network_changed', 'http_response_code_failure',
+    'blocked_by_response', 'blocked_by_client', 'address_unreachable',
+  ]);
+  const failed = req => {
+    signal(resource(req));
+    if (req.resourceType() !== 'script') return;
+    const category = req.failure()?.errorText?.match(/^net::ERR_([A-Z_]+)/)?.[1]?.toLowerCase();
+    signal(knownErrors.has(category) ? 'net_' + category : 'net_other');
+    const path = new URL(req.url()).pathname;
+    const script = path === '/main.jsx' ? 'main' : path === '/App.jsx' ? 'app'
+      : path.startsWith('/@vite/') ? 'vite' : path.includes('react') ? 'react'
+      : path.includes('node_modules/') ? 'deps' : path.includes('workflow') ? 'workflow'
+      : path.endsWith('.css') ? 'css' : path.startsWith('/@fs/') ? 'fs'
+      : path.startsWith('/assets/') ? 'asset' : 'unknown';
+    signal('script_' + script);
+  };
   const pageError = error => {
     const text = String(error.message);
     if (/dynamically imported module|importing a module|chunk/i.test(text)) signal('module_error');
@@ -234,7 +269,17 @@ function traceBrowser(page, origin, emit) {
     const known = {'/books': 'at_books', '/login': 'at_login', '/auth/callback': 'at_callback'};
     signal(url.origin === origin ? known[url.pathname] || 'at_other' : 'at_issuer');
   };
-  const listeners = {response, requestfailed: failed, pageerror: pageError, framenavigated: navigated};
+  const message = entry => {
+    if (entry.type() !== 'error') return;
+    const text = entry.text();
+    if (/mime type/i.test(text)) signal('bad_mime');
+    else if (/content security policy/i.test(text)) signal('csp_error');
+    else if (/cors policy/i.test(text)) signal('cors_error');
+    else if (/failed to load resource/i.test(text)) signal('resource_error');
+    else if (/preload|module script/i.test(text)) signal('load_error');
+    else signal('console_error');
+  };
+  const listeners = {response, requestfailed: failed, pageerror: pageError, framenavigated: navigated, console: message};
   for (const [event, handler] of Object.entries(listeners)) page.on(event, handler);
   return {
     reload() { view = 'reload'; },
@@ -329,11 +374,7 @@ export async function readPlanAfterReload(page, origin, subject, ownPlan, peerPl
     if (page.url?.() === origin + '/books') return;
     return page.goto(origin + '/books', {timeout: 8000, waitUntil: 'domcontentloaded'});
   });
-  const booksReady = () => page.waitForFunction(async ({expectedOrigin, expectedSubject}) => {
-    if (location.origin !== expectedOrigin || location.pathname !== '/books') return false;
-    const auth = window.mozaiksAuth;
-    return (await auth?.getCurrentUser())?.id === expectedSubject;
-  }, {expectedOrigin: origin, expectedSubject: subject}, {timeout: 6000});
+  const booksReady = () => assertIdentity(page, origin, subject);
   await step('v2_reload_books_ready', 'session', booksReady);
   await step('v2_reload_document', 'reload', async () => {
     beforeReload?.();
@@ -523,10 +564,7 @@ async function approve(page, origin, index, accepted, subject) {
       });
       return;
     }
-    await milestone('v2_approve_own_session', () => page.waitForFunction(async expected => {
-      const auth = window.mozaiksAuth;
-      return (await auth?.getCurrentUser())?.id === expected && Boolean(await auth.getAccessToken());
-    }, subject, {timeout: 6000}));
+    await milestone('v2_approve_own_session', () => assertIdentity(page, origin, subject, true));
     await milestone('v2_approve_terminal_reply', async () => {
       // This is the admitted terminal reply after the approval-tool result.
       for (let attempt = 0; attempt < 15; attempt += 1) {

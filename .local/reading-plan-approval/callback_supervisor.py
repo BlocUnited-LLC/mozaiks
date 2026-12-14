@@ -69,7 +69,13 @@ BOOKS_TIMING = r"(?:identity|schema|list|cell|timeout_loading|timeout_other|late
 BOOKS_SIGNAL = (
     r"(?:external|shell|theme|me|books|schema|api|document|script|asset|module_error|react_error|page_error"
     r"|at_books|at_login|at_callback|at_other|at_issuer|body|blank|vite_overlay|mounted|alert|status"
-    r"|button|auth_adapter|loading_app|sign_in|title|denied|closed)"
+    r"|button|auth_adapter|loading_app|sign_in|title|denied|closed"
+    r"|mime_html|mime_other|bad_mime|csp_error|cors_error|resource_error|load_error|console_error"
+    r"|script_(?:main|vite|app|deps|fs|react|workflow|css|asset|unknown)"
+    r"|net_(?:aborted|connection_refused|connection_closed|connection_reset|connection_aborted"
+    r"|insufficient_resources|out_of_memory|cache_miss|failed|file_not_found|content_length_mismatch"
+    r"|invalid_chunked_encoding|empty_response|timed_out|network_changed|http_response_code_failure"
+    r"|blocked_by_response|blocked_by_client|address_unreachable|other))"
 )
 BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
     r"(?:target=(?:schema|list) (?:event=start|event=response http=[1-5][0-9]{2}"
