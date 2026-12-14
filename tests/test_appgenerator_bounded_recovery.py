@@ -29,7 +29,7 @@ from tests.test_appplan_materialization_acceptance import (
 )
 
 
-def _fixture(monkeypatch, *, correction="valid"):
+def _fixture(monkeypatch, *, correction="valid", bad_manifest=False):
     context = ContextVariablesBridge(factory_context({
         **_approved_context_values(),
         "app_id": "generated-saas-plan", "app_name": "Generated SaaS Plan",
@@ -71,7 +71,11 @@ def _fixture(monkeypatch, *, correction="valid"):
         if request.task_id == "task_reports_services" and counts[request.task_id] == 2 and correction == "interrupted":
             raise asyncio.CancelledError()
         output = _task_output(task_id=request.task_id, task_type=task["task_type"], task=task)
-        if request.task_id == "task_reports_services" and (counts[request.task_id] == 1 or correction == "invalid"):
+        if bad_manifest:
+            if request.task_id == "task_reports_module" and counts[request.task_id] == 1:
+                manifest = next(f for f in output["code_files"] if f["filename"] == "modules/reports/module.yaml")
+                manifest["content"] = manifest["content"].replace("backend.handler:ReportsModule", "backend.handler:ReportsModule small?")
+        elif request.task_id == "task_reports_services" and (counts[request.task_id] == 1 or correction == "invalid"):
             output["code_files"].append({
                 "filename": "modules/reports/backend/schemas.py", "content": "class ForeignServiceSchema: pass\n",
             })
@@ -79,6 +83,37 @@ def _fixture(monkeypatch, *, correction="valid"):
 
     monkeypatch.setattr(tb.AG2TaskBatchRunner, "run", run)
     return context, execute, counts, checkpoints, calls
+
+
+@pytest.mark.asyncio
+async def test_invalid_handler_retries_only_manifest_owner_before_releasing_dependents(monkeypatch):
+    context, execute, counts, _, calls = _fixture(monkeypatch, bad_manifest=True)
+    await execute("AppPlanAgent")
+    root = "task_reports_module"
+    before = deepcopy(detach(context.get("app_task_batch_results")))
+    failures = before["_failed"]
+    assert failures[root]["failure_kind"] == "output_rejected"
+    assert "modules/reports/module.yaml" in failures[root]["error"]
+    assert "backend.handler:ClassName" in failures[root]["error"]
+    assert "ReportsModule small?" in str(failures[root]["rejected_output"])
+    blocked = set(failures) - {root}
+    assert {"task_reports_services", "task_report_pages"} <= blocked
+    assert all(failures[key]["failure_kind"] == "dependency_blocked" and counts[key] == 0 for key in blocked)
+    retained = {key: value for key, value in before.items() if not key.startswith("_")}
+    assert retained
+
+    partial = _file_map(await assemble_app_tasks(context_variables=context))
+    await run_app_bundle_acceptance_gate(files=partial, context_variables=context)
+    assert detach(context.get("app_task_recovery_request"))["root_task_ids"] == [root]
+    await execute("AppValidationAgent")
+    assert context.get("app_task_batch_status") == "completed"
+    after = detach(context.get("app_task_batch_results"))
+    assert counts == Counter({root: 2, **dict.fromkeys(blocked | set(retained), 1)})
+    assert all(after[key] == value for key, value in retained.items())
+    assert failures[root]["error"] in [call for call in calls if call.task_id == root][1].prompt
+    service = next(call for call in calls if call.task_id == "task_reports_services")
+    manifest = str(service.context_variables["dependency_task_outputs"][root])
+    assert "backend.handler:ReportsModule" in manifest and "small?" not in manifest
 
 
 @pytest.mark.asyncio

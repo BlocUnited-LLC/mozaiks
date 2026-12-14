@@ -180,6 +180,14 @@ batch instead verifies the approved inputs and accepted prerequisite output
 digests. A failed task can be retried while retaining accepted outputs whose
 evidence still matches.
 
+For example, when a service task owns a module's `backend/handler.py` and
+depends on the task that owns its `module.yaml`, [module action closure](../../../mozaiksai/core/workflow/generator_support/module_write_actions.py)
+checks the handler entrypoint before accepting the manifest. An invalid class
+name rejects the manifest task. The service and other dependent tasks remain
+blocked until the owner corrects the declaration. Independent accepted work
+retains its digests. This check applies to new submissions. It does not
+authorize reopening an accepted task or inferring blame from an error string.
+
 The refinement harness loads the selected build and uses its source corpus and
 graph to rank candidates. The existing
 [DependencyGraphAgent](../../../mozaiksai/control_plane/implementations/dependency_graph_agent.py)

@@ -66,6 +66,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    canonical_handler_class,
     parse_rendered_python,
     prune_repository,
     reconcile_emit_literals,
@@ -287,6 +288,24 @@ def auth_contract_scopes(
     return frozenset(granted)
 
 
+def _module_file_owner(plan: Mapping[str, Any], task_type: str, path: str) -> dict[str, Any] | None:
+    return next((
+        task for task in plan.get("build_tasks") or []
+        if isinstance(task, dict) and task.get("task_type") == task_type
+        and any(normalize_app_path(owned) == path for owned in task.get("owned_paths") or [])
+    ), None)
+
+
+def _check_handler_dependency(module_id: str, manifest: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
+    """Reject an unusable entrypoint at its producer, before dependent services can start."""
+    producer = _module_file_owner(plan, "module_contract", f"modules/{module_id}/module.yaml")
+    if not producer or not producer.get("task_id"):
+        return
+    consumer = _module_file_owner(plan, "business_services", f"modules/{module_id}/backend/handler.py")
+    if consumer and producer["task_id"] in (consumer.get("depends_on") or []):
+        canonical_handler_class(module_id, manifest["module"].get("handler"))
+
+
 def assert_generated_action_permissions(
     module_id: str, manifest: Mapping[str, Any], plan: Mapping[str, Any], scopes: frozenset[str],
 ) -> None:
@@ -296,14 +315,7 @@ def assert_generated_action_permissions(
         for pack in plan.get("capability_packs") or [] if isinstance(pack, dict)
     )
     manifest_path = f"modules/{module_id}/module.yaml"
-    authored_by_task = any(
-        task.get("task_type") == "module_contract"
-        and any(
-            normalize_app_path(path) == manifest_path
-            for path in task.get("owned_paths") or []
-        )
-        for task in plan.get("build_tasks") or [] if isinstance(task, dict)
-    )
+    authored_by_task = _module_file_owner(plan, "module_contract", manifest_path) is not None
     if not declared_generated and not authored_by_task:
         return  # Selected packs and host-authored modules have their own authorization owner.
     for action in manifest.get("actions") or []:
@@ -1064,6 +1076,7 @@ def close_module_actions(
     module_id = str(bundle.get("module_id") or "")
     if manifest.get("module", {}).get("id") != module_id:
         raise ValueError("Write action closure requires matching module_contract and module.yaml identities")
+    _check_handler_dependency(module_id, manifest, plan)
     companions = {
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
@@ -1876,10 +1889,7 @@ def materialize_module_write_implementations(
                 continue
             class_name = None
             if filename == "handler.py":
-                entrypoint = str(manifest.get("module", {}).get("handler") or "")
-                if not re.fullmatch(r"backend\.handler:[A-Za-z_][A-Za-z0-9_]*", entrypoint):
-                    raise ValueError(f"{module_id}: canonical writes require module.handler=backend.handler:ClassName")
-                class_name = entrypoint.split(":", 1)[1]
+                class_name = canonical_handler_class(module_id, manifest.get("module", {}).get("handler"))
             sources[target] = _replace_functions(
                 files.get(target, ""), functions[index], path=target, class_name=class_name,
             )

@@ -27,6 +27,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    canonical_handler_class,
     parse_rendered_python,
     source_lines,
     syntax_error_diagnostic,
@@ -577,10 +578,7 @@ def materialize_module_read_implementations(
                 continue
             class_name = None
             if filename == "handler.py":
-                entrypoint = str(manifest.get("module", {}).get("handler") or "")
-                if not re.fullmatch(r"backend\.handler:[A-Za-z_][A-Za-z0-9_]*", entrypoint):
-                    raise ValueError(f"{module_id}: canonical reads require module.handler=backend.handler:ClassName")
-                class_name = entrypoint.split(":", 1)[1]
+                class_name = canonical_handler_class(module_id, manifest.get("module", {}).get("handler"))
             source = files.get(target, "")
             rendered = _replace_functions(source, functions[index], path=target, class_name=class_name)
             if rendered != source:
