@@ -99,7 +99,11 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
       {onResponse && payload.review_id && reviewActions.length > 0 && (
         <section aria-label="Concept review" className="space-y-3 px-5 pt-4">
           {submitted ? <p role="status" className="text-sm text-muted-foreground">
-            {submitted === 'request_changes' ? 'Updating your concept…' : 'Review submitted'}
+            {{
+              approve: 'Concept approved.',
+              request_changes: 'Updating your concept…',
+              cancel: 'Concept not approved. This run will not continue.',
+            }[submitted]}
           </p> : (
             <>
               <div className="flex flex-wrap gap-2">{reviewActions.filter((action) => action.id !== 'request_changes').map(reviewButton)}</div>

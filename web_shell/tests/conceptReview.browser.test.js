@@ -158,11 +158,11 @@ test('concept review stays concise and preserves declared review actions on desk
     await expect(page.getByRole('alert')).toHaveText('The review could not be submitted.');
     await page.getByLabel('Reject response').uncheck();
     await page.getByRole('button', {name: 'Approve Concept', exact: true}).click();
-    await page.getByRole('status').filter({hasText: 'Review submitted'}).waitFor();
+    await page.getByRole('status').filter({hasText: 'Concept approved.'}).waitFor();
     assert.equal(JSON.parse(await page.getByLabel('Review response').textContent()).review_id, 'review-2');
     await page.getByRole('button', {name: 'Next draft', exact: true}).click();
-    await page.getByRole('button', {name: 'Cancel', exact: true}).click();
-    await expect(page.getByRole('status').filter({hasText: 'Review submitted'})).toHaveText('Review submitted');
+    await page.getByRole('button', {name: 'Stop this run', exact: true}).click();
+    await expect(page.getByRole('status').filter({hasText: 'Concept not approved.'})).toHaveText('Concept not approved. This run will not continue.');
     assert.deepEqual(JSON.parse(await page.getByLabel('Review response').textContent()), {
       action: 'cancel', approved: false, review_id: 'review-3', rationale: '',
     });
@@ -170,12 +170,12 @@ test('concept review stays concise and preserves declared review actions on desk
     await page.evaluate(() => {window.staleReview = true;});
     await approve.click();
     await expect(page.getByRole('alert')).toHaveText('This review is no longer active. Your decision was not applied. If the workflow is unfinished, send a message in this chat to resume it and request a fresh review.');
-    await expect(page.getByRole('status').filter({hasText: 'Review submitted'})).toHaveCount(0);
+    await expect(page.getByRole('status').filter({hasText: 'Concept approved.'})).toHaveCount(0);
     await expect(approve).toBeEnabled();
     await page.evaluate(() => {window.staleReview = false;});
     await page.evaluate(() => window.setReviewActions([{id: 'request_changes', label: 'Send feedback', approved: false}]));
     await expect(approve).toHaveCount(0);
-    await expect(page.getByRole('button', {name: 'Cancel', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Stop this run', exact: true})).toHaveCount(0);
     await page.getByText('Request changes', {exact: true}).click();
     await expect(page.getByRole('button', {name: 'Send feedback', exact: true})).toBeVisible();
     assert.deepEqual(errors, []);
