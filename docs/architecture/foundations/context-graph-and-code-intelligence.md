@@ -142,6 +142,12 @@ and diagnostics can inspect the richer `context_graph_catalog.scan_health`.
 
 ### 1. Deterministic Syntax Extraction
 
+Within one index operation the corpus and graph share a successful extraction
+only for the same path and redacted text. A failed corpus extraction cannot
+mask a graph parser error. Each new scan resolves imports and relationships
+against its own files, including after an edit, rename, deletion, or reload.
+No parser results are stored in the build or shared across requests.
+
 Syntax extraction reads source files and produces deterministic facts:
 
 - language

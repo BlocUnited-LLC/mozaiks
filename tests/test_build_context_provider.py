@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -11,6 +12,8 @@ from mozaiksai.core.session.build_context import (
     BuildContextError,
     load_build_context,
     merge_build_context,
+    read_build_context_yaml,
+    reuse_build_context_parses,
 )
 from mozaiksai.core.session.launcher import apply_launch_context_provider
 from mozaiksai.core.workflow.context.projection import inject_build_context_projections
@@ -19,6 +22,46 @@ from mozaiksai.core.workflow.context.projection import inject_build_context_proj
 def _write_yaml(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def test_yaml_reuse_is_bounded_and_does_not_remember_failures(tmp_path):
+    path = tmp_path / "context.yaml"
+    with patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse, reuse_build_context_parses():
+        for i in range(33):
+            path.write_text(f"id: {i}", encoding="utf-8")
+            assert read_build_context_yaml(path) == {"id": i}
+        assert read_build_context_yaml(path) == {"id": 32}
+        assert parse.call_count == 33
+        path.write_text("id: 0", encoding="utf-8")
+        assert read_build_context_yaml(path) == {"id": 0}
+        assert parse.call_count == 34
+
+        path.write_text("x" * 16_385, encoding="utf-8")
+        for _ in range(2):
+            assert len(read_build_context_yaml(path)) == 16_385
+        assert parse.call_count == 36
+
+        path.write_text("broken: [", encoding="utf-8")
+        for _ in range(2):
+            with pytest.raises(yaml.YAMLError):
+                read_build_context_yaml(path)
+        assert parse.call_count == 38
+
+
+def test_parse_reuse_preserves_deep_yaml_aliases_without_sharing_mutations(tmp_path):
+    path = tmp_path / "context.yaml"
+    path.write_text(
+        "root: null\na0: &a0 []\n"
+        + "".join(f"a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 600))
+        + "root: *a599\n",
+        encoding="utf-8",
+    )
+    with reuse_build_context_parses():
+        first = read_build_context_yaml(path)
+        first["root"].clear()
+        assert first["a599"] == []
+        second = read_build_context_yaml(path)
+        assert second["root"][0] is second["a598"]
 
 
 def _build_context_root(tmp_path: Path) -> Path:
@@ -110,6 +153,70 @@ def test_build_context_does_not_project_to_unmapped_workflow(tmp_path: Path) -> 
     )
 
     assert context == {}
+
+
+def test_launch_and_resume_read_each_registry_once_and_observe_changes(tmp_path: Path) -> None:
+    from mozaiksai.core.data.persistence.persistence_manager import (
+        _context_authority_policy_for_workflow,
+    )
+    from mozaiksai.core.session.build_context import load_trusted_build_context
+
+    root = _build_context_root(tmp_path)
+    path = root / "AcmeEnterprise" / "context.yaml"
+    policy = _context_authority_policy_for_workflow("AppGenerator")
+    with patch("mozaiksai.core.session.build_context.load_build_context", wraps=load_build_context) as load:
+        initial = merge_build_context(build_context_root=root, workflow_id="AppGenerator")
+        paths = [call.args[0] for call in load.call_args_list]
+        assert path in paths and len(paths) == len(set(paths))
+
+        config = load_build_context(path)
+        config["values"]["operator_capabilities"] = ["enterprise_sso"]
+        _write_yaml(path, config)
+        load.reset_mock()
+        resumed = load_trusted_build_context(policy, build_context_root=root)
+        paths = [call.args[0] for call in load.call_args_list]
+        assert path in paths and len(paths) == len(set(paths))
+        assert resumed["operator_capabilities"] == ["enterprise_sso"]
+
+        with pytest.raises(BuildContextError, match="operator_capabilities"):
+            merge_build_context(build_context_root=root, workflow_id="AppGenerator", context_variables=initial)
+
+        path.unlink()
+        assert load_trusted_build_context(policy, build_context_root=root) == {}
+
+
+def test_launch_isolates_protected_aliases_too_deep_to_copy(tmp_path: Path) -> None:
+    path = tmp_path / "registry" / "context.yaml"
+    path.parent.mkdir()
+    path.write_text(
+        "context_id: registry\napplies_to_workflows: [AppGenerator]\nassets: []\n"
+        "values:\n  a0: &a0 []\n"
+        + "".join(f"  a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 600))
+        + "projections:\n  context_variables:\n"
+        "    provider_backed_capabilities: a599\n"
+        "    carry_forward_modules: a599\n",
+        encoding="utf-8",
+    )
+    context = merge_build_context(build_context_root=tmp_path, workflow_id="AppGenerator")
+    context["carry_forward_modules"][0].clear()
+    assert context["provider_backed_capabilities"][0]
+    with pytest.raises(BuildContextError, match="Untrusted override"):
+        merge_build_context(
+            build_context_root=tmp_path, workflow_id="AppGenerator",
+            context_variables={"provider_backed_capabilities": []},
+        )
+
+
+def test_writable_projection_cannot_mutate_protected_registry_values(tmp_path: Path) -> None:
+    root = _build_context_root(tmp_path)
+    path = root / "AcmeEnterprise" / "context.yaml"
+    config = load_build_context(path)
+    config["projections"]["context_variables"]["carry_forward_modules"] = {"from": "operator_capabilities"}
+    _write_yaml(path, config)
+
+    context = merge_build_context(build_context_root=root, workflow_id="AppGenerator")
+    context["carry_forward_modules"].clear()
+    assert context["operator_capabilities"] == ["enterprise_sso", "audit_export"]
 
 
 def test_existing_context_cannot_override_trusted_build_context(tmp_path: Path) -> None:

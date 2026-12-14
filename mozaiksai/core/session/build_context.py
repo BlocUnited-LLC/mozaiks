@@ -13,7 +13,11 @@ Env vars:
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +31,40 @@ if TYPE_CHECKING:
 
 class BuildContextError(RuntimeError):
     """Raised when a workspace build-context file is invalid."""
+
+
+_YAML_READER: ContextVar[Callable[[str], Any] | None] = ContextVar("build_context_yaml_reader", default=None)
+
+
+@contextmanager
+def reuse_build_context_parses() -> Iterator[None]:
+    """Share only the parse of identical YAML during one synchronous operation."""
+    parse: Callable[[str], Any] | None = lru_cache(maxsize=32)(yaml.safe_load)
+
+    def read(text: str) -> Any:
+        loader = parse
+        if loader is None or len(text) > 16_384:
+            return yaml.safe_load(text)
+        value = loader(text)
+        try:
+            return deepcopy(value)
+        except RecursionError:
+            # PyYAML can parse alias chains deeper than deepcopy can traverse.
+            return yaml.safe_load(text)
+
+    token = _YAML_READER.set(read)
+    try:
+        yield
+    finally:
+        # A copied context may outlive the operation that populated it.
+        parse = None
+        _YAML_READER.reset(token)
+
+
+def read_build_context_yaml(path: Path) -> Any:
+    """Read the current file on every call. Callers own validation and admission."""
+    text = path.read_text(encoding="utf-8")
+    return (_YAML_READER.get() or yaml.safe_load)(text)
 
 
 def resolve_build_context_root(
@@ -54,30 +92,33 @@ def resolve_build_context_root(
     return None
 
 
-def discover_build_context_files(root: Path, workflow_id: str | None = None) -> list[Path]:
-    """Return named build-context files under ``root``."""
-
+def _context_files(root: Path) -> list[Path]:
     if not root.exists():
         return []
     if not root.is_dir():
         raise BuildContextError(f"Build context root must be a directory: {root}")
+    return sorted(root.glob("*/context.yaml"))
 
-    context_files = sorted(root.glob("*/context.yaml"))
-    if not workflow_id:
-        return context_files
 
-    selected: list[Path] = []
-    for context_path in context_files:
+def _load_contexts(root: Path, workflow_id: str) -> dict[Path, dict[str, Any]]:
+    """Validate every declaration before selecting this workflow's inputs."""
+    selected = {}
+    for context_path in _context_files(root):
         data = load_build_context(context_path)
         workflows = data.get("applies_to_workflows") or []
-        if workflow_id in {str(item) for item in workflows if item}:
-            selected.append(context_path)
+        if not workflow_id or workflow_id in {str(item) for item in workflows if item}:
+            selected[context_path] = data
     return selected
+
+
+def discover_build_context_files(root: Path, workflow_id: str | None = None) -> list[Path]:
+    """Return named build-context files under ``root``."""
+    return list(_load_contexts(root, workflow_id)) if workflow_id else _context_files(root)
 
 
 def _load_yaml_mapping(path: Path, *, label: str) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = read_build_context_yaml(path) or {}
     except Exception as exc:
         raise BuildContextError(f"{label} is invalid YAML: {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -351,25 +392,19 @@ def merge_build_context(
     )
 
     policy = _context_authority_policy_for_workflow(workflow_id)
-    trusted = load_trusted_build_context(policy, build_context_root=root)
+    contexts, trusted = _admit_build_context(policy, root)
+    # Writable projections may reference the same registry objects as protected keys.
+    try:
+        trusted = deepcopy(trusted)
+    except RecursionError:
+        # Admit deep YAML aliases independently before checking caller overrides.
+        trusted = load_trusted_build_context(policy, build_context_root=root)
     for key in policy.build_context_keys.intersection(merged):
         if key not in trusted or merged[key] != trusted[key]:
             raise BuildContextError(f"Untrusted override of protected build-context key {key!r}")
 
-    from mozaiksai.resources import resolve_factory_app_root
-
-    factory_root = resolve_factory_app_root()
-    shipped_root = factory_root is not None and (factory_root / "build_context").resolve() == root.resolve()
-    selected = trusted.get("operator_capabilities", [])
-    for context_path in discover_build_context_files(root.resolve(), workflow_id):
-        context_root = context_path.parent.resolve()
-        config = load_build_context(context_path)
-        pack = config.get("pack")
-        if shipped_root and isinstance(pack, Mapping) and (
-            pack.get("id") not in selected or pack.get("status", "active") != "active"
-        ):
-            continue
-        provider_values = build_provider_values(root=context_root, config=config)
+    for context_path, config in contexts.items():
+        provider_values = build_provider_values(root=context_path.parent.resolve(), config=config)
         projected = project_build_context(
             workflow_id=workflow_id,
             config=config,
@@ -450,21 +485,30 @@ def load_trusted_build_context(
     root = resolve_build_context_root(build_context_root=build_context_root, workspace_path=workspace_path)
     if root is None or not root.exists():
         return {}
+    _, trusted = _admit_build_context(policy, root)
+    return trusted
+
+
+def _admit_build_context(
+    policy: ContextAuthorityPolicy, root: Path,
+) -> tuple[dict[Path, dict[str, Any]], dict[str, Any]]:
+    """Share validated declarations only within this launch or hydration."""
     from mozaiksai.resources import resolve_factory_app_root
 
     factory_root = resolve_factory_app_root()
     shipped_root = factory_root is not None and (factory_root / "build_context").resolve() == root.resolve()
+    contexts = _load_contexts(root, policy.workflow_name)
     projected: dict[str, Any] = {}
     workspace_pack_ids: set[str] = set()
     shipped_packs: list[tuple[Path, dict[str, Any]]] = []
-    for context_path in discover_build_context_files(root, policy.workflow_name):
-        config = load_build_context(context_path)
+    for context_path, config in contexts.items():
         if isinstance(config.get("pack"), Mapping):
             if shipped_root:
                 shipped_packs.append((context_path, config))
                 continue
             workspace_pack_ids.add(config["pack"]["id"])
-        _merge_trusted_projection(projected, _trusted_projection(policy, context_path, config))
+        if policy.build_context_keys:
+            _merge_trusted_projection(projected, _trusted_projection(policy, context_path, config))
 
     # Resolve exact operator-selected pack IDs against the installed public
     # registry. A workspace directory/catalog alone does not register a provider.
@@ -477,10 +521,11 @@ def load_trusted_build_context(
         pack = config["pack"]
         if pack.get("id") in selected and pack.get("status", "active") == "active":
             _merge_trusted_projection(projected, _trusted_projection(policy, context_path, config))
+        else:
+            del contexts[context_path]
     if selected and "capability_packs" in policy.build_context_keys:
         if factory_root is not None and not shipped_root:
-            for context_path in discover_build_context_files(factory_root / "build_context", policy.workflow_name):
-                config = load_build_context(context_path)
+            for context_path, config in _load_contexts(factory_root / "build_context", policy.workflow_name).items():
                 pack = config.get("pack") or {}
                 if pack.get("id") in selected and pack.get("id") not in workspace_pack_ids and pack.get("status", "active") == "active":
                     _merge_trusted_projection(projected, _trusted_projection(policy, context_path, config))
@@ -491,7 +536,7 @@ def load_trusted_build_context(
         if pack_id in identities:
             raise BuildContextError(f"Conflicting registered capability pack {pack_id!r}")
         identities.add(pack_id)
-    return projected
+    return contexts, projected
 
 
 def revalidate_build_context(
@@ -519,6 +564,8 @@ __all__ = [
     "merge_build_context",
     "normalize_pack_descriptor",
     "project_build_context",
+    "read_build_context_yaml",
     "resolve_build_context_root",
     "resolve_context_asset_path",
+    "reuse_build_context_parses",
 ]

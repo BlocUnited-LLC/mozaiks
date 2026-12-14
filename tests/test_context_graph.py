@@ -116,6 +116,7 @@ def test_semantic_annotation_request_selects_existing_symbol_nodes() -> None:
 def test_context_graph_catalog_and_scope_return_llm_context_packs() -> None:
     file_map = {
         "modules/tasks/backend/service.py": "def list_tasks():\n    return []\n",
+        "modules/tasks/backend/handler.py": "from .service import list_tasks\n\ndef read():\n    return list_tasks()\n",
         "ui/pages/tasks.yaml": "id: tasks\ncomponents:\n  - module_id: tasks\n",
     }
     graph = build_context_graph_from_file_map(
@@ -132,7 +133,7 @@ def test_context_graph_catalog_and_scope_return_llm_context_packs() -> None:
     )
     scope = build_context_graph_scope(
         graph=graph,
-        selected_paths=["modules/tasks/backend/service.py"],
+        selected_paths=["modules/tasks/backend/service.py", "modules/tasks/backend/handler.py", "deleted.py"],
         file_map=file_map,
         raw_user_request="Update the tasks page list behavior",
     )
@@ -140,7 +141,11 @@ def test_context_graph_catalog_and_scope_return_llm_context_packs() -> None:
     assert catalog["present"] is True
     assert catalog["candidate_files"]
     assert catalog["semantic_annotation_candidates"]
-    assert scope["selected_scope"]["modules/tasks/backend/service.py"]["symbols"]
+    assert {path: [symbol["label"] for symbol in entry["symbols"]] for path, entry in scope["selected_scope"].items()} == {
+        "modules/tasks/backend/service.py": ["list_tasks"],
+        "modules/tasks/backend/handler.py": ["read"],
+        "deleted.py": [],
+    }
     assert scope["semantic_annotation_request"]["items"]
 
 

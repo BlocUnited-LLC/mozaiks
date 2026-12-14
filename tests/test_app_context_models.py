@@ -224,6 +224,18 @@ def test_application_inventory_and_risk_report_contracts_are_neutral() -> None:
     assert report.risks[0].risk_id == "risk_auth"
 
 
+def test_app_context_graph_rejects_duplicate_node_ids() -> None:
+    with pytest.raises(ValidationError, match="node_id values must be unique"):
+        AppContextGraph(
+            graph_id="graph_1",
+            app_id="app_1",
+            nodes=[
+                AppContextGraphNode(node_id="duplicate", node_type=GraphNodeType.APP),
+                AppContextGraphNode(node_id="duplicate", node_type=GraphNodeType.FILE),
+            ],
+        )
+
+
 def test_app_context_graph_rejects_invalid_edge_endpoint() -> None:
     with pytest.raises(ValidationError, match="existing node_id"):
         AppContextGraph(
