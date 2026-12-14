@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import io
+import keyword
 import logging
 import re
 import warnings
@@ -50,6 +51,17 @@ _QUOTED_LINE_LIMIT = 200
 
 class RenderedPythonError(RuntimeError):
     """Code rendering produced Python that does not parse: a builder defect, never model work."""
+
+
+def canonical_handler_class(module_id: str, entrypoint: object) -> str:
+    """Use the same entrypoint contract at manifest admission and Python rendering."""
+    match = re.fullmatch(r"backend\.handler:([A-Za-z_][A-Za-z0-9_]*)", str(entrypoint))
+    if not match or keyword.iskeyword(match[1]) or match[1] == "__debug__":
+        raise ValueError(
+            f"modules/{module_id}/module.yaml: set module.handler=backend.handler:ClassName "
+            "using a single valid Python class name"
+        )
+    return match[1]
 
 
 def source_lines(source: str) -> list[str]:

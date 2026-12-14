@@ -142,6 +142,46 @@ def _closed(output=None, contract=None, plan=None, **kwargs):
     )
 
 
+@pytest.mark.parametrize("handler", [
+    "backend.handler:TaskModule small?", "backend.handler:class", "backend.handler:__debug__", None,
+])
+@pytest.mark.parametrize("typed", [True, False])
+def test_generated_handler_rejected_at_manifest_owner(typed, handler):
+    plan = _plan()
+    plan["build_tasks"] = [
+        {"task_id": "producer", "task_type": "module_contract", "owned_paths": [MANIFEST]},
+        {"task_id": "consumer", "task_type": "business_services", "owned_paths": [f"{BACKEND}/handler.py"],
+         "depends_on": ["producer"]},
+    ]
+    output = _output()
+    manifest = output["module_contract"]["module_yaml"]
+    if handler is None:
+        del manifest["module"]["handler"]
+    else:
+        manifest["module"]["handler"] = handler
+    if not typed:
+        output = {"code_files": [{"filename": MANIFEST, "content": yaml.safe_dump(manifest)}]}
+    with pytest.raises(ValueError, match=f"{MANIFEST}: set module.handler"):
+        _closed(output, plan=plan)
+
+
+@pytest.mark.parametrize(("path", "dependencies"), [
+    ("modules/other/backend/handler.py", ["producer"]),
+    (f"{BACKEND}/handler.py", ["other"]),
+])
+def test_unrelated_handler_owner_does_not_constrain_a_custom_entrypoint(path, dependencies):
+    plan = _plan()
+    plan["build_tasks"] = [
+        {"task_id": "producer", "task_type": "module_contract", "owned_paths": [MANIFEST]},
+        {"task_id": "consumer", "task_type": "business_services", "owned_paths": [path],
+         "depends_on": dependencies},
+    ]
+    output = _output()
+    output["module_contract"]["module_yaml"]["module"]["handler"] = "custom.dispatch:CustomHandler"
+    closed = _closed(output, plan=plan)
+    assert closed["module_contract"]["module_yaml"]["module"]["handler"] == "custom.dispatch:CustomHandler"
+
+
 def _actions(closed):
     return {action["id"]: action for action in closed["module_contract"]["module_yaml"]["actions"]}
 
