@@ -68,7 +68,7 @@ def test_env_example_provides_default_mongo_uri() -> None:
 
 
 def test_env_example_documents_gemini_as_default_llm() -> None:
-    """Gemini is the documented free-tier default LLM provider.
+    """Gemini is the documented default LLM provider.
 
     An unrelated developer following the docs should know which key to set
     without needing to read source code.
@@ -77,7 +77,7 @@ def test_env_example_documents_gemini_as_default_llm() -> None:
     content = env_example.read_text(encoding="utf-8")
     assert "GEMINI_API_KEY" in content, "GEMINI_API_KEY missing from .env.example"
     assert "LLM_PRIMARY_API_TYPE=google" in content, (
-        "Default LLM_PRIMARY_API_TYPE should be google (Gemini free tier). "
+        "Default LLM_PRIMARY_API_TYPE should be google (Gemini). "
         "Docs say Gemini is the default — keep it consistent with .env.example."
     )
 

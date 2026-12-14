@@ -16,7 +16,7 @@ const ui = path.join(path.dirname(shell), 'chat-ui/src');
 test('the AppReview composer lets the user select a model and preserves it across workflow changes', async t => {
   // Render the production picker state and composer, with only host dependencies mocked.
   const source = (await fs.readFile(path.join(ui, 'pages/ChatPage.js'), 'utf8')).replaceAll('\r\n', '\n');
-  const start = source.indexOf('  const [refinementModels, setRefinementModels]');
+  const start = source.indexOf('  const [refinementCatalog, setRefinementCatalog]');
   const end = source.indexOf('  const currentWorkflowNameRef', start);
   assert.ok(start >= 0 && end > start);
   const picker = source.slice(start, end);
@@ -28,6 +28,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
       import {ModelSelect, useWorkflowModelPicker} from ${JSON.stringify(path.join(ui, 'components/chat/WorkflowModelPicker.jsx'))};
       const authFetch = (url, options) => fetch(url, options);
       function Fixture() {
+        const appId = 'app';
         const [currentWorkflowName, setCurrentWorkflowName] = useState('AppReview');
         const pendingHarnessDecision = null;
         const [currentChatId, changeChat] = useState('fixture-chat');
@@ -50,7 +51,7 @@ test('the AppReview composer lets the user select a model and preserves it acros
         return <ChatInterface messages={[]} onSendMessage={() => {window.sent = (window.sent || 0) + 1;}} loading={false}
           workflowName={currentWorkflowName} connectionStatus="connected"
           conversationMode={conversationMode} plainContainer={true} modelPicker={refinementModelPicker || workflowModel.picker}
-          modelSaving={workflowModel.saving || (showRefinementModelPicker && refinementModels === null)} waitingForConnection={reconnecting} />;
+          modelSaving={workflowModel.saving || waitingForRefinementModel} waitingForConnection={reconnecting} />;
       }
       createRoot(document.getElementById('root')).render(<Fixture />);
     ` },
@@ -246,7 +247,11 @@ test('the AppReview composer lets the user select a model and preserves it acros
     });
     await page.route('**/api/studio/refinement/models', route => route.fulfill({status:503}));
     await page.evaluate(() => window.changeWorkflow('AppReview'));
-    await expect(page.getByText('No models available.')).toBeVisible();
+    await expect(page.getByText('Could not load models.')).toBeVisible();
+    await page.locator('textarea').fill('Keep this draft through reload');
+    await expect(page.getByRole('button', {name:'Send message'})).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    await expect(page.locator('textarea')).toHaveValue('Keep this draft through reload');
     await expect(select).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.selectedModel()), '');
     assert.equal(fallbackRequests.length, 0);
@@ -262,18 +267,80 @@ test('the AppReview composer lets the user select a model and preserves it acros
     assert.equal(await page.evaluate(() => window.selectedModel()), '');
     assert.equal(fallbackRequests.length, 0);
 
-    // One available refinement model is sent without a picker; a second one brings it back.
+    // A catalog without a default requires a choice, even when only OpenAI is available.
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      default:null, models:[{id:'openai', label:'OpenAI'}],
+    }}));
+    await page.getByRole('button', {name:'Reload models'}).click();
+    await expect(select).toHaveValue('');
+    await page.locator('textarea').fill('Update the reading list');
+    const send = page.getByRole('button', {name:'Send message'});
+    await expect(send).toBeDisabled();
+    const sendsBefore = await page.evaluate(() => window.sent || 0);
+    await page.locator('textarea').press('Enter');
+    assert.equal(await page.evaluate(() => window.sent || 0), sendsBefore);
+    await expect(page.locator('textarea')).toHaveValue('Update the reading list');
+    await select.selectOption('openai');
+    await expect(send).toBeEnabled();
+    await send.click();
+    assert.equal(await page.evaluate(() => window.sent || 0), sendsBefore + 1);
+    assert.equal(await page.evaluate(() => window.selectedModel()), 'openai');
+    await page.evaluate(() => window.changeChat('another-review'));
+    await expect(select).toHaveValue('');
+    await page.locator('textarea').fill('A separate edit');
+    await expect(send).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    assert.equal(await page.evaluate(() => window.sent || 0), sendsBefore + 1);
+    await page.evaluate(() => window.changeChat('other-chat'));
+    await expect(select).toHaveValue('openai');
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
+
+    // Keep each review's deliberate choice when both use the same paid workspace default.
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      default:'openai', models:[{id:'gemini', label:'Gemini'}, {id:'openai', label:'OpenAI'}],
+    }}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await select.selectOption('gemini');
+    await page.evaluate(() => window.changeChat('another-review'));
+    await expect(select).toHaveValue('openai');
+    await select.selectOption('gemini');
+    await select.selectOption('openai');
+    await page.evaluate(() => window.changeChat('other-chat'));
+    await expect(select).toHaveValue('gemini');
+    await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('gemini');
+
+    // An empty catalog must also hold a draft whose explicit model is gone.
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{default:null, models:[]}}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(page.getByText('No models available.')).toBeVisible();
+    await page.locator('textarea').fill('Keep the edit until my model returns');
+    await expect(send).toBeDisabled();
+    await page.locator('textarea').press('Enter');
+    await expect(page.locator('textarea')).toHaveValue('Keep the edit until my model returns');
+
+    // Reload the catalog from the actual empty-state control.
     await page.unroute('**/api/studio/refinement/models');
     await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
       default:'only', models:[{id:'only', label:'Only model'}],
     }}));
     await page.getByRole('button', {name:'Reload models'}).click();
+    await expect(select.locator('option[value="only"]')).toHaveCount(1);
+    await expect(select).toHaveValue('');
+    await expect(send).toBeDisabled();
+    await page.evaluate(() => window.changeChat('fresh-default-review'));
     // A hidden picker looks like a loading one; the selected model shows the list arrived.
     await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('only');
     await expect(page.getByText('No models available.')).toHaveCount(0);
     await expect(select).toHaveCount(0);
     await page.unroute('**/api/studio/refinement/models');
     await page.evaluate(() => window.changeWorkflow('Other'));
+    await expect(select.locator('option[value="local:m2"]')).toHaveCount(1);
     await page.evaluate(() => window.changeWorkflow('AppReview'));
     await expect(select).toHaveValue('default');
 

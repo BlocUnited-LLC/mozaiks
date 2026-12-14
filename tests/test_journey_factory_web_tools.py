@@ -1,0 +1,173 @@
+"""Exercise the shipped Factory contracts through AG2 and the capped Luna Responses gateway."""
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from ag2.knowledge import MemoryKnowledgeStore
+from fastapi import FastAPI, Request
+
+from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+from mozaiksai.core.adapters import ag2_network_runner as network
+from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.workflow.agents.factory import create_agents
+from mozaiksai.core.workflow.context import variables
+from mozaiksai.core.workflow.orchestration_patterns import _dispatch_agent_packet_output
+from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+from tests.factory_context import factory_context
+from tests.test_factory_auto_tool_acceptance import _payload_for, factory_manager  # noqa: F401
+from tests.test_journey_luna_responses import (
+    SETTLED,
+    UPSTREAM,
+    completed,
+    launch_cli,
+    loopback,
+    meter,
+    only_loopback,  # noqa: F401 - registered as a pytest fixture
+    rows,
+    wire,
+    worker_environment,
+)
+
+OUTPUT_LIMIT = 4096
+BRIEF = "The reader wants their book collection to be private."
+FINDINGS = "Supplied interview fact: private book collections. Assumption: a reading reminder may help."
+OVERVIEW = "Save a private shelf and a reading status for each book."
+
+
+@pytest.fixture
+def concept_store(monkeypatch):
+    store = SimpleNamespace(save_concept=AsyncMock(), finish_concept_review=AsyncMock(return_value=True))
+
+    async def approve(tool_id, payload, **kwargs):
+        assert tool_id == "save_value_manifest"
+        draft = store.save_concept.await_args.kwargs["concept_record"]
+        assert payload["review_id"] == draft["review_id"]
+        assert payload["blueprint"]["mvp_scope"]["core_features"] == draft["Blueprint"]["core_features"]
+        assert payload["concept_overview"] == draft["ConceptOverview"]
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr("mozaiksai.core.data.persistence.artifact_store.BuilderArtifactStore", lambda: store)
+    monkeypatch.setattr("mozaiksai.core.artifacts.persist_summary_artifact", AsyncMock())
+    monkeypatch.setattr("mozaiksai.core.workflow.ui_tools.use_ui_tool", approve)
+    monkeypatch.setattr(AppRegistryService, "apply_approved_concept_identity", AsyncMock(return_value={"success": True}))
+    monkeypatch.setattr("mozaiksai.core.events.auto_tool_handler.AG2PersistenceManager",
+                        lambda: SimpleNamespace(persist_context_variables=AsyncMock()))
+    monkeypatch.setattr("mozaiksai.core.events.auto_tool_handler._get_simple_transport", AsyncMock(return_value=None))
+    monkeypatch.setattr("mozaiksai.core.tokens.guard.TokenUsageGuard.check_or_raise", AsyncMock())
+    monkeypatch.setattr("mozaiksai.core.tokens.manager.TokenManager.emit_usage_delta", AsyncMock())
+
+    return store
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("only_loopback")
+async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp_path, request, concept_store):
+    manager = request.getfixturevalue("factory_manager")
+    for workflow in ("ValueEngine", "DesignDocs"):
+        assert not manager.reload_workflow(workflow).get("error")
+    _, value_models = load_workflow_structured_outputs("ValueEngine")
+    _, design_models = load_workflow_structured_outputs("DesignDocs")
+    blueprint = _payload_for(value_models["GapAnalysisAgent"])
+    blueprint.update(app_name="Reading List", concept_overview=OVERVIEW, core_features=["Save books privately"])
+    replies = {
+        None: FINDINGS,
+        "ConceptBlueprint": json.dumps(blueprint),
+        "DesignPackSelection": '{"pack_ids":[]}',
+        "DesignDocsBundle": json.dumps(_payload_for(design_models["DesignDocsAgent"])),
+    }
+    journal = tmp_path / "qualification.jsonl"
+    gateway = launch_cli(monkeypatch, journal, 10_000_000_000, output_limit=OUTPUT_LIMIT)
+    gate = gateway.routes[0].endpoint.__self__
+    upstream = FastAPI()
+    received = []
+
+    @upstream.post(wire.PATH)
+    async def receive(request: Request):
+        body = await request.json()
+        assert request.headers["authorization"] == f"Bearer {UPSTREAM}"
+        assert rows(journal)[-1]["phase"] == "attempt"
+        schema = body.get("text", {}).get("format", {}).get("name")
+        received.append((schema, body))
+        return completed(replies[schema])
+
+    context = factory_context({"app_id": "private-books", "chat_id": "concept-chat", "user_id": "reader",
+                               "workflow_name": "ValueEngine", "interview_outcome": "ready", "concept_review_attempts": 0})
+    context["run_build_binding"]["refinement_model"] = "openai"
+    agents_to_close = []
+    try:
+        async with loopback(upstream) as origin, loopback(gateway) as endpoint:
+            monkeypatch.setattr(meter, "UPSTREAM_ORIGIN", origin)
+            worker_environment(monkeypatch, endpoint, gate.instance, output_limit=OUTPUT_LIMIT)
+            agents = await create_agents("ValueEngine", context_variables=context)
+            agents_to_close.append(agents)
+            bridge = agents["GapAnalysisAgent"]._mozaiks_context_bridge
+
+            async def dispatch(agent_name, packet):
+                await _dispatch_agent_packet_output(
+                    agent_name=agent_name, packet=packet, workflow_name="ValueEngine", chat_id="concept-chat",
+                    app_id=context["app_id"], user_id="reader", context_bridge=bridge, structured_registry=value_models,
+                    auto_tool_agents=manager.get_auto_tool_agents("ValueEngine"), wf_logger=logging.getLogger(__name__),
+                )
+
+            value = await network.AG2NetworkRunner().run(network.AG2NetworkRunnerRequest(
+                workflow_name="ValueEngine", app_id=context["app_id"], chat_id="concept-chat", agents=agents,
+                initial_agent_name="ResearchAgent", initial_message=BRIEF,
+                transition_rules=manager.get_config("ValueEngine")["transition_graph"]["transition_rules"],
+                context_variables=bridge.snapshot(), knowledge_store=MemoryKnowledgeStore(), agent_output_handler=dispatch,
+                max_turns=3, idle_timeout_seconds=20,
+            ))
+            try:
+                assert value.status is RunStatus.COMPLETED, value.error
+                assert value.context_variables["concept_review_outcome"] == "approved"
+                concept_store.finish_concept_review.assert_awaited_once()
+            finally:
+                if value.live_run is not None:
+                    await value.live_run.close()
+
+            concept_store.save_concept.assert_awaited_once()
+            record = concept_store.save_concept.await_args.kwargs["concept_record"]
+            approval = concept_store.finish_concept_review.await_args.kwargs
+            assert (approval["review_id"], approval["reviewed_by"], approval["status"]) == (record["review_id"], "reader", "approved")
+            assert record["Blueprint"] == blueprint
+            assert [schema for schema, _ in received] == [None, "ConceptBlueprint"]
+            assert BRIEF in json.dumps(received[0][1]["input"])
+            assert FINDINGS in json.dumps(received[1][1]["input"])
+            assert "label" in received[0][1]["instructions"].lower() and "assumptions" in received[0][1]["instructions"].lower()
+
+            # Read the two real DesignDocs data references through the stored record and target-app binding.
+            async def fetch(source, query, projection):
+                assert source.collection == "BuilderConcepts" and query == {"app_id": record["app_id"]}
+                return {key: record[key] for key in projection}
+
+            monkeypatch.setattr(variables, "get_db_adapter", lambda source: SimpleNamespace(fetch_one=fetch))
+            plan, _ = variables._load_workflow_plan("DesignDocs")
+            design_context = {**context, "workflow_name": "DesignDocs"}
+            for name in ("concept_overview", "concept_blueprint"):
+                design_context[name] = await variables._load_data_reference_value(
+                    name, plan.definitions[name], default_database_name=None, app_id=context["app_id"], context=design_context,
+                )
+            assert design_context["concept_blueprint"] == blueprint and design_context["concept_overview"] == OVERVIEW
+            designers = await create_agents("DesignDocs", context_variables=design_context)
+            agents_to_close.append(designers)
+            design_entry = manager.get_config("DesignDocs")
+            assert design_entry["initial_agent"] == "DesignPackSelectionAgent"
+            await designers[design_entry["initial_agent"]].ask(design_entry["initial_message"])
+            await designers["DesignDocsAgent"].ask("Design the approved concept.")
+            assert [schema for schema, _ in received] == [None, "ConceptBlueprint", "DesignPackSelection", "DesignDocsBundle"]
+            for schema, body in received:
+                assert (body["model"], body["reasoning"], body["store"], body["service_tier"], body["max_output_tokens"]) == (
+                    wire.MODEL, {"effort": "medium"}, False, "default", OUTPUT_LIMIT,
+                )
+                assert body.get("tools", []) == [] and body["include"] == ["reasoning.encrypted_content"]
+                if schema:
+                    assert body["text"]["format"]["strict"] is True
+                if schema in {"DesignPackSelection", "DesignDocsBundle"}:
+                    assert OVERVIEW in body["instructions"]
+                    assert "Save books privately" in body["instructions"]
+            assert rows(journal)[-1]["committed_nusd"] == len(received) * SETTLED
+    finally:
+        for agents in agents_to_close:
+            await network._close_owned_ag2_http_clients(network._owned_ag2_http_clients(agents))
+        await gate.client.aclose()

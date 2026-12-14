@@ -90,7 +90,7 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
         const available = policy.models;
         setModels(available);
         setRefinementModel(available.some(model => model.id === policy.default)
-          ? policy.default : available[0]?.id || '');
+          ? policy.default : '');
         setCatalogStatus('ready');
       })
       .catch(() => {
@@ -191,16 +191,16 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
       {catalogStatus === 'ready' && models.length === 0 && (
         <p role="status" className="w-full text-sm text-muted-foreground">
           No AI models are available. Configure an allowed provider to continue.
-          {' '}For local Gemini setup,{' '}
+          {' '}For supported Gemini calls, use a key from an eligible{' '}
           <a className="underline" href="https://aistudio.google.com/projects" target="_blank" rel="noreferrer">
-            check your Free Tier project in Google AI Studio
+            Google AI Studio Free Tier project
           </a>.
         </p>
       )}
       {selectedModel && models.length === 1 && (
         <p className="w-full text-sm text-foreground">AI model: {selectedModel.label}</p>
       )}
-      {catalogStatus === 'ready' && models.length > 1 && (
+      {catalogStatus === 'ready' && (models.length > 1 || (models.length === 1 && !selectedModel)) && (
         <label className="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 text-sm text-foreground">
           <span>AI model</span>
           <select
@@ -210,13 +210,20 @@ export default function AppTypeSelector({ transition, onResolve, overlayTitleId,
             value={refinementModel}
             onChange={event => setRefinementModel(event.target.value)}
           >
+            {!selectedModel && <option value="" disabled>Choose a model</option>}
             {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
           </select>
         </label>
       )}
+      {catalogStatus === 'ready' && models.length > 0 && !selectedModel && (
+        <p role="status" className="w-full text-sm text-muted-foreground">
+          Choose an available AI model to continue.
+        </p>
+      )}
       {selectedModel?.id === 'gemini' && (
         <p className="w-full text-xs text-muted-foreground">
-          If you use your own Gemini API key, free quota depends on its Google AI Studio project.
+          Try supported Gemini calls with a Free Tier key. Your free quota depends on the project and model.
+          A full build may exceed it. Use a paid project only if you accept the charges.
         </p>
       )}
       {error && <p role="alert" className="w-full text-sm text-destructive">{error}</p>}

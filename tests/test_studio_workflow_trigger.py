@@ -45,6 +45,61 @@ def test_studio_validates_the_same_trigger_source_as_the_refinement_router():
         WorkflowTriggerRequest(trigger_source=" RUN_COMPLETE ")
 
 
+@pytest.mark.parametrize(("state", "configured", "requested", "status", "bound"), [
+    ("draft", {"openai"}, None, 422, None),
+    ("new", {"openai"}, None, 422, None),
+    ("draft", {"openai"}, "openai", 204, "openai"),
+    ("new", {"gemini", "openai"}, None, 204, "gemini"),
+    ("active", {"openai"}, None, 204, None),
+    ("active", {"openai"}, "openai", 422, None),
+    ("bound-source", {"openai"}, None, 204, None),
+    ("unbound-source", {"openai"}, None, 404, None),
+    ("unbound-active", {"openai"}, None, 404, None),
+    ("unavailable", {"openai"}, "openai", 404, None),
+])
+def test_manual_genesis_applies_choice_before_allocation(
+    monkeypatch, _owned_build_target, state, configured, requested, status, bound,
+):
+    from fastapi import HTTPException
+
+    from mozaiksai.core.auth import reset_auth_adapter
+    from mozaiksai.hosts import studio, studio_model_policy
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    reset_auth_adapter()
+    record = {"chat_app_id": "factory", "lifecycle_state": "draft"}
+    if state in {"active", "unbound-active"}:
+        record.update(lifecycle_state="building", active_chat_id="saved-chat")
+    saved_binding = _BINDING.model_dump() if state in {"active", "bound-source"} else {}
+    _owned_build_target.repo = SimpleNamespace(get_owned_chat_binding=AsyncMock(return_value=saved_binding))
+    _owned_build_target.get_app_record.return_value = {"app": None if state == "unavailable" else record}
+    monkeypatch.setattr(studio_model_policy, "_configured_models", lambda: configured)
+    monkeypatch.setattr(studio_model_policy, "load_control_plane_config", lambda: SimpleNamespace(model_override=None))
+    # Stop exactly where Studio hands an authorized launch to the allocator.
+    allocate = AsyncMock(side_effect=HTTPException(204))
+    monkeypatch.setattr(studio, "prepare_routed_workflow_launch", allocate)
+    body = {"trigger_source": "manual", "workflow_id": "ValueEngine"}
+    if state in {"bound-source", "unbound-source"}:
+        body["source_chat_id"] = "saved-chat"
+    elif state != "new":
+        body["build_registry_id"] = "appreg_1"
+    if requested:
+        body["refinement_model"] = requested
+    response = TestClient(studio.app).post("/api/workflows/trigger", json=body)
+    assert response.status_code == status, response.text
+    if status == 204:
+        allocate.assert_awaited_once()
+        assert allocate.await_args.kwargs.get("refinement_model") == bound
+        assert allocate.await_args.kwargs["source_chat_id"] == ("saved-chat" if state in {"active", "bound-source"} else None)
+    else:
+        allocate.assert_not_awaited()
+        if status == 422 and not requested:
+            detail = response.json()["detail"]
+            assert detail["code"] == "studio_model_choice_required"
+            assert [option["id"] for option in detail["models"]] == ["openai"]
+
+
 def _evidence_packet(observation="The summary was difficult to read."):
     fields = dict(schema_version="mozaiks.refinement_evidence.v1", source="research",
                   source_id="study:12", baseline_build_id="av_456", observation=observation,

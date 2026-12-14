@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chooseOpenAIForStart } from './studioModelChoiceFixture.js';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -26,14 +27,16 @@ test('Project opens exact historical versions, revises or resumes, and preserves
   const bundle = await build({
     stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{BrowserRouter,Routes,Route,useParams}from'react-router-dom';
       import Project from ${JSON.stringify(path.join(pages, 'AppProjectPanel.jsx'))};
+      import BuildsInProgress from ${JSON.stringify(path.join(pages, 'BuildsInProgress.jsx'))};
       function Selected(){const{appId}=useParams();return <Project appId={appId} buildRegistryId="registry" dataMode="live" app={{build_registry_id:'registry',app_id:'notes',status:'active'}}/>;}
-      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps/:appId/building" element={<Selected/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
+      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/><Route path="/apps/:appId/building" element={<Selected/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')], alias: {
       react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom'),
       'react-router-dom': path.join(shell, 'node_modules/react-router-dom'), 'react-icons': path.join(shell, 'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
+      '@mozaiks/chat-ui/admin/appStudioModel.js': path.join(root, 'chat-ui/src/admin/appStudioModel.js'),
       '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
     },
     plugins: [{ name: 'host-context', setup(builder) {
@@ -65,6 +68,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
           res.end(JSON.stringify({ chat_id: 'unfinished-chat', workflow_id: 'DesignDocs', app_id: 'studio-host' }));return;
         }
         if (url.pathname.endsWith('/decisions/resolve')) { pending = null;res.end(JSON.stringify({ session_state: {} }));return; }
+        if (body.trigger_source === 'manual') { res.end(JSON.stringify({ workflow_id: 'ValueEngine', chat_id: 'draft-chat', app_id: 'studio-host' }));return; }
         if (body.trigger_payload.harness_action) { pending = null;res.end(JSON.stringify({ execution_mode: 'workflow', chat_id: 'new-revision-chat', workflow_id: 'DesignDocs' }));return; }
         pending = { decision_id: 'decision-one', change_request_id: 'change-one', revision_id: 'revision-one',
           decision_type: 'workflow_reentry', message: 'Review this exact design revision', rationale: 'Only the selected baseline and declared dependents are used.',
@@ -72,7 +76,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
           actions: [{ action_id: 'confirm_recommended_workflow', label: 'Continue revision', action_type: 'run_workflow' }] };
         res.end(JSON.stringify({ execution_mode: 'harness_decision', harness_decision: pending }));return;
       }
-      if (url.pathname === '/api/studio/build/history') { res.end(JSON.stringify({ artifact_versions: [current, old] }));return; }
+      if (url.pathname === '/api/studio/build/history') { res.end(JSON.stringify({ artifact_versions: url.searchParams.get('build_registry_id') === 'draft-registry' ? [] : [current, old] }));return; }
       if (url.pathname === '/api/session/state') { res.end(JSON.stringify({ session_state: { pending_harness_decision: pending } }));return; }
       if (url.pathname.includes('/documents/')) {
         const id = url.pathname.split('/').at(-1);reads.push(id);
@@ -112,7 +116,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Document workspace must fit its viewport');
       await page.getByRole('button', { name: 'Revise this version', exact: true }).click();
       await page.locator('textarea').fill('Keep this design and adjust the spacing');
-      await page.getByRole('button', { name: 'Prepare revision', exact: true }).click();
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare revision', exact: true }));
       await expect(page.getByText('Review this exact design revision', { exact: true })).toBeVisible();
       assert.equal(posts[0].body.trigger_payload.refinement_request.artifact_version_id, 'design-old');
       assert.equal(posts[0].body.trigger_payload.refinement_request.source_surface, 'project_document');
@@ -144,6 +148,19 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       await expect(page.getByRole('alert')).toHaveText('This saved document is unavailable to this account.');
       await expect(page.getByRole('button', { name: 'Revise this version', exact: true })).toHaveCount(0);
       assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+  await t.test('My Apps starts its registered draft only after an explicit model choice', async () => {
+    const page = await browser.newPage();
+    try {
+      posts.length = 0;
+      await page.goto(base + '/apps');
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Start build' }));
+      await expect(page).toHaveURL(/chat_id=draft-chat/);
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].body.workflow_id, 'ValueEngine');
+      assert.equal(posts[0].body.build_registry_id, 'draft-registry');
+      assert.equal(posts[0].body.refinement_model, 'openai');
     } finally { await page.close(); }
   });
   assert.ok(auth.every(value => ['Bearer fixture-token', 'Bearer foreign-token'].includes(value)));

@@ -125,9 +125,10 @@ Set the minimum required environment:
     ```
 
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
-For no-cost testing, use a key from a project shown as **Free Tier** in
-[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
-Google applies the project’s billing tier. The same model can incur charges on a paid project.
+For a free-only setup, configure a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys)
+and allow only Gemini in Studio's workspace model settings. Supported calls use the
+project's model quota. A full build can exceed it. Use a paid project only if you
+accept its charges. See [model configuration and measured build usage](model-configuration.md#local-oss-setup).
 If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
 `MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
 behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).

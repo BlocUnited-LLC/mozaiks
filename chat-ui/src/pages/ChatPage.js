@@ -364,38 +364,44 @@ const ChatPage = () => {
 
   const defaultWorkflow = resolveWorkflow(urlWorkflowName) || '';
   const [currentWorkflowName, setCurrentWorkflowName] = useState(defaultWorkflow);
-  const [refinementModels, setRefinementModels] = useState(null);
+  const [refinementCatalog, setRefinementCatalog] = useState(null);
   const [refinementModelsAttempt, setRefinementModelsAttempt] = useState(0);
-  const [refinementModel, setRefinementModel] = useState('');
+  const [refinementChoices, setRefinementChoices] = useState(() => new Map());
+  const refinementScope = JSON.stringify([appId, currentChatId]);
+  const appCatalog = refinementCatalog?.appId === appId ? refinementCatalog : null;
+  const refinementModels = appCatalog?.models;
+  const chosenRefinementModel = refinementChoices.get(refinementScope);
+  const refinementModel = chosenRefinementModel
+    ? refinementModels?.find(model => model.id === chosenRefinementModel)?.id || ''
+    : appCatalog?.defaultModel || '';
   const [boundChatModels, setBoundChatModels] = useState(() => new Map());
   const refinementModelRef = useRef('');
+  refinementModelRef.current = refinementModel;
   const submittedRefinementModelRef = useRef(null);
   const showRefinementModelPicker = conversationMode === 'workflow' && currentWorkflowName === 'AppReview';
   useEffect(() => {
     if (!showRefinementModelPicker) return undefined;
     const controller = new AbortController();
-    setRefinementModels(null);
+    setRefinementCatalog(null);
     authFetch('/api/studio/refinement/models', { signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
+      .then(response => {
+        if (!response.ok) throw new Error('Could not load refinement models.');
+        return response.json();
+      })
       .then(policy => {
         if (controller.signal.aborted) return;
-        const models = Array.isArray(policy?.models) ? policy.models : [];
-        const selected = models.some(model => model.id === refinementModelRef.current)
-          ? refinementModelRef.current
-          : models.some(model => model.id === policy?.default) ? policy.default : models[0]?.id || '';
-        setRefinementModels(models);
-        setRefinementModel(selected);
-        refinementModelRef.current = selected;
+        if (!Array.isArray(policy?.models)) throw new Error('Invalid refinement model catalog.');
+        const models = policy.models;
+        const defaultModel = models.find(model => model.id === policy?.default)?.id || '';
+        setRefinementCatalog({appId, models, defaultModel});
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setRefinementModels([]);
-          setRefinementModel('');
-          refinementModelRef.current = '';
+          setRefinementCatalog({appId, models: [], defaultModel: '', failed: true});
         }
       });
     return () => controller.abort();
-  }, [showRefinementModelPicker, refinementModelsAttempt]);
+  }, [appId, showRefinementModelPicker, refinementModelsAttempt]);
 
   const activeRunModel = conversationMode === 'workflow'
     ? boundChatModels.get(currentChatId)
@@ -420,24 +426,27 @@ const ChatPage = () => {
     return () => controller.abort();
   }, [loadingRunModelLabels]);
   const activeRunModelLabel = activeRunModel ? runModelLabels?.get(activeRunModel) || null : null;
-  const refinementModelPicker = showRefinementModelPicker && refinementModels?.length > 1 ? (
+  const needsRefinementChoice = Boolean(chosenRefinementModel || refinementModels?.length);
+  const waitingForRefinementModel = showRefinementModelPicker
+    && (!appCatalog || appCatalog.failed || (needsRefinementChoice && !refinementModel));
+  const showRefinementChoices = refinementModels?.length > 1
+    || (refinementModels?.length === 1 && (!appCatalog.defaultModel || !refinementModel));
+  const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (
     <ModelSelect
       value={refinementModel}
       disabled={loading || Boolean(pendingHarnessDecision)}
-      onChange={value => {
-        refinementModelRef.current = value;
-        setRefinementModel(value);
-      }}
+      onChange={model => setRefinementChoices(previous => new Map(previous).set(refinementScope, model))}
     >
+      {!refinementModel && <option value="" disabled>Choose a model</option>}
       {refinementModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
     </ModelSelect>
   ) : showRefinementModelPicker && refinementModels?.length === 0 ? (
     <span role="status" className="text-xs text-muted-foreground">
-      No models available.{' '}
+      {appCatalog.failed ? 'Could not load models.' : 'No models available.'}{' '}
       <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
     </span>
   ) : showRefinementModelPicker && refinementModels?.length === 1 ? (
-    // A single available model is sent with the refinement without offering a choice.
+    // The only available model is the configured default.
     null
   ) : loadingRunModelLabels ? (
     <span role="status" className="text-xs text-muted-foreground">Loading model…</span>
@@ -6245,7 +6254,7 @@ const ChatPage = () => {
       transportType={transportType}
       workflowName={currentWorkflowName}
       modelPicker={refinementModelPicker || workflowModel.picker}
-      modelSaving={workflowModel.saving || (showRefinementModelPicker && refinementModels === null)}
+      modelSaving={workflowModel.saving || waitingForRefinementModel}
       composerValue={composerDraft}
       onComposerChange={changeDraft}
       rejectedDraft={recoveredWorkflowDraft}
@@ -6487,7 +6496,7 @@ const ChatPage = () => {
         transportType={transportType}
         workflowName={currentWorkflowName}
         modelPicker={refinementModelPicker || workflowModel.picker}
-        modelSaving={workflowModel.saving || (showRefinementModelPicker && refinementModels === null)}
+        modelSaving={workflowModel.saving || waitingForRefinementModel}
         composerValue={composerDraft}
         onComposerChange={changeDraft}
         rejectedDraft={recoveredWorkflowDraft}

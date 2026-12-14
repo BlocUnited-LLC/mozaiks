@@ -57,7 +57,11 @@ async def test_change_request_store_persists_selected_model():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["genesis", "refinement"])
-async def test_factory_agents_use_persisted_binding_model_for_all_phases(monkeypatch, phase):
+@pytest.mark.parametrize(("model", "expected_entry"), [
+    ("gemini", {"api_type": "google", "model": "gemini-3.8-flash"}),
+    ("openai", {"api_type": "openai", "model": "gpt-6-luna", "use_responses_api": True, "reasoning": {"effort": "medium"}}),
+])
+async def test_factory_agents_use_persisted_binding_model_for_all_phases(monkeypatch, phase, model, expected_entry):
     from mozaiksai.core.adapters import llm_fallback
     from mozaiksai.core.workflow import llm_config
     from mozaiksai.core.workflow.agents import factory
@@ -77,15 +81,11 @@ async def test_factory_agents_use_persisted_binding_model_for_all_phases(monkeyp
     monkeypatch.setattr(structured, "get_llm_for_workflow", capture)
     monkeypatch.setattr(llm_fallback, "resolve_configured_provider_key", lambda *_args, **_kwargs: "test-key")
     await factory.create_agents("FactoryWorkflow", context_variables={
-        "run_build_binding": _binding(phase=phase, refinement_model="openai").model_dump(),
+        "run_build_binding": _binding(phase=phase, refinement_model=model).model_dump(),
     }, workflow_model="unlisted:must-not-override-frozen-build")
     assert len(_FakeAgent.created) == 1
     assert len(calls) == 2
-    # The openai choice defaults to GPT-6 Luna on the Responses API with medium effort.
-    assert all(call["config_list"] == [{
-        "api_type": "openai", "model": "gpt-6-luna", "use_responses_api": True,
-        "reasoning": {"effort": "medium"}, "api_key": "test-key",
-    }] for call in calls)
+    assert all(call["config_list"] == [{**expected_entry, "api_key": "test-key"}] for call in calls)
 
 
 @pytest.mark.asyncio

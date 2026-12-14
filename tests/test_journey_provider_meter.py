@@ -137,7 +137,7 @@ async def test_unsupported_requests_do_not_reach_upstream(tmp_path, changes):
 
 
 @pytest.mark.asyncio
-async def test_luna_responses_has_no_gateway_route_or_fallback(tmp_path):
+async def test_chat_profile_refuses_luna_responses_without_fallback(tmp_path):
     received = []
     journal = tmp_path / "journal"
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: received.append(request))) as provider:

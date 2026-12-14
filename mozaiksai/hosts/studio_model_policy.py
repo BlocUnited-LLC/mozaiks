@@ -78,7 +78,11 @@ def _available_models(policy: StudioModelPolicy, configured: set[RefinementModel
 
 
 def _effective_default(policy: StudioModelPolicy, available: list[RefinementModel]) -> RefinementModel | None:
-    return policy.default if policy.default in available else next(iter(available), None)
+    if policy.default in available:
+        return policy.default
+    if policy.default == "gemini":
+        return None
+    return next(iter(available), None)
 
 
 def studio_model_label(model: RefinementModel) -> str:
@@ -112,6 +116,12 @@ async def select_studio_model(
             raise HTTPException(422, "The selected model is disabled or lacks a configured provider key.")
         return requested
     default = _effective_default(policy, available)
+    if default is None and available:
+        raise HTTPException(422, detail={
+            "code": "studio_model_choice_required",
+            "message": "Gemini is unavailable. Configure its provider key or choose an available model.",
+            "models": [{"id": model, "label": studio_model_label(model)} for model in available],
+        })
     if default is None and (require_available or saved):
         raise HTTPException(422, "Configure an allowed model provider key before starting a build.")
     return default

@@ -32,6 +32,7 @@ from mozaiksai.core.auth.adapters.registry import resolve_auth_config
 from mozaiksai.core.ports.sandbox import SandboxPort, SandboxRunResult
 from mozaiksai.core.runtime.app.auth_contract import validate_app_auth_contract
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, app_bundle_workspace_path
+from mozaiksai.core.sandbox import journey_preview
 from mozaiksai.core.sandbox.keycloak_registration import (
     KeycloakPreviewRegistrationError,
     keycloak_preview_registration_configured,
@@ -75,6 +76,11 @@ _KEYCLOAK_CLEANUP_GRACE_SECONDS = 120
 @runtime_checkable
 class _SealedCandidateStager(Protocol):
     async def stage_sealed_files(self, *, session_id: str, files: dict[str, bytes]) -> None: ...
+
+
+@runtime_checkable
+class _QualifiedPreviewAuth(Protocol):
+    def qualified_preview_auth(self, session_id: str, settings: dict[str, str]) -> dict[str, str]: ...
 
 
 def _sealed_archive_files(data: bytes, digest: str, target_app_id: str) -> dict[str, bytes]:
@@ -213,6 +219,8 @@ def resolve_preview_provider(
 ) -> tuple[str, SandboxPort]:
     env_map = os.environ if env is None else env
     requested = str(provider if provider is not None else env_map.get("MOZAIKS_PREVIEW_PROVIDER", "")).strip().lower()
+    if provider is None and requested == "e2b" and "MOZAIKS_JOURNEY_GATEWAY_BASE_URL" in env_map:
+        raise ValueError("Journey qualification requires a local Docker preview")
     if requested == "e2b":
         if not str(env_map.get("E2B_API_KEY", "")).strip():
             raise RuntimeError(
@@ -258,6 +266,7 @@ class PreviewSessionState:
     keycloak_issuer: str | None = None
     keycloak_cleanup_grace: bool = False
     preview_mode: str | None = None
+    journey_instance: str | None = None
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> PreviewSessionState:
@@ -382,11 +391,17 @@ class ArtifactPreviewSessionManager:
     ) -> PreviewSessionState:
         if not all(is_valid_artifact_id(value) for value in (artifact_id, app_id, target_app_id, build_registry_id)) or not user_id:
             raise ValueError("Invalid preview identity")
+        if document_only and journey_preview.enabled():
+            raise ValueError("Journey qualification requires an interactive local Docker preview")
         provider, adapter = ("e2b", self._adapter("e2b")) if document_only else self._selected_provider()
         identity = dict(
             artifact_id=artifact_id, app_id=app_id, user_id=user_id,
             target_app_id=target_app_id, build_registry_id=build_registry_id, provider=provider,
         )
+        if journey_preview.enabled():
+            if provider != "docker":
+                raise ValueError("Journey qualification requires Docker")
+            identity["journey_instance"] = await journey_preview.gateway_instance()
         if document_only:
             identity["preview_mode"] = "document"
         return await self._create(identity, adapter)
@@ -437,6 +452,8 @@ class ArtifactPreviewSessionManager:
                     if state.status == "error" or self._is_expired(state):
                         await self.stop(sandbox_id)
                         return await self._create(identity, adapter, sealed_files=sealed_files)
+                    if state.journey_instance or (journey_preview.enabled() and sealed_files is None):
+                        return await self._ensure_alive(sandbox_id)
                     return state
                 allocation = None
                 if record["phase"] == "queued":
@@ -485,9 +502,18 @@ class ArtifactPreviewSessionManager:
                         "purpose": "sealed_candidate_preview" if sealed_files is not None else "artifact_preview",
                         **({"preview_mode": "document"} if document_only else {}),
                         "manager_sandbox_id": sandbox_id,
+                        **({"journey_instance": allocation["journey_instance"]} if allocation.get("journey_instance") else {}),
+                        **({"hold_callback_until_revoked": "true"} if allocation.get("journey_instance") and keycloak_cleanup_grace else {}),
                         **{name: allocation[name] for name in ("artifact_id", "app_id", "user_id", "target_app_id", "build_registry_id")},
                     },
                 )
+        except (journey_preview.EmptyAllocation, journey_preview.EmptyAllocationCancelled):
+            await asyncio.shield(self._store.release(sandbox_id, allocation_token=token, provider_absent=True))
+            raise
+        except TimeoutError as exc:
+            if isinstance(exc.__cause__, journey_preview.EmptyAllocationCancelled):
+                await self._store.release(sandbox_id, allocation_token=token, provider_absent=True)
+            raise
         except (Exception, asyncio.CancelledError):
             # A timeout can follow successful remote allocation. The durable claim
             # continues counting against capacity until its conservative hard deadline.
@@ -540,7 +566,7 @@ class ArtifactPreviewSessionManager:
         logger.info("preview_allocated sandbox=%s duration_seconds=%.3f", sandbox_id, time.monotonic() - started)
         return PreviewSessionState.from_record(saved)
 
-    async def _ensure_alive(self, sandbox_id: str) -> PreviewSessionState:
+    async def _ensure_alive(self, sandbox_id: str, *, check_journey: bool = True) -> PreviewSessionState:
         if not is_valid_sandbox_id(sandbox_id):
             raise ValueError("Invalid sandboxId")
         record = await self._store.get(sandbox_id)
@@ -550,13 +576,20 @@ class ArtifactPreviewSessionManager:
         if self._is_expired(state):
             await self.stop(sandbox_id)
             raise KeyError("Sandbox expired")
+        if check_journey and not state.sealed_archive_sha256 and (journey_preview.enabled() or state.journey_instance):
+            if not journey_preview.enabled() or state.journey_instance != await journey_preview.gateway_instance():
+                raise ValueError("Preview belongs to a different qualification context")
+            adapter = self._adapter("docker")
+            if not await adapter.get_preview_url(session_id=self._session_id(state), port=_PREVIEW_PORT):
+                raise ValueError("The qualified preview owner has stopped; stop and recreate this preview")
         return state
 
     async def require_owner(self, sandbox_id: str, *, app_id: str, user_id: str) -> PreviewSessionState:
         record = await self._store.get(sandbox_id)
         if record is None or record.get("preview_mode") == "document" or (record["app_id"], record["user_id"]) != (app_id, user_id):
             raise KeyError("Sandbox not found")
-        return await self._ensure_alive(sandbox_id)
+        # Ownership must still allow teardown when the operator gateway is gone.
+        return await self._ensure_alive(sandbox_id, check_journey=False)
 
     async def list_for_build(
         self, *, app_id: str, user_id: str, target_app_id: str, build_registry_id: str,
@@ -584,6 +617,14 @@ class ArtifactPreviewSessionManager:
                 state.status = "error"
                 state.preview_url = None
                 state.last_error = "Preview expired; stop it before starting another preview"
+            elif state.preview_url and not state.sealed_archive_sha256 and (state.journey_instance or journey_preview.enabled()):
+                # Recovery must preserve the owner's cleanup handle even if the local
+                # operator process died. Never offer a stale browser port to a new app.
+                try:
+                    await self._ensure_alive(state.sandbox_id)
+                except Exception:
+                    state.status, state.preview_url = "error", None
+                    state.last_error = "Qualified preview unavailable; stop it before starting another preview"
             states.append(state)
         return sorted(states, key=lambda state: (state.created_at, state.sandbox_id), reverse=True)
 
@@ -835,6 +876,10 @@ class ArtifactPreviewSessionManager:
                 auth_env = await self._preview_auth_environment(
                     state, token, adapter=adapter, url=url, auth_required=manifest.get("authRequired", True),
                 )
+                if state.journey_instance and manifest.get("authRequired", True):
+                    if not isinstance(adapter, _QualifiedPreviewAuth):
+                        raise ValueError("Qualified preview owner is unavailable")
+                    auth_env.update(adapter.qualified_preview_auth(session_id, {**preview_resource_environment(), **auth_env}))
                 command = (
                     f"{_RUNTIME} start --app-root {shlex.quote(self._workdir(state.provider) + '/app')} "
                     f"--preview-url {shlex.quote(url)} > /tmp/mozaiks-preview-start.log 2>&1"
@@ -923,6 +968,10 @@ class ArtifactPreviewSessionManager:
         if record["phase"] == "provisioning":
             if _utcnow() < record["expires_at"]:
                 raise PreviewOperationBusy("Preview allocation is in progress; retry shortly")
+            if record.get("journey_instance"):
+                stopped = await self._adapter("docker").terminate_session(session_id=journey_preview.allocation_handle(sandbox_id))
+                if not stopped:
+                    raise RuntimeError("Qualified preview cleanup is still pending")
             await self._store.release(sandbox_id, allocation_token=record["allocation_token"])
         else:
             async with self._operation(sandbox_id, "stop") as (state, token):

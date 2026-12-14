@@ -348,6 +348,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/ReadableDocument.jsx",
         "factory_app/app/admin/pages/BuildsInProgress.jsx",
         "factory_app/app/ui/components/StudioShared.jsx",
+        "factory_app/app/ui/components/useStudioWorkflowStart.jsx",
         "factory_app/app/ui/components/HarnessDecisionCard.jsx",
         "factory_app/app/ui/installOnboardingTour.jsx",
         # ExistingAppDiscovery workflow-owned inline and artifact surfaces

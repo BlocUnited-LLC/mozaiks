@@ -5,7 +5,7 @@
 
 import { useMemo, useState, useEffect, useRef } from 'react';
 import { Code, LayoutGrid, Monitor } from 'lucide-react';
-import { useWorkflowStart } from '@mozaiks/chat-ui/hooks/useWorkflowStart.js';
+import { useStudioWorkflowStart } from '../../../app/ui/components/useStudioWorkflowStart.jsx';
 import { workflowSurfaceStyles, workflowToolbarButtonClass } from '@mozaiks/chat-ui/platform/workflowSurfaceStyles.js';
 import { normalizePrimitiveActions } from '@mozaiks/chat-ui/core/ui/workflowPrimitiveUtils.js';
 import { useAppValidationWorkbench } from './useAppValidationWorkbench';
@@ -64,7 +64,6 @@ const AppWorkbench = ({
   const artifactValidationFallbacks = Array.isArray(artifactValidationResult?.fallback_checks)
     ? artifactValidationResult.fallback_checks
     : [];
-  const { startWorkflow, starting: refinementStarting, error: workflowStartError } = useWorkflowStart();
   const [activeArtifactVersionId, setActiveArtifactVersionId] = useState(
     payload?.artifact_version_id || payload?.artifactVersionId || null
   );
@@ -110,6 +109,7 @@ const AppWorkbench = ({
   const buildRegistryId = payload?.build_registry_id;
   const artifactQuery = `?build_registry_id=${encodeURIComponent(buildRegistryId || '')}`;
   const reviewIdentity = `${buildRegistryId || ''}/${reviewArtifactVersionId || ''}`;
+  const { startWorkflow, starting: refinementStarting, error: workflowStartError, modelPicker, needsModel } = useStudioWorkflowStart(reviewIdentity);
   const reviewIdentityRef = useRef(reviewIdentity);
   reviewIdentityRef.current = reviewIdentity;
   const selectionIdentity = JSON.stringify([buildRegistryId, payload?.artifact_version_id || payload?.artifactVersionId]);
@@ -564,16 +564,16 @@ const AppWorkbench = ({
             </label>}
             <button
               type="button"
-              className={toolbarBtn(canApplyScopedRefinement && !refinementStarting)}
-              disabled={!canApplyScopedRefinement || refinementStarting}
+              className={toolbarBtn(canApplyScopedRefinement && !refinementStarting && !needsModel)}
+              disabled={!canApplyScopedRefinement || refinementStarting || needsModel}
               onClick={handleApplyScopedRefinement}
             >
               {anotherVersionIsRefining ? 'Working on another version…' : refinementStarting ? 'Applying…' : 'Apply change'}
             </button>
             <button
               type="button"
-              className={toolbarBtn(canApplyScopedRefinement && !refinementStarting)}
-              disabled={!canApplyScopedRefinement || refinementStarting}
+              className={toolbarBtn(canApplyScopedRefinement && !refinementStarting && !needsModel)}
+              disabled={!canApplyScopedRefinement || refinementStarting || needsModel}
               onClick={handleThemeRefinement}
               title="Change your app's colors, fonts, or visual identity."
             >
@@ -585,6 +585,7 @@ const AppWorkbench = ({
             </div>
           </div>
 
+          {modelPicker}
           {(refinementError || currentWorkflowError) && (
             <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
               {refinementError || currentWorkflowError}

@@ -174,6 +174,10 @@ def test_init_command_creates_package_consumer_scaffold(tmp_path) -> None:
     assert "Coding Agent Guidance" in readme
 
     agents_md = (target_dir / "AGENTS.md").read_text(encoding="utf-8")
+    for setup_copy in (env_example, readme, agents_md):
+        words = " ".join(setup_copy.split())
+        assert "Free Tier" in words and "quota" in words
+        assert "a paid project only if" in words
     assert "Standalone Workspace Setup" in agents_md
     assert "Do not assume a sibling checkout" in agents_md
     assert "app/modules/" in agents_md

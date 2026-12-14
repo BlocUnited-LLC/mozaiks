@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chooseOpenAIForStart } from './studioModelChoiceFixture.js';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -515,7 +516,12 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
         const [starting, setStarting] = useState(false);
         return { starting, error: null, startWorkflow: async (...args) => {
           setStarting(true);
-          try { return await (await fetch('/fixture-trigger', {method:'POST', body:JSON.stringify(args)})).json(); }
+          try {
+            const res = await fetch('/fixture-trigger', {method:'POST', body:JSON.stringify(args)});
+            const result = await res.json();
+            if (!res.ok) { args[2]?.onRejected?.(res.status, result.detail); return null; }
+            return result;
+          }
           finally { setStarting(false); }
         } };
       }`,
@@ -749,7 +755,7 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}/?theme=1`);
       await page.getByRole('textbox', {name:'App change request'}).fill('Use a purple accent.');
-      await page.getByRole('button', {name:'Redesign theme', exact:true}).click();
+      await chooseOpenAIForStart(page, page.getByRole('button', {name:'Redesign theme', exact:true}), '**/fixture-trigger');
       await expect.poll(() => requests.filter(r => r.url==='/fixture-trigger').length).toBe(1);
       const [workflow, context, options] = JSON.parse(requests.find(r => r.url==='/fixture-trigger').body);
       assert.equal(workflow, null);
@@ -771,7 +777,7 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.getByRole('textbox', {name:'App change request'}).fill('Update both documents.');
-      await page.getByRole('button', {name:'Apply change',exact:true}).click();
+      await chooseOpenAIForStart(page, page.getByRole('button', {name:'Apply change',exact:true}), '**/fixture-trigger');
       await expect(page.getByRole('button', {name:'Continue with this scope'})).toBeVisible();
       const initial = JSON.parse(requests.find(r => r.url==='/fixture-trigger').body)[2].trigger_payload;
       assert.deepEqual(initial.coding_request, {});
@@ -783,7 +789,9 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
       const confirmed = JSON.parse(requests.filter(r => r.url==='/fixture-trigger')[1].body)[2].trigger_payload;
       assert.equal(confirmed.change_request_id, 'change-1');
       assert.equal(confirmed.revision_id, 'revision-1');
-      assert.deepEqual(confirmed.refinement_request, initial.refinement_request);
+      const {refinement_model, ...originalRequest} = initial.refinement_request;
+      assert.equal(refinement_model, 'openai');
+      assert.deepEqual(confirmed.refinement_request, originalRequest);
       assert.deepEqual(confirmed.coding_request.files, {'README.md':'Original contents', 'notes.md':'Original notes'});
       await page.getByRole('textbox', {name:'App change request'}).fill('A different request.');
       await expect(page.getByRole('button', {name:'Continue with this scope'})).toHaveCount(0);

@@ -15,6 +15,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
+  for supported calls and when a full build may exceed the project's model quota.
+  On December 12, 2026, one project reported a 20-request daily limit for
+  `gemini-3.8-flash`. Thirteen earlier validated builds logged 26–48 calls each.
+  [Model configuration and measurements](docs/model-configuration.md#local-oss-setup).
 - `scripts/run-studio.ps1` and `scripts/run-backend.ps1` now build the image
   generated apps are tested in from the checkout and start the backend with
   its ID, so local app builds can be verified without setting
@@ -54,9 +59,9 @@ This project follows a practical pre-1.0 changelog format:
   `max_retries` in a Gemini model configuration now sets those re-sends
   instead of being rejected.
 
-- A Gemini key whose quota is spent for an hour or more, such as a Google AI
-  Studio Free Tier key's 20 requests a day, is now treated as a refusal of
-  the account, like running out of credits. The person whose run failed sees
+- A Gemini quota that takes an hour or more to reset, including the daily limit
+  observed for one project and model, now counts as an account refusal.
+  The person whose run failed sees
   the provider-neutral sentence instead of Google's raw error text, the
   operator gets the `MODEL_PROVIDER_REFUSED` alert naming the quota, its limit
   and its reset, and task batches stop retrying it. Structured checkpoint
@@ -528,6 +533,8 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- A new guide, "How the Factory builds your app", follows an app through each
+  Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can
   replace or revoke the grant, and the selected teammate sees the owner's latest edits.
 - Apps that select the notifications pack can send email through any SMTP

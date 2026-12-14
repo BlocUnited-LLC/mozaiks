@@ -120,9 +120,11 @@ If you need to start a local database, follow
 
 You can open Studio without a key, but set an LLM API key before running builds.
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
-For no-cost testing, use a key from a project shown as **Free Tier** in
-[Google AI Studio](https://aistudio.google.com/projects) and stay within its quota.
-Google applies the project’s billing tier. The same model can incur charges on a paid project.
+For supported Gemini calls, use a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys).
+A full build may exceed your project's model quota. Check the
+[active limits](https://aistudio.google.com/rate-limit) before starting.
+Use a paid project only if you accept its usage charges.
+[Measured build usage and setup](https://docs.mozaiks.ai/model-configuration/#local-oss-setup).
 
 **Windows (PowerShell)**
 
