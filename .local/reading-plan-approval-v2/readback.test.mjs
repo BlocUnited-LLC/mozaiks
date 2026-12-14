@@ -185,9 +185,11 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
   }));
   const books = new Map();
   let contexts = 0;
+  const closed = [];
   let reloads = 0;
   const browser = {newContext: async () => {
     const index = contexts++;
+    if (index === 3) assert.deepEqual(closed, [2], 'reader A still active when B opens');
     const reader = readers[index % 2];
     const page = new EventEmitter();
     const serve = path => {
@@ -247,7 +249,10 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
         }),
       }),
     });
-    return {newPage: async () => page};
+    return {newPage: async () => page, close: async () => {
+      assert.equal(reloads, index - 1, 'reader closed before reload');
+      closed.push(index);
+    }};
   }};
   const config = {browser, origin, issuer: 'http://127.0.0.1:18182/realms/native-fixture', readers, actor: {subject: 'owner'}};
   await exerciseReaderV2({...config, mode: 'persistence_seed'});
@@ -256,6 +261,7 @@ test('seeded persistence uses authorized own saves and fresh read-only contexts'
   assert([...books.values()].every(Boolean));
   await exerciseReaderV2({...config, mode: 'persistence_display'});
   assert.equal(contexts, 4);
+  assert.deepEqual(closed, [2, 3]);
   assert.equal(reloads, 2);
   assert.deepEqual([...books], before);
 });

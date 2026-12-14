@@ -34,7 +34,7 @@ async function signIn(browser, origin, issuer, identity, seedRole, observePage) 
     const context = await browser.newContext();
     return {context, page: await context.newPage()};
   });
-  observePage?.(page);
+  observePage?.(page, context);
   await step('navigation', async () => {
     const response = await page.goto(origin + '/login', {timeout: 9000, waitUntil: 'domcontentloaded'});
     if (seedRole) seedHttp('v2_seed_' + seedRole + '_navigation', response?.status());
@@ -679,7 +679,7 @@ export async function waitForReaderWindow(limits, deadline, {
 
 async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline) {
   const budget = 150000;
-  await verifyReaderPersistence(sessions, async ({page}, index) => {
+  await verifyReaderPersistence(sessions, async ({page, context}, index) => {
     const report = (step, outcome, httpStatus = null, limits = {}) => {
       const delta = Math.ceil(deadline - performance.now());
       console.log(JSON.stringify({
@@ -688,7 +688,13 @@ async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline
         remaining_ms: Math.min(budget, Math.max(0, delta)),
       }));
     };
-    await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
+    // Both readers have already completed all cross-reader checks. A finished
+    // tab must not keep its revalidated script buffers during the next reload.
+    try {
+      await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
+    } finally {
+      await context.close();
+    }
   });
 }
 
@@ -749,9 +755,11 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
       };
       let observer;
       let trace;
+      let context;
       try {
         const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
-          current => {
+          (current, session) => {
+            context = session;
             observer = observeBooksViews(current, origin, emit, [markers[index], markers[1 - index]]);
             trace = traceBrowser(current, origin, emit);
           });
@@ -791,8 +799,12 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         }
         if (primary) throw primary;
       } finally {
-        await trace?.close();
-        await observer?.close();
+        try {
+          await trace?.close();
+          await observer?.close();
+        } finally {
+          await context?.close();
+        }
       }
     });
   } else if (mode === 'confirm') {
