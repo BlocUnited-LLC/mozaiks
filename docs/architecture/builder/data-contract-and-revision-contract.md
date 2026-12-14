@@ -641,6 +641,12 @@ optional field to an existing collection only changes `data/contract.json`.
 Stored documents can omit the field. A required backfill needs its own
 reviewed implementation.
 
+In a fresh build, when a migration task depends on the task producing `data/contract.json`,
+assembly uses the contract's index name for an equivalent `ensure_index` on
+the same module and collection. The ordered keys and options must match the
+runtime readiness check. Conflicting definitions fail assembly. This step
+leaves revision builds and pack-owned migrations untouched.
+
 Safe to auto-apply:
 
 - create collection

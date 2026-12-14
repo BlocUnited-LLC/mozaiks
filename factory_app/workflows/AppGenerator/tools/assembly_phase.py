@@ -69,6 +69,9 @@ from mozaiksai.core.workflow.generator_support.module_write_actions import (
     materialize_module_schemas,
     materialize_module_write_implementations,
 )
+from mozaiksai.core.workflow.generator_support.persistence_artifacts import (
+    align_migration_index_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +303,11 @@ def _merge_code_files(
     file_map = materialize_collection_auth(file_map, data_contract=data_contract)
     # Selected pack manifests come from registered templates, never model tasks.
     pack_paths = pack_owned_outputs(context_variables)
+    # Migration history is keyed by ID, even if a revision moves a file.
+    if data_contract and app_build_plan and revision_baseline is None and (
+        context_variables is None or context_variables.get("build_mode") != "revision"
+    ):
+        align_migration_index_names(file_map, plan=app_build_plan, excluded_paths=set(pack_paths))
     verified_pack_inputs = frozenset(
         item["filename"] for pack in inventory for item in pack["files"]
         if item["filename"] in pack_paths

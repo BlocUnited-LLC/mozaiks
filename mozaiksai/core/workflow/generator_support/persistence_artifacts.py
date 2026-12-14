@@ -7,7 +7,11 @@ import json
 from copy import deepcopy
 from typing import Any
 
-from mozaiksai.core.runtime.persistence.indexes import _normalize_index_spec
+from mozaiksai.core.runtime.persistence.indexes import (
+    _index_matches_spec,
+    _iter_indexed_collections,
+    _normalize_index_spec,
+)
 from mozaiksai.core.runtime.persistence.migrations import (
     SUPPORTED_MIGRATION_OPERATIONS,
     _validate_migration,
@@ -79,6 +83,57 @@ def normalize_data_contract_indexes(data_contract: dict[str, Any]) -> dict[str, 
             for offset, index in enumerate(collection.get("indexes") or [])
         ]
     return result
+
+
+def align_migration_index_names(
+    files: dict[str, str], *, plan: dict[str, Any], excluded_paths: set[str],
+) -> None:
+    """Bind new migration tasks to the indexes the approved contract creates at startup."""
+    contract_path = "data/contract.json"
+    if contract_path not in files:
+        return
+    tasks = plan.get("build_tasks") or []
+    producers = {
+        task["task_id"] for task in tasks
+        if task.get("task_type") == "persistence_contract" and task.get("task_id")
+        and contract_path in (task.get("owned_paths") or [])
+    }
+    paths = {
+        path for task in tasks if task.get("task_type") == "data_migrations"
+        and producers.intersection(task.get("depends_on") or [])
+        for path in task.get("owned_paths") or []
+        if path in files and path.startswith("data/migrations/") and path.endswith(".json")
+    } - excluded_paths
+    if not paths:
+        return
+    collections = _iter_indexed_collections(json.loads(files[contract_path]))
+    for path in sorted(paths):
+        migration = json.loads(files[path])
+        changed = False
+        for offset, op in enumerate(migration["operations"]):
+            if op["type"] != "ensure_index":
+                continue
+            location = f"{path}.operations[{offset}].index"
+            candidate = _normalize_index_spec(op["index"], location)
+            target = (str(op["module_id"]).strip(), str(op["entity_name"]).strip())
+            declared = [
+                index for collection in collections
+                if (collection.module_id, collection.entity_name) == target
+                for index in collection.indexes
+                if candidate.keys == index.keys or candidate.name == index.name
+            ]
+            if not declared:
+                continue
+            # Compare exactly as runtime readiness does, allowing only the name to differ.
+            if len(declared) != 1 or not _index_matches_spec(
+                {"name": declared[0].name, "key": candidate.keys, **candidate.options}, declared[0]
+            ):
+                raise ValueError(f"{location} conflicts with the index declared in {contract_path}")
+            if candidate.name != declared[0].name:
+                op["index"]["name"] = declared[0].name
+                changed = True
+        if changed:
+            files[path] = json.dumps(migration, indent=2, ensure_ascii=False)
 
 
 def managed_data_owners(context_variables: Any) -> set[str]:

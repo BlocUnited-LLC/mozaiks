@@ -73,10 +73,7 @@ async def probe_app_root(app_root: Path) -> dict[str, Any]:
                 failed_tests.append({
                     "test": "app_runtime_module_load",
                     "module": module_name,
-                    "path": (
-                        f"modules/{module_name}/contracts/events.yaml" if undeclared_event
-                        else f"modules/{module_name}/backend/handler.py"
-                    ),
+                    "path": loaded.module_load_error_paths.get(module_name),
                     "error": error,
                     "fix_suggestion": (
                         "Declare the action's custom event in module_contract.events_yaml under its exact "

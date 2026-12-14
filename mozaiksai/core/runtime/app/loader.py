@@ -102,6 +102,7 @@ class AppLoadResult:
     page_schemas: dict[str, AppPageSchema] = field(default_factory=dict)
     failed_module_names: list[str] = field(default_factory=list)
     module_load_errors: dict[str, str] = field(default_factory=dict)
+    module_load_error_paths: dict[str, str] = field(default_factory=dict)
 
 
 class AppLoader:
@@ -271,6 +272,7 @@ class AppLoader:
             page_schemas=page_schemas,
             failed_module_names=failed_module_names,
             module_load_errors=dict(module_loader.load_errors),
+            module_load_error_paths=dict(module_loader.load_error_paths),
         )
 
     @classmethod
