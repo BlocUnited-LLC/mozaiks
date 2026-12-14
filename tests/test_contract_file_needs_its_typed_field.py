@@ -11,17 +11,10 @@ entries normalized - and a raw contracts/*.yaml entry in code_files bypasses
 every bit of that. Accepting the raw file would ship a contract that never went
 through the typed pipeline.
 
-It carried no comment saying so, which is why it read as arbitrary. The prompt
-had the same gap from the other direction: it said "do not mirror null
-manifests into code_files" and, separately, "plus code_files for the corrected
-YAML files only". Neither states the invariant the guard enforces, which is
-directional - a file in code_files requires its field, not merely the reverse.
-
-The typed side still wins, but a null companion field is now resolved by code
-rather than by rejection: it means the module declares none, so the raw
-duplicate is dropped (tests/test_module_contract_raw_companions.py has the
-live replay). Only module.yaml, the one required output, is still rejected
-when its typed field is null.
+ConfigMiddlewareAgent now supplies each manifest through its typed field
+alone. Extraction also checks internal file lists during replay. A null
+companion skips an empty duplicate and rejects a populated one. The required
+module.yaml always needs a typed value.
 """
 
 from __future__ import annotations
@@ -29,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mozaiksai.core.workflow.generator_support.code_files import (
     extract_code_file_map_from_payload,
@@ -100,10 +94,18 @@ def test_the_guard_records_why_it_exists() -> None:
     assert "bypasses every bit of that" in source
 
 
-def test_the_prompt_states_the_invariant_in_the_direction_agents_get_wrong() -> None:
-    text = (ROOT / "factory_app/workflows/AppGenerator/agents.yaml").read_text(encoding="utf-8")
+def test_worker_prompt_and_schema_require_typed_manifests_without_raw_copies() -> None:
+    root = ROOT / "factory_app/workflows/AppGenerator"
+    roster = yaml.safe_load((root / "agents.yaml").read_text(encoding="utf-8"))
+    worker = next(agent for agent in roster["agents"] if agent["name"] == "ConfigMiddlewareAgent")
+    prompt = "\n".join(section["content"] for section in worker["prompt_sections"])
+    assert "Supply each contract once in its typed field" in prompt
+    assert "Set every unneeded or unowned companion manifest to null" in prompt
 
-    assert "A contract file in `code_files` requires its `module_contract` field to be set." in text
+    models = yaml.safe_load((root / "structured_outputs.yaml").read_text(encoding="utf-8"))["models"]
+    fields = models["ConfigMiddlewareOutput"]["fields"]
+    assert "module_contract" in fields
+    assert "code_files" not in fields
 
 
 def test_an_absent_field_is_treated_as_null() -> None:
