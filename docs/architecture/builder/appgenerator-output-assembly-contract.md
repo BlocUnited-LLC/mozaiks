@@ -20,6 +20,8 @@ assignments keep the full contract. Reviewed-file choices and retained-read
 corrections have their own schemas.
 
 The model and its tool-less correction twin use the same per-call scope.
+A workflow reload evicts the projected models and their provider schemas
+alongside the original model. Scope never changes the registered model.
 The runner then validates the original reply against the full registered
 model, restoring omitted defaults before recording completion. Only the
 model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted

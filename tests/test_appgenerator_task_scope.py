@@ -18,7 +18,8 @@ from factory_app.workflows.AppGenerator.tools.task_worker_scope import app_worke
 from mozaiksai.core.adapters.llm_fallback import response_schema_to_ag2
 from mozaiksai.core.workflow import task_batches
 from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
-from mozaiksai.core.workflow.execution.middleware import TaskWorkerScope
+from mozaiksai.core.workflow.execution.middleware import MozaiksPromptMiddleware, TaskWorkerScope
+from mozaiksai.core.workflow.outputs import structured
 from mozaiksai.core.workflow.outputs.structured import (
     get_provider_response_model,
     get_structured_outputs_for_workflow,
@@ -137,12 +138,14 @@ async def test_app_build_corrects_with_same_schema_and_persists_canonical_output
     agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps({**payload, "mode": "module_contract_bundle"})))
     twin = agent._mozaiks_correction_agent = SimpleNamespace(ask=AsyncMock(return_value=SimpleNamespace(body=json.dumps(payload))))
     batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
+    rejected = {**payload, "module_contract": None}
     admitted = await task_batches._run_one_task(
         workflow_name="AppGenerator", batch=batch, task=task, all_task_items=[task],
         base_context={"app_build_plan": {"build_tasks": [task]}}, completed_task_outputs={"books": dependency},
         current_batch_outputs={}, agents={CONFIG: agent}, chat_id="scope", app_id="scope",
         user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
         agents_factory=None, context_authority_policy=None,
+        prior_failure={"attempts": 1, "error": "Check owned files", "rejected_output": rejected},
     )
     assert agent.ask.await_count == twin.ask.await_count == 1
     call, correction = agent.ask.await_args.kwargs, twin.ask.await_args.kwargs
@@ -156,5 +159,48 @@ async def test_app_build_corrects_with_same_schema_and_persists_canonical_output
     assert "MUST equal" not in agent.ask.await_args.args[0]
     assert correction["variables"]["current_build_task"] == task
     assert "old reply" in TaskBatchEnvelope.from_context(call["variables"]).payload
+    assert json.loads(agent.ask.await_args.args[0].split("[REJECTED TASK OUTPUT]")[-1].splitlines()[-1]) == payload
+    assert rejected["module_contract"] is None
+    seen = []
+    middleware = MozaiksPromptMiddleware(
+        None, None, agent_name=CONFIG, base_system_message="Default instructions",
+        middleware_functions=[lambda worker, _: seen.append(worker.context_variables)],
+        context_bridge={}, context_variables=["dependency_task_outputs"],
+    )
+    context = SimpleNamespace(variables=correction["variables"], dependencies=correction["dependencies"], prompt=[])
+    await middleware.on_llm_call(AsyncMock(), [], context)
+    message, = context.prompt
+    assert "[SERVICE INSTRUCTIONS]" in message and "Books" in message
+    assert "old reply" not in message and "See dependency_task_outputs" not in message
+    assert seen[0]["dependency_task_outputs"]["books"] == dependency
     assert admitted["module_contract"] is None
     assert admitted["_ag2_task_lifecycle"]["events"][-1]["result"] == registry[CONFIG].model_validate(payload).model_dump(mode="json")
+
+
+def test_reload_retires_worker_wire_models_without_evicting_other_workflows(monkeypatch, sections):
+    monkeypatch.setenv("MOZAIKS_WORKFLOWS_PATH", str(ROOT))
+    for key in (
+        "_workflow_models", "_workflow_registries", "_workflow_structured_agents",
+        "_provider_response_model_cache", "_task_response_models",
+    ):
+        monkeypatch.setattr(structured, key, {})
+    other = next(iter(get_structured_outputs_for_workflow("AgentGenerator").values()))
+    other_wire = get_provider_response_model(other)
+    agent = _agent(sections[CONFIG])
+    task = _task(CONFIG, "service_foundation", FOUNDATION)
+    for _ in range(2):
+        canonical = get_structured_outputs_for_workflow("AppGenerator")[CONFIG]
+        first = app_worker_scope(agent, CONFIG, canonical, task, {"task_run_mode": True})
+        second = app_worker_scope(agent, CONFIG, canonical, task, {"task_run_mode": True})
+        assert first.response_model is second.response_model
+        get_provider_response_model(first.response_model)
+        structured.invalidate_workflow_structured_outputs("appgenerator")
+        assert canonical not in structured._task_response_models
+        assert first.response_model not in structured._provider_response_model_cache
+        assert get_provider_response_model(other) is other_wire
+    canonical = get_structured_outputs_for_workflow("AppGenerator")[CONFIG]
+    app_worker_scope(agent, CONFIG, canonical, task, {"task_run_mode": True})
+    assert canonical in structured._task_response_models
+    structured.invalidate_all_workflow_structured_outputs()
+    assert not structured._task_response_models
+    assert not structured._provider_response_model_cache

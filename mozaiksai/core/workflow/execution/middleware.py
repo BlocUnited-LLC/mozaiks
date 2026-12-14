@@ -27,7 +27,12 @@ from pydantic import BaseModel
 
 from mozaiksai.core.utils.context_vars import context_get
 
-from ..context.context_utils import TaskBatchEnvelope, apply_context_exposures, context_to_dict
+from ..context.context_utils import (
+    TaskBatchEnvelope,
+    apply_context_exposures,
+    context_to_dict,
+    task_dependency_inputs,
+)
 from ..declarative import parse_middleware_config
 
 logger = logging.getLogger("middleware_loader")
@@ -152,6 +157,11 @@ class MozaiksPromptMiddleware(BaseMiddleware):
             and ("current_build_task" in self._context_variables or "dependency_task_outputs" in self._context_variables)
         ):
             exposure_context = envelope.exposure_context(prompt_context, invocation_context)
+        # A correction twin receives the rejected reply without an envelope.
+        # Show accepted inputs there too, while keeping hook context intact.
+        dependencies = exposure_context.get("dependency_task_outputs")
+        if scope and isinstance(dependencies, dict):
+            exposure_context = {**exposure_context, "dependency_task_outputs": task_dependency_inputs(dependencies)}
         projected_message = apply_context_exposures(
             scope.system_message if scope else self._base_system_message,
             self._context_exposures,

@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     'TaskBatchEnvelope',
+    'task_dependency_inputs',
     'context_to_dict',
     'apply_context_exposures',
 ]
@@ -35,6 +36,15 @@ __all__ = [
 
 def _task_json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def task_dependency_inputs(dependencies: dict[str, Any]) -> dict[str, Any]:
+    """Omit AG2 events, including the pre-admission reply, from displayed dependencies only."""
+    return {
+        key: {k: v for k, v in output.items() if k != "_ag2_task_lifecycle"}
+        if isinstance(output, dict) else output
+        for key, output in dependencies.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -64,13 +74,7 @@ class TaskBatchEnvelope:
                 task = {k: v for k, v in task.items() if k != "current_build_task"}
         dependencies = context.get("dependency_task_outputs") or {}
         if not include_lifecycle and isinstance(dependencies, dict):
-            # TaskCompleted.result repeats the pre-admission reply. Workers consume
-            # the accepted dependency, while hooks and recovery retain all events.
-            dependencies = {
-                key: {k: v for k, v in output.items() if k != "_ag2_task_lifecycle"}
-                if isinstance(output, dict) else output
-                for key, output in dependencies.items()
-            }
+            dependencies = task_dependency_inputs(dependencies)
         return cls(_task_json({
             "current_task_batch_id": context.get("current_task_batch_id"),
             "current_task_id": context.get("current_task_id"),

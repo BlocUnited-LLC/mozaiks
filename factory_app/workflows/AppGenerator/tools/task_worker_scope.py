@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from enum import Enum
-from functools import lru_cache
 from typing import Any
 
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel
 
 from mozaiksai.core.workflow.agents.factory import _compose_prompt_sections
 from mozaiksai.core.workflow.execution.middleware import TaskWorkerScope
-from mozaiksai.core.workflow.outputs.structured import _build_literal_enum
+from mozaiksai.core.workflow.outputs.structured import task_response_model
 
 from .app_backend_admin_contract import APP_SERVICE_ADMIN_PATHS
 
@@ -55,24 +53,6 @@ _INACTIVE_FIELD = {
 _SECTION_OWNERS = {*_INACTIVE_FIELD, "full", "repair", "managed_client", "module_route"}
 
 
-@lru_cache(maxsize=16)
-def _worker_model(canonical: type[BaseModel], mode: str) -> type[BaseModel]:
-    """Keep active nested models intact. Only omit a field with a canonical null default."""
-    inactive = _INACTIVE_FIELD[mode]
-    if inactive and canonical.model_fields[inactive].default is not None:
-        raise ValueError(f"{canonical.__name__}.{inactive} no longer defaults to null")
-    allowed = canonical.model_fields["mode"].annotation
-    if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
-        raise ValueError(f"Undeclared {canonical.__name__} mode {mode}")
-    selected = _build_literal_enum("Literal", [mode])
-    fields = {
-        name: (selected if name == "mode" else field.annotation, field)
-        for name, field in canonical.model_fields.items() if name != inactive
-    }
-    model: type[BaseModel] = create_model(canonical.__name__, __config__=canonical.model_config, **fields)  # type: ignore[call-overload]
-    return model
-
-
 def app_worker_scope(
     agent: Any, agent_name: str, canonical: type[BaseModel] | None, task: dict[str, Any], context: dict[str, Any],
 ) -> TaskWorkerScope | None:
@@ -97,7 +77,7 @@ def app_worker_scope(
     # the entire worker contract, including its original instructions.
     if not any(s.get("id") == f"{mode}__example" for s in sections):
         return None
-    model = _worker_model(canonical, mode)
+    model = task_response_model(canonical, mode=mode, inactive=_INACTIVE_FIELD[mode])
     active = {mode}
     if mode == "module_api_adapter":
         active.add("managed_client" if task.get("surface_kind") == "external_integration" else "module_route")

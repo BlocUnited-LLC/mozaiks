@@ -1354,6 +1354,14 @@ async def _run_one_task(
             json.dumps(prior_failure["rejected_output"], separators=(",", ":"), default=str)
             if prior_failure and prior_failure.get("rejected_output") is not None else None
         )
+        registry = _structured_registry_for_agent(workflow_name, agent_name) if code_owned_output is None else {}
+        scope = None
+        if app_build_task and code_owned_output is None:
+            from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                app_worker_scope,
+            )
+
+            scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
         stop_at = min(attempts, spent + 1) if prior_failure else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
@@ -1379,6 +1387,15 @@ async def _run_one_task(
                 )
             elif last_error:
                 display = rejected_output
+                if scope and display:
+                    # Undo only restored null defaults in the example shown on
+                    # retry. Never erase a conflicting value or change evidence.
+                    candidate = json.loads(display)
+                    if isinstance(candidate, dict):
+                        for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
+                            if candidate.get(key) is None:
+                                candidate.pop(key, None)
+                        display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
                     display = _service_repair_display(display)
                 attempt_prompt += _validation_feedback(last_error, display)
@@ -1396,14 +1413,6 @@ async def _run_one_task(
                     task_id=str(task["task_id"]), lifecycle_status="code_owned",
                 )
             else:
-                registry = _structured_registry_for_agent(workflow_name, agent_name)
-                scope = None
-                if app_build_task and response_model is None:
-                    from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
-                        app_worker_scope,
-                    )
-
-                    scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
                 request = AG2TaskBatchRunnerRequest(
                     workflow_name=workflow_name,
                     batch_id=batch.id,
@@ -1415,7 +1424,7 @@ async def _run_one_task(
                     prompt=attempt_prompt,
                     context_variables=task_context,
                     structured_registry=registry,
-                    worker_scope=scope,
+                    worker_scope=scope if response_model is None else None,
                     response_model=response_model,
                     prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
