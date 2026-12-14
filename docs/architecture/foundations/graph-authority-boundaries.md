@@ -194,6 +194,15 @@ checks the read contract before the page task starts. Server paging supplies
 If that filter is essential, revise the plan to supply it. Keep access
 restrictions intact. Custom React pages can supply their own inputs.
 
+For a page write, an explicit payload replaces the renderer's default form
+or row values. [Page action validation](../../../mozaiksai/core/workflow/generator_support/page_action_bindings.py)
+checks its keys against the action's required inputs. For example, if a
+create action requires a title and status, a title-only payload goes back
+to the page owner. The page can send an approved initial status without
+asking the user for another field. Factory never guesses an enum default.
+A module repair cannot add a required input that breaks a previously
+valid explicit payload on a page outside that repair.
+
 After assembly, the [module loader](../../../mozaiksai/core/runtime/app/module_loader.py)
 reports the source of a rejected manifest separately from the error text.
 The load probe and smoke check use that same path. For example, invalid
