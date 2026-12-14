@@ -78,7 +78,7 @@ tools:
           rationale: {type: string, minLength: 1, maxLength: 4000, pattern: '\S'}
         additionalProperties: false
     - id: cancel
-      label: Cancel
+      label: Stop this run
       variant: ghost
       approved: false
       payload_schema:
