@@ -20,9 +20,9 @@ Covers:
     - hard_constraints capped at 5
     - whitespace items in lists filtered
     - empty contract → just name: line
-    - downstream_python_defaults rendered
-    - optional_python_hooks rendered
-    - optional_js_stubs rendered
+    - downstream_backend_defaults rendered
+    - optional_backend_hooks rendered
+    - optional_frontend_stubs rendered
 
   _build_archetype_block:
     - name as header
@@ -134,18 +134,18 @@ class TestBuildContractBlock:
         # Whitespace entry should not appear in output
         assert "\n  -   \n" not in result
 
-    def test_downstream_python_defaults_rendered(self):
-        contract = {"downstream_python_defaults": ["backend/handler.py"]}
+    def test_downstream_backend_defaults_rendered(self):
+        contract = {"downstream_backend_defaults": ["backend/handler.py"]}
         result = _build_contract_block("module_contract", contract)
         assert "backend/handler.py" in result
 
-    def test_optional_python_hooks_rendered(self):
-        contract = {"optional_python_hooks": ["backend/settings.py"]}
+    def test_optional_backend_hooks_rendered(self):
+        contract = {"optional_backend_hooks": ["backend/settings.py"]}
         result = _build_contract_block("module_contract", contract)
         assert "backend/settings.py" in result
 
-    def test_optional_js_stubs_rendered(self):
-        contract = {"optional_js_stubs": ["ui/MyComponent.jsx"]}
+    def test_optional_frontend_stubs_rendered(self):
+        contract = {"optional_frontend_stubs": ["ui/MyComponent.jsx"]}
         result = _build_contract_block("module_contract", contract)
         assert "ui/MyComponent.jsx" in result
 

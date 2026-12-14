@@ -838,62 +838,23 @@ def extract_code_file_map_from_payload(
     )
     file_map.update(_materialize_module_contract_file_map(payload))
 
-    raw_python_files = payload.get("python_files")
-    if isinstance(raw_python_files, list):
-        for item in raw_python_files:
+    foundation = payload.get("service_foundation_bundle")
+    for entries in (
+        payload.get("python_files"),
+        payload.get("database_files"),
+        payload.get("model_files"),
+        foundation.get("files") if isinstance(foundation, dict) else None,
+        payload.get("js_files"),
+    ):
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
             if not isinstance(item, dict):
                 continue
             safe = safe_relpath(str(item.get("path") or ""))
             content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[_canonical_generated_path(safe)] = str(content)
-
-    raw_database_files = payload.get("database_files")
-    if isinstance(raw_database_files, list):
-        for item in raw_database_files:
-            if not isinstance(item, dict):
-                continue
-            safe = safe_relpath(str(item.get("path") or ""))
-            content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[_canonical_generated_path(safe)] = str(content)
-
-    raw_model_files = payload.get("model_files")
-    if isinstance(raw_model_files, list):
-        for item in raw_model_files:
-            if not isinstance(item, dict):
-                continue
-            safe = safe_relpath(str(item.get("path") or ""))
-            content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[_canonical_generated_path(safe)] = str(content)
-
-    raw_service_foundation_bundle = payload.get("service_foundation_bundle")
-    if isinstance(raw_service_foundation_bundle, dict):
-        raw_service_foundation_files = raw_service_foundation_bundle.get("files")
-        if isinstance(raw_service_foundation_files, list):
-            for item in raw_service_foundation_files:
-                if not isinstance(item, dict):
-                    continue
-                safe = safe_relpath(str(item.get("path") or ""))
-                content = item.get("content")
-                if not safe or content is None:
-                    continue
+            if safe and content is not None:
                 file_map[_canonical_generated_path(safe)] = str(content)
-
-    raw_js_files = payload.get("js_files")
-    if isinstance(raw_js_files, list):
-        for item in raw_js_files:
-            if not isinstance(item, dict):
-                continue
-            safe = safe_relpath(str(item.get("path") or ""))
-            content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[_canonical_generated_path(safe)] = str(content)
 
     registration_barrel = payload.get("registration_barrel")
     if registration_barrel is not None:

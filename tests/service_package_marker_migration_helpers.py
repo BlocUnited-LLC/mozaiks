@@ -33,10 +33,13 @@ def registry_before_runtime_admission() -> AppLayoutRegistry:
         }),
     )
 
+# Both later additions have independent row and plan identity proofs.
+POST_RUNTIME_ADMISSION_PATHS = frozenset({".dockerignore", "services/admin_config.py"})
+
 # Registry families added after the historical corpus captures. Excluded with
 # the package markers so pinned migration proofs keep reconstructing exactly
 # the registry they were captured against.
-POST_BASELINE_FAMILY_PATHS = SERVICE_PACKAGE_MARKER_PATHS | frozenset({
+POST_BASELINE_FAMILY_PATHS = SERVICE_PACKAGE_MARKER_PATHS | POST_RUNTIME_ADMISSION_PATHS | frozenset({
     "config/metrics.yaml",
     # Registered after these captures for the same reason as metrics.yaml: the
     # platform's profile-layout endpoint reads app/config/profile.yaml and the
@@ -46,9 +49,6 @@ POST_BASELINE_FAMILY_PATHS = SERVICE_PACKAGE_MARKER_PATHS | frozenset({
     "modules/{module_id}/contracts/fixtures.yaml",
     # App-owned journeys were registered after the smoke-fixture migration.
     "config/journeys.json",
-    # The generated .dockerignore, which keeps a local .env out of the image,
-    # was registered after these captures.
-    ".dockerignore",
 })
 
 

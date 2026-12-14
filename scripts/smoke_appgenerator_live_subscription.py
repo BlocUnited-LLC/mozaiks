@@ -94,15 +94,6 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
-def _yaml_text(value: dict[str, Any]) -> str:
-    return yaml.safe_dump(
-        value,
-        sort_keys=False,
-        allow_unicode=False,
-        default_flow_style=False,
-    ).strip() + "\n"
-
-
 def sample_subscription_contract() -> dict[str, Any]:
     return {
         "contract_required": True,
@@ -312,26 +303,6 @@ def _design_surface_map() -> dict[str, Any]:
     }]}
 
 
-def _collect_file_map(payload: dict[str, Any]) -> dict[str, str]:
-    files: dict[str, str] = {}
-
-    def add_items(items: Any) -> None:
-        if not isinstance(items, list):
-            return
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("filename") or item.get("path") or "").replace("\\", "/").strip()
-            if name:
-                files[name] = str(item.get("content") or "")
-
-    add_items(payload.get("code_files"))
-    service_bundle = payload.get("service_foundation_bundle")
-    if isinstance(service_bundle, dict):
-        add_items(service_bundle.get("files"))
-    return files
-
-
 def _forbidden_drift_errors(files: dict[str, str]) -> list[str]:
     errors: list[str] = []
     for path, content in files.items():
@@ -445,17 +416,17 @@ def validate_module_contract_output(output: dict[str, Any]) -> tuple[str | None,
     if output.get("service_foundation_bundle") is not None:
         errors.append("module_contract_bundle mode must not emit service_foundation_bundle.")
 
-    files = _collect_file_map(output)
+    try:
+        files = extract_code_file_map_from_payload(output)
+    except ValueError as exc:
+        errors.append(f"{MODULE_PATH} could not be materialized: {exc}")
+        return None, errors
     errors.extend(_forbidden_drift_errors(files))
     backend_files = sorted(path for path in files if path.startswith("modules/reports/backend/") and path.endswith(".py"))
     if backend_files:
         errors.append(f"module_contract task emitted backend Python files: {backend_files}.")
 
-    try:
-        content = extract_code_file_map_from_payload(output).get(MODULE_PATH)
-    except ValueError as exc:
-        errors.append(f"{MODULE_PATH} could not be materialized: {exc}")
-        return None, errors
+    content = files.get(MODULE_PATH)
     if not content:
         errors.append(f"Missing {MODULE_PATH}.")
         return None, errors
@@ -619,12 +590,11 @@ def deterministic_module_contract_output() -> dict[str, Any]:
                            for name in ("report_id", "topic", "status")],
         }], "description": None, "items_type": None},
     })
-    module_yaml = _yaml_text(module)
     return {
         "mode": "module_contract_bundle",
         "module_contract": {
             "module_id": "reports",
-            "module_yaml": yaml.safe_load(module_yaml),
+            "module_yaml": module,
             "events_yaml": {"schema_version": "mozaiks.events.v1", "events": []},
             "reactions_yaml": {"schema_version": "mozaiks.reactions.v1", "reactions": []},
             "notifications_yaml": {"schema_version": "mozaiks.notifications.v1", "notifications": []},
@@ -636,7 +606,6 @@ def deterministic_module_contract_output() -> dict[str, Any]:
             "runtime_extensions_yaml": None,
         },
         "service_foundation_bundle": None,
-        "code_files": [{"filename": MODULE_PATH, "content": module_yaml}],
         "agent_message": "Generated module contract.",
     }
 

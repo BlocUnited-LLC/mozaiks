@@ -39,7 +39,6 @@ from .generator_support.code_files import (
     _MODULE_CONTRACT_OUTPUT_PATHS,
     compile_data_contract,
     discard_pack_owned_outputs,
-    extract_code_file_entries_from_payload,
     extract_code_file_map_from_payload,
     materialize_data_contract,
     safe_relpath,
@@ -1462,10 +1461,15 @@ async def _run_one_task(
                     output, workflow_name=workflow_name, task=task, base_context=base_context,
                     task_context=task_context, retained_ask_callers=retained_ask_callers,
                 )
-                canonical_code_files = extract_code_file_entries_from_payload(
-                    output, build_timestamp=base_context.get("build_timestamp"),
-                )
-                canonical_file_map = {entry["filename"]: entry["content"] for entry in canonical_code_files}
+                # Check ownership on the same files that assembly and repair will write.
+                extract_files = extract_code_file_map_from_payload
+                if workflow_name == "AppGenerator" and task.get("task_type") in {"api_surface", "refinement_harness"}:
+                    from factory_app.workflows.AppGenerator.tools.code_file_utils import (
+                        extract_code_file_map_from_payload as extract_app_files,
+                    )
+
+                    extract_files = extract_app_files
+                canonical_file_map = extract_files(output, build_timestamp=base_context.get("build_timestamp"))
                 if (
                     workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle"
                     and output.get("journeys") is not None
@@ -1767,7 +1771,7 @@ def _code_owned_task_output(
     if not owned or not set(owned) <= rendered:
         return None
     return {
-        "model_files": [], "code_files": [],
+        "model_files": [],
         "agent_message": f"{sorted(owned)} are rendered from data_contract; nothing left to author.",
     }
 

@@ -217,7 +217,10 @@ async def test_repair_rounds_preserve_execution_and_budgets_across_resume(
                 files = [{"filename": path, "content": "accepted"} for path in task["owned_paths"]]
                 if task_id == "services" and task_calls[task_id] == 1:
                     files.append({"filename": "modules/tasks/backend/schemas.py", "content": "foreign"})
-                output_files = {"model_files": [], "code_files": files}
+                output_files = {"model_files": [{
+                    "path": item["filename"], "entity_name": "Task", "purpose": "Typed task shape.",
+                    "content": item["content"],
+                } for item in files]}
                 if task_id == "services":
                     output_files = {"python_files": [{
                         "path": item["filename"], "kind": Path(item["filename"]).stem,

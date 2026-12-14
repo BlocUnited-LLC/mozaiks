@@ -1081,7 +1081,7 @@ def _assign_persistence_contract(tasks: list[dict[str, Any]]) -> list[str]:
         "surface_id": "data_contract", "surface_kind": "module",
         "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
         "description": "Serialize the approved DesignDocs data contract.",
-        "initial_message": "The approved data_contract is final. Code serializes data/contract.json; emit empty database_files and code_files.",
+        "initial_message": "The approved data_contract is final. Code serializes data/contract.json. Return database_files as [] and pending_schema_migration as null.",
         "owned_paths": [path], "depends_on": [],
     })
     return [f"constructed persistence_contract owner for approved {path}"]

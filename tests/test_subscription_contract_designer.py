@@ -454,7 +454,7 @@ def test_appgenerator_writes_subscriptions_yaml_without_a_task() -> None:
     assert "Never set an action's `input_schema` or `output_schema` to null" in agents_text
     assert "`permissions`, `actions`, and `capabilities` are top-level siblings" in agents_text
     assert "Capabilities do not use `id` or `grants`" in agents_text
-    assert "Leave `code_files` empty in module_contract mode" in agents_text
+    assert "Supply each contract once in its typed field" in agents_text
     assert "Also serialize the typed contract to `code_files`" not in agents_text
     assert "belongs inside that action's `actions` entry" in agents_text
     assert "Always include `agent_message` as a required top-level string in every mode" in agents_text

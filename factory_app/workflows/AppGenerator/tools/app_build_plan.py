@@ -8,6 +8,9 @@ from typing import Annotated, Any, get_args
 
 from pydantic import Field
 
+from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import (
+    APP_SERVICE_ADMIN_PATHS,
+)
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
 )
@@ -83,7 +86,6 @@ _FRONTEND_JS_TS_SEGMENTS = (
     "/src/components/",
 )
 _OBSOLETE_HOST_ADMIN_CONFIG_PATH = "app/config/admin.json"
-_APP_SERVICE_ADMIN_PATHS = {"services/admin_config.py", "services/routes/admin.py"}
 _INTEGRATIONS_PREFIX = "services/integrations/"
 _ADAPTERS_PREFIX = "services/adapters/"
 _ROUTES_PREFIX = "services/routes/"
@@ -146,8 +148,8 @@ def _required_selected_task_paths(task: dict[str, Any]) -> frozenset[str]:
     task_type = task.get("task_type")
     if task_type == "refinement_harness":
         return _REFINEMENT_REQUIRED_PATHS
-    if task_type == "api_surface" and _APP_SERVICE_ADMIN_PATHS.intersection(_normalized_owned_paths(task)):
-        return frozenset(_APP_SERVICE_ADMIN_PATHS)
+    if task_type == "api_surface" and APP_SERVICE_ADMIN_PATHS.intersection(_normalized_owned_paths(task)):
+        return APP_SERVICE_ADMIN_PATHS
     return frozenset()
 
 
@@ -195,7 +197,7 @@ def _construct_task_requirements(plan: dict[str, Any], context_variables: Any) -
             fixed = {"capability_pack_id": None, "surface_kind": "refinement"}
         elif task_type == "api_surface" and task.get("capability_pack_id") in managed_ids:
             fixed = {"surface_kind": "external_integration"}
-        elif task_type == "api_surface" and _APP_SERVICE_ADMIN_PATHS.intersection(paths):
+        elif task_type == "api_surface" and APP_SERVICE_ADMIN_PATHS.intersection(paths):
             fixed = {"capability_pack_id": None}
         for key, value in fixed.items():
             if task.get(key) != value:
@@ -2000,7 +2002,7 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
                 "Admin bootstrap lives in app/app.json admins; do not generate app/config/admin.json."
             )
 
-        has_app_service_admin_path = bool(_APP_SERVICE_ADMIN_PATHS.intersection(owned_paths))
+        has_app_service_admin_path = bool(APP_SERVICE_ADMIN_PATHS.intersection(owned_paths))
         if has_app_service_admin_path:
             if task_type != "api_surface":
                 raise ValueError(

@@ -41,6 +41,38 @@ as the target's storage mutation. See
 [stateful action inputs](../app/generated-app-functional-acceptance.md#runtime-smoke-gate)
 for the supported bindings and evidence limits.
 
+## Typed file generation
+
+The Factory validates each worker response once against its output model.
+Workers supply each decision or custom source file in one field. The typed
+fields below replace the worker-authored `code_files` copies.
+
+| Worker | Source | Factory output |
+| --- | --- | --- |
+| ConfigMiddleware | `module_contract` or `service_foundation_bundle.files` | Required module YAML, selected companion YAML or service source |
+| Database | `database_files` | Approved data artifacts and additive migration JSON |
+| Model | `model_files` | Module schemas not already supplied by the data contract |
+| FrontendStub | `js_files`, `registration_barrel` | Authored UI files and optional `ui/index.js` |
+| AdminRegistry | `admin_registry` | `admin/admin_registry.yaml` |
+| RefinementHarness | `refinement_harness` | Harness YAML and declared local prompts, policies and tools |
+
+Controller retains `code_files` for module API adapters. In
+`app_backend_admin_surface` mode it returns an empty list and a typed
+`app_backend_admin_config` (schema `mozaiks.admin.app_backend.v1`).
+Both service files belong to one app-level `api_surface` task. The
+Factory formats finite JSON values as Python literals and inserts the result
+once into the version-controlled `templates/services/admin_config.py.j2`
+under AppGenerator build context. The fixed `services/routes/admin.py`
+route requires no interpolation. No app-provided template or Python expression
+is evaluated. Module adapters cannot supply either admin file.
+
+Use the existing YAML and JSON serializers for data. Preserve authored JS,
+JSX, business logic and app-specific extensions. UI registration must compose
+existing imports, pages, and pack contributions during refinement.
+Task admission checks the rendered paths against the task's ownership before
+saving. The internal `code_files` list still carries admitted files for
+assembly, scoped repair, resume and download.
+
 ## Service Source Ownership
 
 ServiceAgent emits each Python file once in `ServiceOutput.python_files`.
@@ -1443,10 +1475,9 @@ defers that check until assembly instead of inventing an action schema.
 
 `AdminRegistryAgent` runs after `AppUIQualityAgent` passes and before `AssemblyAgent`.
 
-It produces `AdminRegistryOutput` with two payloads:
-
-- `admin_registry` — typed `AdminRegistry` object (page list with ids, labels, paths, icons, scope, order)
-- `code_files` — serialized `admin/admin_registry.yaml`
+It returns `AdminRegistryOutput` with the typed `admin_registry` page list
+(ids, labels, paths, icons, scope, order). The save tool validates the registry
+and serializes `admin/admin_registry.yaml` into the admitted bundle.
 
 Rules:
 
@@ -1936,8 +1967,8 @@ Materialization rule:
 - the same applies to `database_files`, `model_files`, and `service_foundation_bundle.files`
 - extraction materializes canonical file content from those typed fields before
   task/save admission; packaging consumes the admitted serialization
-- raw `code_files` are the serialized mirror, not the authority, when a typed
-  lane exists
+- workers with typed file fields omit duplicate source copies. Internal
+  `code_files` entries are the result of materialization.
 
 ---
 

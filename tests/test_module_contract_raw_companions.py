@@ -357,7 +357,6 @@ def test_the_manifest_guard_names_the_typed_field_for_each_owned_file():
     assert "emitted ONLY through their typed module_contract.<name>_yaml fields" in guard
     assert "Leave module_contract.<name>_yaml null when the module declares none" in guard
     assert "Never write a companion contract as a raw code_files entry" in guard
-    assert "Code removes an empty raw companion whose typed field is null, rejects one that carries content" in guard
     for name in ("events", "reactions", "notifications", "settings", "admin", "profile", "relationships",
                  "runtime_extensions"):
         assert name in guard.split("Companion contracts (", 1)[1].split(")", 1)[0]

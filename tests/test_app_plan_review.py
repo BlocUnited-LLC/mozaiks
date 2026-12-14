@@ -532,6 +532,8 @@ def test_reviewed_native_action_paths_and_persistence_serializer(extra):
     assert {companion, "modules/reports/module.yaml"} <= set(writer["owned_paths"])
     serializer = tasks["persistence_contract"]
     assert serializer["initial_agent"] == "DatabaseAgent"
+    assert "database_files" in serializer["initial_message"]
+    assert "code_files" not in serializer["initial_message"]
     assert serializer["owned_paths"] == ["data/contract.json"] and not serializer["capability_pack_id"]
     assert all(serializer["task_id"] in tasks[kind]["depends_on"] for kind in ("data_models", "business_services"))
     contract = materialize_data_contract({}, data_contract=detach(context.get("data_contract")), owned_paths=serializer["owned_paths"])

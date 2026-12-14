@@ -40,6 +40,7 @@ from mozaiksai.core.semantics.resolver import (
     SemanticReferenceResolver,
 )
 from tests.service_package_marker_migration_helpers import (
+    POST_RUNTIME_ADMISSION_PATHS,
     registry_before_runtime_admission,
     registry_without_families,
 )
@@ -108,7 +109,9 @@ _RUNTIME_ADMISSION_PLAN_DIGEST = "8c7f452e1ed528e802ea701d7103e963c680f9ba0158bc
 # The .dockerignore deployment-artifact row moved it: one download-renderer
 # external-handoff unit (the Dockerfile unit's twin) and no new gap. The
 # row-isolation proof below recovers the preceding hash and all 64 prior units.
-_GOLDEN_PLAN_DIGEST = "4767bd8ff0e0e9a90a49a7a856cf8c3651ab02334e11d94554b2089e407d450d"
+_DOCKERIGNORE_PLAN_DIGEST = "4767bd8ff0e0e9a90a49a7a856cf8c3651ab02334e11d94554b2089e407d450d"
+# The service admin config adds one input gap. All 65 units retain their hashes.
+_GOLDEN_PLAN_DIGEST = "bfbed03cfeef560a359c6714541c0b1be8398125741b2750c28fda5537e93110"
 
 
 def _registry():
@@ -193,8 +196,7 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
     previous = corpus_plan_before_service_package_markers()
     graph, payloads = _corpus_graph()
     historical_registry = registry_before_runtime_admission()
-    # The later .dockerignore row adds a unit and carries its own proof.
-    plan_registry = registry_without_families(".dockerignore", registry=historical_registry)
+    plan_registry = registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=historical_registry)
     current = derive_compilation_plan(graph=graph, payloads=payloads, registry=plan_registry)
     assert previous.plan_digest == "9fe1d96e4c38fb8c6b061333deae1a9095626e4305b3ac8377b10ef0ae2b3737"
     assert len(previous.units) == len(current.units) == 61
@@ -234,13 +236,10 @@ def test_service_package_markers_preserve_existing_units_and_gaps() -> None:
 
 def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
     path = "modules/{module_id}/contracts/fixtures.yaml"
-    historical_registry = registry_before_runtime_admission()
-    previous = registry_without_families(
-        "config/journeys.json", ".dockerignore", path, registry=historical_registry,
-    )
     current = registry_without_families(
-        "config/journeys.json", ".dockerignore", registry=historical_registry,
+        "config/journeys.json", *POST_RUNTIME_ADMISSION_PATHS, registry=registry_before_runtime_admission(),
     )
+    previous = registry_without_families(path, registry=current)
     assert len(previous.families) == 132
     assert len(current.families) == 133
     _assert_isolated_input_gap(
@@ -253,7 +252,7 @@ def test_module_smoke_fixture_row_preserves_existing_units_and_gaps() -> None:
 
 def test_journey_catalog_row_preserves_existing_units_and_gaps() -> None:
     path = "config/journeys.json"
-    current = registry_without_families(".dockerignore", registry=registry_before_runtime_admission())
+    current = registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=registry_before_runtime_admission())
     previous = registry_without_families(path, registry=current)
     assert len(previous.families) == 133
     assert len(current.families) == 134
@@ -268,7 +267,7 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
     from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
 
     path = ".dockerignore"
-    current_registry = _registry()
+    current_registry = registry_without_families("services/admin_config.py")
     previous_registry = registry_without_families(path, registry=current_registry)
     assert len(previous_registry.families) == 137
     assert len(current_registry.families) == 138
@@ -287,7 +286,7 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
     previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=previous_registry)
     current = derive_compilation_plan(graph=graph, payloads=payloads, registry=current_registry)
     assert previous.plan_digest == _RUNTIME_ADMISSION_PLAN_DIGEST
-    assert current.plan_digest == _GOLDEN_PLAN_DIGEST
+    assert current.plan_digest == _DOCKERIGNORE_PLAN_DIGEST
     assert previous.registry_digest != current.registry_digest
     # The download renderer owns the file, so the row adds no input gap and
     # leaves every earlier unit byte-identical.
@@ -327,6 +326,19 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
     assert canonical_digest(restored) == _RUNTIME_ADMISSION_PLAN_DIGEST
 
 
+def test_service_admin_config_adds_only_its_own_input_gap() -> None:
+    path = "services/admin_config.py"
+    current = _registry()
+    previous = registry_without_families(path, registry=current)
+    assert len(previous.families) == 138
+    assert len(current.families) == 139
+    _assert_isolated_input_gap(
+        previous, current,
+        previous_digest=_DOCKERIGNORE_PLAN_DIGEST, current_digest=_GOLDEN_PLAN_DIGEST,
+        path=path, family_kind="app_service_support", subject=None, unit_count=65,
+    )
+
+
 def _assert_isolated_input_gap(
     previous_registry: AppLayoutRegistry,
     current_registry: AppLayoutRegistry,
@@ -336,6 +348,7 @@ def _assert_isolated_input_gap(
     path: str,
     family_kind: str,
     subject: str | None,
+    unit_count: int = 61,
 ) -> None:
     prior_rows = tuple(row for row in current_registry.families if row.path_template != path)
     assert prior_rows == previous_registry.families
@@ -348,7 +361,8 @@ def _assert_isolated_input_gap(
     )
     assert previous.plan_digest == previous_digest
     assert current.plan_digest == current_digest
-    assert len(previous.units) == len(current.units) == 61
+    assert len(previous.units) == len(current.units) == unit_count
+    assert [unit.unit_digest for unit in current.units] == [unit.unit_digest for unit in previous.units]
     assert [unit.model_dump(mode="json") for unit in current.units] == [
         unit.model_dump(mode="json") for unit in previous.units
     ]

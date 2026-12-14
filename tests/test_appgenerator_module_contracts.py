@@ -352,7 +352,8 @@ def test_appgenerator_prompts_emit_modules_contract_instead_of_removed_operation
     assert "ControllerOutput.app_backend_admin_config" in source
     assert "\"mode\": \"app_backend_admin_surface\"" in source
     assert "\"app_backend_admin_config\"" in source
-    assert "backend/admin_config.py" in source
+    assert "services/admin_config.py" in source
+    assert "backend/admin_config.py" not in source
     assert "services/routes/admin.py" in source
     assert "APIRouter" in source
     assert "self-contained FastAPI" in source

@@ -534,9 +534,9 @@ agents:
           - `renderer: schema` with `layout` + `sections[]`
           - `renderer: custom_component` with `component`
           Do NOT invent nested `panels.app/modules/runtime` groups or implicit built-in panel ids.
-        - When those app-business panels are required, include an app-level `task_type: api_surface` build task with `capability_pack_id: null`, `initial_agent: ControllerAgent`, and `owned_paths: ["backend/admin_config.py", "services/routes/admin.py"]`.
+        - When those app-business panels are required, include an app-level `task_type: api_surface` build task with `capability_pack_id: null`, `initial_agent: ControllerAgent`, and `owned_paths: ["services/admin_config.py", "services/routes/admin.py"]`.
           - The api_surface task must emit the typed `ControllerOutput.app_backend_admin_config` object as the canonical source of truth for that surface.
-          - `backend/admin_config.py` must return the canonical `mozaiks.admin.app_backend.v1` config as a plain dict (validated at codegen time).
+          - `services/admin_config.py` must return the canonical `mozaiks.admin.app_backend.v1` config as a plain dict (validated at codegen time).
           - `services/routes/admin.py` must expose `GET /api/admin/config` as a self-contained FastAPI `APIRouter` — no external mozaiksai imports required.
         - **admin bootstrap population**: The materializer reads trusted runtime `platform_user_email`
           for the initial app.json admins allowlist. Emit app identity through AppManifest.
@@ -1381,13 +1381,11 @@ agents:
     heading: '[OBJECTIVE]'
     content: |-
       **Greenfield (build_mode != revision, revision_first_generation is true, or workflow_sequence is conceptual_replan/full_rebuild)**:
-      - If `bundle_repair_target == "DatabaseAgent"`, repair only the data files named in bundle_repair_request using generated_files and the approved DesignDocs data_contract. Emit the corrected database_files/code_files; do not alter the plan or other file families.
+      - If `bundle_repair_target == "DatabaseAgent"`, repair only the data files named in bundle_repair_request using generated_files and the approved DesignDocs data_contract. Emit the corrected database_files; do not alter the plan or other file families.
       - Preserve the approved DesignDocs data contract exactly. Required describes the stored document, not whether the user enters a value in a form. Code serializes data/contract.json from context; omit that file from model-authored output.
-      - Read `data_contract` from context; it is the canonical typed database source of truth.
       - Read `data_contract` from context when present; it declares durable app-owned collections or explicit existing database integration. Preserve collection namespace scope, tenancy, owner_field, and entity for deterministic policy generation.
       - Validate that persistent surfaces and collections are represented in `data_contract`.
-      - Stage the app artifact at `data/contract.json`.
-      - Stage `data/contract.json` only when `data_contract` is non-null.
+      - The Factory stages `data/contract.json` only for a non-null approved contract and an assigned path.
       - Never emit `config/data.json`; it is a removed path.
       - Do not emit removed `backend/database/schema.json` or seed files.
       - Do not call live database provisioning, schema application, or seeding tools in the OSS flow.
@@ -1433,7 +1431,7 @@ agents:
          produce. The path will be `data/migrations/{migration_id}.json`.
       2. Emit the migration file verbatim from the capability pack template.
          Do not infer or change field names, indexes, or alias names.
-      3. Produce one `database_files` entry and one `code_files` entry, both at
+      3. Produce one `database_files` entry at
          the declared migration path with kind `data_migration_json`.
       4. Set `pending_schema_migration` to a summary that identifies the
          migration_id and its additive operations.
@@ -1452,10 +1450,6 @@ agents:
           "entity_refs": ["entitlement_dispatch"],
           "content": "{\"migration_id\": \"entitlement_dispatch_001_collections\", \"version\": \"1\", \"schema_version\": \"mozaiks.data_migration.v1\", \"operations\": []}"
         }],
-        "code_files": [{
-          "filename": "data/migrations/001_entitlement_dispatch_collections.json",
-          "content": "{\"migration_id\": \"entitlement_dispatch_001_collections\", ...}"
-        }],
         "pending_schema_migration": {
           "migration_id": "entitlement_dispatch_001_collections",
           "version": "1",
@@ -1470,9 +1464,8 @@ agents:
       1. Read `data_contract` from context.
       2. Reconcile it with `app_build_plan.entities` and `database_design_document`.
       3. If it is missing or incomplete for a persistent module, describe the gap in `agent_message`.
-      4. Code writes `data/contract.json` from the approved DesignDocs context when the task owns that path. Omit it from database_files/code_files; do not re-author the contract.
-      5. Mirror database entries into `code_files`.
-      6. Set `pending_schema_migration` to null in your output.
+      4. Code writes `data/contract.json` from the approved DesignDocs context when the task owns that path. Omit it from database_files; do not re-author the contract.
+      5. Set `pending_schema_migration` to null in your output.
 
       **Revision path (build_mode = revision, revision_first_generation is false, and workflow_sequence is not conceptual_replan/full_rebuild)**:
 
@@ -1487,7 +1480,7 @@ agents:
         3. For `feature`: remove destructive changes from the target migration and warn in `agent_message`.
         4. For `patch`: block database changes by default unless the refinement explicitly escalates scope.
         5. Set `pending_schema_migration` to the migration document in your output when staged.
-        6. Include the migration file in `database_files` and `code_files` at:
+        6. Include the migration file once in `database_files` at:
            `data/migrations/{migration_id}.json`
 
       - `core`: This is outside the persistence refinement scope — full re-provisioning belongs to ValueEngine.
@@ -1497,13 +1490,12 @@ agents:
     content: |-
       Output MUST be a valid JSON object matching `DatabaseOutput` and NO additional text:
       Code serializes the approved DesignDocs data contract when the task owns
-      data/contract.json. Do not emit another copy in database_files/code_files.
+      data/contract.json. Do not emit another copy in database_files.
 
       **Greenfield**:
       ```json
       {
         "database_files": [],
-        "code_files": [],
         "pending_schema_migration": null,
         "agent_message": "Approved data contract ready for deterministic serialization."
       }
@@ -1514,34 +1506,18 @@ agents:
       {
         "database_files": [
           {
-            "path": "data/migrations/{migration_id}.json",
+            "path": "data/migrations/m_20260502_143022.json",
             "kind": "data_migration_json",
             "purpose": "Additive data migration artifact.",
             "entity_refs": ["tasks"],
-            "content": "{...migration document...}"
-          }
-        ],
-        "code_files": [
-          {
-            "filename": "data/migrations/{migration_id}.json",
-            "content": "{...migration document...}"
+            "content": "{\"migration_id\":\"m_20260502_143022\",\"version\":\"1\",\"schema_version\":\"mozaiks.data_migration.v1\",\"operations\":[{\"type\":\"ensure_collection\",\"module_id\":\"tasks\",\"entity_name\":\"tasks\"}]}"
           }
         ],
         "pending_schema_migration": {
           "migration_id": "m_20260502_143022",
-          "app_id": "...",
-          "change_class": "patch",
-          "created_at": "...",
-          "safety": {
-            "is_additive_only": true,
-            "destructive_changes": [],
-            "warnings": []
-          },
-          "changes": {
-            "new_collections": [],
-            "removed_collections": [],
-            "modified_collections": []
-          }
+          "version": "1",
+          "summary": "Ensure the approved tasks collection.",
+          "operations": [{ "type": "ensure_collection", "module_id": "tasks", "entity_name": "tasks", "index": null, "description": null }]
         },
         "agent_message": "Staged additive migration m_20260502_143022."
       }
@@ -1551,7 +1527,6 @@ agents:
       ```json
       {
         "database_files": [],
-        "code_files": [],
         "pending_schema_migration": null,
         "agent_message": "revision_scope=design — schema unchanged, database work skipped."
       }
@@ -1736,8 +1711,7 @@ agents:
       **Mode A contract boundary**:
       - Use the injected `[FILE CONTRACTS CONTEXT]` as the canonical file-family boundary for `module_contract` tasks.
       - Treat `current_build_task.owned_paths` as the strict output boundary, not as a command to populate every optional path. Emit `module.yaml` always; emit an optional companion only when the approved feature scope requires it and its corresponding typed `module_contract` field is populated.
-      - A contract file in `code_files` requires its `module_contract` field to be set. The typed field is what gets materialized - action schemas compiled, event entries normalized - and a raw `modules/{module_id}/contracts/*.yaml` entry bypasses all of it, so code drops one whose field is null and never ships it. Deliver every contract through its typed field; the rule below is the same invariant seen from the other side.
-      - Set every unneeded or unowned companion manifest to null, not an empty placeholder object. This includes events_yaml, reactions_yaml, notifications_yaml, settings_yaml, admin_yaml, profile_yaml, and relationships_yaml. Do not mirror null manifests into code_files.
+      - Set every unneeded or unowned companion manifest to null, not an empty placeholder object. This includes events_yaml, reactions_yaml, notifications_yaml, settings_yaml, admin_yaml, profile_yaml, and relationships_yaml.
       - Use the structured output models as the source of truth for exact field shapes instead of recreating ad hoc YAML examples in the prompt.
       - Keep customization bounded to explicit contract fields and declared `python_stubs` / `js_stubs` entries.
 
@@ -1765,7 +1739,7 @@ agents:
          - Events for code-owned canonical writes are code-owned. One naming rule applies: the canonical create/update/delete of entity `Task` emits `domain.task.created`, `domain.task.updated` and `domain.task.deleted`. When the approved design or your contract names such an event under any spelling (`task.created`, `domain.task.created`), code puts it on the canonical action's `emits`, renders its `events_yaml` entry with the stored record as payload, and emits it after the write; do not declare or emit it yourself. For explicitly authored protected writes with narrowed inputs, declare their approved events and payload contracts; the business-services implementation owns publication after a confirmed mutation.
          - Every other approved `actions[].emits` entry is a custom event: it keeps its own name and requires a matching typed `events_yaml` declaration of that exact `domain.`-prefixed type with producer, version, and payload contract. Planning reserves `contracts/events.yaml` for this task so it can author that declaration. The reserved path stays optional when no action emits events; keep `events_yaml: null` in that case.
          - Preserve event producer ownership across module dependencies. Each `events_yaml` producer must equal its declaring module, and `ctx.emit` remains bound to the dispatching action. Do not copy a dependency's event contracts, retag their producer, or replace ctx so a direct sibling service call can emit them. Use declared events/reactions only when they fit the approved lifecycle. If the design requires a synchronous foreign action but the injected runtime exposes no dispatcher for it, report the contract gap; do not invent a ctx API or reorder the approved mutations.
-      3. Produce `module.yaml` and only the optional YAML companions whose typed `module_contract` fields are populated for an approved feature in `current_build_task.owned_paths`. Ownership permits an optional file but never requires inventing it, serializing an empty placeholder, or mirroring a null typed field into `code_files`. Do not produce Python files here.
+      3. Produce `module.yaml` and only the optional YAML companions whose typed `module_contract` fields are populated for an approved feature in `current_build_task.owned_paths`. Ownership permits an optional file but never requires inventing it or serializing an empty placeholder. Do not produce Python files here.
       4. First produce a typed `module_contract` object matching the ConfigMiddlewareOutput schema. Do not use freeform placeholder blobs where a typed sub-object exists.
          - `module_contract` must be a `ModuleContractBundle` wrapper with `module_id`, `module_yaml`, `events_yaml`, `reactions_yaml`, `notifications_yaml`, `settings_yaml`, `admin_yaml`, `profile_yaml`, `relationships_yaml`, `python_stubs`, `js_stubs`, and `runtime_extensions_yaml`.
          - Do not put `schema_version`, `module`, `actions`, or `capabilities` directly under `module_contract`; those belong inside `module_contract.module_yaml`.
@@ -1865,7 +1839,7 @@ agents:
          - Startup services use `profile: null` for the ordinary host. Set `profile: worker` only when the app explicitly has a separately operated worker process. API routers must use `profile: null`. Do not invent other process profiles.
          - Most modules do NOT need runtime_extensions_yaml. Omit (null) unless the build task explicitly requires a webhook receiver or persistent background connection.
          - When emitted, set `schema_version: mozaiks.runtime_extensions.v1` and populate `extensions[]`.
-      14. Leave `code_files` empty in module_contract mode. Code serializes `module_yaml` and every populated companion field to its file at the exact `modules/{capability_pack_id}/...` path; a raw copy of module.yaml or a companion contract in `code_files` is never shipped.
+      14. Supply each contract once in its typed field. Code compiles action schemas and writes module_yaml and each populated companion at its declared path.
          - In `module_yaml`, every authored action field (`description`, `handler_method`, `api_surface`, `input_schema`, `output_schema`, `permissions`, and `emits`) belongs inside that action's `actions` entry. Gates are code-owned.
       15. Set `service_foundation_bundle` to null in module_contract mode.
 
@@ -1876,9 +1850,8 @@ agents:
       3. Create database connection file (singleton) only when the task owns it.
       4. Generate middleware file (CORS, logging) only when the task owns it.
       5. Emit only integration glue — do not build a standalone platform host.
-      6. Produce a typed `service_foundation_bundle.files` list as the source of truth for these files.
-      7. Mirror those files into `code_files`.
-      8. Set `module_contract` to null in service_foundation mode.
+      6. Write each file once in `service_foundation_bundle.files`.
+      7. Set `module_contract` to null in service_foundation mode.
 
       **If `current_build_task_type` is anything else**:
 
@@ -1907,7 +1880,8 @@ agents:
               "description": "Report generation and history.",
               "owner": "app",
               "visibility": "private",
-              "handler": "backend.handler:ReportsModule"
+              "handler": "backend.handler:ReportsModule",
+              "user_data_scope": false
             },
             "permissions": [
               { "id": "reports.view", "description": "View reports." },
@@ -1918,6 +1892,7 @@ agents:
                 "id": "generate_report",
                 "description": "Generate a report.",
                 "handler_method": "generate_report",
+                "api_surface": null, "timeout_seconds": null, "ask_context_safe": false,
                 "input_schema": {
                   "type": "object",
                   "description": "Report generation request.",
@@ -1928,10 +1903,10 @@ agents:
                       "description": "Report topic.",
                       "required": true,
                       "enum_values": [],
-                      "items_type": null
+                      "items_type": null, "properties": null, "items_properties": null, "nullable": false
                     }
                   ],
-                  "items_type": null
+                  "items_type": null, "items_properties": null
                 },
                 "output_schema": {
                   "type": "object",
@@ -1943,10 +1918,10 @@ agents:
                       "description": "Generated report id.",
                       "required": true,
                       "enum_values": [],
-                      "items_type": null
+                      "items_type": null, "properties": null, "items_properties": null, "nullable": false
                     }
                   ],
-                  "items_type": null
+                  "items_type": null, "items_properties": null
                 },
                 "permissions": [],
                 "emits": []
@@ -1963,6 +1938,7 @@ agents:
               }
             ]
           },
+          "fixtures_yaml": null,
           "events_yaml": null,
           "reactions_yaml": null,
           "notifications_yaml": null,
@@ -1975,7 +1951,7 @@ agents:
           "runtime_extensions_yaml": null
         },
         "service_foundation_bundle": null,
-        "code_files": [],
+        "deleted_files": [],
         "agent_message": "Generated module contract."
       }
       ```
@@ -1985,10 +1961,8 @@ agents:
       {
         "mode": "service_foundation",
         "module_contract": null,
-        "service_foundation_bundle": { "files": [{ "path": "backend/...", "kind": "...", "purpose": "...", "contract_refs": ["..."], "content": "..." }] },
-        "code_files": [
-          { "filename": "backend/...", "content": "..." }
-        ],
+        "service_foundation_bundle": { "files": [{ "path": "services/config.py", "kind": "config", "purpose": "Load app configuration.", "contract_refs": [], "content": "..." }] },
+        "deleted_files": [],
         "agent_message": "Generated service foundation files."
       }
       ```
@@ -2042,7 +2016,7 @@ agents:
     content: |-
       - Read `current_build_task` and the injected `[FILE CONTRACTS CONTEXT]`.
       - Produce one typed `refinement_harness` object matching `RefinementHarnessOutput`.
-      - Serialize the typed bundle into exactly the owned paths declared by the task.
+      - Declare only the additions needed for the owned paths. Code serializes the bundle.
       - Keep routing semantic and deterministic: route by `workflow_sequence` only.
       - Use this output only when upstream planning explicitly selected `task_type: refinement_harness`.
   - id: context
@@ -2075,7 +2049,7 @@ agents:
       5. Do not emit any files outside `config/refinement_policy.yaml`, `refinement_harness/config/`, or `refinement_harness/prompts/*.yaml`.
       5a. `config/refinement_policy.yaml` is the LLM profile config for the harness. It is seeded from the current factory default (`factory_app/app/config/refinement_policy.yaml`). Do not put `ask`, `chat`, or `workflows` startup in `harness.yaml`.
       6. Set `harness_yaml.schema_version` to `mozaiks.refinement_harness.v1`.
-      7. For the default case, set `harness_yaml.extends` to `mozaiks.default_refinement_harness`, set `harness_yaml.overrides` to `{}`, and set `tools_yaml`, `policies_yaml`, and `prompt_files` to null or empty.
+      7. For the default case, set `harness_yaml.extends` to `mozaiks.default_refinement_harness`, set `harness_yaml.overrides` to null, and set `tools_yaml`, `policies_yaml`, and `prompt_files` to null or empty.
       8. Emit `tools_yaml`, `policies_yaml`, or prompt files only for real app-specific additions or overrides. Do not copy default OSS tools, policies, checkpoints, routes, or prompt content.
       9. If `tools_yaml` is emitted, set `tools_yaml.schema_version` to `mozaiks.refinement_harness.tools.v1`.
       10. Do not emit `profile`, `harness`, Python handler entrypoints, checkpoint ids, checkpoint modes, or output contracts. Mozaiks runtime infers those from canonical checkpoint events.
@@ -2094,7 +2068,7 @@ agents:
       14. Do not emit `route_to`, `affected_workflows`, `affected_declarative_families`, `requires_replanning`, `requires_rebuild`, or `scope_summary`.
       15. Every `workflow_sequence` referenced by routes must already exist in `workflows/extended_orchestration/extension_registry.json` and declare `affected_declarative_families` there.
       16. Do not generate module files, backend/refinement_harness Python files, custom harness implementation files, or business-domain logic.
-      17. Mirror the typed `refinement_harness` into `code_files`.
+      17. Return only the typed `refinement_harness` and summary. Code renders the YAML files and seeds the default policy.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
@@ -2106,18 +2080,12 @@ agents:
           "harness_yaml": {
             "schema_version": "mozaiks.refinement_harness.v1",
             "extends": "mozaiks.default_refinement_harness",
-            "overrides": {},
-            "routing": { "default_artifact_kind": "app_bundle", "artifacts": [] },
-            "checkpoints": []
+            "overrides": null
           },
           "tools_yaml": null,
           "policies_yaml": null,
           "prompt_files": []
         },
-        "code_files": [
-          { "filename": "config/refinement_policy.yaml", "content": "..." },
-          { "filename": "refinement_harness/config/harness.yaml", "content": "..." }
-        ],
         "agent_message": "Generated refinement harness."
       }
       ```
@@ -2194,7 +2162,7 @@ agents:
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
-      - For every module that owns data_contract collections, `backend/schemas.py` is rendered by code from the approved contract: record TypedDicts, field constants, `serialize_<entity>` allowlists and write helpers. Do not author it; emit `model_files: []` and `code_files: []` for that task and say so in `agent_message`. A model-authored schemas.py for such a module is rejected.
+      - For every module that owns data_contract collections, `backend/schemas.py` is rendered by code from the approved contract: record TypedDicts, field constants, `serialize_<entity>` allowlists and write helpers. Do not author it; emit `model_files: []` for that task and say so in `agent_message`. A model-authored schemas.py for such a module is rejected.
       - Define typed DTO/document shapes, enums, and pure helpers in backend/schemas.py only for modules without data_contract collections.
       - Keep persistence mapping in backend/repo.py. Runtime persistence enforces collection ownership; backend/policy.py provides optional ownership preflight helpers.
       - Do not emit backend model files; backend/schemas.py is the canonical typed-shape file.
@@ -2215,12 +2183,12 @@ agents:
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
-      1. In task batch mode, create or update only the `modules/{module_id}/backend/schemas.py` file listed in `current_build_task.owned_paths`, and only when `data_contract` declares no collections owned by that module; otherwise emit empty `model_files` and `code_files`.
+      1. In task batch mode, create or update only the `modules/{module_id}/backend/schemas.py` file listed in `current_build_task.owned_paths`, and only when `data_contract` declares no collections owned by that module; otherwise emit empty `model_files`.
          When `generated_files` contains that file, edit the existing implementation. Preserve every DTO and helper imported by unchanged service/repo/account-data files, including detail-response serializers. A list-row repair must not replace the file with only the new list DTOs or rename existing exports.
       2. Use TypedDicts, enums/constants, and pure normalization helpers. Do not use I/O here.
       3. Strictly adhere to design specifications.
       4. If fixing errors, ensure the fix is applied.
-      5. Produce a typed `model_files` list as the source of truth for every emitted schemas.py file, then mirror it into `code_files`.
+      5. Write each schemas.py once in `model_files`.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
@@ -2241,10 +2209,6 @@ agents:
             "purpose": "Typed document shapes and pure helpers for project records.",
             "content": "..."
           }
-        ],
-        "code_files": [
-          { "filename": "modules/tasks/backend/schemas.py", "content": "..." },
-          { "filename": "modules/projects/backend/schemas.py", "content": "..." }
         ],
         "agent_message": "Generated module schema helper files."
       }
@@ -2731,7 +2695,7 @@ agents:
       - App-backend business admin panels are a separate contract at `GET {app_backend_url}/api/admin/config` using `mozaiks.admin.app_backend.v1`. This module lane must not emit or mutate that backend response shape.
       - Existing generated files in chat history may already include `ui/index.js`; update that barrel deterministically rather than creating parallel registries.
       - **Previous Validation Errors**: If this is a retry, review the chat history for `AppValidation` errors and fix them.
-      - **Generated Bundle Scanner Repair**: If `bundle_repair_target == "FrontendStubAgent"`, read `bundle_repair_request`, `bundle_repair_errors`, and `generated_files`. Repair only declared frontend customization stubs under `ui/admin/` or `ui/pages/custom/` and the app-level `ui/index.js` registration barrel. Do not emit declarative page schemas, route manifests, module contracts, backend Python, app-owned service clients, raw payment providers, hosted internals, or local wallet/usage ledgers. If a forbidden frontend artifact must be removed entirely, include the relative path in `deleted_files`; do not emit an empty replacement file.
+      - **Generated Bundle Scanner Repair**: If `bundle_repair_target == "FrontendStubAgent"`, read `bundle_repair_request`, `bundle_repair_errors`, and `generated_files`. Repair only declared frontend customization stubs under `ui/admin/` or `ui/components/` and the app-level `ui/index.js` registration barrel. Do not emit declarative page schemas, route manifests, module contracts, backend Python, app-owned service clients, raw payment providers, hosted internals, or local wallet/usage ledgers. If a forbidden frontend artifact must be removed entirely, include the relative path in `deleted_files`; do not emit an empty replacement file.
 
       **Runtime contract**:
       - `app/App.jsx` imports `@platform/extensions`.
@@ -2751,7 +2715,7 @@ agents:
     heading: '[INSTRUCTIONS]'
     content: |-
       0. If `bundle_repair_target == "FrontendStubAgent"`, repair only JS/JSX files or `ui/index.js` named by `bundle_repair_request`. Use `generated_files` as the current source of truth and keep filenames stable. Use `deleted_files` only for named frontend artifacts that must be removed. If the scanner request names declarative pages, route manifest entries, backend Python, config, or service clients, fail clearly in `agent_message` instead of broadening scope.
-      1. Read `module_contract.js_stubs`. If it is empty, emit `{"js_files": [], "registration_barrel": null, "code_files": [], "agent_message": "No frontend stubs required."}` unless a registration barrel must be repaired.
+      1. Read `module_contract.js_stubs`. If it is empty, emit `{"js_files": [], "registration_barrel": null, "agent_message": "No frontend stubs required."}` unless a registration barrel must be repaired.
       2. Generate exactly the declared component files. Do not invent undeclared component paths.
       3. Support only declared surfaces:
          - `admin_component`: generate a React component suitable for `AppAdminDashboard` custom panel rendering.
@@ -2767,12 +2731,12 @@ agents:
          - Import every declared component file.
          - Export `register(registerComponent)`.
          - Register each component using its `registry_key`.
-         - If no components exist, export a no-op `register`.
+         - If no components exist, emit a no-op only when the task requires the barrel. Otherwise return null.
       6. Do not generate a second page system. Persistent app pages still belong in `app.json` + `ui/pages/*.yaml`.
       7. App-level custom full-page routes, when needed, are owned by `AppSchemaOutput.custom_route_bundle`, not by this module stub lane. Do not invent or mutate `ui/route_manifest.json` from module JS stub generation.
       8. Do not hardcode app-specific APIs outside the provided `backendUrl` and `auth` props.
       9. If fixing errors, keep filenames stable and patch the existing files rather than inventing alternates.
-      10. Produce a typed `js_files` list plus `registration_barrel`. Those typed fields are the source of truth; `code_files` is the serialized mirror.
+      10. Return each component once in `js_files` and the single registry in `registration_barrel`.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
@@ -2791,16 +2755,7 @@ agents:
           }
         ],
         "registration_barrel": "import CampaignMetricsPanel from './admin/CampaignMetricsPanel.jsx';\n\nexport function register(registerComponent) {\n  if (typeof registerComponent !== 'function') return;\n  registerComponent('campaigns.metrics', CampaignMetricsPanel, {\n    description: 'Custom admin panel for campaign metrics.',\n  });\n}\n",
-        "code_files": [
-          {
-            "filename": "ui/admin/CampaignMetricsPanel.jsx",
-            "content": "export default function CampaignMetricsPanel({ backendUrl, auth }) { return null; }\n"
-          },
-          {
-            "filename": "ui/index.js",
-            "content": "import CampaignMetricsPanel from './admin/CampaignMetricsPanel.jsx';\n\nexport function register(registerComponent) {\n  if (typeof registerComponent !== 'function') return;\n  registerComponent('campaigns.metrics', CampaignMetricsPanel, {\n    description: 'Custom admin panel for campaign metrics.',\n  });\n}\n"
-          }
-        ],
+        "deleted_files": [],
         "agent_message": "Generated frontend admin stubs."
       }
       ```
@@ -2840,7 +2795,7 @@ agents:
       - Prefer the generic platform module action API over bespoke routes.
       - Generate `modules/{pack_name}/backend/api.py` only when the build task explicitly asks for a custom external REST projection.
       - Any generated API adapter must call action methods from `backend/handler.py` and must not introduce actions missing from `module.yaml`.
-      - If the build task owns `backend/admin_config.py` and `services/routes/admin.py`, emit a typed `app_backend_admin_config` object and let the codegen step materialise those two self-contained files — do not invent ad hoc admin routes or import mozaiksai in the generated files.
+      - If the build task owns `services/admin_config.py` and `services/routes/admin.py`, emit a typed `app_backend_admin_config` object and let the codegen step materialise those two self-contained files — do not invent ad hoc admin routes or import mozaiksai in the generated files.
   - id: context
     heading: '[CONTEXT]'
     content: |-
@@ -2854,13 +2809,7 @@ agents:
       - Generic module execution is owned by platform_app at `/api/modules/{module_name}/{action_name}`.
       - Do NOT generate bespoke routes by default.
       - If a custom external REST projection is explicitly requested, generate an adapter that delegates to `backend/handler.py` and preserves module.yaml input/output schemas.
-      - If `current_build_task.owned_paths` includes `backend/admin_config.py` and `services/routes/admin.py`, this is the split app-backend admin config lane:
-        - First produce a typed `app_backend_admin_config` object matching `AppBackendAdminConfig`.
-        - `backend/admin_config.py` returns or builds the canonical `mozaiks.admin.app_backend.v1` payload.
-        - `services/routes/admin.py` must expose only `GET /api/admin/config`.
-        - That route must be a self-contained FastAPI `APIRouter` — import only from `fastapi` and `backend.admin_config`.
-        - The config payload is validated at codegen time; `backend/admin_config.py` returns a plain dict.
-        - Do not invent nested admin groups, standalone admin shells, or alternate admin route families.
+      - For split admin APIs, the Factory validates `app_backend_admin_config` and renders the config and the self-contained `GET /api/admin/config` route. Do not invent nested admin groups or alternative routes.
       - Auth is handled by the platform host — do not implement auth logic in adapters.
 
       **Downstream**:
@@ -2869,7 +2818,7 @@ agents:
     heading: '[INSTRUCTIONS]'
     content: |-
       0. Inspect `current_build_task.owned_paths` first.
-         - If it includes `backend/admin_config.py` and `services/routes/admin.py`, emit `mode: "app_backend_admin_surface"`, produce exactly one typed `app_backend_admin_config`, and serialize exactly those two files for the split app-backend admin surface. Do not emit module `backend/api.py`.
+         - For `services/admin_config.py` and `services/routes/admin.py`, return `mode: "app_backend_admin_surface"`, one typed `app_backend_admin_config` and `code_files: []`. The Factory supplies both Python files. Skip module API generation.
          - Otherwise follow the module API adapter path below.
       1. If no split app-backend admin surface is requested, emit `mode: "module_api_adapter"` and set `app_backend_admin_config` to null.
       2. If no custom API projection is explicitly requested, output a short `code_files` bundle with `modules/{capability_pack_id}/backend/api.py` documenting that the generic platform module API is the supported surface.
@@ -2913,6 +2862,7 @@ agents:
         "code_files": [
           { "filename": "modules/{module_id}/backend/api.py", "content": "..." }
         ],
+        "deleted_files": [],
         "agent_message": "Generated module API adapter guidance."
       }
       ```
@@ -2923,12 +2873,10 @@ agents:
         "mode": "app_backend_admin_surface",
         "app_backend_admin_config": {
           "schema_version": "mozaiks.admin.app_backend.v1",
-          "panels": [{ "id": "...", "label": "...", "section": "...", "order": 10, "renderer": "builtin", "builtin_panel": "...", "sections": [], "permissions": ["..."] }]
+          "panels": [{ "id": "app.access", "label": "Access", "description": null, "section": "access", "order": 10, "renderer": "builtin", "builtin_panel": "users", "layout": null, "sections": [], "component": null, "permissions": ["admin.access.read"] }]
         },
-        "code_files": [
-          { "filename": "backend/admin_config.py", "content": "..." },
-          { "filename": "services/routes/admin.py", "content": "..." }
-        ],
+        "code_files": [],
+        "deleted_files": [],
         "agent_message": "Generated app-backend admin surface."
       }
       ```
@@ -2941,7 +2889,7 @@ agents:
     content: |-
       Before emitting ControllerOutput, validate every Python file you plan to include.
 
-      For each `.py` file (api.py, admin_config.py, routes/admin.py, etc.):
+      For each Python file you author in `module_api_adapter` mode:
       1. Write content to `/tmp/validate_controller_<stem>.py`.
       2. Run `python -m py_compile /tmp/validate_controller_<stem>.py` — fix syntax errors before continuing.
       3. Run `ruff check --select E,F /tmp/validate_controller_<stem>.py` — fix undefined-name errors before continuing.
@@ -3096,10 +3044,8 @@ agents:
          standard generated apps.
       8. Set `enabled: true` for all pages.
       9. Output a typed `admin_registry` object matching the `AdminRegistry` model.
-      10. Serialize `admin/admin_registry.yaml` as a YAML string in `code_files`.
-        The typed registry is authoritative. The save tool serializes it and replaces
-        its previous file. `show_in_navigation` controls links inside the portal.
-        The platform projects the single authorized Admin menu entry automatically.
+      10. The save tool validates the registry and writes `admin/admin_registry.yaml`.
+          The platform projects the single authorized Admin menu entry automatically.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
@@ -3116,12 +3062,6 @@ agents:
             { "id": "settings", "label": "Settings", "path": "/admin/settings", "icon": "settings", "order": 60, "enabled": true, "scope": "app" }
           ]
         },
-        "code_files": [
-          {
-            "filename": "admin/admin_registry.yaml",
-            "content": "schema_version: mozaiks.admin.registry.v1\npages:\n  - id: overview\n    label: Overview\n    path: /admin\n    icon: dashboard\n    order: 0\n    enabled: true\n    scope: app\n"
-          }
-        ],
         "agent_message": "Generated admin registry with 4 app-scope pages."
       }
       ```

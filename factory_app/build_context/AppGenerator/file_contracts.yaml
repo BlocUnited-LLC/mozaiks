@@ -141,7 +141,7 @@ task_contracts:
       - Typed object properties require nonempty properties; typed object-array rows require nonempty items_properties. Both lists contain terminal JsonSchemaLeafProperty scalar or scalar-array members only. Declare every custom/joined response field before implementation or page generation; descriptions and service code are not field declarations. Duplicate names, wrong-kind member lists, open object rows and deeper nesting fail contract admission. Output nullable true explicitly admits null; closed action/capability inputs require false.
       - Custom read implementations return the exact admitted output envelope and row fields with their declared wire types, requiredness and nullability. Keep any service-local response typing aligned to module.yaml; do not invent imports from code-owned storage schemas.py or synthesize schema members from implementation/prose.
       - Treat owned_paths or explicit file_manifest as the strict allowed output boundary. module.yaml is mandatory; optional companions are emitted only when their typed module_contract field is populated and the approved feature scope requires them.
-      - A declared optional path is permission to emit, not a requirement to invent content. Never mirror a null typed field into code_files, and never use raw code_files to substitute for a typed manifest.
+      - A declared optional path is permission to emit, not a requirement to invent content. Use only the typed module_contract fields for manifests.
       - Omit YAML files that would serialize to empty arrays or null objects.
       - YAML declares the contract; downstream agents implement Python and JS stubs.
       - actions[].api_surface is part of the module contract. Use public or public_readonly only for anonymous-safe HTTP actions. Omit it or use null for authenticated UI/API actions. Internal/admin_internal actions reject every HTTP request, including authenticated requests; use them only for event reactions or trusted runtime dispatch, never page bindings.
@@ -311,7 +311,7 @@ task_contracts:
     required_outputs: []
     optional_outputs:
       - modules/{pack_name}/backend/api.py
-      - backend/admin_config.py
+      - services/admin_config.py
       - services/routes/admin.py
       - services/integrations/{pack_id}_client.py
     hard_constraints:
@@ -320,7 +320,7 @@ task_contracts:
       - Auth for /api/modules/** is platform-owned. Custom API adapters must not bypass module action auth, permissions, entitlement checks, or module_scope_resolver scope validation.
       - Emit bespoke REST adapters only when explicitly requested.
       - Delegate behavior to backend/handler.py instead of duplicating business logic.
-      - Service admin config is a separate contract and must expose only GET /api/admin/config.
+      - For the split admin surface, return app_backend_admin_config and an empty code_files list. The Factory renders both files and exposes only GET /api/admin/config.
       - For managed-capability adapter tasks (owned_paths under services/integrations/), generate thin client wrappers only — no provider business logic, no proprietary provider internals in generated files.
       - Managed capability adapter clients must target the stable API contract supplied by the operator/provider boundary (e.g. POST {APP_BACKEND_URL}/api/modules/{module_id}/{action_id}). Do not embed host-specific secrets or provider credentials in generated files.
       - Pages must not bind directly to /api/modules/{managed_capability_id}/{action}. When managed-capability data must appear on a persistent page, AppGenerator generates an app-owned façade module (generated_module) whose service calls the managed capability adapter client. Pages bind to /api/modules/{facade_module_id}/{action} using the standard page→module convention.

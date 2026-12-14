@@ -6,6 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from mozaiksai.core.admin.contract import STANDARD_ADMIN_PAGE_IDS
 
+ADMIN_CONFIG_PATH = "services/admin_config.py"
+ADMIN_ROUTE_PATH = "services/routes/admin.py"
+APP_SERVICE_ADMIN_PATHS = frozenset({ADMIN_CONFIG_PATH, ADMIN_ROUTE_PATH})
+
 APP_BACKEND_ADMIN_SCHEMA_VERSION = "mozaiks.admin.app_backend.v1"
 # An app-backend panel names the standard admin page it appears on.
 APP_BACKEND_ADMIN_SECTION_IDS = STANDARD_ADMIN_PAGE_IDS
@@ -152,6 +156,9 @@ def validate_app_backend_admin_config(raw: Any) -> AppBackendAdminConfig:
 
 
 __all__ = [
+    "ADMIN_CONFIG_PATH",
+    "ADMIN_ROUTE_PATH",
+    "APP_SERVICE_ADMIN_PATHS",
     "APP_BACKEND_ADMIN_SCHEMA_VERSION",
     "APP_BACKEND_ADMIN_SECTION_IDS",
     "APP_BACKEND_ADMIN_BUILTIN_PANELS",

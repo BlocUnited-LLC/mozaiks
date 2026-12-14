@@ -155,19 +155,12 @@ def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
     if summary:
         lines.append(f"  summary: {summary}")
 
-    required_outputs = [str(item) for item in contract.get("required_outputs") or [] if str(item).strip()]
-    optional_outputs = [str(item) for item in contract.get("optional_outputs") or [] if str(item).strip()]
-    downstream_python = [str(item) for item in contract.get("downstream_python_defaults") or [] if str(item).strip()]
-    optional_python_hooks = [str(item) for item in contract.get("optional_python_hooks") or [] if str(item).strip()]
-    optional_js_stubs = [str(item) for item in contract.get("optional_js_stubs") or [] if str(item).strip()]
-    hard_constraints = [str(item) for item in contract.get("hard_constraints") or [] if str(item).strip()]
-
-    lines.extend(_format_list_block("  required_outputs:", required_outputs))
-    lines.extend(_format_list_block("  optional_outputs:", optional_outputs))
-    lines.extend(_format_list_block("  downstream_python_defaults:", downstream_python))
-    lines.extend(_format_list_block("  optional_python_hooks:", optional_python_hooks))
-    lines.extend(_format_list_block("  optional_js_stubs:", optional_js_stubs))
-    lines.extend(_format_list_block("  hard_constraints:", hard_constraints))
+    for key in (
+        "required_outputs", "optional_outputs", "downstream_backend_defaults",
+        "optional_backend_hooks", "optional_frontend_stubs", "hard_constraints",
+    ):
+        items = [str(item) for item in contract.get(key) or [] if str(item).strip()]
+        lines.extend(_format_list_block(f"  {key}:", items))
     return "\n".join(lines)
 
 
