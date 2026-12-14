@@ -284,7 +284,7 @@ async def main(root):
                 count = {"seed": 0, "cancel": 3, "confirm": 6 if positive_only else 9,
                          "persistence_seed": 0, "persistence_display": 0}[mode]
                 check = f"""
-import time, urllib.error, urllib.request
+import json, time, urllib.error, urllib.request
 for _ in range(15):
     try:
         with urllib.request.urlopen('http://127.0.0.1:18763/count/{count}', timeout=1) as receipt:
@@ -294,6 +294,8 @@ for _ in range(15):
         time.sleep(0.2)
 else:
     raise RuntimeError('synthetic physical request count mismatch')
+with urllib.request.urlopen('http://127.0.0.1:18763/receipt', timeout=1) as receipt:
+    assert json.load(receipt) == {{'requests': {count}, 'admitted': {count}}}
 """
                 if persistence_only:
                     check = ("import json, urllib.request; "
@@ -302,6 +304,8 @@ else:
                 docker(["exec", preview_id, "python", "-IB", "-c", check], timeout=8)
                 if persistence_only:
                     print("reading_plan_v2_persistence_relay_requests=0 admitted=0", flush=True)
+                else:
+                    print(f"reading_plan_v2_model_requests={count} admitted={count}", flush=True)
                 # Keep the phase's independent write-count check attributable.
                 phase_root = root / ("v2-" + mode)
                 phase_root.mkdir(mode=0o700)

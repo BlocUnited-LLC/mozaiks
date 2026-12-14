@@ -677,6 +677,19 @@ export async function waitForReaderWindow(limits, deadline, {
   }
 }
 
+function watchReaderBooks(page, origin, index, emit) {
+  const observer = observeBooksViews(page, origin, emit, [markers[index], markers[1 - index]]);
+  const trace = traceBrowser(page, origin, emit);
+  return {
+    reload() { trace.reload(); observer.reload(); },
+    assertRead() { assert(observer.freshList(), 'native Books list response missing after reload'); },
+    async close() {
+      await trace.close();
+      await observer.close();
+    },
+  };
+}
+
 async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline) {
   const budget = 150000;
   await verifyReaderPersistence(sessions, async ({page, context}, index) => {
@@ -690,10 +703,21 @@ async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline
     };
     // Both readers have already completed all cross-reader checks. A finished
     // tab must not keep its revalidated script buffers during the next reload.
+    const emit = evidence => console.log(JSON.stringify({
+      phase: 'v2_books_view', reader: index === 0 ? 'a' : 'b', ...evidence,
+    }));
+    const display = watchReaderBooks(page, origin, index, emit);
     try {
-      await readPlanAfterReload(page, origin, readers[index].subject, proposals[index], proposals[1 - index], report);
+      await readPlanAfterReload(page, origin, readers[index].subject,
+        proposals[index], proposals[1 - index], report, display.reload);
+      display.assertRead();
     } finally {
-      await context.close();
+      try {
+        await reportBooksView(page, proposals[index], proposals[1 - index], 'reload', emit);
+        await display.close();
+      } finally {
+        await context.close();
+      }
     }
   });
 }
@@ -753,15 +777,13 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         console.log(JSON.stringify({phase: 'v2_books_view', reader: readerId, ...evidence}));
         if (evidence.view === 'reload' && evidence.event === 'start') mark(evidence.target);
       };
-      let observer;
-      let trace;
+      let display;
       let context;
       try {
         const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
           (current, session) => {
             context = session;
-            observer = observeBooksViews(current, origin, emit, [markers[index], markers[1 - index]]);
-            trace = traceBrowser(current, origin, emit);
+            display = watchReaderBooks(current, origin, index, emit);
           });
         let primary;
         try {
@@ -777,12 +799,11 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
           };
           const start = () => {
             reloadStart = performance.now();
-            trace.reload();
-            observer.reload();
+            display.reload();
           };
           await readPlanAfterReload(page, origin, reader.subject, ownPlan, peerPlan, report, start);
           mark('cell');
-          assert(observer.freshList(), 'native Books list response missing after reload');
+          display.assertRead();
         } catch (error) {
           primary ??= error;
           // Keep the original assertion failure. Observe the eight-second shell guard separately.
@@ -800,13 +821,15 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
         if (primary) throw primary;
       } finally {
         try {
-          await trace?.close();
-          await observer?.close();
+          await display?.close();
         } finally {
           await context?.close();
         }
       }
     });
+  } else if (mode === 'cancel') {
+    const {page} = await milestone('v2_reader_sign_in', () => signIn(browser, origin, issuer, readers[0]));
+    await approve(page, origin, 0, false);
   } else if (mode === 'confirm') {
     const deadline = performance.now() + 150000;
     const a = await signIn(browser, origin, issuer, readers[0]);

@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a6dfbddd51d6b197f27da08413d82553a7d08587
+          ref: 61ff1ea04672c81034cdb0e6b43b05c75d1eb224
           path: joined-product
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -37,7 +37,7 @@ jobs:
       - name: Verify and compose exact fixture sources
         run: |
           set -euo pipefail
-          test "$(git -C joined-product rev-parse HEAD)" = a6dfbddd51d6b197f27da08413d82553a7d08587
+          test "$(git -C joined-product rev-parse HEAD)" = 61ff1ea04672c81034cdb0e6b43b05c75d1eb224
           test "$(git -C fixture-source rev-parse HEAD)" = 59ae81c08d3578cf25345156ea77fb6629a64084
           grep -qx 'MIT License' joined-product/LICENSE
           mkdir -p joined-product/.local/reading-plan-approval joined-product/.local/reading-list-mongo joined-product/.local/reading-pair-portable
@@ -79,9 +79,13 @@ jobs:
             .local/reading-plan-approval/test_browser_namespace.py::test_untrusted_browser_namespace_refuses \
             .local/reading-plan-approval-v2/test_fixture_v2.py::test_seed_browser_failure_survives_both_filters \
             .local/reading-plan-approval-v2/test_fixture_v2.py::test_reload_waits_for_exact_reader_and_checks_visible_plan \
-            .local/reading-plan-approval-v2/test_fixture_v2.py::test_navigation_failure_is_redacted_and_still_checks_second_reader
-      - name: Run isolated seeded reader persistence display check
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_navigation_failure_is_redacted_and_still_checks_second_reader \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_model_context_fails_closed \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_sequential_v2_model_uses_both_readers_and_rejects_tenth \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_independent_receipt_checks_cancel_save_and_replay \
+            .local/reading-plan-approval-v2/test_fixture_v2.py::test_split_privacy_keeps_other_checks_and_rejects_ambiguous_write
+      - name: Run isolated two-reader workflow, approval and reload check
         working-directory: joined-product
         env:
           MONGO_URI: mongodb://127.0.0.1:27028/mozaiksai
-        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py --reader-v2-persistence
+        run: timeout --kill-after=90 360 python3 -B .local/reading-plan-approval/ubuntu_job.py --reader-v2
