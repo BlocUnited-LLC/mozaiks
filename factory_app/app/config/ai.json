@@ -4,7 +4,8 @@
     "ask_context_variables": null
   },
   "chat": {
-    "chat_startup_mode": "ask"
+    "chat_startup_mode": "ask",
+    "show_model_picker": true
   },
   "workflows": {
     "entry_point": "ValueEngine"

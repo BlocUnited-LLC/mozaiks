@@ -344,11 +344,55 @@ test('the AppReview composer lets the user select a model and preserves it acros
     await page.evaluate(() => window.changeWorkflow('AppReview'));
     await expect(select).toHaveValue('default');
 
+    // Hidden AppReview choices use the verified default, not a previously chosen model.
+    await page.evaluate(() => { window.changeChat('other-chat'); window.changeWorkflow('Other'); });
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      show_model_picker:false, default:'openai', models:[{id:'gemini',label:'Gemini'}, {id:'openai',label:'OpenAI'}],
+    }}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('openai');
+    await expect(select).toHaveCount(0);
+    await page.locator('textarea').fill('Use the configured default');
+    await expect(send).toBeEnabled();
+
+    // An unavailable default must never fall back to the first available model.
+    await page.evaluate(() => window.changeWorkflow('Other'));
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      show_model_picker:false, default:null, models:[{id:'gemini',label:'Gemini'}, {id:'openai',label:'OpenAI'}],
+    }}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(page.getByText('Configure an available default AI model to continue.')).toBeVisible();
+    await expect(select).toHaveCount(0);
+    await expect(send).toBeDisabled();
+    assert.equal(await page.evaluate(() => window.selectedModel()), '');
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      show_model_picker:false, default:'openai', models:[{id:'gemini',label:'Gemini'}, {id:'openai',label:'OpenAI'}],
+    }}));
+    await page.getByRole('button', {name:'Reload models'}).click();
+    await expect.poll(() => page.evaluate(() => window.selectedModel())).toBe('openai');
+    await expect(send).toBeEnabled();
+
+    // An empty catalog with no prior choice retains the existing no-provider mode.
+    await page.evaluate(() => { window.changeChat('no-provider-review'); window.changeWorkflow('Other'); });
+    await page.unroute('**/api/studio/refinement/models');
+    await page.route('**/api/studio/refinement/models', route => route.fulfill({json:{
+      show_model_picker:false, default:null, models:[],
+    }}));
+    await page.evaluate(() => window.changeWorkflow('AppReview'));
+    await expect(page.getByText('No models available.')).toBeVisible();
+    await expect(send).toBeEnabled();
+    assert.equal(await page.evaluate(() => window.selectedModel()), '');
+
     // The same holds for a workflow chat's model, unless its saved choice is no longer listed.
     let singleCatalog = {default:'local:m1', selected:'retired:old-model', locked:false,
       models:[{id:'local:m1', label:'First model'}]};
+    let failSingleSave = false;
     const singlePath = '**/api/chats/model/app/Other/single-chat';
-    await page.route(singlePath, route => route.fulfill({json:singleCatalog}));
+    await page.route(singlePath, route => route.request().method() === 'PUT' && failSingleSave
+      ? route.fulfill({status:503}) : route.fulfill({json:singleCatalog}));
     // A hidden picker looks like a loading one, so wait for each reload to render.
     const reloadSingle = async () => {
       const loaded = page.waitForResponse(singlePath);
@@ -370,6 +414,20 @@ test('the AppReview composer lets the user select a model and preserves it acros
     singleCatalog = {...singleCatalog, models:[...singleCatalog.models, {id:'local:m2', label:'Second model'}]};
     await reloadSingle();
     await expect(select).toHaveValue('');
+    failSingleSave = true;
+    await page.locator('textarea').fill('Keep this until the model is confirmed');
+    await select.selectOption('local:m2');
+    await expect(page.getByText('Couldn’t confirm the model change.')).toBeVisible();
+    await expect(send).toBeDisabled();
+    singleCatalog = {...singleCatalog, show_model_picker:false};
+    failSingleSave = false;
+    await page.getByRole('button',{name:'Reload models'}).click();
+    await expect(select).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    singleCatalog = {...singleCatalog, locked:true, selected:'local:m2'};
+    await reloadSingle();
+    await expect(page.getByLabel('Run model: Second model')).toBeVisible();
+    await expect(select).toHaveCount(0);
     assert.deepEqual(errors, []);
   }
 });

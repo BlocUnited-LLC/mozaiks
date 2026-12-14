@@ -80,7 +80,8 @@ structured-output requirements.
 Open **AI model** in the workflow composer to select a model for subsequent
 replies. Reopening the conversation restores the selection. Choose **Workflow
 default** to use the runtime default again. The full chat page, `WorkflowChat`,
-and the inline or floating `MozaiksEmbed` widget use the same control. It
+and the inline or floating `MozaiksEmbed` widget use the same control when the
+serving app has not hidden it with `chat.show_model_picker`. It
 appears when two or more models are available, when the saved choice is no
 longer available, or when one model is available but it is neither the saved
 choice nor the workflow default. In that last case, select the available model
@@ -111,11 +112,12 @@ before the build opens. Project Documents, Settings, and the App Workbench offer
 the same choice when preparing a new edit. The selection applies to that edit.
 
 An embedded `WorkflowChat` can opt into `chooseRunModel`. Its composer offers
-the workspace's allowed and configured [Studio models](#studio-models).
-If the catalog supplies an available default, **Start** uses it. Gemini is
-the built-in default. When Gemini is unavailable and OpenAI is the only
-option, choose OpenAI before starting, unless the workspace or operator has
-already set OpenAI as the default. The authenticated start request carries
+the workspace's allowed and configured [Studio models](#studio-models) when the
+app's picker is visible. When hidden, it uses the effective configured default;
+if none is available, configure one before starting.
+Gemini is the built-in default. When the picker is visible and OpenAI is the
+only available model, choose it before starting if the workspace still
+defaults to Gemini. The authenticated start request carries
 the chosen model ID, and the runtime binds it before any agents execute. Refreshing or
 reconnecting displays that model in the composer. Starting a new conversation
 allows a new selection. Restore the configured provider if it becomes

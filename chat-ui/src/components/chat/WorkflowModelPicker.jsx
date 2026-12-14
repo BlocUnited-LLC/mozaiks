@@ -113,6 +113,7 @@ export function useWorkflowModelPicker({ api, appId, workflow, chatId, userId, d
     const label = selectedModel?.label || catalog.selected || defaultLabel;
     return { picker: label ? <span className="truncate px-2.5 text-xs text-muted-foreground" aria-label={`Run model: ${label}`}>{label}</span> : null, saving: false };
   }
+  if (catalog.show_model_picker === false) return { picker: null, saving };
   return {
     saving,
     picker: <ModelSelect value={catalog.selected || ''} disabled={disabled || saving} onChange={choose}
