@@ -960,8 +960,10 @@ For each context that applies to the target workflow:
 6. `templates` assets are materialized only for selected packs.
 
 Explicit launch values take precedence for writable projections. Protected
-keys must match the trusted registry. The provider uses one validated copy of
-each declaration for both kinds of projection and isolates mutable values.
+keys must match the trusted registry. The provider normally validates each
+declaration once for both projections and isolates mutable values. If YAML
+aliases are too deep to copy, it reads and validates the protected values
+independently before checking caller overrides.
 Independent launch admission and replay each read the current registry again
 so a removed or changed declaration takes effect on the next check.
 

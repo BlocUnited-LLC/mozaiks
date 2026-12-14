@@ -12,6 +12,7 @@ import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -158,7 +159,7 @@ def build_source_corpus_bundle(
                 end_line=symbol.end_line,
                 qualified_name=symbol.qualified_name,
                 parent=symbol.parent,
-                metadata=dict(symbol.metadata or {}),
+                metadata=deepcopy(symbol.metadata or {}),
             )
             entries.append(entry)
             symbol_index.append(entry)

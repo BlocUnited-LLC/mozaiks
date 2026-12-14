@@ -156,8 +156,6 @@ def test_build_context_does_not_project_to_unmapped_workflow(tmp_path: Path) -> 
 
 
 def test_launch_and_resume_read_each_registry_once_and_observe_changes(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
     from mozaiksai.core.data.persistence.persistence_manager import (
         _context_authority_policy_for_workflow,
     )
@@ -185,6 +183,28 @@ def test_launch_and_resume_read_each_registry_once_and_observe_changes(tmp_path:
 
         path.unlink()
         assert load_trusted_build_context(policy, build_context_root=root) == {}
+
+
+def test_launch_isolates_protected_aliases_too_deep_to_copy(tmp_path: Path) -> None:
+    path = tmp_path / "registry" / "context.yaml"
+    path.parent.mkdir()
+    path.write_text(
+        "context_id: registry\napplies_to_workflows: [AppGenerator]\nassets: []\n"
+        "values:\n  a0: &a0 []\n"
+        + "".join(f"  a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 600))
+        + "projections:\n  context_variables:\n"
+        "    provider_backed_capabilities: a599\n"
+        "    carry_forward_modules: a599\n",
+        encoding="utf-8",
+    )
+    context = merge_build_context(build_context_root=tmp_path, workflow_id="AppGenerator")
+    context["carry_forward_modules"][0].clear()
+    assert context["provider_backed_capabilities"][0]
+    with pytest.raises(BuildContextError, match="Untrusted override"):
+        merge_build_context(
+            build_context_root=tmp_path, workflow_id="AppGenerator",
+            context_variables={"provider_backed_capabilities": []},
+        )
 
 
 def test_writable_projection_cannot_mutate_protected_registry_values(tmp_path: Path) -> None:

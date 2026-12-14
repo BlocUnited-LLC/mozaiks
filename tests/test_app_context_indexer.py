@@ -112,6 +112,17 @@ def test_index_shares_only_redacted_parses_within_one_scan() -> None:
             assert indexed.app_context_graph == expected
 
 
+def test_corpus_symbol_mutation_does_not_change_the_indexed_graph() -> None:
+    indexed = index_file_map(
+        app_id="app", artifact_version_id="v1",
+        file_map={"src/app.py": "@require_login\ndef display(): return 0\n"},
+    )
+    decorators = indexed.source_corpus.symbols[0].metadata["decorators"]
+    assert decorators == ["require_login"]
+    decorators.clear()
+    assert any(node.metadata.get("decorators") == ["require_login"] for node in indexed.app_context_graph.nodes)
+
+
 def test_corpus_fallback_does_not_mask_graph_parser_failure() -> None:
     with patch.object(context_graph, "extract_source_syntax", side_effect=ValueError("parse error")):
         with pytest.raises(ValueError, match="parse error"):

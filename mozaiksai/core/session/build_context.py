@@ -393,6 +393,12 @@ def merge_build_context(
 
     policy = _context_authority_policy_for_workflow(workflow_id)
     contexts, trusted = _admit_build_context(policy, root)
+    # Writable projections may reference the same registry objects as protected keys.
+    try:
+        trusted = deepcopy(trusted)
+    except RecursionError:
+        # Admit deep YAML aliases independently before checking caller overrides.
+        trusted = load_trusted_build_context(policy, build_context_root=root)
     for key in policy.build_context_keys.intersection(merged):
         if key not in trusted or merged[key] != trusted[key]:
             raise BuildContextError(f"Untrusted override of protected build-context key {key!r}")
@@ -410,8 +416,7 @@ def merge_build_context(
         for key, value in projected.items():
             if key not in policy.build_context_keys and key not in merged:
                 merged[key] = value
-    # A writable projection can reference the same registry list as a protected key.
-    merged.update(deepcopy(trusted))
+    merged.update(trusted)
     return merged
 
 
