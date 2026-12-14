@@ -200,7 +200,7 @@ function WorkflowConversation({
         if (controller.signal.aborted) return;
         const models = Array.isArray(catalog?.models) ? catalog.models.filter(model => model?.id && model?.label) : [];
         const defaultModel = models.find(model => model.id === catalog.default)?.id || '';
-        setRunCatalog({models, defaultModel});
+        setRunCatalog({models, defaultModel, showModelPicker: catalog?.show_model_picker !== false});
         if (!models.length) setRunModelError('No models are available.');
       })
       .catch(() => { if (!controller.signal.aborted) setRunModelError('Could not load models.'); });
@@ -210,8 +210,15 @@ function WorkflowConversation({
   const workflowModel = useWorkflowModelPicker({ api: workflowApi, appId: resolvedAppId, userId, chatId, workflow, disabled: ended });
   const choosingRunModel = chooseRunModel && !chatId;
   const runModels = runCatalog?.models;
-  const runModel = chosenRunModel || runCatalog?.defaultModel || '';
-  const prestartPicker = runModels?.length === 1 && runCatalog.defaultModel ? (
+  const pickerHidden = runCatalog?.showModelPicker === false;
+  const runModel = pickerHidden ? runCatalog.defaultModel : chosenRunModel || runCatalog?.defaultModel || '';
+  const prestartPicker = pickerHidden && runModels?.length ? (
+    runModelError ? <span role="alert" className="text-xs text-destructive">{runModelError}</span>
+      : !runModel ? <span role="status" className="text-xs text-muted-foreground">
+        Configure an available default AI model to start this workflow.{' '}
+        <button type="button" className="underline" onClick={() => setModelLoadAttempt(value => value + 1)}>Reload models</button>
+      </span> : null
+  ) : runModels?.length === 1 && runCatalog.defaultModel ? (
     runModelError ? <span role="alert" className="text-xs text-destructive">{runModelError}</span> : null
   ) : runModels?.length ? (
     <div className="flex items-center gap-2">
@@ -657,6 +664,7 @@ function WorkflowConversation({
     modelPicker={choosingRunModel ? prestartPicker : workflowModel.picker}
     onStartWorkflow={choosingRunModel ? () => { if (runModel) { setRunModelError(''); setRequestedRunModel(runModel); } } : null}
     startWorkflowDisabled={!runModel || Boolean(requestedRunModel)}
+    startWorkflowPlaceholder={pickerHidden ? 'Start the workflow' : null}
     modelSaving={workflowModel.saving}
     chatTheme={chatTheme}
     overlayMode={Boolean(onClose)}

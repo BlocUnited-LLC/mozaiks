@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -68,6 +69,46 @@ async def test_default_identity_and_duplicate_provider_precedence(room, monkeypa
     assert catalog[default] is first
     assert list(catalog) == ["openai:shared", "anthropic:shared"]
     assert [m["label"] for m in (await chat.get_workflow_model(*room[1]))["models"]] == ["shared (openai)", "shared (anthropic)"]
+
+
+@pytest.mark.asyncio
+async def test_picker_visibility_follows_the_serving_app_bundle(room, monkeypatch, tmp_path):
+    coll, args = room
+    app_id, workflow, _, principal = args
+    hidden_app, existing_app = tmp_path / "hidden", tmp_path / "existing"
+    for app in (hidden_app, existing_app):
+        (app / "config").mkdir(parents=True)
+        (app / "app.json").write_text("{}", encoding="utf-8")
+    ai_path = hidden_app / "config" / "ai.json"
+    ai_path.write_text(json.dumps({"chat": {"show_model_picker": False}}), encoding="utf-8")
+    policy = studio_model_policy.StudioModelPolicy()
+    monkeypatch.setattr(studio_model_policy, "_load_policy", AsyncMock(return_value=(policy, False)))
+    monkeypatch.setattr(studio_model_policy, "_configured_models", lambda: {"gemini", "openai"})
+    coll.find_one.return_value = {"status": 0, "workflow_model": "openai:model-b"}
+    monkeypatch.setenv("PLATFORM_PATH", str(existing_app))
+    conversation = await chat.get_workflow_model(*args)
+    launch = await chat.get_workflow_run_model_options(app_id, workflow, principal)
+    assert "show_model_picker" not in conversation
+    assert "show_model_picker" not in launch
+
+    monkeypatch.setenv("PLATFORM_PATH", str(hidden_app))
+    assert await chat.get_workflow_model(*args) == {**conversation, "show_model_picker": False}
+    assert await chat.get_workflow_run_model_options(app_id, workflow, principal) == {
+        **launch, "show_model_picker": False,
+    }
+    assert "show_model_picker" not in await studio_model_policy.studio_model_options(principal, admin=True)
+    assert await chat.set_workflow_model(*args[:3], chat.WorkflowModelSelection(model="openai:model-b"), principal) == {
+        **conversation, "show_model_picker": False,
+    }
+    coll.update_one.assert_not_awaited()
+
+    coll.find_one.return_value = {"status": 0, "workflow_run_model": "openai"}
+    bound = await chat.get_workflow_model(*args)
+    assert (bound["locked"], bound["selected"], bound["show_model_picker"]) == (True, "openai", False)
+
+    for visible in (True, "false", 0):
+        ai_path.write_text(json.dumps({"chat": {"show_model_picker": visible}}), encoding="utf-8")
+        assert "show_model_picker" not in await chat.get_workflow_run_model_options(app_id, workflow, principal)
 
 
 @pytest.mark.asyncio

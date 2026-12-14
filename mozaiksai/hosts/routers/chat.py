@@ -30,6 +30,7 @@ from mozaiksai.core.auth.dependencies import (
 )
 from mozaiksai.core.chat_attachments.attachments import handle_chat_upload
 from mozaiksai.core.multitenant import build_app_scope_filter
+from mozaiksai.core.runtime.app.ai_config import chat_model_picker_metadata
 from mozaiksai.core.runtime.persistence.distributed_lock import (
     ChatLeaseLostError,
     ChatLockAuthorityUnavailableError,
@@ -336,6 +337,7 @@ async def _workflow_model_options(
     doc = await coll.find_one(scope, model_fields)
     if doc is None:
         raise HTTPException(404, "Workflow chat not found.")
+    picker_metadata = chat_model_picker_metadata()
     bound = (doc.get("run_build_binding") or {}).get("refinement_model")
     run_model = doc.get("workflow_run_model")
     if run_model is not None:
@@ -343,7 +345,7 @@ async def _workflow_model_options(
             raise HTTPException(409, "The model for this workflow run is already set.")
         return {
             "models": [{"id": run_model, "label": studio_model_label(run_model)}],
-            "default": run_model, "selected": run_model, "locked": True,
+            "default": run_model, "selected": run_model, "locked": True, **picker_metadata,
         }
     if bound is not None:
         if selection is not None:
@@ -352,7 +354,7 @@ async def _workflow_model_options(
         model_id = f"{provider['api_type']}:{provider['model']}"
         return {
             "models": [{"id": model_id, "label": provider["model"]}],
-            "default": model_id, "selected": model_id, "locked": True,
+            "default": model_id, "selected": model_id, "locked": True, **picker_metadata,
         }
 
     default, catalog = await workflow_model_catalog()
@@ -382,7 +384,7 @@ async def _workflow_model_options(
                 ):
                     raise HTTPException(409, "This workflow chat's model is fixed.")
                 if selected == current.get("workflow_model"):
-                    return {"models": options, "default": default, "selected": selected, "locked": False}
+                    return {"models": options, "default": default, "selected": selected, "locked": False, **picker_metadata}
                 transport = runtime_app.simple_transport
                 live = transport.get_live_ag2_workflow_run(chat_id) if transport else None
                 checkpoint = await model_change_checkpoint(MongoAG2KnowledgeStore(app_id=app_id, chat_id=chat_id), workflow_name)
@@ -410,7 +412,7 @@ async def _workflow_model_options(
             raise HTTPException(503, "Model selection is temporarily unavailable.") from exc
     return {
         "models": options,
-        "default": default, "selected": selected, "locked": False,
+        "default": default, "selected": selected, "locked": False, **picker_metadata,
     }
 
 

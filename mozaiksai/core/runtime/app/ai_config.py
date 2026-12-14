@@ -24,3 +24,11 @@ def load_runtime_ai_config(app_root: Path | None = None) -> dict[str, Any]:
         return {}
 
     return resolve_runtime_ai_config(data, app_root=resolved_app_root)
+
+
+def chat_model_picker_metadata() -> dict[str, bool]:
+    """Project the serving app's optional chat UI preference into a model catalog."""
+    chat = load_runtime_ai_config().get("chat")
+    if isinstance(chat, dict) and chat.get("show_model_picker") is False:
+        return {"show_model_picker": False}
+    return {}

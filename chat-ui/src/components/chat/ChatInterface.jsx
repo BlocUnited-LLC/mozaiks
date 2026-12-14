@@ -172,6 +172,7 @@ const ModernChatInterface = ({
   modelSaving = false,
   onStartWorkflow = null,
   startWorkflowDisabled = false,
+  startWorkflowPlaceholder = null,
   waitingForConnection = false,
   workflowHasChildren = false,
   conversationMode = 'workflow',
@@ -369,7 +370,7 @@ const ModernChatInterface = ({
     )
   );
   const composerPlaceholder = onStartWorkflow
-    ? (modelPicker ? 'Choose a model and start the workflow' : 'Start the workflow') : hasPendingHarnessDecision
+    ? (startWorkflowPlaceholder || (modelPicker ? 'Choose a model and start the workflow' : 'Start the workflow')) : hasPendingHarnessDecision
     ? 'Choose an action to continue...'
     : (pendingComposerInputToolCall || pendingComposerReply)
       ? 'Reply to continue the workflow...'

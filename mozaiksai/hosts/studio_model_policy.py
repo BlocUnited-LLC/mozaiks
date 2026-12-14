@@ -13,6 +13,7 @@ from mozaiksai.core.adapters.llm_fallback import resolve_configured_provider_key
 from mozaiksai.core.auth.dependencies import UserPrincipal
 from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, PlatformCollections
+from mozaiksai.core.runtime.app.ai_config import chat_model_picker_metadata
 from mozaiksai.core.secrets import SecretResolutionError
 from mozaiksai.core.session.build_binding import RefinementModel
 from mozaiksai.core.session.studio_models import studio_model_spec
@@ -103,7 +104,11 @@ async def studio_model_options(principal: UserPrincipal, *, admin: bool = False)
                 for model in _MODEL_IDS
             ],
         }
-    return {"default": default, "models": [{"id": model, "label": studio_model_label(model)} for model in available]}
+    return {
+        "default": default,
+        "models": [{"id": model, "label": studio_model_label(model)} for model in available],
+        **chat_model_picker_metadata(),
+    }
 
 
 async def select_studio_model(

@@ -371,7 +371,8 @@ const ChatPage = () => {
   const appCatalog = refinementCatalog?.appId === appId ? refinementCatalog : null;
   const refinementModels = appCatalog?.models;
   const chosenRefinementModel = refinementChoices.get(refinementScope);
-  const refinementModel = chosenRefinementModel
+  const refinementPickerHidden = appCatalog?.showModelPicker === false;
+  const refinementModel = refinementPickerHidden ? appCatalog.defaultModel : chosenRefinementModel
     ? refinementModels?.find(model => model.id === chosenRefinementModel)?.id || ''
     : appCatalog?.defaultModel || '';
   const [boundChatModels, setBoundChatModels] = useState(() => new Map());
@@ -393,7 +394,7 @@ const ChatPage = () => {
         if (!Array.isArray(policy?.models)) throw new Error('Invalid refinement model catalog.');
         const models = policy.models;
         const defaultModel = models.find(model => model.id === policy?.default)?.id || '';
-        setRefinementCatalog({appId, models, defaultModel});
+        setRefinementCatalog({appId, models, defaultModel, showModelPicker: policy?.show_model_picker !== false});
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -429,8 +430,8 @@ const ChatPage = () => {
   const needsRefinementChoice = Boolean(chosenRefinementModel || refinementModels?.length);
   const waitingForRefinementModel = showRefinementModelPicker
     && (!appCatalog || appCatalog.failed || (needsRefinementChoice && !refinementModel));
-  const showRefinementChoices = refinementModels?.length > 1
-    || (refinementModels?.length === 1 && (!appCatalog.defaultModel || !refinementModel));
+  const showRefinementChoices = !refinementPickerHidden && (refinementModels?.length > 1
+    || (refinementModels?.length === 1 && (!appCatalog.defaultModel || !refinementModel)));
   const refinementModelPicker = showRefinementModelPicker && showRefinementChoices ? (
     <ModelSelect
       value={refinementModel}
@@ -445,8 +446,13 @@ const ChatPage = () => {
       {appCatalog.failed ? 'Could not load models.' : 'No models available.'}{' '}
       <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
     </span>
-  ) : showRefinementModelPicker && refinementModels?.length === 1 ? (
-    // The only available model is the configured default.
+  ) : showRefinementModelPicker && refinementPickerHidden && !refinementModel ? (
+    <span role="status" className="text-xs text-muted-foreground">
+      Configure an available default AI model to continue.{' '}
+      <button type="button" className="underline" onClick={() => setRefinementModelsAttempt(value => value + 1)}>Reload models</button>
+    </span>
+  ) : showRefinementModelPicker && (refinementPickerHidden || refinementModels?.length === 1) ? (
+    // No editable choice is needed when the configured default applies.
     null
   ) : loadingRunModelLabels ? (
     <span role="status" className="text-xs text-muted-foreground">Loading model…</span>

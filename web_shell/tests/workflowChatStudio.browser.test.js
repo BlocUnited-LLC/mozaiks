@@ -292,6 +292,38 @@ test('an empty model catalog cannot start a run', async t => {
   assert.equal(await page.evaluate(() => window.starts.length), 0);
 });
 
+test('a hidden run picker binds the configured default and keeps the locked label', async t => {
+  const {page,errors} = await startWorkflowFixture(t, {
+    localCanvas:true, chooseRunModel:true, modelCatalog:{show_model_picker:false, default:'openai',
+      models:[{id:'gemini',label:'Gemini'},{id:'openai',label:'OpenAI'}]},
+  });
+  const start = page.getByRole('button', {name:'Start', exact:true});
+  await expect(start).toBeEnabled();
+  await expect(page.getByRole('combobox', {name:'AI model'})).toHaveCount(0);
+  assert.equal(await page.evaluate(() => window.starts.length), 0);
+  await start.click();
+  await expect(page.getByLabel('Run model: OpenAI')).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => window.starts.map(call => call.options.runModel)), ['openai']);
+  assert.deepEqual(errors, []);
+});
+
+test('a hidden run picker cannot start without an available configured default', async t => {
+  const modelCatalog = {show_model_picker:false, default:'unavailable',
+    models:[{id:'gemini',label:'Gemini'},{id:'openai',label:'OpenAI'}]};
+  const {page} = await startWorkflowFixture(t, {
+    localCanvas:true, chooseRunModel:true, modelCatalog,
+  });
+  await expect(page.getByText('Configure an available default AI model to start this workflow.')).toBeVisible();
+  await expect(page.getByPlaceholder('Start the workflow')).toBeVisible();
+  await expect(page.getByRole('combobox', {name:'AI model'})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Start', exact:true})).toBeDisabled();
+  assert.equal(await page.evaluate(() => window.starts.length), 0);
+  modelCatalog.default = 'gemini';
+  await page.getByRole('button', {name:'Reload models'}).click();
+  await expect(page.getByRole('button', {name:'Start', exact:true})).toBeEnabled();
+  await expect(page.getByRole('combobox', {name:'AI model'})).toHaveCount(0);
+});
+
 test('an OpenAI-only catalog without a default waits for explicit workflow selection', async t => {
   const {page,errors} = await startWorkflowFixture(t, {
     localCanvas:true, chooseRunModel:true, modelCatalog:{default:null, models:[{id:'openai',label:'OpenAI'}]},
