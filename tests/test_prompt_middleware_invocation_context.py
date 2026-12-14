@@ -30,7 +30,11 @@ def test_worker_references_only_declared_mirrors_and_keeps_typed_hooks_and_templ
             variables={**variables, "current_task_batch_id": batch},
             dependencies={TaskBatchEnvelope: envelope}, prompt=[],
         )
-        return asyncio.run(runner._run_prompt_middleware(call))
+
+        async def receive(_events, run):
+            return run.prompt[0]
+
+        return asyncio.run(runner.on_llm_call(receive, [], call))
 
     message = render()
     assert "See current_task" in message and "page.yaml" not in message
@@ -113,7 +117,7 @@ def test_prompt_hooks_receive_task_scoped_variables_without_mutating_workflow_st
     )
 
     prompt = asyncio.run(
-        runner._run_prompt_middleware(SimpleNamespace(variables=task_context, prompt=[], dependencies={}))
+        runner._run_prompt_middleware(SimpleNamespace(variables=task_context, prompt=[]))
     )
 
     assert "final artifact inventory, not a request to author every file" in prompt
