@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 import pytest
-from pydantic import BaseModel, ValidationError, create_model
+from ag2.response import ResponseSchema
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from mozaiksai.core.workflow.outputs import structured
 
@@ -51,6 +52,35 @@ def isolated_caches():
         for cache, prior in zip(caches, saved, strict=True):
             cache.clear()
             cache.update(prior)
+
+
+def test_ag2_native_omits_only_generated_field_labels():
+    class Page(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        title: str = Field(description="Visible heading on the generated page.")
+        source_code: str | None
+
+    class Bundle(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        pages: list[Page]
+
+    original = ResponseSchema(Bundle)
+    expected = copy.deepcopy(original.json_schema)
+    assert expected["properties"]["pages"].pop("title") == "Pages"
+    fields = expected["$defs"]["Page"]["properties"]
+    assert fields["title"].pop("title") == "Title"
+    assert fields["source_code"].pop("title") == "Source Code"
+
+    wire = structured.get_provider_response_model(Bundle)
+    sent = ResponseSchema(wire)
+    assert sent.name == original.name == "Bundle"
+    assert sent.json_schema == expected
+    assert ResponseSchema(Bundle).json_schema == original.json_schema
+    value = {"pages": [{"title": "Inbox", "source_code": None}]}
+    assert wire.model_validate(value).model_dump() == value
+    for page in ({"title": "Inbox"}, {"title": "Inbox", "source_code": None, "extra": True}):
+        with pytest.raises(ValidationError):
+            wire.model_validate({"pages": [page]})
 
 
 def test_canonical_compilation_never_invokes_provider_schema_patch(monkeypatch):

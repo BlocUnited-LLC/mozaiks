@@ -255,6 +255,13 @@ def _strictify_response_annotation(annotation: Any) -> Any:
     return annotation
 
 
+def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
+    """Drop only the label Pydantic derives from a strict wire field's own name."""
+    for name, field in schema.get("properties", {}).items():
+        if field.get("title") == name.title().replace("_", " ").strip():
+            del field["title"]
+
+
 def get_provider_response_model(model_cls: type[BaseModel]) -> type[BaseModel]:
     """Build/cache the OpenAI wire model without changing its acceptance model.
 
@@ -285,9 +292,10 @@ def get_provider_response_model(model_cls: type[BaseModel]) -> type[BaseModel]:
     # honor the same claim. Otherwise a permissive provider-side parse becomes
     # the first lossy normalization: extras are stripped before the exact
     # runtime acceptance model ever sees the original candidate.
-    strict_model = create_model(
-        model_cls.__name__, __config__=ConfigDict(extra="forbid"), **fields
-    )  # type: ignore[call-overload]
+    # AG2 builds the request through TypeAdapter, bypassing model_json_schema.
+    # Keep the model title for AG2's response name and every authored description.
+    config = ConfigDict(extra="forbid", json_schema_extra=_omit_generated_field_titles)
+    strict_model = create_model(model_cls.__name__, __config__=config, **fields)  # type: ignore[call-overload]
     _patch_model_schema(strict_model)
     _provider_response_model_cache[model_cls] = strict_model
     return strict_model

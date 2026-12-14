@@ -30,6 +30,7 @@
 # ==============================================================================
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -140,9 +141,20 @@ def resolve_structured_output_mode(llm_config: Mapping[str, Any] | None = None) 
 def response_schema_to_ag2(response_schema: Any, llm_config: Mapping[str, Any] | None) -> Any:
     """Select AG2's transport without changing the model or its local validation."""
     if resolve_structured_output_mode(llm_config) == "prompted":
-        from ag2.response import PromptedSchema
+        from ag2.response import PromptedSchema, ResponseSchema
 
-        return PromptedSchema(response_schema)
+        inner = ResponseSchema.ensure_schema(response_schema)
+        prompted = PromptedSchema(inner)
+        if inner.json_schema:
+            # AG2 renders indented JSON by default. Keep its validator and
+            # instruction text, changing only whitespace outside JSON strings.
+            body = json.dumps(inner.json_schema, separators=(",", ":"))
+            prompted.system_prompt = (
+                "You must respond with valid JSON that conforms to the following JSON schema:\n"
+                f"```json\n{body}\n```\n"
+                "Do not include any text, markdown formatting, or explanation outside the JSON object."
+            )
+        return prompted
     return response_schema
 
 # ---------------------------------------------------------------------------
