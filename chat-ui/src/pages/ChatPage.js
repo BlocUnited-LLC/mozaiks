@@ -6593,6 +6593,7 @@ const ChatPage = () => {
 
   return (
     <div
+      data-chat-workspace=""
       className="relative flex flex-col h-screen min-h-screen overflow-hidden"
       style={chatPageShellStyle}
     >
