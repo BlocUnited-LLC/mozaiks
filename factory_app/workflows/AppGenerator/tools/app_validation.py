@@ -69,6 +69,7 @@ from factory_app.workflows.AppGenerator.tools.workflow_result_writes import work
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
+from mozaiksai.core.runtime.app.module_loader import is_handler_method_name, module_diagnostic_path
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
     resolve_app_validation_strategy,
@@ -662,7 +663,7 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             "missing_handler_methods": [],
         }
 
-        if not module_id:
+        if not module_id or module_id != PurePosixPath(module_yaml_path).parts[1]:
             failed_tests.append(
                 {
                     "test": "module_id_required",
@@ -687,7 +688,8 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             continue
 
         handler_module, class_name = [part.strip() for part in handler.split(":", 1)]
-        if not handler_module.startswith("backend.") or not class_name:
+        handler_path = module_diagnostic_path(module_id, handler_module.replace(".", "/") + ".py")
+        if not handler_module.startswith("backend.") or not class_name or not handler_path:
             failed_tests.append(
                 {
                     "test": "module_handler_entrypoint",
@@ -699,14 +701,16 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             module_reports.append(module_report)
             continue
 
-        handler_rel = handler_module.replace(".", "/") + ".py"
-        handler_path = f"modules/{module_id}/{handler_rel}"
         handler_tree = parsed_backend.get(handler_path)
         if handler_tree is None:
+            if handler_path in files:
+                # The syntax diagnostic already identifies the implementation that failed to parse.
+                module_reports.append(module_report)
+                continue
             failed_tests.append(
                 {
                     "test": "module_handler_file_exists",
-                    "path": module_yaml_path,
+                    "path": handler_path,
                     "error": f"{module_yaml_path} declares handler {handler!r}, but {handler_path} was not generated.",
                     "fix_suggestion": f"Generate {handler_path} with class {class_name} and every declared action handler method.",
                 }
@@ -749,6 +753,17 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                         "fix_suggestion": "Set handler_method to the method implemented on the module handler class.",
                     }
                 )
+                continue
+            if not is_handler_method_name(handler_method):
+                failed_tests.append({
+                    "test": "module_action_handler_method_invalid",
+                    "path": module_yaml_path,
+                    "error": (
+                        f"{module_yaml_path} action {action_id!r} declares invalid "
+                        f"handler_method {handler_method!r}."
+                    ),
+                    "fix_suggestion": "Set handler_method to a valid Python method name on the handler class.",
+                })
                 continue
             method_node = methods.get(handler_method)
             if method_node is None:

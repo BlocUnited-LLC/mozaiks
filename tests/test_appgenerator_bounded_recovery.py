@@ -7,6 +7,7 @@ from collections import Counter
 from copy import deepcopy
 
 import pytest
+import yaml
 
 from factory_app.workflows.AppGenerator.tools.app_build_plan import app_build_plan
 from factory_app.workflows.AppGenerator.tools.app_validation import run_app_bundle_acceptance_gate
@@ -29,7 +30,28 @@ from tests.test_appplan_materialization_acceptance import (
 )
 
 
-def _fixture(monkeypatch, *, correction="valid", bad_manifest=False):
+def _invalid_manifest(content, defect):
+    manifest = yaml.safe_load(content)
+    action = next(row for row in manifest["actions"] if row["id"] == "view_report")
+    if defect == "class":
+        manifest["module"]["handler"] += " small?"
+    elif defect == "method":
+        action["handler_method"] += " small?"
+    else:
+        assert defect == "filter"
+        action["input_schema"] = {
+            "type": "object", "required": ["category"],
+            "properties": {
+                "page": {"type": "integer"}, "page_size": {"type": "integer"},
+                "search": {"type": "string"}, "category": {"type": "string"},
+            },
+        }
+        action["output_schema"]["properties"]["total"] = {"type": "integer"}
+        action["output_schema"]["required"] = ["reports", "total"]
+    return yaml.safe_dump(manifest, sort_keys=False)
+
+
+def _fixture(monkeypatch, *, correction="valid", bad_manifest=None):
     context = ContextVariablesBridge(factory_context({
         **_approved_context_values(),
         "app_id": "generated-saas-plan", "app_name": "Generated SaaS Plan",
@@ -74,7 +96,7 @@ def _fixture(monkeypatch, *, correction="valid", bad_manifest=False):
         if bad_manifest:
             if request.task_id == "task_reports_module" and counts[request.task_id] == 1:
                 manifest = next(f for f in output["code_files"] if f["filename"] == "modules/reports/module.yaml")
-                manifest["content"] = manifest["content"].replace("backend.handler:ReportsModule", "backend.handler:ReportsModule small?")
+                manifest["content"] = _invalid_manifest(manifest["content"], bad_manifest)
         elif request.task_id == "task_reports_services" and (counts[request.task_id] == 1 or correction == "invalid"):
             output["code_files"].append({
                 "filename": "modules/reports/backend/schemas.py", "content": "class ForeignServiceSchema: pass\n",
@@ -85,17 +107,37 @@ def _fixture(monkeypatch, *, correction="valid", bad_manifest=False):
     return context, execute, counts, checkpoints, calls
 
 
+async def _check_reassembled_bundle(context):
+    files = _file_map(await assemble_app_tasks(context_variables=context))
+    files.update(_file_map(await save_auth_scaffold(context_variables=context)))
+    compose_bundle_auth_routes(files)
+    gate = await run_app_bundle_acceptance_gate(files=files, context_variables=context)
+    assert gate["status"] == "pending", gate
+    assert gate["validation_evidence"]["failed"] == []
+    assert gate["validation_evidence"]["skipped"] == ["app_runtime_load_worker", "app_runtime_smoke"]
+    assert gate["functional_completeness"]["passed"] is True
+    return files
+
+
 @pytest.mark.asyncio
-async def test_invalid_handler_retries_only_manifest_owner_before_releasing_dependents(monkeypatch):
-    context, execute, counts, _, calls = _fixture(monkeypatch, bad_manifest=True)
+@pytest.mark.parametrize(("defect", "expected_error", "marker"), [
+    ("class", "backend.handler:ClassName", "ReportsModule small?"),
+    ("method", "valid Python method name", "view_report small?"),
+    ("filter", "cannot supply required inputs: category", "category"),
+])
+async def test_invalid_contract_retries_only_manifest_owner_before_releasing_dependents(
+    monkeypatch, defect, expected_error, marker,
+):
+    context, execute, counts, _, calls = _fixture(monkeypatch, bad_manifest=defect)
     await execute("AppPlanAgent")
     root = "task_reports_module"
     before = deepcopy(detach(context.get("app_task_batch_results")))
     failures = before["_failed"]
     assert failures[root]["failure_kind"] == "output_rejected"
-    assert "modules/reports/module.yaml" in failures[root]["error"]
-    assert "backend.handler:ClassName" in failures[root]["error"]
-    assert "ReportsModule small?" in str(failures[root]["rejected_output"])
+    source = "reports/view_report" if defect == "filter" else "modules/reports/module.yaml"
+    assert source in failures[root]["error"]
+    assert expected_error in failures[root]["error"]
+    assert marker in str(failures[root]["rejected_output"])
     blocked = set(failures) - {root}
     assert {"task_reports_services", "task_report_pages"} <= blocked
     assert all(failures[key]["failure_kind"] == "dependency_blocked" and counts[key] == 0 for key in blocked)
@@ -110,10 +152,13 @@ async def test_invalid_handler_retries_only_manifest_owner_before_releasing_depe
     after = detach(context.get("app_task_batch_results"))
     assert counts == Counter({root: 2, **dict.fromkeys(blocked | set(retained), 1)})
     assert all(after[key] == value for key, value in retained.items())
+    for task_id in retained:
+        assert after["_meta"]["accepted_output_digests"][task_id] == before["_meta"]["accepted_output_digests"][task_id]
     assert failures[root]["error"] in [call for call in calls if call.task_id == root][1].prompt
     service = next(call for call in calls if call.task_id == "task_reports_services")
     manifest = str(service.context_variables["dependency_task_outputs"][root])
-    assert "backend.handler:ReportsModule" in manifest and "small?" not in manifest
+    assert "backend.handler:ReportsModule" in manifest and marker not in manifest
+    await _check_reassembled_bundle(context)
 
 
 @pytest.mark.asyncio
@@ -152,14 +197,7 @@ async def test_failed_service_correction_releases_page_and_passes_complete_app_a
                for output in corrected_call.context_variables["dependency_task_outputs"].values()
                for item in output.get("code_files", []))
 
-    files = _file_map(await assemble_app_tasks(context_variables=context))
-    files.update(_file_map(await save_auth_scaffold(context_variables=context)))
-    compose_bundle_auth_routes(files)
-    gate = await run_app_bundle_acceptance_gate(files=files, context_variables=context)
-    assert gate["status"] == "pending", gate
-    assert gate["validation_evidence"]["failed"] == []
-    assert gate["validation_evidence"]["skipped"] == ["app_runtime_load_worker", "app_runtime_smoke"]
-    assert gate["functional_completeness"]["passed"] is True
+    files = await _check_reassembled_bundle(context)
     assert "ForeignServiceSchema" not in files["modules/reports/backend/schemas.py"]
 
     # Explicit final snapshot validation cannot refill an omitted page from stale context.

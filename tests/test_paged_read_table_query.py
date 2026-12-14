@@ -31,12 +31,12 @@ ROWS_AND_TOTAL = {"rows": "array", "total": "integer"}
 PAGED = {"page": "integer", "page_size": "integer"}
 
 
-def _with_read(inputs, outputs=ROWS_AND_TOTAL, required=None):
+def _with_read(inputs, outputs=ROWS_AND_TOTAL, required=None, *, required_inputs=()):
     candidate = _candidate()
     candidate["module_contract"]["module_yaml"]["actions"].append({
         "id": "list_my_reservations", "handler_method": "list_my_reservations", "api_surface": None,
         "permissions": None, "emits": [], "ask_context_safe": False,
-        "input_schema": _typed(inputs, set()),
+        "input_schema": _typed(inputs, set(required_inputs)),
         "output_schema": _typed(outputs, set(outputs) if required is None else required),
     })
     return candidate
@@ -68,6 +68,36 @@ def test_a_planned_table_read_with_the_table_query_closes():
     assert "list_my_reservations" in _actions(closed)
     # Code-built list reads already take the whole query.
     assert paged_read_query_error(_actions(closed)["list_borrow_requests"]) is None
+
+
+@pytest.mark.parametrize("primitive", ["DataTable", "ResourceTable"])
+def test_required_filters_fail_at_the_owning_module_contract(primitive):
+    inputs = {**PAGED, "search": "string", "status": "string", "category": "string"}
+    candidate = _with_read(inputs, required_inputs=inputs)
+    with pytest.raises(ValueError) as refused:
+        close_module_actions(candidate, **_planned(primitive))
+
+    message = str(refused.value)
+    assert "borrowing/list_my_reservations:" in message
+    assert "cannot supply required inputs: category, status" in message
+    assert "Preserve approved filters and access restrictions" in message
+    assert _actions(candidate)["list_my_reservations"]["input_schema"] == _typed(inputs, set(inputs))
+
+
+@pytest.mark.parametrize("case", ["optional filter", "custom React page", "different action"])
+def test_filter_contracts_the_table_does_not_constrain_are_preserved(case):
+    inputs = {**PAGED, "search": "string", "category": "string"}
+    required = set(inputs)
+    args = _planned()
+    if case == "optional filter":
+        required.remove("category")
+    elif case == "custom React page":
+        args["app_build_plan"]["pages"][0]["ui_surface"] = "custom_react_page"
+    else:
+        args = _planned(action="list_borrow_requests")
+
+    closed = close_module_actions(_with_read(inputs, required_inputs=required), **args)
+    assert _actions(closed)["list_my_reservations"]["input_schema"] == _typed(inputs, required)
 
 
 @pytest.mark.parametrize("case", [
@@ -124,6 +154,11 @@ def test_json_schema_envelopes_are_read_too():
     action["output_schema"]["properties"]["data"]["required"] = ["items", "total"]
     action["input_schema"]["properties"]["search"] = {"type": "string"}
     assert paged_read_query_error(action) is None
+    action["input_schema"]["properties"]["category"] = {"type": "string"}
+    assert paged_read_query_error(action) is None
+    action["input_schema"]["required"] = ["category", "owner_id"]
+    # A JSON Schema can require owner_id even if it isn't in properties.
+    assert "cannot supply required inputs: category, owner_id" in paged_read_query_error(action)
 
 
 def test_the_table_rule_and_the_contract_rule_share_one_query():
