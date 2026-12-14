@@ -1,17 +1,5 @@
-"""
-Pure helper unit tests for:
-  factory_app/workflows/AppGenerator/tools/app_backend_admin_codegen.py
-  factory_app/workflows/AppGenerator/tools/app_backend_admin_contract.py
+"""Pure helper unit tests for app_backend_admin_contract.py.
 
-Covers (app_backend_admin_codegen.py):
-  _indent_block:
-    - empty string → ""
-    - single line → indented
-    - multi-line → each line indented
-    - blank lines NOT indented (preserved as empty)
-    - zero spaces → unchanged
-
-Covers (app_backend_admin_contract.py):
   _required_text:
     - non-empty string → stripped value
     - None → ValueError
@@ -35,7 +23,6 @@ from __future__ import annotations
 
 import pytest
 
-from factory_app.workflows.AppGenerator.tools.app_backend_admin_codegen import _indent_block
 from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import (
     _optional_text,
     _required_text,
@@ -43,46 +30,7 @@ from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import 
 )
 
 # ---------------------------------------------------------------------------
-# 1. _indent_block
-# ---------------------------------------------------------------------------
-
-class TestIndentBlock:
-    def test_empty_string_returns_empty(self):
-        assert _indent_block("", 4) == ""
-
-    def test_single_line_indented(self):
-        result = _indent_block("hello", 4)
-        assert result == "    hello"
-
-    def test_multi_line_each_indented(self):
-        text = "line1\nline2\nline3"
-        result = _indent_block(text, 2)
-        lines = result.split("\n")
-        assert lines[0] == "  line1"
-        assert lines[1] == "  line2"
-        assert lines[2] == "  line3"
-
-    def test_blank_lines_not_indented(self):
-        # Blank lines preserved without adding spaces
-        text = "line1\n\nline3"
-        result = _indent_block(text, 4)
-        lines = result.split("\n")
-        assert lines[0] == "    line1"
-        assert lines[1] == ""  # blank line stays blank
-        assert lines[2] == "    line3"
-
-    def test_zero_spaces_unchanged(self):
-        result = _indent_block("hello world", 0)
-        assert result == "hello world"
-
-    def test_preserves_leading_indentation_in_content(self):
-        text = "  already_indented"
-        result = _indent_block(text, 4)
-        assert result == "      already_indented"
-
-
-# ---------------------------------------------------------------------------
-# 2. _required_text (admin_contract.py)
+# _required_text (admin_contract.py)
 # ---------------------------------------------------------------------------
 
 class TestRequiredTextAdminContract:
@@ -106,7 +54,7 @@ class TestRequiredTextAdminContract:
 
 
 # ---------------------------------------------------------------------------
-# 3. _optional_text (admin_contract.py)
+# _optional_text (admin_contract.py)
 # ---------------------------------------------------------------------------
 
 class TestOptionalTextAdminContract:
@@ -127,7 +75,7 @@ class TestOptionalTextAdminContract:
 
 
 # ---------------------------------------------------------------------------
-# 4. _string_list (admin_contract.py — raises on non-list)
+# _string_list (admin_contract.py — raises on non-list)
 # ---------------------------------------------------------------------------
 
 class TestStringListAdminContract:

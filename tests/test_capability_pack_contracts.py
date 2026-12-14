@@ -617,7 +617,7 @@ def test_app_build_plan_tool_rejects_split_admin_api_with_wrong_task_type() -> N
                         "initial_agent": "ControllerAgent",
                         "description": "Generate split admin API.",
                         "initial_message": "Generate split admin API.",
-                        "owned_paths": ["backend/admin_config.py", "services/routes/admin.py"],
+                        "owned_paths": ["services/admin_config.py", "services/routes/admin.py"],
                         "depends_on": [],
                         "acceptance_criteria": ["Admin config route exists"],
                     }

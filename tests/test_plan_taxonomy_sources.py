@@ -36,6 +36,7 @@ from mozaiksai.core.semantics.plan_authority import (
     validate_compilation_plan_against_authority,
 )
 from tests.service_package_marker_migration_helpers import (
+    POST_RUNTIME_ADMISSION_PATHS,
     registry_before_runtime_admission,
     registry_without_families,
 )
@@ -245,7 +246,7 @@ def test_every_preexisting_corpus_unit_keeps_exact_bytes_and_identity() -> None:
     graph, payloads = _corpus_graph()
     historical = derive_compilation_plan(
         graph=graph, payloads=payloads,
-        registry=registry_without_families(".dockerignore", registry=registry_before_runtime_admission()),
+        registry=registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=registry_before_runtime_admission()),
     )
     rows = [
         {

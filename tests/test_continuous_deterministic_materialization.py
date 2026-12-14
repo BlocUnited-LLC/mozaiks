@@ -234,70 +234,66 @@ def _plan_payload() -> dict[str, Any]:
 
 
 def _typed_task_outputs(models: dict[str, type]) -> dict[str, dict[str, Any]]:
+    empty_object = {"type": "object", "description": None, "items_type": None, "properties": []}
+    event = "domain.reports.report_viewed"
     config_output = models["ConfigMiddlewareOutput"].model_validate(
         {
             "mode": "module_contract_bundle",
-            "module_contract": None,
             "service_foundation_bundle": None,
-            "code_files": [
-                {
-                    "filename": "modules/reports/module.yaml",
-                    "content": (
-                        "schema_version: mozaiks.module.v1\n"
-                        "module:\n"
-                        "  id: reports\n"
-                        "  display_name: Reports\n"
-                        "  version: 1.0.0\n"
-                        "  handler: backend.handler:ReportsModule\n"
-                        "actions:\n"
-                        "  - id: list_reports\n"
-                        "    description: List operational reports.\n"
-                        "    handler_method: list_reports\n"
-                        "    emits: [domain.reports.report_viewed]\n"
-                        "    input_schema: {type: object, properties: {}}\n"
-                        "    output_schema:\n"
-                        "      type: object\n"
-                        "      properties:\n"
-                        "        reports:\n"
-                        "          type: array\n"
-                        "          items:\n"
-                        "            type: object\n"
-                        "            properties:\n"
-                        "              id: {type: string}\n"
-                        "              title: {type: string}\n"
-                        "              status: {type: string}\n"
-                        "capabilities:\n"
-                        "  - capability_id: reports.view\n"
-                        "    kind: action\n"
-                        "    target: list_reports\n"
-                        "    title: View reports\n"
-                    ),
+            "module_contract": {
+                "module_id": "reports",
+                "module_yaml": {
+                    "schema_version": "mozaiks.module.v1",
+                    "module": {
+                        "id": "reports", "display_name": "Reports", "version": "1.0.0",
+                        "type": "standard", "description": "Operational reports.",
+                        "owner": "app", "visibility": "internal", "handler": "backend.handler:ReportsModule",
+                    },
+                    "permissions": [],
+                    "actions": [{
+                        "id": "list_reports", "description": "List operational reports.",
+                        "handler_method": "list_reports", "emits": [event], "permissions": [],
+                        "input_schema": empty_object,
+                        "output_schema": {
+                            **empty_object,
+                            "properties": [{
+                                "name": "reports", "type": "array", "items_type": "object",
+                                "description": None, "required": False, "enum_values": [],
+                                "items_properties": [
+                                    {"name": name, "type": "string", "description": None,
+                                     "items_type": None, "required": False, "enum_values": []}
+                                    for name in ("id", "title", "status")
+                                ],
+                            }],
+                        },
+                    }],
+                    "capabilities": [{
+                        "capability_id": "reports.view", "kind": "action", "target": "list_reports",
+                        "title": "View reports", "permissions": [], "input_schema": None,
+                    }],
                 },
-                {
-                    "filename": "modules/reports/contracts/events.yaml",
-                    "content": (
-                        "schema_version: mozaiks.events.v1\n"
-                        "events:\n"
-                        "  - type: domain.reports.report_viewed\n"
-                        "    version: 1\n"
-                        "    description: A report list was viewed.\n"
-                        "    producer: reports\n"
-                        "    payload_schema: {type: object, properties: {}}\n"
-                    ),
+                "events_yaml": {
+                    "schema_version": "mozaiks.events.v1",
+                    "events": [{
+                        "type": event, "version": 1, "description": "A report list was viewed.",
+                        "producer": "reports", "payload_schema": empty_object,
+                    }],
                 },
-                {
-                    "filename": "modules/reports/contracts/reactions.yaml",
-                    "content": (
-                        "schema_version: mozaiks.reactions.v1\n"
-                        "reactions:\n"
-                        "  - id: record_report_view\n"
-                        "    event_type: domain.reports.report_viewed\n"
-                        "    target:\n"
-                        "      kind: handler\n"
-                        "      handler_method: record_report_view\n"
-                    ),
+                "reactions_yaml": {
+                    "schema_version": "mozaiks.reactions.v1",
+                    "reactions": [{
+                        "id": "record_report_view", "event_type": event,
+                        "target": {
+                            "kind": "handler", "handler_method": "record_report_view",
+                            "capability_id": None, "notification_id": None,
+                        },
+                        "idempotency_key": "report-view:{event.id}", "permissions": [],
+                    }],
                 },
-            ],
+                "fixtures_yaml": None, "notifications_yaml": None, "settings_yaml": None,
+                "admin_yaml": None, "profile_yaml": None, "relationships_yaml": None,
+                "runtime_extensions_yaml": None, "python_stubs": [], "js_stubs": [],
+            },
             "deleted_files": None,
             "agent_message": "Materialized reports contracts.",
         }
@@ -312,7 +308,6 @@ def _typed_task_outputs(models: dict[str, type]) -> dict[str, dict[str, Any]]:
                     "content": "from typing import TypedDict\n\nclass Report(TypedDict):\n    id: str\n    title: str\n    status: str\n",
                 }
             ],
-            "code_files": [],
             "agent_message": "Materialized report schemas.",
         }
     )

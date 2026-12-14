@@ -6,11 +6,14 @@ from typing import get_args
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from factory_app.workflows.AppGenerator.tools.assembly_phase import _merge_code_files
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     extract_code_file_map_from_payload as extract_appgenerator_code_file_map,
 )
+from factory_app.workflows.AppGenerator.tools.code_file_utils import save_generated_code
+from factory_app.workflows.AppGenerator.tools.save_admin_registry import save_admin_registry
 from mozaiksai.core.runtime.app.module_loader import (
     ModuleDefinition,
     ModuleReactionsManifest,
@@ -19,6 +22,8 @@ from mozaiksai.core.runtime.app.module_loader import (
 )
 from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
+from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
 from mozaiksai.core.workflow.generator_support.code_files import (
     extract_code_file_entries_from_payload,
     extract_code_file_map_from_payload,
@@ -375,11 +380,98 @@ def test_generated_reaction_filters_preserve_only_unconditional_legacy_shapes(fi
     assert reaction["filters"] == filters
 
 
-def test_factory_provider_schema_rejects_a_reaction_filter_expression():
+@pytest.fixture(scope="module")
+def appgenerator_models():
     config = Path(__file__).parents[1] / "factory_app/workflows/AppGenerator/structured_outputs.yaml"
     definitions = yaml.safe_load(config.read_text(encoding="utf-8"))["models"]
-    models = build_models_from_config(definitions, exact_model_ids=frozenset(definitions))
-    reaction = models["ModuleReaction"]
+    return build_models_from_config(definitions, exact_model_ids=frozenset(definitions))
+
+
+def _save_typed_output(model, **fields):
+    assert "code_files" not in model.model_json_schema()["properties"]
+    output = model.model_validate({**fields, "agent_message": None}).model_dump(mode="json")
+    context = ContextVariablesBridge({})
+    if "admin_registry" in output:
+        save_admin_registry(**output, context_variables=context)
+    else:
+        save_generated_code(StructuredOutputOverlay(context, output))
+    saved = context.snapshot()
+    with pytest.raises(ValidationError, match="code_files"):
+        model.model_validate({**output, "code_files": saved["code_files"]})
+    return extract_appgenerator_code_file_map(saved)
+
+
+def test_service_foundation_uses_typed_files_only(appgenerator_models):
+    files = _save_typed_output(
+        appgenerator_models["ConfigMiddlewareOutput"], mode="service_foundation", module_contract=None,
+        service_foundation_bundle={"files": [{
+            "path": "backend/config.py", "kind": "config", "purpose": "Configuration.",
+            "contract_refs": [], "content": "SETTINGS = {}\n",
+        }]},
+    )
+    assert files == {"backend/config.py": "SETTINGS = {}\n"}
+
+
+def test_database_output_compiles_typed_migration_only(appgenerator_models):
+    migration = {"migration_id": "notes", "operations": [
+        {"type": "ensure_collection", "module_id": "notes", "entity_name": "Note"},
+    ]}
+    files = _save_typed_output(
+        appgenerator_models["DatabaseOutput"], pending_schema_migration=None,
+        database_files=[{
+            "path": "data/migrations/notes.json", "kind": "data_migration_json",
+            "purpose": "Add notes.", "entity_refs": ["Note"], "content": json.dumps(migration),
+        }],
+    )
+    assert json.loads(files["data/migrations/notes.json"]) == {
+        **migration, "version": "1", "schema_version": "mozaiks.data_migration.v1",
+    }
+
+
+def test_model_output_preserves_python_source(appgenerator_models):
+    source = "class Note:\n    title: str\n"
+    files = _save_typed_output(appgenerator_models["ModelOutput"], model_files=[{
+        "path": "modules/notes/backend/schemas.py", "entity_name": "Note",
+        "purpose": "Note schema.", "content": source,
+    }])
+    assert files == {"modules/notes/backend/schemas.py": source}
+
+
+def test_frontend_output_preserves_jsx_and_barrel_source(appgenerator_models):
+    jsx = "export default function Notes() { return <p>{'{{ title }}'}</p>; }\n"
+    barrel = (
+        "import Notes from './admin/Notes.jsx';\n"
+        "export function register(registerComponent) { registerComponent('notes.panel', Notes, {}); }\n"
+    )
+    files = _save_typed_output(appgenerator_models["FrontendStubOutput"], registration_barrel=barrel, js_files=[{
+        "path": "ui/admin/Notes.jsx", "surface": "admin_component", "registry_key": "notes.panel",
+        "purpose": "Notes panel.", "contract_refs": ["admin_yaml.panels[notes.panel].component"], "content": jsx,
+    }])
+    assert files == {"ui/admin/Notes.jsx": jsx, "ui/index.js": barrel}
+
+
+def test_refinement_output_renders_typed_harness(appgenerator_models):
+    files = _save_typed_output(appgenerator_models["RefinementHarnessOutput"], refinement_harness={
+        "harness_yaml": {"schema_version": "mozaiks.refinement_harness.v1",
+                         "extends": "mozaiks.default_refinement_harness", "overrides": None},
+        "tools_yaml": None, "policies_yaml": None, "prompt_files": [],
+    })
+    harness = yaml.safe_load(files["refinement_harness/config/harness.yaml"])
+    assert harness["extends"] == "mozaiks.default_refinement_harness"
+
+
+def test_admin_registry_output_renders_typed_pages(appgenerator_models):
+    page = {"id": "notes", "label": "Notes", "path": "/admin/notes", "icon": "dashboard",
+            "order": 1, "enabled": True, "scope": "app"}
+    files = _save_typed_output(appgenerator_models["AdminRegistryOutput"], admin_registry={
+        "schema_version": "mozaiks.admin.registry.v1", "pages": [page],
+    })
+    registry = yaml.safe_load(files["admin/admin_registry.yaml"])
+    assert registry["pages"] == [{**page, "show_in_navigation": True}]
+
+
+def test_factory_provider_schema_rejects_a_reaction_filter_expression(appgenerator_models):
+    reaction = appgenerator_models["ModuleReaction"]
     assert "filters" not in reaction.model_json_schema()["properties"]
     with pytest.raises(ValueError, match="filters"):
         reaction.model_validate({"id": "review", "event_type": "domain.orders.approved",

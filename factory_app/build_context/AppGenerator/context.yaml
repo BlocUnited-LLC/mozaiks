@@ -22,6 +22,9 @@ assets:
     kind: catalog
   - path: shell_presets.yaml
     kind: catalog
+  - path: templates/services
+    kind: templates
+    description: Split admin service files rendered from the validated app backend admin config.
   - path: workflow_archetypes.yaml
     kind: catalog
 projections:

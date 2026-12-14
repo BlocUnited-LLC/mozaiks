@@ -68,6 +68,7 @@ def test_current_documents_require_explicit_versions_and_parse_repeatably(before
 
 def test_historical_document_migration_corpus_keeps_units_plans_graph_and_payloads():
     from tests.service_package_marker_migration_helpers import (
+        POST_RUNTIME_ADMISSION_PATHS,
         corpus_plan_before_service_package_markers,
         registry_before_runtime_admission,
         registry_without_families,
@@ -77,7 +78,7 @@ def test_historical_document_migration_corpus_keeps_units_plans_graph_and_payloa
     graph, payloads = _corpus_graph()
     plan = derive_compilation_plan(
         graph=graph, payloads=payloads,
-        registry=registry_without_families(".dockerignore", registry=registry_before_runtime_admission()),
+        registry=registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=registry_before_runtime_admission()),
     )
     records = [
         {

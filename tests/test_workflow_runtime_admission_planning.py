@@ -26,6 +26,7 @@ from mozaiksai.core.validation import (
     validate_generated_workflow_bundle,
 )
 from tests.service_package_marker_migration_helpers import (
+    POST_RUNTIME_ADMISSION_PATHS,
     RUNTIME_ADMISSION_PATHS,
     registry_before_runtime_admission,
     registry_without_families,
@@ -49,9 +50,8 @@ def _runtime_row_digests(registry):
 
 def test_runtime_rows_preserve_every_prior_unit_and_exact_registry_migration():
     graph, payloads = _corpus_graph()
-    # The later .dockerignore row adds a unit and carries its own proof.
-    prior_registry = registry_without_families(".dockerignore", registry=registry_before_runtime_admission())
-    current_registry = registry_without_families(".dockerignore", registry=build_app_layout_registry())
+    prior_registry = registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=registry_before_runtime_admission())
+    current_registry = registry_without_families(*POST_RUNTIME_ADMISSION_PATHS, registry=build_app_layout_registry())
     previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=prior_registry)
     current = derive_compilation_plan(graph=graph, payloads=payloads, registry=current_registry)
     added_rows = _runtime_row_digests(current_registry)

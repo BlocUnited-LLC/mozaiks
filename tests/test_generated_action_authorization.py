@@ -83,7 +83,6 @@ def _candidate(permission):
     action["permissions"] = [permission]
     candidate["module_contract"]["module_yaml"]["actions"] = [action]
     candidate["module_contract"]["events_yaml"] = None
-    candidate["code_files"] = []
     result = validate_agent_structured_output(
         agent_name="ConfigMiddlewareAgent", reply=json.dumps(candidate), structured_registry=registry,
     )
@@ -401,8 +400,8 @@ async def test_raw_malformed_permissions_are_recoverable_task_rejections(monkeyp
         close_module_actions(payload, app_build_plan=_plan(), companion_files=_auth("tasks.view"))
     assert "permissions" in str(rejected.value) and payload == before
 
-    # Raw YAML in the code_files lane is valid worker structured output, while
-    # its runtime action contract is malformed and must remain repairable.
+    # The provider contract rejects raw files. Replay one directly through the
+    # runner as well to exercise the independent task recovery boundary.
     candidate = _candidate("tasks.view")
     candidate["module_contract"] = None
     candidate["code_files"] = [{"filename": path, "content": content}
@@ -411,8 +410,8 @@ async def test_raw_malformed_permissions_are_recoverable_task_rejections(monkeyp
         agent_name="ConfigMiddlewareAgent", reply=candidate,
         structured_registry=task_batches._structured_registry_for_agent("AppGenerator", "ConfigMiddlewareAgent"),
     )
-    assert validated is not None and validated.validation_passed, validated.error if validated else "missing model"
-    candidate = validated.structured_data
+    assert validated is not None and not validated.validation_passed
+    assert "code_files" in validated.error
     calls = []
 
     async def run(_runner, request):

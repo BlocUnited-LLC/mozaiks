@@ -1921,10 +1921,6 @@ models:
         type: list
         items: DatabaseArtifactFile
         description: Typed data contract or migration artifacts emitted by DatabaseAgent.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized file mirror. Extraction may rebuild canonical files from database_files.
       pending_schema_migration:
         type: union
         variants:
@@ -2168,10 +2164,6 @@ models:
         type: list
         items: ModelFile
         description: Typed backend/schemas.py files emitted by ModelAgent.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized file mirror. Extraction may rebuild canonical files from model_files.
       agent_message:
         type: union
         variants:
@@ -3587,10 +3579,6 @@ models:
       refinement_harness:
         type: RefinementHarnessBundle
         description: Required typed app-local refinement harness.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized file mirror. The typed refinement_harness is the source of truth.
       agent_message:
         type: union
         variants:
@@ -3663,10 +3651,6 @@ models:
         - BackendFoundationBundle
         - 'null'
         description: Required in service_foundation mode; null for module_contract_bundle mode.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized files. In service_foundation mode they mirror service_foundation_bundle. In module_contract_bundle mode, module.yaml and every companion contract come only from module_contract's typed fields; never repeat them here.
       deleted_files:
         type: optional_list
         items: str
@@ -6684,8 +6668,8 @@ models:
         type: list
         items: CodeFileEntry
         description: >
-          Serialized code files for the bounded API surface. The download/assembly
-          path may regenerate canonical split admin files from app_backend_admin_config.
+          Authored API adapters only. Use [] for app_backend_admin_surface. The Factory
+          renders services/admin_config.py and services/routes/admin.py from app_backend_admin_config.
       deleted_files:
         type: optional_list
         items: str
@@ -6794,10 +6778,6 @@ models:
         - str
         - 'null'
         description: Deterministic ui/index.js registration barrel content. Null only when no-op barrel is intentionally omitted.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized file mirror. Extraction may rebuild canonical files from js_files + registration_barrel.
       deleted_files:
         type: optional_list
         items: str
@@ -6819,10 +6799,6 @@ models:
       admin_registry:
         type: AdminRegistry
         description: The admin portal page registry for this generated app. Serialized to admin/admin_registry.yaml.
-      code_files:
-        type: list
-        items: CodeFileEntry
-        description: Serialized file mirror — always includes admin/admin_registry.yaml.
       agent_message:
         type: union
         variants:

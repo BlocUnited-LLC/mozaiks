@@ -564,6 +564,22 @@ class TestReviewRegressions:
         )
         assert api.family.kind is ArtifactKind.MODULE_BACKEND_API
 
+    def test_service_admin_config_is_a_distinct_api_surface_file(self) -> None:
+        path = "services/admin_config.py"
+        family = validate_registered_path(path, AssignmentKind.API_SURFACE, PathScope.APP_BUNDLE_ROOT).family
+        assert family.path_template == path
+        assert family.kind is ArtifactKind.APP_SERVICE_SUPPORT
+        assert family.owner is LayoutOwner.APP_WORKSPACE
+        assert family.requirement is Requirement.OPTIONAL
+        assert family.multiplicity is Multiplicity.SINGLE
+        assert family.security_class is SecurityClass.EXECUTABLE_STUB
+        assert family.assignment_kinds == (AssignmentKind.API_SURFACE,)
+        with pytest.raises(ValueError, match="not owned"):
+            validate_registered_path(path, AssignmentKind.SERVICE_FOUNDATION, PathScope.APP_BUNDLE_ROOT)
+        backend = match_path("backend/admin_config.py", PathScope.APP_BUNDLE_ROOT).family
+        assert backend.path_template == "backend/admin_config.py"
+        assert backend.kind is ArtifactKind.APP_BACKEND_SUPPORT
+
     def test_assignment_kind_cannot_gain_broader_authority_than_registered(self) -> None:
         with pytest.raises(ValueError, match="not owned"):
             validate_registered_path(

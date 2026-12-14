@@ -6,8 +6,7 @@ Called automatically after AdminRegistryAgent speaks (auto_tool_call: true).
 Persists AdminRegistryOutput to context_variables:
   - `admin_registry` — the parsed AdminRegistry dict for downstream validation
     (used by the module contract quality gate to validate panel page refs)
-  - Merges `code_files` into the accumulated context code_files so that
-    admin/admin_registry.yaml is available to AssemblyAgent and downstream tools.
+  - Compiles the validated registry to admin/admin_registry.yaml for assembly.
 """
 
 from __future__ import annotations
@@ -71,12 +70,7 @@ def save_admin_registry(
     ] = None,
     code_files: Annotated[
         list[dict[str, Any]] | None,
-        Field(
-            description=(
-                "Serialized code files emitted by AdminRegistryAgent, "
-                "always including admin/admin_registry.yaml."
-            )
-        ),
+        Field(description="Supplemental files passed directly to the save tool, subject to repair ownership."),
     ] = None,
     agent_message: Annotated[
         str | None,

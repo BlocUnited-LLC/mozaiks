@@ -21,6 +21,9 @@ import yaml
 from factory_app.workflows.AppGenerator.tools.app_backend_admin_codegen import (
     build_app_backend_admin_code_files,
 )
+from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import (
+    APP_SERVICE_ADMIN_PATHS,
+)
 from factory_app.workflows.AppGenerator.tools.module_entitlement_gates import (
     apply_entitlement_gates,
 )
@@ -218,23 +221,23 @@ def extract_code_file_map_from_payload(
     if not isinstance(payload, dict):
         return file_map
 
-    raw_admin = payload.get("app_backend_admin_config")
-    if raw_admin is not None:
-        for item in build_app_backend_admin_code_files(raw_admin):
-            safe = safe_relpath(str(item.get("filename") or ""))
-            content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[safe] = str(content)
+    mode = payload.get("mode")
+    admin_config = payload.get("app_backend_admin_config")
+    if mode == "app_backend_admin_surface" and admin_config is None:
+        raise ValueError("app_backend_admin_surface requires a typed app_backend_admin_config")
+    if mode == "module_api_adapter" and (admin_config is not None or APP_SERVICE_ADMIN_PATHS.intersection(file_map)):
+        raise ValueError("Split admin files require app_backend_admin_surface and a typed app_backend_admin_config")
 
-    raw_refinement_harness = payload.get("refinement_harness")
-    if raw_refinement_harness is not None:
-        for item in build_refinement_harness_code_files(raw_refinement_harness):
-            safe = safe_relpath(str(item.get("filename") or ""))
-            content = item.get("content")
-            if not safe or content is None:
-                continue
-            file_map[safe] = str(content)
+    for key, render in (
+        ("app_backend_admin_config", build_app_backend_admin_code_files),
+        ("refinement_harness", build_refinement_harness_code_files),
+    ):
+        if payload.get(key) is not None:
+            for item in render(payload[key]):
+                path = safe_relpath(item["filename"])
+                if not path:
+                    raise ValueError(f"Unsafe generated path in {key}")
+                file_map[path] = item["content"]
 
     return file_map
 

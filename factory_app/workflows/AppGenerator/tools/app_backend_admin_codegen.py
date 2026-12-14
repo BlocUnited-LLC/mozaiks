@@ -1,51 +1,38 @@
 from __future__ import annotations
 
+from functools import cache
+from math import isfinite
 from pprint import pformat
 from typing import Any
 
+from jinja2 import Environment, StrictUndefined, Template
+
+from factory_app.workflows._shared.hook_utils import workflow_context_path
 from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import (
+    ADMIN_CONFIG_PATH,
+    ADMIN_ROUTE_PATH,
     validate_app_backend_admin_config,
 )
 
-_ADMIN_CONFIG_PATH = "services/admin_config.py"
-_ADMIN_ROUTE_PATH = "services/routes/admin.py"
 
-# Self-contained route — no mozaiksai import required in the generated app.
-_ADMIN_ROUTE_MODULE = (
-    "from fastapi import APIRouter, HTTPException\n"
-    "from inspect import isawaitable\n\n"
-    "from app.services.admin_config import get_admin_config\n\n"
-    "router = APIRouter(prefix=\"/api/admin\", tags=[\"service-admin\"])\n\n\n"
-    "@router.get(\"/config\")\n"
-    "async def _get_admin_config():\n"
-    "    try:\n"
-    "        result = get_admin_config()\n"
-    "        if isawaitable(result):\n"
-    "            result = await result\n"
-    "        return result\n"
-    "    except HTTPException:\n"
-    "        raise\n"
-    "    except Exception as exc:\n"
-    "        import logging as _logging\n"
-    "        _logging.getLogger(__name__).error('admin_config_error: %s', exc, exc_info=True)\n"
-    "        raise HTTPException(status_code=500, detail='Failed to load admin configuration') from exc\n"
-)
+@cache
+def _admin_templates() -> tuple[Template, str]:
+    root = workflow_context_path("AppGenerator", "templates", "services")
+    environment = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    environment.globals.clear()
+    config = environment.from_string((root / "admin_config.py.j2").read_text(encoding="utf-8"))
+    return config, (root / "routes/admin.py").read_text(encoding="utf-8")
 
 
-def _indent_block(text: str, spaces: int) -> str:
-    prefix = " " * spaces
-    return "\n".join(f"{prefix}{line}" if line else line for line in text.splitlines())
-
-
-def _render_admin_config_module(payload: dict[str, Any]) -> str:
-    # Config is already validated at codegen time — emit as a plain dict literal.
-    rendered_payload = pformat(payload, sort_dicts=False, width=100)
-    return (
-        "_ADMIN_CONFIG = "
-        f"{_indent_block(rendered_payload, 0)}\n\n\n"
-        "def get_admin_config():\n"
-        "    return _ADMIN_CONFIG\n"
-    )
+def _is_plain_data(value: Any) -> bool:
+    # Schema panels allow arbitrary nested values. Never embed object reprs as Python source.
+    if type(value) is dict:
+        return all(type(key) is str and _is_plain_data(item) for key, item in value.items())
+    if type(value) is list:
+        return all(_is_plain_data(item) for item in value)
+    if type(value) is float:
+        return isfinite(value)
+    return value is None or type(value) in (str, bool, int)
 
 
 def build_app_backend_admin_code_files(raw: Any) -> list[dict[str, str]]:
@@ -53,15 +40,15 @@ def build_app_backend_admin_code_files(raw: Any) -> list[dict[str, str]]:
 
     config = validate_app_backend_admin_config(raw)
     payload = config.model_dump(mode="python", exclude_none=True)
+    if not _is_plain_data(payload):
+        raise ValueError("App backend admin config must contain only finite JSON data")
+    template, route = _admin_templates()
     return [
         {
-            "filename": _ADMIN_CONFIG_PATH,
-            "content": _render_admin_config_module(payload),
+            "filename": ADMIN_CONFIG_PATH,
+            "content": template.render(config_literal=pformat(payload, sort_dicts=False, width=100)),
         },
-        {
-            "filename": _ADMIN_ROUTE_PATH,
-            "content": _ADMIN_ROUTE_MODULE,
-        },
+        {"filename": ADMIN_ROUTE_PATH, "content": route},
     ]
 
 

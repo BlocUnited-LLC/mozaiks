@@ -3,7 +3,6 @@ Code generation pure helper unit tests.
 
 Covers helpers from:
   - refinement_harness_codegen.py: _dump_yaml, _safe_prompt_id, _safe_prompt_path
-  - app_backend_admin_codegen.py: _indent_block, _render_admin_config_module
 
   _dump_yaml:
     - dict with keys → valid YAML string
@@ -24,28 +23,12 @@ Covers helpers from:
     - path not under refinement_harness/prompts/ → ValueError
     - path without .yaml suffix → ValueError
 
-  _indent_block:
-    - 0 spaces → unchanged
-    - positive spaces → each line prefixed
-    - empty lines not prefixed (blank lines preserved)
-    - multiline text → all lines prefixed
-
-  _render_admin_config_module:
-    - returns string starting with "_ADMIN_CONFIG ="
-    - includes "def get_admin_config():" function
-    - payload dict appears in output
-    - returns module as a string (not bytes)
-
 """
 from __future__ import annotations
 
 import pytest
 import yaml
 
-from factory_app.workflows.AppGenerator.tools.app_backend_admin_codegen import (
-    _indent_block,
-    _render_admin_config_module,
-)
 from factory_app.workflows.AppGenerator.tools.refinement_harness_codegen import (
     _dump_yaml,
     _safe_prompt_id,
@@ -167,55 +150,3 @@ class TestSafePromptPath:
         # Should sanitize the prompt_id before using in default path
         assert result.startswith("refinement_harness/prompts/")
         assert result.endswith(".yaml")
-
-
-# ---------------------------------------------------------------------------
-# 4. _indent_block
-# ---------------------------------------------------------------------------
-
-class TestIndentBlock:
-    def test_zero_spaces_unchanged(self):
-        assert _indent_block("line1\nline2", 0) == "line1\nline2"
-
-    def test_four_spaces_added(self):
-        result = _indent_block("line1\nline2", 4)
-        assert result == "    line1\n    line2"
-
-    def test_empty_lines_not_prefixed(self):
-        result = _indent_block("line1\n\nline2", 4)
-        lines = result.split("\n")
-        assert lines[1] == ""  # empty line stays empty
-
-    def test_single_line(self):
-        assert _indent_block("hello", 2) == "  hello"
-
-    def test_empty_string(self):
-        assert _indent_block("", 4) == ""
-
-
-# ---------------------------------------------------------------------------
-# 5. _render_admin_config_module
-# ---------------------------------------------------------------------------
-
-class TestRenderAdminConfigModule:
-    def test_result_is_string(self):
-        result = _render_admin_config_module({"title": "Admin"})
-        assert isinstance(result, str)
-
-    def test_starts_with_admin_config_assignment(self):
-        result = _render_admin_config_module({"title": "Admin"})
-        assert result.startswith("_ADMIN_CONFIG = ")
-
-    def test_includes_get_admin_config_function(self):
-        result = _render_admin_config_module({"title": "Admin"})
-        assert "def get_admin_config():" in result
-        assert "return _ADMIN_CONFIG" in result
-
-    def test_payload_in_output(self):
-        result = _render_admin_config_module({"title": "My Admin Panel"})
-        assert "My Admin Panel" in result
-
-    def test_nested_payload_in_output(self):
-        result = _render_admin_config_module({"section": {"key": "value"}})
-        assert "section" in result
-        assert "value" in result
