@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter} from 'node:events';
-import {assertIdentity, classifyBooksPayload, observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForReaderWindow} from './reader-v2.mjs';
+import {assertIdentity, classifyBooksPayload, observeBooksViews, exerciseReaderV2, readPlanAfterReload, observeApproval, readApprovedPlan, waitForBrowserReclaim, waitForReaderWindow} from './reader-v2.mjs';
 
 function fixture(replies) {
   let elapsed = 0;
@@ -376,5 +376,25 @@ test('workflow approval requires the correct subject and a token on the chat rou
   } finally {
     globalThis.window = originalWindow;
     globalThis.location = originalLocation;
+  }
+});
+
+test('reader B starts only after Chromium returns to the pre-reload footprint', async () => {
+  let time = 0;
+  const observed = [449, 193, 63];
+  await waitForBrowserReclaim(63, 150000, {
+    used: () => observed.shift(), now: () => time, sleep: async ms => { time += ms; },
+  });
+  assert.equal(time, 200);
+  assert.deepEqual(observed, []);
+});
+
+test('browser reclamation cannot ignore the remaining journey deadline or wait forever', async () => {
+  for (const [deadline, stop] of [[400, 400], [150000, 10000]]) {
+    let time = 0;
+    await assert.rejects(waitForBrowserReclaim(63, deadline, {
+      used: () => 449, now: () => time, sleep: async ms => { time += ms; },
+    }), /shared memory/);
+    assert.equal(time, stop);
   }
 });

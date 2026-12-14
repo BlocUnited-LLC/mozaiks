@@ -204,6 +204,11 @@ async function inspectBooksBody(response, entry, emit, markers) {
   }
 }
 
+function usedMiB(dir) {
+  const {blocks, bfree, bsize} = statfsSync(dir);
+  return Math.ceil((blocks - bfree) * bsize / 1048576);
+}
+
 // Emit only classifications. No URLs, console messages, page text or book values leave the browser.
 function traceBrowser(page, origin, emit) {
   let view = 'initial';
@@ -283,10 +288,6 @@ function traceBrowser(page, origin, emit) {
     else signal('console_error');
   };
   // Numeric high-water marks only, inside this disposable browser namespace.
-  const usedMiB = dir => {
-    const {blocks, bfree, bsize} = statfsSync(dir);
-    return Math.ceil((blocks - bfree) * bsize / 1048576);
-  };
   let tmp = 0, shm = 0;
   const sample = () => {
     tmp = Math.max(tmp, usedMiB('/tmp'));
@@ -696,8 +697,24 @@ function watchReaderBooks(page, origin, index, emit) {
   };
 }
 
+export async function waitForBrowserReclaim(baseline, deadline, {
+  used = () => usedMiB('/dev/shm'),
+  now = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
+  // Chromium can finish freeing response buffers after context.close() resolves.
+  // Only gate the next reader's navigation, never retry a failed user action.
+  const stop = Math.min(deadline, now() + 10000);
+  while (now() < stop) {
+    if (used() <= baseline) return;
+    await sleep(100);
+  }
+  throw new Error('browser shared memory did not return to the pre-reload baseline');
+}
+
 async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline) {
   const budget = 150000;
+  const baseline = usedMiB('/dev/shm');
   await verifyReaderPersistence(sessions, async ({page, context}, index) => {
     const report = (step, outcome, httpStatus = null, limits = {}) => {
       const delta = Math.ceil(deadline - performance.now());
@@ -712,15 +729,19 @@ async function verifyVisiblePlans(sessions, origin, readers, proposals, deadline
     const emit = evidence => console.log(JSON.stringify({
       phase: 'v2_books_view', reader: index === 0 ? 'a' : 'b', ...evidence,
     }));
-    const display = watchReaderBooks(page, origin, index, emit);
+    let display;
     try {
+      if (index > 0) await milestone('v2_reader_reclaim', () => waitForBrowserReclaim(baseline, deadline));
+      display = watchReaderBooks(page, origin, index, emit);
       await readPlanAfterReload(page, origin, readers[index].subject,
         proposals[index], proposals[1 - index], report, display.reload);
       display.assertRead();
     } finally {
       try {
-        await reportBooksView(page, proposals[index], proposals[1 - index], 'reload', emit);
-        await display.close();
+        if (display) {
+          await reportBooksView(page, proposals[index], proposals[1 - index], 'reload', emit);
+          await display.close();
+        }
       } finally {
         await context.close();
       }
