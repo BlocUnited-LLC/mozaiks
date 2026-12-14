@@ -16,6 +16,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import planned_page_path, safe_relpath
 from mozaiksai.core.workflow.generator_support.design_access_policy import reviewed_page_read_grants
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
+    page_input_binding_errors,
     planned_page_writes,
     reachable_page_action_keys,
     validate_required_page_writes,
@@ -443,11 +444,12 @@ def _section_binding_failures(
     """
     checks: dict[tuple[int, str], list[str]] = {}
     for index, (section, key, location) in enumerate(iter_data_bound_sections(page)):
+        config = {name: value for name, value in section["config"].items() if name != "children"}
+        alone = {"name": location.rsplit("/", 1)[0], "sections": [{**section, "config": config}]}
+        checks[(index, "input")] = page_input_binding_errors(alone, contracts)
         if not key:
             continue
-        config = {name: value for name, value in section["config"].items() if name != "children"}
         config["api_endpoint"] = f"/api/modules/{key}"
-        alone = {"name": location.rsplit("/", 1)[0], "sections": [{**section, "config": config}]}
         checks[(index, "data")] = page_data_binding_errors(alone, contracts)
         checks[(index, "query")] = [failure["error"] for failure in page_query_binding_errors(alone, contracts)]
     return checks

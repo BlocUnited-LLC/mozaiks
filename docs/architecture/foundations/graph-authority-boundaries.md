@@ -182,11 +182,35 @@ evidence still matches.
 
 For example, when a service task owns a module's `backend/handler.py` and
 depends on the task that owns its `module.yaml`, [module action closure](../../../mozaiksai/core/workflow/generator_support/module_write_actions.py)
-checks the handler entrypoint before accepting the manifest. An invalid class
-name rejects the manifest task. The service and other dependent tasks remain
-blocked until the owner corrects the declaration. Independent accepted work
-retains its digests. This check applies to new submissions. It does not
-authorize reopening an accepted task or inferring blame from an error string.
+checks the handler class and final action method names before accepting the
+manifest. An impossible Python name rejects the manifest task. The service
+and other dependent tasks wait for the correction. Independent accepted
+work retains its digests. A valid method missing from the implementation
+belongs to the handler owner.
+
+For a planned declarative table, [query validation](../../../mozaiksai/core/workflow/generator_support/page_data_bindings.py)
+checks the read contract before the page task starts. Server paging supplies
+`page`, `page_size` and `search`. An extra required filter blocks the contract.
+If that filter is essential, revise the plan to supply it. Keep access
+restrictions intact. Custom React pages can supply their own inputs.
+
+For a page write, an explicit payload replaces the renderer's default form
+or row values. [Page action validation](../../../mozaiksai/core/workflow/generator_support/page_action_bindings.py)
+checks its keys against the action's required inputs. For example, if a
+create action requires a title and status, a title-only payload goes back
+to the page owner. The page can send an approved initial status without
+asking the user for another field. Factory never guesses an enum default.
+A module repair cannot add a required input that breaks a previously
+valid explicit payload on a page outside that repair.
+
+After assembly, the [module loader](../../../mozaiksai/core/runtime/app/module_loader.py)
+reports the source of a rejected manifest separately from the error text.
+The load probe and smoke check use that same path. For example, invalid
+`contracts/reactions.yaml` goes to its explicit owner or the module task
+allowed to emit that companion. [Repair policy](../../../factory_app/workflows/AppGenerator/tools/repair_policy.py)
+requires a unique eligible owner and accepted evidence. An unknown source
+stays blocked. A repair overlays the bundle and reruns validation without
+reopening accepted tasks.
 
 The refinement harness loads the selected build and uses its source corpus and
 graph to rank candidates. The existing

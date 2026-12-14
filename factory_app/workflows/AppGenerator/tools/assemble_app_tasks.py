@@ -11,6 +11,7 @@ from factory_app.workflows._shared.pack_selection import (
     PhysicalPackContext,
     reviewed_pack_read_operation,
 )
+from mozaiksai.core.runtime.app.module_loader import is_handler_method_name
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
     discard_pack_owned_outputs,
@@ -269,6 +270,9 @@ def _handler_methods(content: str, class_name: str) -> set[str]:
     for node in tree.body:
         if not isinstance(node, ast.ClassDef) or node.name != class_name:
             continue
+        # A local scan cannot rule out inherited aliases. Leave those to implementation validation.
+        if node.bases:
+            return set()
         return {
             child.name
             for child in node.body
@@ -314,7 +318,7 @@ def _apply_module_handler_method_alignment(
             handler_method = str(action.get("handler_method") or "").strip()
             if (
                 action_id
-                and handler_method
+                and is_handler_method_name(handler_method)
                 and handler_method not in methods
                 and action_id in methods
             ):

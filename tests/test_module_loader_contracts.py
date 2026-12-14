@@ -173,6 +173,29 @@ def test_module_loader_loads_canonical_contract(tmp_path: Path) -> None:
     assert type(loaded.handler).__name__ == "TasksModule"
 
 
+@pytest.mark.asyncio
+async def test_load_error_paths_clear_on_reload_and_never_publish_unsafe_paths(tmp_path: Path, monkeypatch):
+    _write_canonical_module(tmp_path)
+    loader = ModuleLoader(str(tmp_path))
+    manifest = tmp_path / "modules/tasks/contracts/reactions.yaml"
+    original = manifest.read_bytes()
+    manifest.write_text("malformed: [", encoding="utf-8")
+    await loader.load_all()
+    assert loader.load_error_paths == {"tasks": "modules/tasks/contracts/reactions.yaml"}
+    manifest.write_bytes(original)
+    await loader.load_all()
+    assert loader.load_error_paths == loader.load_errors == {}
+
+    def fail(name):
+        raise ModuleLoadError("modules/tasks/module.yaml: not a source", source_path=paths[name])
+
+    paths = {"tasks": "../bad.py", "*": "module.yaml", "other": "backend/*.py", "unknown": None}
+    monkeypatch.setattr(loader, "load", fail)
+    await loader.load_all(list(paths))
+    assert set(loader.load_errors) == set(paths)
+    assert loader.load_error_paths == {}
+
+
 def test_module_loader_normalizes_notification_contract(tmp_path: Path) -> None:
     module_dir = _write_canonical_module(tmp_path)
     module_dir.joinpath("contracts", "notifications.yaml").write_text(

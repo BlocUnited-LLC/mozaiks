@@ -1439,7 +1439,7 @@ async def _boot(run: _SmokeRun, initial_environment: set[str]) -> bool:
             run.record(
                 "boot.app_load", False,
                 f"Module {name!r} failed to load at startup; every call to it returns 503: {error}",
-                path=f"modules/{name}/module.yaml",
+                path=load.module_load_error_paths.get(name),
             )
     else:
         run.record("boot.app_load", True, f"AppLoader loaded {len(load.modules)} module(s).")

@@ -14,7 +14,11 @@ from mozaiksai.core.workflow.context.frozen import detach
 
 from .module_action_inventory import canonical_read_action_id
 from .module_read_grants import ReadGrantAction, ReviewedPageReadGrants
-from .page_data_bindings import iter_data_bound_sections
+from .page_data_bindings import (
+    _required_properties,
+    contract_key_for_endpoint,
+    iter_data_bound_sections,
+)
 
 PAGE_ACTION_FIELDS = ("action", "submit_action", "cancel_action", "plan_action", "add_on_action")
 # JavaScript arrays, including the renderer's selected_rows, use 32-bit length.
@@ -196,6 +200,27 @@ def _action_payload(action: dict[str, Any]) -> dict[str, Any]:
     if isinstance(payload, list):
         return {item["key"]: item.get("value") for item in payload if isinstance(item, dict) and "key" in item}
     return payload if isinstance(payload, dict) else {}
+
+
+def page_input_binding_errors(document: Any, contracts: dict[str, dict[str, Any]]) -> list[str]:
+    """An explicit payload replaces the renderer's form or selected-row defaults."""
+    errors = []
+    for section, _, location in iter_data_bound_sections(document):
+        for field, action in _actions(section["config"]):
+            if action.get("action_type") not in {"submit", "delete"} or action.get("payload") is None:
+                continue
+            key = contract_key_for_endpoint(action.get("href"))
+            if not key or key not in contracts:
+                continue
+            required = _required_properties(contracts[key].get("input_schema"))
+            missing = required.keys() - _action_payload(action).keys()
+            if missing:
+                errors.append(
+                    f"{location}.{field}: explicit payload for '{key}' is missing required inputs: "
+                    f"{', '.join(sorted(missing))}. Bind them from the form, selected row or approved constants. "
+                    "An explicit payload replaces the default values."
+                )
+    return errors
 
 
 def _payload_references(value: Any) -> Iterator[list[str]]:
