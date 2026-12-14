@@ -525,7 +525,7 @@ class ContractSurfacePlanner:
             "Classify which Mozaiks contract surfaces this refinement request affects.",
             "Return JSON only.",
             "payload_json:",
-            json.dumps(payload, indent=2, sort_keys=True, default=str),
+            json.dumps(payload, separators=(",", ":"), sort_keys=True, default=str),
             "",
             "Return a JSON object with this exact shape:",
             json.dumps(

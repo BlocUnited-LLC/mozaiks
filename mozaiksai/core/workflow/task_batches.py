@@ -26,6 +26,7 @@ from mozaiksai.core.workflow.context.authority import (
     ContextAuthorityPolicy,
     build_context_authority_policy,
 )
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     resolve_authored_module_access_policy,
@@ -1203,7 +1204,8 @@ async def _run_one_task(
                 "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
                 "and checks their acceptance criteria after your response."
             )
-    scoped_prompt = _build_scoped_worker_prompt(prompt, task_context)
+    envelope = TaskBatchEnvelope.from_context(task_context)
+    scoped_prompt = envelope.prompt(prompt)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
@@ -1404,7 +1406,7 @@ async def _run_one_task(
                     context_variables=task_context,
                     structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
                     response_model=response_model,
-                    prompt_projection=prompt_projection,
+                    prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
                     timeout_seconds=batch.execution.timeout_seconds,
                 )
@@ -1748,22 +1750,6 @@ def _shipping_model_python(
         path: content for path, content in authored.items()
         if path not in code_rendered and (allowed is None or path in allowed)
     }
-
-
-def _build_scoped_worker_prompt(prompt: str, task_context: dict[str, Any]) -> str:
-    envelope = {
-        "current_task_batch_id": task_context.get("current_task_batch_id"),
-        "current_task_id": task_context.get("current_task_id"),
-        "current_task": task_context.get("current_task"),
-        "dependency_task_outputs": task_context.get("dependency_task_outputs") or {},
-    }
-    return (
-        f"{prompt}\n\n"
-        "[TASK BATCH CONTEXT]\n"
-        "This JSON envelope is authoritative for the worker response. "
-        "The response `task_id` MUST equal `current_task_id`; the response `kind` MUST equal `current_task.kind`.\n"
-        f"{json.dumps(envelope, indent=2, sort_keys=True, default=str)}"
-    )
 
 
 def _code_owned_task_output(

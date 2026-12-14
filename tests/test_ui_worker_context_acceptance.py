@@ -32,9 +32,9 @@ from mozaiksai.core.workflow.context.authority import (
     ContextAuthorityError,
     build_context_authority_policy,
 )
+from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from mozaiksai.core.workflow.outputs.structured import build_models_from_config
 from mozaiksai.core.workflow.task_batches import (
-    _build_scoped_worker_prompt,
     _build_task_context,
     _normalize_task_items,
     load_task_batches_config,
@@ -141,12 +141,12 @@ async def _agent(monkeypatch, workflow, name, context, output):
     return agent, provider, model, policy
 
 
-async def _run(agent, model, policy, context, *, workflow="AppGenerator", prompt="Inspect the approved UI context."):
+async def _run(agent, model, policy, context, *, workflow="AppGenerator", prompt="Inspect the approved UI context.", envelope=None):
     result = await AG2TaskBatchRunner().run(AG2TaskBatchRunnerRequest(
         workflow_name=workflow, batch_id=context.get("current_task_batch_id", "ui_context_witness"),
         task_id=context.get("current_task_id", "context-only"),
         chat_id=None, app_id=None, agent_name=agent.name, agent=agent, prompt=prompt,
-        context_variables=context, structured_registry={agent.name: model},
+        context_variables=context, structured_registry={agent.name: model}, prompt_projection=envelope,
         context_authority_policy=policy, timeout_seconds=10,
     ))
     assert result.status is RunStatus.COMPLETED, result.error
@@ -202,7 +202,8 @@ async def test_page_worker_actual_ag2_prompt_retains_approved_context_for_ten_pa
             "unrelated-task": {"content": "UNRELATED_DEPENDENCY_SENTINEL"},
         }, current_batch_outputs={}, chat_id=None, app_id=None, user_id=None,
     )
-    scoped = _build_scoped_worker_prompt(task["initial_message"], context)
+    envelope = TaskBatchEnvelope.from_context(context)
+    scoped = envelope.prompt(task["initial_message"])
     agent, provider, model, policy = await _agent(
         monkeypatch, "AppGenerator", "AppSchemaAgent", context,
         {"agent_message": "Scripted context-only witness; no generated application.", "pages": []},
@@ -211,7 +212,7 @@ async def test_page_worker_actual_ag2_prompt_retains_approved_context_for_ten_pa
     snapshot = bridge.snapshot()
     results = []
     for _ in range(10):
-        results.append(await _run(agent, model, policy, context, prompt=scoped))
+        results.append(await _run(agent, model, policy, context, prompt=scoped, envelope=envelope))
         assert bridge.snapshot() == snapshot
         assert bridge.consume_context_updates() == {"set": {}, "delete": []}
     assert len(provider.calls) == 10
@@ -224,6 +225,10 @@ async def test_page_worker_actual_ag2_prompt_retains_approved_context_for_ten_pa
         for value in ("board-mobile", "ui/pages/custom/board.jsx", "Keyboard status changes persist", "owner-only",
                       "modules/tasks/module.yaml", "update_task", "tasks:write"):
             assert value in wire
+        assert wire.count("Keyboard status changes persist") == 1
+        assert wire.count("owner-only task mutations") == 1
+        assert "CURRENT_BUILD_TASK: See current_task" in prompt
+        assert "DEPENDENCY_TASK_OUTPUTS: See dependency_task_outputs" in prompt
         design_line = next(line for line in prompt.splitlines() if line.startswith("EXPERIENCE_SPEC_DOCUMENT: "))
         approved_page = json.loads(design_line.removeprefix("EXPERIENCE_SPEC_DOCUMENT: "))["pages"][0]
         assert approved_page["ui_surface"] == "custom_react_page" and approved_page["sections"] == []
@@ -341,7 +346,7 @@ async def test_typed_workflow_assignment_carries_selected_ui_context_through_rea
             base_context=bridge.snapshot(), task=items[0], all_task_items=items, batch=batch,
             completed_task_outputs={}, current_batch_outputs={}, chat_id=None, app_id=None, user_id=None,
         )
-        return context, _build_scoped_worker_prompt(items[0]["initial_message"], context)
+        return context, TaskBatchEnvelope.from_context(context).prompt(items[0]["initial_message"])
 
     context, scoped = assignment(brief)
     agent, provider, model, policy = await _agent(monkeypatch, "AgentGenerator", "WorkflowBundleBuilderAgent", context, {

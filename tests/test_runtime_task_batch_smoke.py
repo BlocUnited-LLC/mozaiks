@@ -470,8 +470,13 @@ async def test_runtime_task_batch_smoke_executes_multiple_downstream_agents_with
         "integration_adapter",
     }
     assert "[TASK BATCH CONTEXT]" in seen["module_contract"]["message"]
-    assert '"current_task_id": "module_contract"' in seen["module_contract"]["message"]
-    assert '"kind": "module"' in seen["module_contract"]["message"]
+    envelope = json.loads(seen["module_contract"]["message"].splitlines()[-1])
+    assert envelope["current_task_id"] == "module_contract"
+    assert envelope["current_task"]["kind"] == "module"
+    for name, worker in seen.items():
+        inputs = json.loads(worker["message"].splitlines()[-1])
+        assert inputs["current_task_id"] == name
+        assert inputs["dependency_task_outputs"] == worker["variables"]["dependency_task_outputs"]
     assert context["runtime_smoke_tasks_results"]["_meta"]["completed_tasks"] == [
         "module_contract",
         "integration_adapter",

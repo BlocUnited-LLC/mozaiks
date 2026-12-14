@@ -138,6 +138,14 @@ The policy is used by:
 small prompt-safe scan summary inside `context_graph_pack.summary.scan`; tools
 and diagnostics can inspect the richer `context_graph_catalog.scan_health`.
 
+Refinement tools sharing a tool context can reuse one verified app bundle's
+derived index. Each read still checks the artifact record and archive. Reuse
+requires the same app, user, artifact identity, source, provenance, scan
+coverage and ordered file contents. Each caller receives isolated copies of
+the redacted views. The private index excludes the raw scan and the artifact
+record and stays out of serialized checkpoints. A resumed run revalidates
+its source and builds a fresh index.
+
 ## Code-Intelligence Pipeline
 
 ### 1. Deterministic Syntax Extraction

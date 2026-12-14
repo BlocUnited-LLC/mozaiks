@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import zipfile
+from copy import deepcopy
 from typing import Any
 
+from mozaiksai.control_plane.contracts import ControlPlaneToolContext
 from mozaiksai.core.app_context.indexer import index_file_map
 from mozaiksai.core.app_context.intelligence import build_app_intelligence_catalog
 from mozaiksai.core.app_context.source_corpus import build_source_corpus_catalog
@@ -10,6 +14,26 @@ from mozaiksai.core.artifacts.store import BuildRecordStore, get_artifact_store
 
 from ._artifact_workspace import load_artifact_workspace, safe_relpath
 from ._shared import normalize_context
+
+
+def _verified_index_key(context: ControlPlaneToolContext, workspace: dict[str, Any]) -> bytes | None:
+    artifact = workspace["artifact"]
+    provenance = workspace["provenance"]
+    if not (
+        artifact.build_family == artifact.build_key == "app_bundle"
+        and provenance.get("verified") is True and provenance.get("bundle_digest")
+    ):
+        return None
+    # Preserve file order because scan limits can change which sources are included.
+    inputs = (
+        context.app_id, context.target_app_id, context.user_id,
+        artifact.app_id, artifact.id, artifact.build_family, artifact.build_key,
+        workspace["source"], provenance, workspace["scan_health"], workspace["file_map"],
+    )
+    digest = hashlib.sha256()
+    for part in json.JSONEncoder(separators=(",", ":")).iterencode(inputs):
+        digest.update(part.encode("utf-8"))
+    return digest.digest()
 
 
 async def load_context_graph_for_tool(
@@ -46,6 +70,13 @@ async def load_context_graph_for_tool(
         }
 
     artifact = workspace["artifact"]
+    # Recheck the record and archive above even on a hit. Never cache the record,
+    # the raw scan result, or an authority decision.
+    key = _verified_index_key(tool_context, workspace)
+    cached = tool_context._verified_app_index
+    if key is not None and cached is not None and cached[0] == key:
+        return {"artifact": artifact, **deepcopy(cached[1])}
+    tool_context._verified_app_index = None
     try:
         indexed = index_file_map(
             app_id=app_id,
@@ -63,9 +94,8 @@ async def load_context_graph_for_tool(
         workspace["scan_health"]["artifact_source_incomplete"]
         or scan_health.get("limit_reached") or scan_health.get("skipped", {}).get("large_file")
     )
-    return {
+    views = {
         "present": True,
-        "artifact": artifact,
         "provenance": workspace["provenance"],
         "file_map": indexed.safe_file_map,
         "source_context_bundle": indexed.source_corpus,
@@ -81,6 +111,9 @@ async def load_context_graph_for_tool(
         "graph": indexed.app_context_graph,
         "warnings": list(indexed.scan_result.warnings),
     }
+    if key is not None:
+        tool_context._verified_app_index = (key, deepcopy(views))
+    return {"artifact": artifact, **views}
 
 
 def normalize_selected_paths(value: Any) -> list[str]:

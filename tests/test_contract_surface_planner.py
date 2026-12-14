@@ -475,7 +475,8 @@ def test_app_config_uses_bound_artifact_identity_when_manifest_omits_app_id():
         request=_planner_request(), routing_decision=_planner_routing_decision(),
         context_graph_catalog=None, workspace_files=files, allowed_paths=None,
     )
-    assert '"target_id": "app_1"' in prompt
+    payload, _ = json.JSONDecoder().raw_decode(prompt.split("payload_json:\n", 1)[1])
+    assert any(target["target_id"] == "app_1" for target in payload["available_targets"])
 
 
 def test_app_config_rejects_conflicting_manifest_identity():
