@@ -110,6 +110,30 @@ test('reader B is held for a full rolling window, beyond first reported reset', 
   assert.equal(time, 81000);
 });
 
+test('reader B waits out fractional clock drift and an early wake', async () => {
+  for (const early of [0, 0.4]) {
+    let time = 20000.25;
+    const waits = [];
+    await waitForReaderWindow({limit: 60, remaining: 42, reset: 57}, 150000, {
+      now: () => (time += 0.01),
+      sleep: async ms => {
+        waits.push(ms);
+        time += Math.floor(ms) - (waits.length === 1 ? early : 0);
+      },
+    });
+    assert.deepEqual(waits, early ? [61000, 1] : [61000]);
+    assert(time >= 81000.26);
+  }
+});
+
+test('reader B refuses a stalled timer', async () => {
+  let calls = 0;
+  await assert.rejects(waitForReaderWindow({limit: 60, remaining: 42, reset: 57}, 150000, {
+    now: () => 20000, sleep: async () => { calls++; },
+  }), /did not complete within fixture deadline/);
+  assert.equal(calls, 2);
+});
+
 test('reader B fails closed on missing rate evidence or insufficient deadline', async () => {
   const hooks = {now: () => 60000, sleep: async () => assert.fail('must not sleep')};
   await assert.rejects(waitForReaderWindow({}, 150000, hooks), /receipt missing/);

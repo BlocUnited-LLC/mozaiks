@@ -671,7 +671,13 @@ export async function waitForReaderWindow(limits, deadline, {
   // Wait for all hits through A's read to age out, not just that first hit.
   const resumeAt = now() + 61000;
   if (resumeAt + 30000 > deadline) throw new Error('reader B rate window exceeds fixture deadline');
-  await sleep(resumeAt - now());
+  // Timers truncate fractional delays and can wake just before the target.
+  // Round up, then recheck the monotonic clock before allowing reader B.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const wait = Math.ceil(resumeAt - now());
+    if (wait <= 0) break;
+    await sleep(wait);
+  }
   if (now() < resumeAt || now() + 30000 > deadline) {
     throw new Error('reader B rate window did not complete within fixture deadline');
   }
