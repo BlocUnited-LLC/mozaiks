@@ -42,9 +42,12 @@ class TaskBatchEnvelope:
     """One immutable rendering of the assignment sent to an AG2 worker."""
 
     payload: str
+    include_lifecycle: bool = True
 
     @classmethod
-    def from_context(cls, context: dict[str, Any], *, task_key: str = "current_task") -> TaskBatchEnvelope:
+    def from_context(
+        cls, context: dict[str, Any], *, task_key: str = "current_task", include_lifecycle: bool = True,
+    ) -> TaskBatchEnvelope:
         task = context.get(task_key)
         if isinstance(task, dict) and task.get("task_run_mode") is True and "current_build_task" in task:
             # Reviewed dispatch rows embed the original task for admission. Keep
@@ -59,18 +62,30 @@ class TaskBatchEnvelope:
                 and _task_json(original) == _task_json({k: v for k, v in task.items() if k not in dispatch_keys})
             ):
                 task = {k: v for k, v in task.items() if k != "current_build_task"}
+        dependencies = context.get("dependency_task_outputs") or {}
+        if not include_lifecycle and isinstance(dependencies, dict):
+            # TaskCompleted.result repeats the pre-admission reply. Workers consume
+            # the accepted dependency, while hooks and recovery retain all events.
+            dependencies = {
+                key: {k: v for k, v in output.items() if k != "_ag2_task_lifecycle"}
+                if isinstance(output, dict) else output
+                for key, output in dependencies.items()
+            }
         return cls(_task_json({
             "current_task_batch_id": context.get("current_task_batch_id"),
             "current_task_id": context.get("current_task_id"),
             "current_task": task,
-            "dependency_task_outputs": context.get("dependency_task_outputs") or {},
-        }))
+            "dependency_task_outputs": dependencies,
+        }), include_lifecycle)
 
-    def prompt(self, instructions: str) -> str:
+    def prompt(self, instructions: str, *, echo_identity: bool = True) -> str:
+        identity = (
+            "The response `task_id` MUST equal `current_task_id`; the response `kind` MUST equal `current_task.kind`."
+            if echo_identity else "Return only fields declared by the assigned response schema."
+        )
         return (
             f"{instructions}\n\n[TASK BATCH CONTEXT]\n"
-            "This JSON envelope is authoritative for the worker response. "
-            "The response `task_id` MUST equal `current_task_id`; the response `kind` MUST equal `current_task.kind`.\n"
+            f"This JSON envelope is authoritative for the worker response. {identity}\n"
             f"{self.payload}"
         )
 
@@ -80,7 +95,7 @@ class TaskBatchEnvelope:
             invocation.get("dependency_task_outputs"), dict
         ):
             return context
-        if self != self.from_context(invocation, task_key="current_build_task"):
+        if self != self.from_context(invocation, task_key="current_build_task", include_lifecycle=self.include_lifecycle):
             return context
         return {
             **context,

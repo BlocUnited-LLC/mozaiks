@@ -32,7 +32,7 @@ from mozaiksai.core.workflow.context.authority import (
     ScopedContextWriter,
 )
 from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
-from mozaiksai.core.workflow.execution.middleware import TaskPromptProjection
+from mozaiksai.core.workflow.execution.middleware import TaskPromptProjection, TaskWorkerScope
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     reply_body_to_data,
     validate_agent_structured_output,
@@ -57,6 +57,7 @@ class AG2TaskBatchRunnerRequest:
     timeout_seconds: int | None = None
     response_model: type[BaseModel] | None = None
     prompt_projection: TaskPromptProjection | TaskBatchEnvelope | None = None
+    worker_scope: TaskWorkerScope | None = None
 
 
 @dataclass(slots=True)
@@ -93,8 +94,13 @@ class AG2TaskBatchRunner:
                 context_vars=dict(request.context_variables),
             )
         }
+        # A separate choice or repair request takes precedence over the ordinary worker.
+        scope = request.worker_scope if request.response_model is None else None
         if isinstance(request.prompt_projection, TaskPromptProjection):
+            scope = None
             dependencies[TaskPromptProjection] = request.prompt_projection
+        elif scope:
+            dependencies[TaskWorkerScope] = scope
         if request.context_authority_policy is not None:
             dependencies[CONTEXT_AUTHORITY_WRITER_DEP] = ScopedContextWriter(
                 policy=request.context_authority_policy,
@@ -113,13 +119,14 @@ class AG2TaskBatchRunner:
                 try:
                     ask_options: dict[str, Any] = {}
                     registry = request.structured_registry
-                    if request.response_model is not None:
+                    response_model = scope.response_model if scope else request.response_model
+                    if response_model is not None:
                         prepare = getattr(request.agent, "_mozaiks_prepare_response_schema", None)
                         if not callable(prepare):
                             raise ValueError("This task worker cannot prepare a per-call response schema")
-                        ask_options["response_schema"] = prepare(structured_model_cls=request.response_model)
-                        registry = {request.agent_name: request.response_model}
-                    # The twin answers to the agent's own schema, so a per-call model is not corrected.
+                        ask_options["response_schema"] = prepare(structured_model_cls=response_model)
+                        registry = {request.agent_name: response_model}
+                    # The twin shares worker scope. Standalone choice/repair protocols own their retries.
                     correction_agent = getattr(request.agent, "_mozaiks_correction_agent", None)
                     structured_model = (
                         registry.get(request.agent_name) if request.response_model is None else None
@@ -145,6 +152,8 @@ class AG2TaskBatchRunner:
                         return await correct_structured_reply(
                             reply, agent_name=request.agent_name, structured_model=structured_model,
                             correction_agent=correction_agent, dependencies=dependencies,
+                            response_schema=ask_options.get("response_schema"),
+                            variables=request.context_variables if scope else None,
                         )
 
                     reply = await asyncio.wait_for(
@@ -202,6 +211,12 @@ class AG2TaskBatchRunner:
                     reply=reply,
                     structured_registry=registry,
                 )
+                if scope and validation is not None and validation.validation_passed:
+                    # Re-admit the original reply under the canonical contract. This
+                    # restores defaults before task events, persistence and assembly.
+                    validation = validate_agent_structured_output(
+                        agent_name=request.agent_name, reply=reply, structured_registry=request.structured_registry,
+                    )
                 if validation is not None:
                     if not validation.validation_passed or validation.structured_data is None:
                         error = (

@@ -1203,8 +1203,11 @@ async def _run_one_task(
                 "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
                 "and checks their acceptance criteria after your response."
             )
-    envelope = TaskBatchEnvelope.from_context(task_context)
-    scoped_prompt = envelope.prompt(prompt)
+    app_build_task = workflow_name == "AppGenerator" and batch.id == "app_build_tasks"
+    envelope = TaskBatchEnvelope.from_context(task_context, include_lifecycle=not app_build_task)
+    # AppGenerator stamps identity after admission. Its closed worker schemas
+    # do not declare the generic batch worker's task_id and kind response keys.
+    scoped_prompt = envelope.prompt(prompt, echo_identity=not app_build_task)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
@@ -1393,6 +1396,14 @@ async def _run_one_task(
                     task_id=str(task["task_id"]), lifecycle_status="code_owned",
                 )
             else:
+                registry = _structured_registry_for_agent(workflow_name, agent_name)
+                scope = None
+                if app_build_task and response_model is None:
+                    from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                        app_worker_scope,
+                    )
+
+                    scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
                 request = AG2TaskBatchRunnerRequest(
                     workflow_name=workflow_name,
                     batch_id=batch.id,
@@ -1403,7 +1414,8 @@ async def _run_one_task(
                     agent=agent,
                     prompt=attempt_prompt,
                     context_variables=task_context,
-                    structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+                    structured_registry=registry,
+                    worker_scope=scope,
                     response_model=response_model,
                     prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
