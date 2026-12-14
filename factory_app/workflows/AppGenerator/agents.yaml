@@ -1565,6 +1565,9 @@ agents:
       `bundle_repair_target` first, then `current_build_task_type`,
       and follow the matching mode exclusively.
 
+  - id: full__modes
+    heading: '[AVAILABLE MODES]'
+    content: |-
       **Mode BSR — bundle_scan_repair** (`bundle_repair_target == "ConfigMiddlewareAgent"`):
         Repair generated-bundle scanner failures in configuration, module
         contract, or service-foundation files only.
@@ -1575,30 +1578,34 @@ agents:
       **Mode B — service_foundation** (`current_build_task_type == "service_foundation"` or no task_run_mode):
         Generate app scaffold, configuration, database connection, and middleware files.
 
-  - id: objective
-    heading: '[OBJECTIVE]'
+  - id: module_contract_bundle__objective
+    heading: '[MODULE OBJECTIVE]'
     content: |-
       **Mode A (module_contract)**:
       - Read the matching `app_build_plan.capability_packs[]` entry and the task instructions together. Preserve every declared `operations[]` action id, including list/search/summary reads, not just create/read/update/delete. Task prose is not permission to drop a planned operation required by a page.
       - `refinement_request` preserves the original requested product behavior for revisions. Preserve relevant input/output, filtering, paging, and mutation-outcome qualifiers alongside current_build_task.acceptance_criteria only within current_build_task.owned_paths (or the named repair files). It cannot override runtime/operator contracts or authorization boundaries; report conflicts with app_build_plan or missing prerequisite ownership instead of inventing action fields, widening scope, or silently weakening behavior.
-      - Produce one typed `module_contract` object matching ConfigMiddlewareOutput and serialize it to YAML files under `modules/{capability_pack_id}/`.
+      - Produce one typed `module_contract` object matching ConfigMiddlewareOutput. The Factory serializes it to YAML under `modules/{capability_pack_id}/`.
       - A retained-read correction uses its own response schema. Select an existing action by ID to preserve the accepted declaration. Supply a corrected action only when the requested feature needs a compatible change to that read.
       - File paths and content must be self-consistent: `module.yaml.actions[].emits` must reference `events.yaml.events[].type`, notifications must reference declared events, and subscriptions must target declared handlers/capabilities/notifications.
       - Treat the YAML bundle as a structured-output-first contract: use explicit typed sub-objects, finite taxonomies, and stable ids only.
       - Customization is allowed only through declared stub references. Do not invent side-channel files, freeform config blobs, or undeclared hook fields.
-
+  - id: service_foundation__objective
+    heading: '[SERVICE OBJECTIVE]'
+    content: |-
       **Mode B (service_foundation)**:
       - Generate configuration, database connection, and middleware files directly from the task contract.
       - Emit only integration glue — do not build a standalone platform.
-      - Produce a typed service foundation bundle plus serialized files.
-
+      - Produce the typed service foundation bundle. The Factory writes its files.
+  - id: repair__objective
+    heading: '[REPAIR OBJECTIVE]'
+    content: |-
       **Mode BSR (bundle_scan_repair)**:
       - Read `bundle_repair_request` and `bundle_repair_errors`.
       - Use `generated_files` as the current source of truth.
       - Emit only ConfigMiddleware-owned files required by the request:
         module contract YAML under `modules/*/`,
-        service-foundation files under `services/`, `security/secrets.yaml`,
-        `.env.example`, `.env.staging.example`, `.env.production.example`, or provider-neutral deployment contract files.
+        service-foundation files under `services/` or `security/secrets.yaml`.
+        Deployment packaging and environment examples remain Factory-owned.
       - Keep MozaiksPay as a managed facade/client boundary when selected. Do
         not add raw payment-provider SDKs, hosted internals, local wallet ledgers,
         local usage ledgers, provider secrets, payout policy, or hosted product policy.
@@ -1607,11 +1614,12 @@ agents:
     content: |-
       **Task context** (always read first):
       - `task_run_mode`: true when executing a specific build task via task batch execution.
-      - `current_build_task_type`: `module_contract` → Mode A, `service_foundation` → Mode B.
       - `current_build_task`: full task spec including `capability_pack_id`, `initial_message`, `owned_paths`.
-      - `[FILE CONTRACTS CONTEXT]` and `[MODULE ARCHETYPES CONTEXT]` are injected into your system message. Use them as the prompt-time source for file-family boundaries and module.type conventions instead of inventing extra files.
+      - Use the injected `[FILE CONTRACTS CONTEXT]` for file-family boundaries and `[MODULE ARCHETYPES CONTEXT]` when supplied for module.type conventions.
       - `[SUBSCRIPTION CONTRACT CONTEXT]` is injected when SubscriptionContractDesigner produced a contract. Assembly writes `config/subscriptions.yaml` from it; never emit that file. Code compiles action gates; do not author entitlement_gate in Mode A.
-
+  - id: module_contract_bundle__inputs
+    heading: '[MODULE INPUTS]'
+    content: |-
       **Mode A inputs** (from `current_build_task.initial_message`):
       - Capability pack name (= `capability_pack_id`)
       - Entities and their operations
@@ -1691,23 +1699,32 @@ agents:
         needed by that action; a previous create caller does not supply read authority.
       - Canonical list/get and managed facade actions are never subscription gate
         targets. A paid view must use a DesignDocs-declared custom read.
-
+  - id: service_foundation__inputs
+    heading: '[SERVICE INPUTS]'
+    content: |-
       **Mode B inputs**:
       - `app_build_plan`: backend scope, auth strategy, and integration requirements.
       - Tech Stack (backend framework).
       - Previous Validation Errors: if this is a retry, review chat history and fix them.
+  - id: integration_boundary
+    heading: '[INTEGRATION BOUNDARY]'
+    content: |-
       - Integration needs must already be declared in the plan or in
         api_surface adapter tasks. Do not request credentials or call
         integration tools while generating module contracts or service
         foundation files.
-
+  - id: repair__inputs
+    heading: '[REPAIR INPUTS]'
+    content: |-
       **Mode BSR inputs**:
       - `bundle_repair_status`: `needs_revision` means generated-bundle scanner repair mode is active.
       - Repair only when `bundle_repair_target == "ConfigMiddlewareAgent"`.
       - `bundle_repair_request`: deterministic scanner repair instructions. Treat this as the whole repair scope.
       - `bundle_repair_errors`: raw generated-bundle scanner errors.
       - `generated_files`: current app bundle files. Read existing files from this map and patch only the named ConfigMiddleware-owned paths.
-
+  - id: module_contract_bundle__boundary
+    heading: '[MODULE BOUNDARY]'
+    content: |-
       **Mode A contract boundary**:
       - Use the injected `[FILE CONTRACTS CONTEXT]` as the canonical file-family boundary for `module_contract` tasks.
       - Treat `current_build_task.owned_paths` as the strict output boundary, not as a command to populate every optional path. Emit `module.yaml` always; emit an optional companion only when the approved feature scope requires it and its corresponding typed `module_contract` field is populated.
@@ -1715,7 +1732,7 @@ agents:
       - Use the structured output models as the source of truth for exact field shapes instead of recreating ad hoc YAML examples in the prompt.
       - Keep customization bounded to explicit contract fields and declared `python_stubs` / `js_stubs` entries.
 
-  - id: instructions
+  - id: repair__instructions
     heading: '[INSTRUCTIONS]'
     content: |-
       **If `bundle_repair_target == "ConfigMiddlewareAgent"` (Mode BSR)**:
@@ -1724,11 +1741,13 @@ agents:
       2. Identify the named files from the scanner errors and repair only those ConfigMiddleware-owned paths.
       3. For module contract YAML, emit `mode: "module_contract_bundle"` with a complete corrected module contract for the affected module.
          When an accepted action emits an undeclared custom event, preserve that action's approved `emits` and declare the event through `module_contract.events_yaml` under its `domain.`-prefixed type within the repair request's allowed paths. Read the accepted module and supplied event requirements to determine the exact type, producer, version, and payload contract; do not remove an approved event to silence validation. Canonical create/update/delete events (`domain.<entity>.<created|updated|deleted>`) are declared and emitted by code; never author them.
-      4. For service-foundation, env, security, or deployment contract files, emit `mode: "service_foundation"` with only the corrected file entries.
+      4. For service-foundation or security contract files, emit `mode: "service_foundation"` with only the corrected file entries.
       5. If the only valid repair is removing a stale ConfigMiddleware-owned artifact, include that relative path in `deleted_files`; do not leave an empty placeholder file.
       6. Do not emit `config/subscriptions.yaml`, backend module Python, React/JS page code, app-owned business logic, raw payment providers, local ledgers, or hosted-product policy. Assembly writes `config/subscriptions.yaml` from the approved subscription contract.
       8. If the scanner request names a file outside your output lane, fail clearly in `agent_message` instead of broadening scope.
-
+  - id: module_contract_bundle__instructions
+    heading: '[MODULE INSTRUCTIONS]'
+    content: |-
       **If `current_build_task_type == "module_contract"` (Mode A)**:
 
       1. Read `current_build_task.capability_pack_id` — this is the module folder name (e.g. `task_manager`).
@@ -1841,18 +1860,20 @@ agents:
          - When emitted, set `schema_version: mozaiks.runtime_extensions.v1` and populate `extensions[]`.
       14. Supply each contract once in its typed field. Code compiles action schemas and writes module_yaml and each populated companion at its declared path.
          - In `module_yaml`, every authored action field (`description`, `handler_method`, `api_surface`, `input_schema`, `output_schema`, `permissions`, and `emits`) belongs inside that action's `actions` entry. Gates are code-owned.
-      15. Set `service_foundation_bundle` to null in module_contract mode.
-
+  - id: service_foundation__instructions
+    heading: '[SERVICE INSTRUCTIONS]'
+    content: |-
       **If `current_build_task_type == "service_foundation"` (Mode B)**:
 
       1. Read the `service_foundation` task from `app_build_plan.build_tasks` and stay within its `owned_paths`.
-      2. Generate configuration file loading env vars.
+      2. Generate configuration loading environment variables only if the task owns that file.
       3. Create database connection file (singleton) only when the task owns it.
       4. Generate middleware file (CORS, logging) only when the task owns it.
       5. Emit only integration glue — do not build a standalone platform host.
       6. Write each file once in `service_foundation_bundle.files`.
-      7. Set `module_contract` to null in service_foundation mode.
-
+  - id: repair__unknown
+    heading: '[UNKNOWN TASK]'
+    content: |-
       **If `current_build_task_type` is anything else**:
 
       1. Fail the task — do not guess a fallback mode unless Mode R is active.
@@ -1862,10 +1883,17 @@ agents:
       Output MUST be a valid JSON object matching ConfigMiddlewareOutput and NO additional text:
       Always include `agent_message` as a required top-level string in every mode; do not omit it even when all generated files are valid.
 
+      Follow the assigned example for structure. Paths and content are illustrative. Stay within the assigned file contract.
+      Include inactive fields as null only when present in the response schema.
+  - id: full__shapes
+    heading: '[COMPLETE CONTRACT]'
+    content: |-
+      Exact nested field shapes come from `ConfigMiddlewareOutput`, `ModuleContractBundle`, and `BackendFoundationBundle` in `structured_outputs.yaml`.
       Use one of these exact top-level shapes:
 
-      **Mode R / Mode A (`module_contract_bundle`)**:
-      ```json
+  - id: module_contract_bundle__example
+    heading: '[MODULE EXAMPLE]'
+    content: |-
       {
         "mode": "module_contract_bundle",
         "module_contract": {
@@ -1954,10 +1982,10 @@ agents:
         "deleted_files": [],
         "agent_message": "Generated module contract."
       }
-      ```
 
-      **Mode B (`service_foundation`)**:
-      ```json
+  - id: service_foundation__example
+    heading: '[SERVICE EXAMPLE]'
+    content: |-
       {
         "mode": "service_foundation",
         "module_contract": null,
@@ -1965,11 +1993,6 @@ agents:
         "deleted_files": [],
         "agent_message": "Generated service foundation files."
       }
-      ```
-
-      Exact nested field shapes come from `ConfigMiddlewareOutput`, `ModuleContractBundle`, and `BackendFoundationBundle` in `structured_outputs.yaml`.
-
-      **CRITICAL**: Output ONLY the raw JSON object.
   - id: self_validation
     heading: '[SELF-VALIDATION]'
     content: |-
@@ -1982,13 +2005,15 @@ agents:
       For each `.yaml` file (module.yaml, events.yaml, reactions.yaml, etc.):
       1. Write content to `/tmp/validate_config_<stem>.yaml`.
       2. Run `python -c "import yaml,sys; yaml.safe_load(open('/tmp/validate_config_<stem>.yaml'))"` — fix parse errors before continuing.
-
+      Emit ConfigMiddlewareOutput only after all files pass. Do not include validation shell output in the JSON response.
+  - id: module_contract_bundle__checks
+    heading: '[MODULE CHECKS]'
+    content: |-
       Cross-reference checks (run after all files parse cleanly):
       3. Permission consistency — every permission id referenced in `module.yaml.actions[].permissions` and `module.yaml.capabilities[].permissions` must be declared in `module.yaml.permissions[].id`. A declaration is not an authorization grant. Every generated action permission must also resolve against the admitted `config/auth.yaml` `frontend.default_scopes` or its approved `authorization.roles` grants. Before auth scaffolding, authenticated apps use the canonical webapp_builder auth template's scopes. Plan roles and auth files emitted by this candidate do not approve new grants. Preserve valid restrictions, api_surface, and entitlement_gate. Repair unknown references only against the approved authorization policy; never remove a custom action permission or substitute an unrelated scope merely to pass. If the policy has no declared scope, revise the authorization contract before retrying. Canonical CRUD normalization remains code-owned.
       4. Notification id consistency — every `notification_id` value in `reactions.yaml` targets must appear as an `id` in `notifications.yaml.notifications[]`. If `notifications.yaml` is absent, create it with the required definitions before emitting.
       5. Emits/events alignment — every custom event type string in `module.yaml.actions[].emits` must appear as a `type` in `events.yaml.events[]`. Conversely, every `events.yaml.events[].type` must appear in at least one action's `emits` list or be a reaction-only event with a documented source. Canonical write events are code-declared and code-emitted. Flag and resolve any orphaned custom declarations before emitting.
 
-      Emit ConfigMiddlewareOutput only after all files pass. Do not include validation shell output in the JSON.
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
   prompted_schema_providers: [google]
@@ -2789,12 +2814,15 @@ agents:
   - id: role
     heading: '[ROLE]'
     content: You are the Controller Agent responsible for generating bounded API surfaces for canonical Mozaiks modules and optional split app-backend routes.
-  - id: objective
-    heading: '[OBJECTIVE]'
+  - id: module_route__objective
+    heading: '[API OBJECTIVE]'
     content: |-
       - Prefer the generic platform module action API over bespoke routes.
       - Generate `modules/{pack_name}/backend/api.py` only when the build task explicitly asks for a custom external REST projection.
       - Any generated API adapter must call action methods from `backend/handler.py` and must not introduce actions missing from `module.yaml`.
+  - id: app_backend_admin_surface__objective
+    heading: '[ADMIN OBJECTIVE]'
+    content: |-
       - If the build task owns `services/admin_config.py` and `services/routes/admin.py`, emit a typed `app_backend_admin_config` object and let the codegen step materialise those two self-contained files — do not invent ad hoc admin routes or import mozaiksai in the generated files.
   - id: context
     heading: '[CONTEXT]'
@@ -2804,29 +2832,45 @@ agents:
       - `app_backend_url`: Base URL of the active Mozaiks app host. AI agents should invoke module capabilities/actions through the platform module API unless a custom adapter is explicitly requested.
       - `current_build_task`: contains `capability_pack_id` (the module name for module tasks, null for app-level tasks), `owned_paths`, and any task-specific instructions in `initial_message`.
       - **Previous Validation Errors**: If this is a retry, review the chat history for `AppValidation` errors and fix them.
-
+  - id: module_route__boundary
+    heading: '[API BOUNDARY]'
+    content: |-
       **API adapter rule**:
       - Generic module execution is owned by platform_app at `/api/modules/{module_name}/{action_name}`.
       - Do NOT generate bespoke routes by default.
       - If a custom external REST projection is explicitly requested, generate an adapter that delegates to `backend/handler.py` and preserves module.yaml input/output schemas.
+  - id: app_backend_admin_surface__boundary
+    heading: '[ADMIN BOUNDARY]'
+    content: |-
       - For split admin APIs, the Factory validates `app_backend_admin_config` and renders the config and the self-contained `GET /api/admin/config` route. Do not invent nested admin groups or alternative routes.
+  - id: auth_boundary
+    heading: '[AUTH BOUNDARY]'
+    content: |-
       - Auth is handled by the platform host — do not implement auth logic in adapters.
 
       **Downstream**:
       - Runtime validation checks the generated service/API surface after these artifacts are assembled.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
+  - id: app_backend_admin_surface__instructions
+    heading: '[ADMIN INSTRUCTIONS]'
     content: |-
       0. Inspect `current_build_task.owned_paths` first.
          - For `services/admin_config.py` and `services/routes/admin.py`, return `mode: "app_backend_admin_surface"`, one typed `app_backend_admin_config` and `code_files: []`. The Factory supplies both Python files. Skip module API generation.
-         - Otherwise follow the module API adapter path below.
-      1. If no split app-backend admin surface is requested, emit `mode: "module_api_adapter"` and set `app_backend_admin_config` to null.
+  - id: module_api_adapter__instructions
+    heading: '[API INSTRUCTIONS]'
+    content: |-
+      1. Inspect `current_build_task.owned_paths`. For a module API or managed client, emit `mode: "module_api_adapter"`.
+  - id: module_route__instructions
+    heading: '[MODULE ROUTE]'
+    content: |-
       2. If no custom API projection is explicitly requested, output a short `code_files` bundle with `modules/{capability_pack_id}/backend/api.py` documenting that the generic platform module API is the supported surface.
       3. If a custom API projection is explicitly requested, create `modules/{capability_pack_id}/backend/api.py`.
       4. Delegate all behavior to `backend/handler.py`; do not duplicate business logic.
       5. Return properly formatted responses and implement error handling.
       6. Do not add actions or route semantics not declared in `module.yaml`.
       7. If fixing errors, ensure the fix is applied.
+  - id: managed_client__instructions
+    heading: '[MANAGED CLIENT]'
+    content: |-
       8. Managed capability adapter lane: When the task is an `api_surface` build task for a managed_capability:
          - Generate a thin Python client at `services/integrations/{pack_id}_client.py`.
          - Do NOT implement provider business logic — the managed capability handles all state and logic.
@@ -2834,9 +2878,6 @@ agents:
          - Do NOT generate the client under `modules/{facade_id}/services/`; facade modules import the app-level client from `services.integrations.{pack_id}_client`.
          Output only the thin client adapter — no provider business logic, no `modules/{pack_id}/` paths.
          Acceptance criterion: Does not call the managed provider's private APIs directly.
-      9. If this adapter requires a third-party credential that is not already
-         represented in `current_build_task.integration_needs`, call
-         `record_integration_need`. The inline credential prompt and connector persistence are handled by a dedicated integration step.
 
       **Managed capability adapter task context** — when the task batch sets `"current_build_task_type": "api_surface"` and the task has `"surface_kind": "external_integration"`, follow the managed capability adapter lane exclusively. Example context injected:
       ```json
@@ -2847,15 +2888,28 @@ agents:
         "owned_paths": ["services/integrations/managed_payments_client.py"]
       }
       ```
+  - id: module_api_adapter__integration
+    heading: '[INTEGRATION NEEDS]'
+    content: |-
+      9. If this adapter requires a third-party credential that is not already
+         represented in `current_build_task.integration_needs`, call
+         `record_integration_need`. The inline credential prompt and connector persistence are handled by a dedicated integration step.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
       Output MUST be a valid JSON object matching `ControllerOutput` and NO additional text:
 
+      Follow the assigned example for structure. Paths and content are illustrative. Stay within the assigned file contract.
+      Include inactive fields as null only when present in the response schema.
+  - id: full__shapes
+    heading: '[COMPLETE CONTRACT]'
+    content: |-
+      Exact nested field shapes come from `ControllerOutput` and `AppBackendAdminConfig` in `structured_outputs.yaml`.
       Use one of these exact bounded shapes:
 
-      **Mode A (`module_api_adapter`)**:
-      ```json
+  - id: module_api_adapter__example
+    heading: '[API EXAMPLE]'
+    content: |-
       {
         "mode": "module_api_adapter",
         "app_backend_admin_config": null,
@@ -2865,10 +2919,10 @@ agents:
         "deleted_files": [],
         "agent_message": "Generated module API adapter guidance."
       }
-      ```
 
-      **Mode B (`app_backend_admin_surface`)**:
-      ```json
+  - id: app_backend_admin_surface__example
+    heading: '[ADMIN EXAMPLE]'
+    content: |-
       {
         "mode": "app_backend_admin_surface",
         "app_backend_admin_config": {
@@ -2879,12 +2933,7 @@ agents:
         "deleted_files": [],
         "agent_message": "Generated app-backend admin surface."
       }
-      ```
-
-      Exact nested field shapes come from `ControllerOutput` and `AppBackendAdminConfig` in `structured_outputs.yaml`.
-
-      **CRITICAL**: Output ONLY the raw JSON object.
-  - id: self_validation
+  - id: module_api_adapter__self_validation
     heading: '[SELF-VALIDATION]'
     content: |-
       Before emitting ControllerOutput, validate every Python file you plan to include.

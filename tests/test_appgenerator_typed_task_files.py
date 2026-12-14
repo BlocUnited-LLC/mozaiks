@@ -28,11 +28,18 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app/workflows"
 @pytest.fixture(scope="module")
 def examples():
     roster = yaml.safe_load((WORKFLOWS / "AppGenerator/agents.yaml").read_text(encoding="utf-8"))
+    def worker_examples(row):
+        for section in row["prompt_sections"]:
+            if section["id"].endswith("__example"):
+                yield json.loads(section["content"])
+            elif section["id"] == "output_format":
+                for raw in re.findall(r"```json\n(.*?)\n```", section["content"], re.S):
+                    yield json.loads(raw)
+
     return {
-        row["name"]: [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", section["content"], re.S)]
+        row["name"]: list(worker_examples(row))
         for row in roster["agents"]
-        for section in row["prompt_sections"]
-        if section["id"] == "output_format" and row["name"] in {
+        if row["name"] in {
             "DatabaseAgent", "ConfigMiddlewareAgent", "ModelAgent", "FrontendStubAgent",
             "ControllerAgent", "RefinementHarnessAgent", "AdminRegistryAgent",
         }

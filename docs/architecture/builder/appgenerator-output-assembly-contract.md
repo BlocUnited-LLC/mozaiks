@@ -1,5 +1,33 @@
 # AppGenerator Output Assembly Contract
 
+## Per-task worker contracts
+
+In `app_build_tasks`, the reviewed task type, worker and owned paths select
+the response mode. A service-foundation task omits `module_contract`, a
+module task omits `service_foundation_bundle`, and an API adapter omits
+`app_backend_admin_config`. Split admin tasks retain the typed config and
+empty `code_files`. Managed clients and module routes share the adapter
+schema and get separate instructions. Module companions, fixtures, stubs,
+custom actions and authored code retain their complete nested models.
+
+AppGenerator derives these views from the registered structured outputs.
+In the two workers' `agents.yaml` prompt sections, a recognized
+`<mode>__` prefix scopes guidance to that mode. The `__example` section
+contains the complete JSON example. The projection removes the inactive
+null field from that example and schema together. Shared sections and
+dynamic hooks still run. Standalone calls, scanner repair and ambiguous
+assignments keep the full contract. Reviewed-file choices and retained-read
+corrections have their own schemas.
+
+The model and its tool-less correction twin use the same per-call scope.
+A workflow reload evicts the projected models and their provider schemas
+alongside the original model. Scope never changes the registered model.
+The runner then validates the original reply against the full registered
+model, restoring omitted defaults before recording completion. Only the
+model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted
+outputs remain in the envelope, and hooks, diagnostics and resume keep
+the complete records. Scheduling and file ownership are unchanged.
+
 ## Runtime Smoke Fixture Ownership
 
 `ModuleContractBundle.fixtures_yaml` is the optional typed source for

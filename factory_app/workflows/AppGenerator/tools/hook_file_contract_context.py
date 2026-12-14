@@ -223,6 +223,14 @@ def _reviewed_sharing_task_owners(context: Any, inventory: dict[str, list[str]],
     return lines
 
 
+def _foundation_task(agent: Any) -> bool:
+    return (
+        getattr(agent, "name", "") == "ConfigMiddlewareAgent"
+        and getattr(agent, "worker_scope", None) is not None
+        and _current_task_type(agent) == "service_foundation"
+    )
+
+
 def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> str:
     task_contracts = file_contracts.get("task_contracts")
     if not isinstance(task_contracts, dict):
@@ -236,7 +244,8 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
         "The approved app_build_plan incorporates the latest interview decisions. Preserve its entity fields, optionality, ownership, actions, page routes, and exclusions. Older design documents and category defaults must not override it. Dependency outputs implement that plan, not a new product scope; report contradictions instead of silently copying them.",
     ]
 
-    if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"}:
+    foundation = _foundation_task(agent)
+    if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
         module_id = str(task.get("capability_pack_id") or "")
@@ -366,7 +375,7 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
             lines.append("")
             lines.append(_build_contract_block(contract_name, contract))
 
-    if agent_name in {"ServiceAgent", "ConfigMiddlewareAgent"}:
+    if agent_name in {"ServiceAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
         module = (_context_get(context, "module_contract", {}) or {}).get("module_yaml") or {}
@@ -541,7 +550,7 @@ def _build_archetype_block(name: str, archetype: dict[str, Any]) -> str:
 
 def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any]) -> str:
     agent_name = getattr(agent, "name", "")
-    if agent_name not in {"ConfigMiddlewareAgent", "ServiceAgent"}:
+    if agent_name not in {"ConfigMiddlewareAgent", "ServiceAgent"} or _foundation_task(agent):
         return ""
 
     archetypes = module_archetypes.get("archetypes") if isinstance(module_archetypes.get("archetypes"), dict) else {}

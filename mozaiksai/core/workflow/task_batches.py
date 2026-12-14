@@ -1203,8 +1203,11 @@ async def _run_one_task(
                 "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
                 "and checks their acceptance criteria after your response."
             )
-    envelope = TaskBatchEnvelope.from_context(task_context)
-    scoped_prompt = envelope.prompt(prompt)
+    app_build_task = workflow_name == "AppGenerator" and batch.id == "app_build_tasks"
+    envelope = TaskBatchEnvelope.from_context(task_context, include_lifecycle=not app_build_task)
+    # AppGenerator stamps identity after admission. Its closed worker schemas
+    # do not declare the generic batch worker's task_id and kind response keys.
+    scoped_prompt = envelope.prompt(prompt, echo_identity=not app_build_task)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
@@ -1351,6 +1354,14 @@ async def _run_one_task(
             json.dumps(prior_failure["rejected_output"], separators=(",", ":"), default=str)
             if prior_failure and prior_failure.get("rejected_output") is not None else None
         )
+        registry = _structured_registry_for_agent(workflow_name, agent_name) if code_owned_output is None else {}
+        scope = None
+        if app_build_task and code_owned_output is None:
+            from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                app_worker_scope,
+            )
+
+            scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
         stop_at = min(attempts, spent + 1) if prior_failure else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
@@ -1376,6 +1387,15 @@ async def _run_one_task(
                 )
             elif last_error:
                 display = rejected_output
+                if scope and display:
+                    # Undo only restored null defaults in the example shown on
+                    # retry. Never erase a conflicting value or change evidence.
+                    candidate = json.loads(display)
+                    if isinstance(candidate, dict):
+                        for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
+                            if candidate.get(key) is None:
+                                candidate.pop(key, None)
+                        display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
                     display = _service_repair_display(display)
                 attempt_prompt += _validation_feedback(last_error, display)
@@ -1403,7 +1423,8 @@ async def _run_one_task(
                     agent=agent,
                     prompt=attempt_prompt,
                     context_variables=task_context,
-                    structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+                    structured_registry=registry,
+                    worker_scope=scope if response_model is None else None,
                     response_model=response_model,
                     prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
