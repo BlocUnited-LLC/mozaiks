@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 
-const product = '08d05134fb7b7bbb29d080d4e39df5531b1d8dd8';
+const product = 'a6dfbddd51d6b197f27da08413d82553a7d08587';
 
 // Call after the existing bootstrap has authenticated its synthetic owner and
 // started its disposable loopback Mongo. The existing cleanup consumes this receipt.

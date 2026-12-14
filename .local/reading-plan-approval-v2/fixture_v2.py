@@ -9,7 +9,7 @@ BOOKS = {
     "fixture-reader-b-book": "SYNTHETIC_BOOK_MARKER_B",
 }
 SOURCE_ARCHIVE_SHA256 = "e483d9166065474506580520b875dcc80c2835129d25bf5106ae45280e88fea4"
-PRODUCT_COMMIT = "08d05134fb7b7bbb29d080d4e39df5531b1d8dd8"
+PRODUCT_COMMIT = "a6dfbddd51d6b197f27da08413d82553a7d08587"
 # Three user journeys (A cancel, A approve, B approve), with one bounded
 # read-tool turn, proposal-tool turn and terminal turn per journey.
 MODEL_REQUEST_LIMIT = 9

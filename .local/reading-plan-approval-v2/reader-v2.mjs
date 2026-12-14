@@ -603,9 +603,19 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
     await verifyReaderPersistence(readers, async (reader, index) => {
       const ownPlan = seededPlans[index];
       const peerPlan = seededPlans[1 - index];
-      const emit = evidence => console.log(JSON.stringify({
-        phase: 'v2_books_view', reader: index === 0 ? 'a' : 'b', ...evidence,
-      }));
+      const readerId = index === 0 ? 'a' : 'b';
+      let reloadStart;
+      const mark = point => {
+        if (reloadStart === undefined) return;
+        console.log(JSON.stringify({
+          phase: 'v2_books_view', reader: readerId, view: 'reload', event: 'timing',
+          point, elapsed: Math.round(performance.now() - reloadStart),
+        }));
+      };
+      const emit = evidence => {
+        console.log(JSON.stringify({phase: 'v2_books_view', reader: readerId, ...evidence}));
+        if (evidence.view === 'reload' && evidence.event === 'start') mark(evidence.target);
+      };
       let observer;
       try {
         const {page} = await signIn(browser, origin, issuer, reader, seedRoles[index + 1],
@@ -619,10 +629,27 @@ export async function exerciseReaderV2({browser, origin, issuer, actor, readers,
           await reportBooksView(page, ownPlan, peerPlan, 'initial', emit);
         }
         try {
-          await readPlanAfterReload(page, origin, reader.subject, ownPlan, peerPlan, undefined, observer.reload);
+          const report = (step, outcome) => {
+            if (outcome === 'passed' && step === 'session') mark('identity');
+          };
+          const start = () => {
+            reloadStart = performance.now();
+            observer.reload();
+          };
+          await readPlanAfterReload(page, origin, reader.subject, ownPlan, peerPlan, report, start);
+          mark('cell');
           assert(observer.freshList(), 'native Books list response missing after reload');
         } catch (error) {
           primary ??= error;
+          // Keep the original assertion failure. Observe the eight-second shell guard separately.
+          if (reloadStart !== undefined && error.name === 'TimeoutError') {
+            const loading = page.getByText('Loading app…', {exact: true});
+            mark(await loading.isVisible().catch(() => false) ? 'timeout_loading' : 'timeout_other');
+            await reportBooksView(page, ownPlan, peerPlan, 'reload', emit);
+            const cell = page.getByText(ownPlan, {exact: true}).filter({visible: true});
+            const arrived = await cell.waitFor({state: 'visible', timeout: 3500}).then(() => true, () => false);
+            mark(arrived ? 'late_cell' : 'still_missing');
+          }
         } finally {
           await reportBooksView(page, ownPlan, peerPlan, 'reload', emit);
         }

@@ -65,9 +65,11 @@ RELOAD_RECEIPT = (
 
 
 BOOKS_VIEW_PREFIX = r"reading_plan_v2_books_reader=[ab] view=(?:initial|reload) "
+BOOKS_TIMING = r"(?:identity|schema|list|cell|timeout_loading|timeout_other|late_cell|still_missing)"
 BOOKS_VIEW_RECEIPT = BOOKS_VIEW_PREFIX + (
     r"(?:target=(?:schema|list) (?:event=start|event=response http=[1-5][0-9]{2}"
     r"|event=failed category=(?:aborted|timeout|network))"
+    rf"|event=timing point={BOOKS_TIMING} elapsed_ms=[0-9]{{1,6}}"
     r"|event=view loading=[01] error=[01] table=[01] own=[01] peer=[01])"
 )
 
@@ -105,7 +107,12 @@ def browser_receipt(output, *, expected_phase=None):
             if reader not in ("a", "b") or view not in ("initial", "reload"):
                 continue
             prefix = f"reading_plan_v2_books_reader={reader} view={view}"
-            if event == "view":
+            if event == "timing":
+                point, elapsed = value.get("point"), value.get("elapsed")
+                if (view == "reload" and isinstance(point, str) and re.fullmatch(BOOKS_TIMING, point)
+                        and type(elapsed) is int and 0 <= elapsed <= 999999):
+                    print(f"{prefix} event=timing point={point} elapsed_ms={elapsed}", flush=True)
+            elif event == "view":
                 fields = ("loading", "error", "table", "own", "peer")
                 if all(type(value.get(key)) is bool for key in fields):
                     print(prefix + " event=view " + " ".join(f"{key}={int(value[key])}" for key in fields), flush=True)

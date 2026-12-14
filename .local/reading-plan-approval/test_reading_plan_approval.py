@@ -88,7 +88,7 @@ async def prepare_disposable_studio(monkeypatch, handoff):
     login = json.loads(handoff.read_text())
     assert login["origin"] == "http://127.0.0.1:8187"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == (
-        "08d05134fb7b7bbb29d080d4e39df5531b1d8dd8")
+        "a6dfbddd51d6b197f27da08413d82553a7d08587")
     mongo_uri = os.environ["MONGO_URI"]
     mongo = urlsplit(mongo_uri)
     assert (mongo.scheme, mongo.hostname, mongo.port, mongo.path) == ("mongodb", "127.0.0.1", 27028, "/mozaiksai")
