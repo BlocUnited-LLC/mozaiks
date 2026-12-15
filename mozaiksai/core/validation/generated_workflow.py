@@ -206,6 +206,7 @@ def validate_generated_workflow_bundle(request: GeneratedWorkflowValidationReque
     from mozaiksai.core.artifacts.models import validate_canonical_bundle_name
     from mozaiksai.core.runtime.app.layout_registry import PathScope, validate_registered_path
     from mozaiksai.core.semantics.portable_path import detect_collisions, validate_portable_path
+    from mozaiksai.core.workflow.contract_validation import ENTRY_OUTCOME_FACTORY_ONLY
 
     diagnostics: list[ValidationIssue] = []
     if not isinstance(request.files, dict) or len(request.files) > APP_BUNDLE_MAX_FILES:
@@ -241,7 +242,7 @@ def validate_generated_workflow_bundle(request: GeneratedWorkflowValidationReque
             if config.get("entry_outcome") is not None:
                 # Inherited default workflows are parsed in _validate_registry, not here.
                 diagnostics.append(_issue(
-                    "ENTRY_OUTCOME_FACTORY_ONLY",
+                    ENTRY_OUTCOME_FACTORY_ONLY,
                     "entry_outcome is reserved for Factory workflows; generated workflows cannot "
                     "finish a run from code before their agents run",
                     f"workflows/{name}/orchestrator.yaml",

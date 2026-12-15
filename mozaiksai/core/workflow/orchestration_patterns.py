@@ -905,7 +905,7 @@ async def run_workflow_orchestration(
                 workflow_name=workflow_name, app_id=app_id, chat_id=chat_id, user_id=user_id,
                 spec=config["entry_outcome"], context_variables=ctx_dict,
                 policy=getattr(context, "_mozaiks_context_authority_policy", None),
-                persistence_manager=persistence_manager, transport=transport,
+                persistence_manager=persistence_manager, transport=transport, started_at=start_time,
             )
             if entry_result is not None:
                 workflow_status_value = 1

@@ -960,10 +960,38 @@ async def _save_contract(
 
 
 NOT_MONETIZED = "not_monetized"
+_SUBSCRIPTION_REVISION_SEQUENCES = frozenset({"subscription_patch", "subscription_revision"})
+
+
+def _monetization_requested(context_variables: Any) -> bool:
+    """The operator switch (MONETIZATION_ENABLED), or the owner's Build with monetization choice in Studio."""
+    if _cv_get(context_variables, "monetization_enabled") is True:
+        return True
+    options = _cv_get(context_variables, "builder_options")
+    if not isinstance(options, Mapping):
+        return False
+    monetization = options.get("monetization")
+    if isinstance(monetization, Mapping) and monetization.get("enabled") is True:
+        return True
+    capabilities = options.get("provider_backed_capabilities")
+    return isinstance(capabilities, (list, tuple)) and any(
+        isinstance(item, Mapping) and item.get("intent_id") == "monetization" for item in capabilities
+    )
+
+
+def _change_request_present(context_variables: Any) -> bool:
+    """Whether someone asked this run for a change. Only the agent reads what was asked."""
+    request = _cv_get(context_variables, "refinement_request")
+    if isinstance(request, str) and request.strip():
+        return True
+    if _cv_get(context_variables, "workflow_sequence") in _SUBSCRIPTION_REVISION_SEQUENCES:
+        return True
+    meta = _cv_get(context_variables, "refinement_request_meta")
+    return isinstance(meta, Mapping) and meta.get("build_family") == "subscription_contract"
 
 
 def _unsold_output(context_variables: Any) -> dict[str, Any]:
-    """Today's no-contract decision, stated by code because the build sells nothing."""
+    """Today's no-contract decision, stated by code because monetization is off for this build."""
     from factory_app.workflows._shared.platform.build_target import require_build_binding
 
     app_id = require_build_binding(context_variables).target_app_id
@@ -971,7 +999,7 @@ def _unsold_output(context_variables: Any) -> dict[str, Any]:
     app_name = blueprint.get("app_name") if isinstance(blueprint, dict) else None
     return {
         "contract_required": False,
-        "rationale": "Monetization is off for this build, so the app sells nothing and needs no subscription plans.",
+        "rationale": "Monetization is off for this build, so it needs no subscription plans, token wallets or metering.",
         "plan_design_rationale": [],
         "app_id": app_id,
         # The review card falls back to the app id the same way.
@@ -1012,15 +1040,17 @@ async def _selected_app_contract_sells(context_variables: Any) -> bool:
 async def subscription_entry_outcome(
     context_variables: Annotated[Any | None, "Runtime context"] = None,
 ) -> str | None:
-    """Record today's no-contract outcome from code when the build sells nothing.
+    """Record today's no-contract outcome from code when monetization is off for the build.
 
-    Returns None, so the designer agent runs as before, when monetization is on,
-    when a saved subscription is being revised, or when the selected app's saved
-    contract sells or cannot be verified. When in doubt it keeps the agent.
+    Returns None, so the designer agent runs as before, when the operator switch
+    or the owner's Build with monetization choice is on, when the run carries a
+    change request, when a saved subscription is being revised, or when the
+    selected app's saved contract sells or cannot be verified. When in doubt it
+    keeps the agent.
     """
     from factory_app.workflows._shared.subscription_revision import subscription_revision_baseline
 
-    if _cv_get(context_variables, "monetization_enabled") is True:
+    if _monetization_requested(context_variables) or _change_request_present(context_variables):
         return None
     if subscription_revision_baseline(context_variables) is not None:
         return None

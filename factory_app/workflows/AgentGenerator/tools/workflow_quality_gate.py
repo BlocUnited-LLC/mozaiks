@@ -391,6 +391,7 @@ def validate_workflow_bundle_structure(
     expected_workflows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from mozaiksai.core.workflow.contract_validation import (
+        ENTRY_OUTCOME_FACTORY_ONLY,
         validate_workflow_context_contract,
         validate_workflow_tool_outcomes,
     )
@@ -517,6 +518,11 @@ def validate_workflow_bundle_structure(
                 report["errors"].append("orchestrator.yaml must not use startup_mode")
             if "visual_agents" in orchestrator:
                 report["errors"].append("orchestrator.yaml must not contain visual_agents; use ui_config.yaml")
+            if orchestrator.get("entry_outcome") is not None:
+                report["errors"].append(
+                    f"{ENTRY_OUTCOME_FACTORY_ONLY}: orchestrator.yaml must not declare entry_outcome; "
+                    "it is reserved for Factory workflows, and a generated workflow starts with its agents"
+                )
             startup_mode = orchestrator.get("workflow_startup_mode")
             if not startup_mode:
                 report["errors"].append("orchestrator.yaml missing workflow_startup_mode")

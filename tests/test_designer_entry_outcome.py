@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
@@ -165,7 +165,7 @@ def test_generated_workflows_cannot_declare_an_entry_outcome():
         GeneratedWorkflowValidationRequest,
         validate_generated_workflow_bundle,
     )
-    from mozaiksai.core.workflow.execution.entry_outcome import ENTRY_OUTCOME_FACTORY_ONLY
+    from mozaiksai.core.workflow.contract_validation import ENTRY_OUTCOME_FACTORY_ONLY
     from tests.test_generated_workflow_validation_public_api import _files, _registry
 
     files = _files()
@@ -187,6 +187,40 @@ def test_generated_workflows_cannot_declare_an_entry_outcome():
     }))
     assert inherited.passed, inherited.diagnostics
     assert not [issue for issue in inherited.diagnostics if issue.code == ENTRY_OUTCOME_FACTORY_ONLY]
+
+
+def test_agentgenerator_quality_gate_refuses_an_entry_outcome(tmp_path):
+    """The generator's own gate, not only the bundle facade, sends it back to repair."""
+    from factory_app.workflows.AgentGenerator.tools.workflow_quality_gate import (
+        load_bundle_entries_from_root,
+        validate_workflow_bundle_structure,
+    )
+    from mozaiksai.core.workflow.contract_validation import ENTRY_OUTCOME_FACTORY_ONLY
+    from tests.test_smoke_agentgenerator_live_pack import _write_valid_workflow
+
+    results = {}
+    for variant in ("baseline", "entry_outcome"):
+        workflow = tmp_path / variant / "EntryReview"
+        _write_valid_workflow(workflow, workflow.name)
+        if variant == "entry_outcome":
+            orchestrator = yaml.safe_load((workflow / "orchestrator.yaml").read_text(encoding="utf-8"))
+            orchestrator["entry_outcome"] = {**ENTRY, "context_key": "entry_review_outcome"}
+            (workflow / "orchestrator.yaml").write_text(yaml.safe_dump(orchestrator), encoding="utf-8")
+            context = yaml.safe_load((workflow / "context_variables.yaml").read_text(encoding="utf-8"))
+            context["definitions"]["entry_review_outcome"] = CLOSED_STATE
+            (workflow / "context_variables.yaml").write_text(yaml.safe_dump(context), encoding="utf-8")
+            (workflow / "tools").mkdir(exist_ok=True)
+            (workflow / "tools" / "decide.py").write_text(
+                "async def decide(context_variables=None):\n    return 'done'\n", encoding="utf-8",
+            )
+        expected = [{"name": workflow.name}]
+        results[variant] = validate_workflow_bundle_structure(
+            bundle_entries=load_bundle_entries_from_root(tmp_path / variant, expected), expected_workflows=expected,
+        )
+
+    assert results["baseline"]["valid"] is True, results["baseline"]["errors"]
+    assert results["entry_outcome"]["valid"] is False
+    assert [error for error in results["entry_outcome"]["errors"] if ENTRY_OUTCOME_FACTORY_ONLY in error]
 
 
 def test_every_factory_entry_outcome_resolves():
@@ -229,6 +263,15 @@ _BODIES = {
 }
 
 
+def _app_workspace(monkeypatch, tmp_path: Path) -> Path:
+    """An app workspace made active the way hosts make it active, through PLATFORM_PATH."""
+    workspace = tmp_path / "workspace"
+    (workspace / "app").mkdir(parents=True)
+    (workspace / "app" / "app.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PLATFORM_PATH", str(workspace))
+    return workspace
+
+
 def _toy_policy():
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
     from mozaiksai.core.workflow.declarative.contracts import parse_context_variables_config
@@ -240,6 +283,7 @@ def _toy_policy():
 
 
 def _fake_run_host(monkeypatch, order: list[str]):
+    from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
     from mozaiksai.core.transport.simple_transport import SimpleTransport
     from mozaiksai.core.workflow import orchestration_patterns as orchestration
 
@@ -269,13 +313,19 @@ def _fake_run_host(monkeypatch, order: list[str]):
         mark_chat_completed=AsyncMock(side_effect=completed), mark_chat_failed=AsyncMock(side_effect=failed),
     )
     monkeypatch.setattr(orchestration, "AG2PersistenceManager", lambda: pm)
+    # Importing mozaiksai.hosts.studio registers Studio's session hook on the
+    # process registry, and that hook requires a registered build target. The
+    # fake host has no app registry, so it runs on an empty registry whatever
+    # an earlier test in this process imported.
+    hooks = PlatformHookRegistry()
+    monkeypatch.setattr(orchestration, "get_platform_hooks", lambda: hooks)
     monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=SimpleNamespace(
         connections={}, send_event_to_ui=send,
     )))
     return pm, events
 
 
-def _toy_run(monkeypatch, tmp_path, body: str, *, inside_factory: bool = True):
+def _toy_run(monkeypatch, tmp_path, body: str, *, placement: str = "factory"):
     from mozaiksai.core.ports.orchestration import RunStatus
     from mozaiksai.core.workflow import orchestration_patterns as orchestration
     from mozaiksai.core.workflow import task_batches
@@ -288,16 +338,21 @@ def _toy_run(monkeypatch, tmp_path, body: str, *, inside_factory: bool = True):
     # The entry loader puts the workflow on sys.path, as the tools loader does.
     monkeypatch.setattr(sys, "path", list(sys.path))
     factory_root = tmp_path / "factory" / "workflows"
-    workflow = factory_root / "EntryToy"
+    # The active app is a separate workspace, as in Studio with a selected app.
+    workspace = _app_workspace(monkeypatch, tmp_path)
+    workflow = {
+        "factory": factory_root,
+        "app": workspace / "workflows",
+        # Another copy of the Factory tree, e.g. a bind mount named by MOZAIKS_WORKFLOWS_PATH.
+        "copy": tmp_path / "mounted" / "factory_app" / "workflows",
+    }[placement] / "EntryToy"
     (workflow / "tools").mkdir(parents=True)
     marker = tmp_path / "entry-called.txt"
     (workflow / "tools" / "decide.py").write_text(
         _ENTRY_TEMPLATE.format(marker=str(marker), body=_BODIES[body]), encoding="utf-8",
     )
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
     monkeypatch.setattr(workflow_manager, "resolve_workflow_path", lambda name: workflow)
-    monkeypatch.setattr(entry_outcome, "resolve_factory_workflows_root", lambda: factory_root if inside_factory else elsewhere)
+    monkeypatch.setattr(entry_outcome, "resolve_factory_workflows_root", lambda: factory_root)
     monkeypatch.setattr(orchestration, "_load_workflow_config", lambda name: {
         "config": {"workflow_startup_mode": "AgentDriven", "entry_outcome": dict(ENTRY)}, "max_turns": 2,
         "workflow_startup_mode": "AgentDriven", "initial_agent_name": "Worker",
@@ -335,12 +390,18 @@ def _toy_run(monkeypatch, tmp_path, body: str, *, inside_factory: bool = True):
 async def test_terminal_entry_outcome_completes_without_any_agent(monkeypatch, tmp_path):
     from mozaiksai.core.adapters.ag2_orchestration import AG2OrchestrationAdapter
     from mozaiksai.core.ports.orchestration import RunRequest, RunStatus
+    from mozaiksai.core.workflow import orchestration_patterns as orchestration
     from mozaiksai.core.workflow.pack.journey_orchestrator import _is_successful_completion
 
     toy = _toy_run(monkeypatch, tmp_path, "terminal")
+    chat_logger = MagicMock()
+    monkeypatch.setattr(orchestration, "chat_logger", chat_logger)
     result = await toy.run()
 
     assert result["run_completed"] is True and result["failed"] is False
+    # The same settled line as a run that went through its agents.
+    settled = [call.args for call in chat_logger.info.call_args_list if "WORKFLOW_COMPLETED" in call.args[0]]
+    assert len(settled) == 1 and settled[0][1:3] == ("ENTRYTOY", "chat") and "agents=0" in settled[0][0]
     assert result["agents_created"] == 0 and result["agent_turns"] == 0
     assert result["entry_outcome"] == "done"
     toy.agents_factory.assert_not_awaited()
@@ -398,16 +459,94 @@ async def test_resumes_never_rerun_the_entry_outcome(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_runtime_refuses_an_entry_outcome_outside_the_factory_root(monkeypatch, tmp_path):
-    from mozaiksai.core.workflow.execution.entry_outcome import ENTRY_OUTCOME_FACTORY_ONLY
+async def test_runtime_refuses_an_entry_outcome_served_from_the_app_workflows_root(monkeypatch, tmp_path):
+    from mozaiksai.core.workflow.contract_validation import ENTRY_OUTCOME_FACTORY_ONLY
 
-    toy = _toy_run(monkeypatch, tmp_path, "terminal", inside_factory=False)
+    toy = _toy_run(monkeypatch, tmp_path, "terminal", placement="app")
     with pytest.raises(ValueError, match=ENTRY_OUTCOME_FACTORY_ONLY):
         await toy.run()
 
     assert not toy.marker.exists()
     toy.pm.mark_chat_failed.assert_awaited_once()
     toy.network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_copy_of_the_factory_tree_still_finishes_from_code(monkeypatch, tmp_path):
+    """The workflows root and the factory app root are two copies of one tree (a bind mount over a wheel)."""
+    toy = _toy_run(monkeypatch, tmp_path, "terminal", placement="copy")
+    result = await toy.run()
+
+    assert result["entry_outcome"] == "done" and result["failed"] is False
+    toy.agents_factory.assert_not_awaited()
+    toy.pm.mark_chat_failed.assert_not_awaited()
+
+
+def test_the_designer_keeps_its_entry_outcome_under_split_factory_roots(monkeypatch, tmp_path):
+    """Studio bound to this checkout's designer while the factory app root names another install."""
+    from mozaiksai.core.workflow.execution.entry_outcome import require_factory_entry_outcome
+
+    other = tmp_path / "site-packages" / "factory_app"
+    (other / "workflows").mkdir(parents=True)
+    (other / "app").mkdir()
+    (other / "app" / "app.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("MOZAIKS_FACTORY_APP_PATH", str(other))
+    # Studio bootstrap points PLATFORM_PATH at the factory app root it resolves.
+    monkeypatch.setenv("PLATFORM_PATH", str(other))
+    require_factory_entry_outcome(DESIGNER_NAME, DESIGNER)
+    # A selected app workspace as the active app.
+    _app_workspace(monkeypatch, tmp_path)
+    require_factory_entry_outcome(DESIGNER_NAME, DESIGNER)
+    # The packaged Factory as the active app.
+    monkeypatch.delenv("MOZAIKS_FACTORY_APP_PATH")
+    monkeypatch.setenv("PLATFORM_PATH", str(ROOT / "factory_app"))
+    require_factory_entry_outcome(DESIGNER_NAME, DESIGNER)
+
+
+def test_the_container_layout_keeps_the_designer_entry_outcome(monkeypatch, tmp_path):
+    """infra/docker/Dockerfile: a wheel install, factory_app copied to /app, and `mozaiks serve . --host studio`.
+
+    The active app is that copy's factory_app/app, so the app's own workflows
+    root is the served Factory tree while the packaged Factory root is the
+    installed one.
+    """
+    from mozaiks_cli.commands.serve import _resolve_app_root
+    from mozaiksai.core.workflow.execution.entry_outcome import require_factory_entry_outcome
+    from mozaiksai.core.workflow.paths import candidate_app_workflows_roots, resolve_active_app_root
+    from mozaiksai.hosts.bootstrap import resolve_repo_host_defaults
+    from mozaiksai.resources import resolve_factory_workflows_root
+
+    container = tmp_path / "app"
+    (container / "factory_app" / "app").mkdir(parents=True)
+    (container / "factory_app" / "app" / "app.json").write_text("{}", encoding="utf-8")
+    served = container / "factory_app" / "workflows" / DESIGNER_NAME
+    served.mkdir(parents=True)
+    monkeypatch.delenv("MOZAIKS_FACTORY_APP_PATH", raising=False)
+    app_root = _resolve_app_root(container)
+    environ = {
+        "PLATFORM_PATH": str(app_root), "MOZAIKS_APP_WORKSPACE_PATH": str(app_root),
+        "MOZAIKS_WORKFLOWS_PATH": str(served.parent),  # docker-compose.prod.yml
+    }
+    monkeypatch.setenv("PLATFORM_PATH", resolve_repo_host_defaults("studio", environ)["PLATFORM_PATH"])
+
+    assert candidate_app_workflows_roots(resolve_active_app_root()) == (served.parent.resolve(),)
+    assert resolve_factory_workflows_root() != served.parent.resolve()
+    require_factory_entry_outcome(DESIGNER_NAME, served)
+
+
+def test_an_app_workflow_with_an_entry_outcome_fails_to_load(monkeypatch, tmp_path, factory_workflows):
+    import shutil
+
+    from mozaiksai.core.workflow.contract_validation import ENTRY_OUTCOME_FACTORY_ONLY
+    from mozaiksai.core.workflow.workflow_manager import get_workflow_manager
+
+    workspace = _app_workspace(monkeypatch, tmp_path)
+    copy = workspace / "workflows" / DESIGNER_NAME
+    shutil.copytree(DESIGNER, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    manager = get_workflow_manager()
+    monkeypatch.setattr(manager, "resolve_workflow_path", lambda name: copy)
+    with pytest.raises(ValueError, match=ENTRY_OUTCOME_FACTORY_ONLY):
+        manager._load_single_workflow(DESIGNER_NAME)
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +581,10 @@ def _designer_agent(reply: str):
     return _DeterministicAgent("ContractDesignerAgent", {"empty_object": "{}", "prose": "Sure! No plans needed."}[reply])
 
 
-def _designer_run(monkeypatch, *, monetization_enabled: bool, concept: dict[str, Any] | None = None):
+def _designer_run(
+    monkeypatch, *, monetization_enabled: bool, concept: dict[str, Any] | None = None,
+    builder_options: dict[str, Any] | None = None,
+):
     """The real designer config, a fake host, and the draft design store."""
     from factory_app.workflows._shared import revision_app_source, subscription_contract_context
     from mozaiksai.core import artifacts
@@ -490,7 +632,7 @@ def _designer_run(monkeypatch, *, monetization_enabled: bool, concept: dict[str,
     data = {
         "app_id": "factory-host", "chat_id": DESIGNER_CHAT, "user_id": "user_1", "workflow_name": DESIGNER_NAME,
         "run_build_binding": binding, "workflow_sequence": "build", "coding_participation": "guided",
-        "monetization_enabled": monetization_enabled,
+        "monetization_enabled": monetization_enabled, "builder_options": builder_options or {},
         "concept_blueprint": concept if concept is not None else {"app_name": "Tool Library"},
         "design_docs_artifact_version_id": seed["design_docs_artifact_version_id"],
         "design_surface_map": seed["design_surface_map"], "experience_spec": {"pages": []}, "data_contract": None,
@@ -580,28 +722,28 @@ async def test_non_selling_build_reaches_appgenerator_whatever_the_model_does(mo
 
 
 @pytest.mark.asyncio
-async def test_selling_build_still_fails_on_a_malformed_reply(monkeypatch, factory_workflows):
-    """Offline control: a selling build keeps the model turn and its structured-output failure."""
-    from mozaiksai.core.ports.orchestration import RunStatus
+@pytest.mark.parametrize("selling", ["operator_switch", "studio_toggle"])
+async def test_selling_build_still_fails_on_a_malformed_reply(monkeypatch, factory_workflows, selling):
+    """Offline control: a selling build keeps the model turn, and the real runner refuses its '{}' reply."""
     from mozaiksai.core.workflow import orchestration_patterns as orchestration
 
-    designer = _designer_run(monkeypatch, monetization_enabled=True, concept={"app_name": "Tool Library"})
-    network = AsyncMock(return_value=SimpleNamespace(
-        status=RunStatus.FAILED, error="structured output validation failed for ContractDesignerAgent",
-        context_variables={}, wal=[], agent_name_by_id={}, channel_id="channel", close_reason="workflow_failed",
-        structured_outputs=[], failure_message=None,
-    ))
+    designer = _designer_run(
+        monkeypatch, monetization_enabled=selling == "operator_switch", concept={"app_name": "Tool Library"},
+        builder_options=STUDIO_MONETIZATION_ON if selling == "studio_toggle" else None,
+    )
+    network = AsyncMock(wraps=orchestration._run_ag2_network_phase)
     monkeypatch.setattr(orchestration, "_run_ag2_network_phase", network)
     agents = _RecordingAgents(_designer_agent("empty_object"))
     result = await designer.run(agents)
 
     assert result["failed"] is True and "entry_outcome" not in result
-    assert len(agents.calls) == 1
+    assert len(agents.calls) == 1 and len(agents.agent.ask_calls) >= 1
     network.assert_awaited_once()
     designer.pm.mark_chat_failed.assert_awaited_once()
     assert designer.captured == {}
     variables = designer.pm.persist_context_variables.await_args.kwargs["variables"]
     assert variables["subscription_contract_entry_outcome"] is None
+    assert "structured output validation failed for ContractDesignerAgent" in result["error"]
 
 
 def _selected_app_context(monkeypatch, *, saved_contract: str):
@@ -648,9 +790,30 @@ def _selected_app_context(monkeypatch, *, saved_contract: str):
     return context
 
 
+# What Studio's "Build with monetization" choice sends (AppTypeSelector.js buildResolveContext).
+STUDIO_MONETIZATION_ON = {
+    "monetization": {"enabled": True, "mode": "auto", "revenue_model": "auto"},
+    "provider_backed_capabilities": [{"intent_id": "monetization", "mode": "auto", "revenue_model": "auto"}],
+}
+
+# Context a run carries when the owner turned monetization on or asked for a change.
+_KEEPS_THE_AGENT = {
+    "studio_toggle": {"builder_options": STUDIO_MONETIZATION_ON},
+    "studio_toggle_flag_only": {"builder_options": {"monetization": {"enabled": True}}},
+    "studio_capability_only": {"builder_options": {"provider_backed_capabilities": [{"intent_id": "monetization"}]}},
+    "free_text_request": {
+        "workflow_sequence": "design_revision", "refinement_request": "Add a Pro plan at $9 per month",
+        "refinement_request_meta": {"build_family": "app_bundle"}, "change_intent": {},
+    },
+    "subscription_patch_sequence": {"workflow_sequence": "subscription_patch"},
+    "subscription_revision_sequence": {"workflow_sequence": "subscription_revision"},
+    "subscription_family_request": {"refinement_request_meta": {"build_family": "subscription_contract"}},
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["monetization_on", "subscription_revision", "selected_sells",
-                                  "selected_missing", "selected_tampered"])
+                                  "selected_missing", "selected_tampered", *_KEEPS_THE_AGENT])
 async def test_entry_outcome_keeps_the_reviewed_path_for_saved_contracts(monkeypatch, case):
     from factory_app.workflows._shared import subscription_revision
     from factory_app.workflows.SubscriptionContractDesigner.tools import (
@@ -659,7 +822,17 @@ async def test_entry_outcome_keeps_the_reviewed_path_for_saved_contracts(monkeyp
 
     persist = AsyncMock(return_value=SimpleNamespace(id="never"))
     monkeypatch.setattr(module, "persist_summary_artifact", persist)
-    if case in {"monetization_on", "subscription_revision"}:
+    if case in _KEEPS_THE_AGENT:
+        from tests.test_subscription_contract_designer import (
+            _live_designer_context_with,
+            _no_contract_output,
+        )
+
+        context = _live_designer_context_with(
+            _KEEPS_THE_AGENT[case], blueprint=None, monetization_enabled=False, output=_no_contract_output(),
+        )
+        monkeypatch.setattr(module, "subscription_design_context", AsyncMock(side_effect=AssertionError("decided first")))
+    elif case in {"monetization_on", "subscription_revision"}:
         from tests.test_subscription_contract_designer import (
             _live_designer_context,
             _no_contract_output,

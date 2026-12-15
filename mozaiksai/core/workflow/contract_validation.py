@@ -13,6 +13,9 @@ if TYPE_CHECKING:
 
 _CONTEXT_VARIABLE_REF = re.compile(r"\$\{([^}]+)\}")
 
+# orchestrator.yaml entry_outcome is reserved for Factory workflows.
+ENTRY_OUTCOME_FACTORY_ONLY = "ENTRY_OUTCOME_FACTORY_ONLY"
+
 
 def _task_batches_at_path(workflow_path: Path) -> TaskBatchesConfig | None:
     from .task_batches import parse_task_batches_config
@@ -346,6 +349,7 @@ def _context_expression_refs(expression: str) -> set[str]:
 
 
 __all__ = [
+    "ENTRY_OUTCOME_FACTORY_ONLY",
     "resolve_entry_outcome_file",
     "validate_workflow_context_contract",
     "validate_workflow_entry_outcome",

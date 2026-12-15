@@ -225,9 +225,16 @@ Rules:
     `writer_ids: [deterministic_tool]`. A tool outcome must not own it.
   - Any other return value, or a context write returned with `None`, fails the
     run. A failing entry function never falls back to an agent turn.
-  - Static validation refuses the field in generated workflows
-    (`ENTRY_OUTCOME_FACTORY_ONLY`). At run time it is refused for any workflow
-    outside the packaged Factory workflows root.
+  - Generated workflows cannot declare it. The AgentGenerator quality gate and
+    generated-bundle validation refuse it with `ENTRY_OUTCOME_FACTORY_ONLY`.
+  - The workflow manager refuses to load it, and the runtime refuses to run it,
+    for a workflow served from the active app's own workflows root
+    (`PLATFORM_PATH` or `MOZAIKS_APP_WORKSPACE_PATH`), unless that root is the
+    packaged Factory workflows root or the active app is a Factory bundle
+    (`factory_app/app`, as `mozaiks serve` selects it). That is where generated
+    and product workflows run. A copy of the Factory workflows served from
+    another path, such as a bind mount named by `MOZAIKS_WORKFLOWS_PATH`, still
+    runs its entry outcome.
 
 ### `agents.yaml`
 

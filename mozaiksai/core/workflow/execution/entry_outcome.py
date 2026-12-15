@@ -9,9 +9,13 @@ value, the runtime writes it to ``context_key`` with deterministic_tool
 authority, persists the context, marks the chat completed and announces the
 completion. No agent runs and no model is called.
 
-Generated workflows cannot use it. Static validation refuses the field with
-``ENTRY_OUTCOME_FACTORY_ONLY``, and this module refuses to run an entry outcome
-for a workflow outside the packaged Factory workflows root.
+Generated workflows cannot use it. The AgentGenerator quality gate and the
+generated-bundle validator refuse the field with ``ENTRY_OUTCOME_FACTORY_ONLY``.
+The workflow manager refuses to load it, and this module refuses to run it, for
+a workflow served from the active app's own workflows root. That root is where
+generated and product workflows run. A copy of the Factory workflows served
+from another path, such as a bind mount, or as the workflows root of an active
+Factory bundle (``factory_app/app``), stays a Factory workflow.
 """
 
 from __future__ import annotations
@@ -21,17 +25,49 @@ import inspect
 import logging
 import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
+from time import perf_counter
 from typing import Any, cast
 
 from mozaiksai.resources import resolve_factory_workflows_root
 
 from ..context.authority import DETERMINISTIC_TOOL_WRITER, require_unchanged_runtime_authority
 from ..context.frozen import detach
-from ..contract_validation import resolve_entry_outcome_file
+from ..contract_validation import ENTRY_OUTCOME_FACTORY_ONLY, resolve_entry_outcome_file
+from ..paths import candidate_app_workflows_roots, resolve_active_app_root
 
 logger = logging.getLogger(__name__)
 
-ENTRY_OUTCOME_FACTORY_ONLY = "ENTRY_OUTCOME_FACTORY_ONLY"
+
+def _is_factory_app_bundle(app_root: Path) -> bool:
+    """The Factory's own bundle, recognised the way ``mozaiks serve`` and the host bootstrap select it."""
+    return app_root.name == "app" and app_root.parent.name == "factory_app"
+
+
+def require_factory_entry_outcome(workflow_name: str, workflow_path: Path) -> None:
+    """Refuse an entry outcome on a workflow the active app owns.
+
+    The packaged Factory workflows root is always Factory, and so is the
+    workflows root of an active Factory bundle (``factory_app/app``), such as
+    the copy a container serves with ``mozaiks serve .`` over a wheel install.
+    Otherwise the workflow is refused when it sits under the active app's own
+    workflows root, where generated and product workflows are served.
+    """
+    path = workflow_path.resolve()
+    factory_root = resolve_factory_workflows_root()
+    factory = factory_root.resolve() if factory_root is not None else None
+    if factory is not None and path.is_relative_to(factory):
+        return
+    active_app = resolve_active_app_root()
+    if _is_factory_app_bundle(active_app):
+        return
+    for app_root in candidate_app_workflows_roots(active_app):
+        if app_root != factory and path.is_relative_to(app_root):
+            raise ValueError(
+                f"{ENTRY_OUTCOME_FACTORY_ONLY}: {workflow_name} is served from the app's own workflows "
+                f"root {app_root}, and entry_outcome is reserved for Factory workflows. If that root is "
+                "a copy of the Factory workflows, set MOZAIKS_FACTORY_APP_PATH to its factory_app folder"
+            )
 
 
 def _entry_function(workflow_name: str, spec: Mapping[str, Any]) -> Callable[..., Any]:
@@ -40,16 +76,9 @@ def _entry_function(workflow_name: str, spec: Mapping[str, Any]) -> Callable[...
     from ..workflow_manager import workflow_manager
 
     workflow_path = workflow_manager.resolve_workflow_path(workflow_name)
-    factory_root = resolve_factory_workflows_root()
-    if (
-        workflow_path is None
-        or factory_root is None
-        or not workflow_path.resolve().is_relative_to(factory_root.resolve())
-    ):
-        raise ValueError(
-            f"{ENTRY_OUTCOME_FACTORY_ONLY}: {workflow_name} is not a packaged Factory workflow, "
-            "so it cannot finish a run from code before its agents run"
-        )
+    if workflow_path is None:
+        raise ValueError(f"entry_outcome workflow {workflow_name!r} is not loaded")
+    require_factory_entry_outcome(workflow_name, workflow_path)
     file_path = resolve_entry_outcome_file(workflow_path, str(spec["file"]))
     _ensure_workflow_import_paths(base_dir=workflow_path, file_path=file_path)
     module_name = f"workflows.{workflow_name}.tools.{file_path.stem}"
@@ -83,14 +112,21 @@ async def finish_with_entry_outcome(
     policy: Any,
     persistence_manager: Any,
     transport: Any,
+    started_at: float,
 ) -> dict[str, Any] | None:
     """Run the entry function. Return the completed run's result, or None to run the graph.
 
     Any other return value, or context written alongside None, raises, so a
     defect fails the run instead of falling back to a model turn.
     """
+    from logs.logging_config import get_workflow_logger
+
     from ..agents.factory import ContextVariablesBridge, _workflow_tool_invocation
-    from ..orchestration_patterns import _assemble_result_payload, _persist_context_variables
+    from ..orchestration_patterns import (
+        _assemble_result_payload,
+        _persist_context_variables,
+        chat_logger,
+    )
 
     function = _entry_function(workflow_name, spec)
     context_key = str(spec["context_key"])
@@ -144,6 +180,16 @@ async def finish_with_entry_outcome(
     logger.info(
         "ENTRY_OUTCOME_COMPLETED workflow=%s chat=%s key=%s value=%s", workflow_name, chat_id, context_key, value,
     )
+    # The same settle lines as a run that went through its agents.
+    duration = perf_counter() - started_at
+    get_workflow_logger(workflow_name, chat_id=chat_id).info(
+        "[%s] Workflow settled", workflow_name.upper(), duration_sec=duration, event_count=0, agent_count=0,
+        chat_id=chat_id, app_id=app_id, result_status="completed",
+    )
+    chat_logger.info(
+        "[%s] WORKFLOW_COMPLETED chat_id=%s duration=%.2fs agents=0 entry_outcome=%s",
+        workflow_name.upper(), chat_id, duration, value,
+    )
     return {
         **_assemble_result_payload(
             workflow_name=workflow_name,
@@ -165,4 +211,4 @@ async def finish_with_entry_outcome(
     }
 
 
-__all__ = ["ENTRY_OUTCOME_FACTORY_ONLY", "finish_with_entry_outcome"]
+__all__ = ["finish_with_entry_outcome", "require_factory_entry_outcome"]
