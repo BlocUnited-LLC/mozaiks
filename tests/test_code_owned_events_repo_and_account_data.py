@@ -344,8 +344,22 @@ def test_rejects_lossy_datetime_readback_at_repo_owner(local):
     assert "expected version" in diagnostic and "result.matched_count" in diagnostic
 
 
+_KEYWORD_WRITE = _REVISE_REPO.replace("update_one(condition, ", "update_one(query=condition, update=")
+
+
+@pytest.mark.parametrize("repo", [
+    _KEYWORD_WRITE,
+    _REVISE_REPO.replace("find_one(", "find_one(query="),
+    _KEYWORD_WRITE.replace("find_one(", "find_one(query="),
+])
+def test_readback_guard_recognizes_keyword_queries(repo):
+    with pytest.raises(ValueError, match="BSON stores milliseconds"):
+        _files(model_files={REPO: repo, SERVICE: _REVISE_SERVICE})
+
+
 @pytest.mark.parametrize("repo", [
     _REVISE_REPO.replace("find_one({'task_id': task_id})", "find_one({'task_id': other_id})"),
+    _KEYWORD_WRITE.replace("find_one({'task_id': task_id})", "find_one(query={'task_id': other_id})"),
     _REVISE_REPO.replace(" or record.get('updated_at') != stamp", ""),
     _REVISE_REPO.replace("stamp: datetime", "stamp: str"),
     _REVISE_REPO.replace("stamp: datetime", "stamp: int").replace("changes = {}", "stamp = clock.now()\n    changes = {}"),

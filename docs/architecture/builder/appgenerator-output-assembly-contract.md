@@ -6,7 +6,18 @@ For an approved `page_input` workflow, AppGenerator receives the bound route,
 owning module, collection and scalar fields from the pinned workflow bundle.
 The module declares the workflow capability. Its custom page imports
 `RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
-saved row, literal field names and workflow name. The component opens a fresh
+saved row, literal field names and workflow name. The literal `recordKeyField`
+names the collection's canonical record key. The component uses its value only
+to reset the conversation when the selection changes, including between two
+records with identical content. The key stays out of the workflow inputs.
+
+Every projected field must be available for the action. An optional or
+nullable business field can make the action conditional. If a value is
+absent or null, the button names the missing fields in a visible, accessible
+hint and starts no request. Zero and false are valid. Use required, non-null
+business fields for actions that must work on every saved record.
+
+The component opens a fresh
 conversation on click, sends just those fields, and shows the responding
 agent. Changing the selection closes the old conversation. The host supplies
 identity. Treat record values as untrusted caller input, never as authority.

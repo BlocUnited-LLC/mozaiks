@@ -39,7 +39,7 @@ async function renderBundle() {
         const [selection, select] = useState(null);
         window.selectRecord = select;
         return <RecordWorkflowAction workflow="Summarize" label="Summarize record"
-          fields={['title','count','closed']} record={selection}/>;
+          fields={['title','count','closed']} record={selection} recordKeyField="entry_id"/>;
       }
       createRoot(document.getElementById('root')).render(<React.StrictMode><Example/></React.StrictMode>);
     ` },
@@ -92,11 +92,16 @@ test('a record action opens one fresh conversation per click with only selected 
   const dialog = page.getByRole('dialog');
   const select = row => page.evaluate(value => window.selectRecord(value), row);
   await expect(button).toBeDisabled();
-  await select({title:'Missing fields'});
+  await select({entry_id:'a',title:'Missing fields',closed:null});
+  await expect(button).toHaveAccessibleDescription(/count, closed/);
+  await expect(page.getByRole('status')).toBeVisible();
+  await expect(button).toBeDisabled();
+  await select({title:'Unsaved',count:0,closed:false});
+  await expect(button).toHaveAccessibleDescription(/saved record/);
   await expect(button).toBeDisabled();
   for (const [i,title] of ['Morning','Evening'].entries()) {
     const fields = {title,count:i,closed:!!i};
-    await select({...fields,id:'private',notes:'unselected',user_id:'ignored',app_id:'ignored'});
+    await select({...fields,entry_id:'private',notes:'unselected',user_id:'ignored',app_id:'ignored'});
     await expect(button).toBeEnabled();
     assert.equal(starts.length,i);
     await button.click();
@@ -108,12 +113,24 @@ test('a record action opens one fresh conversation per click with only selected 
     assert.equal(starts[i].user_id,'viewer');
     assert.equal(new URL(sockets[i]).pathname,'/ws/Summarize/example/room-' + (i+1) + '/viewer');
     if (i === 0) await dialog.getByRole('button',{name:'Close'}).click();
-    else await select({...fields,title:'Revised'});
+    else {
+      await select({...fields,entry_id:'private',notes:'updated'});
+      await expect(dialog).toBeVisible();
+      await select({...fields,entry_id:'another-private'});
+    }
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => closed.length).toBe(i+1);
   }
-  assert.equal(sockets.length,2);
-  assert.equal(starts.length,2);
+  await button.click();
+  await expect(dialog.getByText('Summary for Evening')).toBeVisible();
+  assert.deepEqual(starts[2].context_variables,starts[1].context_variables);
+  assert.ok(!JSON.stringify(starts).includes('private'));
+  assert.equal(new URL(sockets[2]).pathname,'/ws/Summarize/example/room-3/viewer');
+  await select({entry_id:'another-private',title:'Revised',count:1,closed:true});
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => closed.length).toBe(3);
+  assert.equal(sockets.length,3);
+  assert.equal(starts.length,3);
   assert.ok(!sent.includes('user.input.submit'));
   assert.deepEqual(errors,[]);
 });

@@ -9,6 +9,7 @@ from factory_app.workflows._shared.generated_ui_contract import (
     jsx_nodes,
     resolve_registered_component_files,
 )
+from factory_app.workflows.DesignDocs.tools.page_input import page_record_key
 
 
 def _page_files(files: dict[str, str]) -> dict[str, str]:
@@ -43,7 +44,7 @@ def _literal(node):
     return None
 
 
-def _matches_action(node, workflow: str, fields: list[str]) -> bool:
+def _matches_action(node, workflow: str, fields: list[str], row_key: str) -> bool:
     props = {}
     for attr in node.children_by_field_name("attribute"):
         if attr.type != "jsx_attribute" or not attr.named_child_count:
@@ -58,13 +59,14 @@ def _matches_action(node, workflow: str, fields: list[str]) -> bool:
     record = props.get(b"record")
     names = props.get(b"fields")
     if (record is None or record.type not in {"identifier", "member_expression", "subscript_expression"}
+            or _literal(props.get(b"recordKeyField")) != row_key
             or names is None or names.type != "array" or _literal(props.get(b"workflow")) != workflow):
         return False
     actual = [_literal(child) for child in names.named_children]
     return len(actual) == len(fields) and set(actual) == set(fields)
 
 
-def _renders_action(source: str, path: str, workflow: str, fields: list[str]) -> bool:
+def _renders_action(source: str, path: str, workflow: str, fields: list[str], row_key: str) -> bool:
     imported = rendered = False
     for node in jsx_nodes(source, tsx=PurePosixPath(path).suffix == ".tsx"):
         if node.type == "import_statement":
@@ -75,7 +77,7 @@ def _renders_action(source: str, path: str, workflow: str, fields: list[str]) ->
                     if names.type == "named_imports":
                         imported |= any(item.text == b"RecordWorkflowAction" for item in names.named_children)
         elif (name := node.child_by_field_name("name")) and name.text == b"RecordWorkflowAction":
-            rendered |= _matches_action(node, workflow, fields)
+            rendered |= _matches_action(node, workflow, fields, row_key)
     return imported and rendered
 
 
@@ -85,12 +87,24 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
         return []
     routes = _page_files(files)
     failures = []
+    try:
+        data = json.loads(files.get("data/contract.json", "{}"))
+    except (TypeError, ValueError):
+        data = {}
     for workflow in bound:
         name = workflow["workflow_name"]
         binding = workflow["page_input"]
         route, fields = binding["route"], binding["fields"]
         path = routes.get(route)
-        if path and _renders_action(files[path], path, name, fields):
+        try:
+            row_key = page_record_key(workflow, data)
+        except (TypeError, ValueError) as error:
+            failures.append({
+                "test": "workflow_page_input", "path": "data/contract.json",
+                "error": str(error), "fix_suggestion": "Restore the approved source collection, fields and record key.",
+            })
+            continue
+        if path and _renders_action(files[path], path, name, fields, row_key):
             continue
         failures.append({
             "test": "workflow_page_input",
@@ -99,7 +113,8 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
             "fix_suggestion": (
                 f"Register the page for {route}, import {{ RecordWorkflowAction }} from '@mozaiks/chat-ui' "
                 f"and render <RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(fields)}}} "
-                "record={selectedRecord} /> with the saved row. A start receipt is not an answer."
+                f"record={{selectedRecord}} recordKeyField={json.dumps(row_key)} /> with the saved row. "
+                "Keep the key local. A start receipt is not an answer."
             ),
         })
     return failures

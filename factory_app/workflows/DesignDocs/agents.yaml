@@ -437,7 +437,10 @@ agents:
       - When a person asks AI about a selected record and wants the answer on
         screen without saving it, use an app workflow surface with page_input.
         Give its exact custom_react_page route, source module_id, collection and
-        the smallest complete set of scalar field names. For a comparison,
+        the smallest complete set of scalar field names. Each must be present
+        to run. Use required non-null fields for always-available actions. For
+        conditional actions, explain how to supply any missing values.
+        For a comparison,
         include both texts. If the selected item is a child, model its own
         records and relationship to the parent. Select the child's fields.
         Describe the launch control, visible answer and human decision in the

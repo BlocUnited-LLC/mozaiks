@@ -41,6 +41,24 @@ def page_input_types(surface: Mapping[str, Any], data_contract: Mapping[str, Any
             or any(not isinstance(field, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", field) for field in fields)
             or len(set(fields)) != len(fields)):
         raise ValueError(f"{path}.fields requires distinct scalar field names from the selected record")
+    _, inputs = _resolve_page_input(name, binding, data_contract)
+    return inputs
+
+
+def page_record_key(workflow: Mapping[str, Any], data_contract: Mapping[str, Any] | None) -> str:
+    """Verify the pinned caller projection before exposing a UI-only key to the page."""
+    key, inputs = _resolve_page_input(workflow["workflow_name"], workflow["page_input"], data_contract)
+    if inputs != workflow["launch_context_variables"]:
+        raise ValueError("page_input scalar types differ from the approved workflow launch inputs")
+    return key
+
+
+def _resolve_page_input(
+    name: str, binding: Mapping[str, Any], data_contract: Mapping[str, Any] | None,
+) -> tuple[str, dict[str, str]]:
+    path = f"{name}.page_input"
+    if not isinstance(data_contract, Mapping):
+        raise ValueError(f"{path} requires the approved data contract")
     matches = [
         collection for owner, kind, collection in iter_data_contract_collections(detach(data_contract))
         if kind == "module" and owner == binding["module_id"] and collection["name"] == binding["collection"]
@@ -48,10 +66,17 @@ def page_input_types(surface: Mapping[str, Any], data_contract: Mapping[str, Any
     if len(matches) != 1 or matches[0].get("scope") != "app":
         raise ValueError(f"{path} requires one declared app collection {binding['module_id']}.{binding['collection']}")
     record = matches[0]
-    declared = {field["name"]: field["type"] for field in record["fields"]}
-    excluded = {record.get("owner_field"), record_id_field(record, list(declared))}
+    columns = record.get("fields")
+    if not isinstance(columns, list) or not columns or any(
+        not isinstance(f, dict) or not isinstance(f.get("name"), str) or not isinstance(f.get("type"), str)
+        for f in columns
+    ):
+        raise ValueError(f"{path} requires the approved collection fields")
+    declared = {field["name"]: field["type"] for field in columns}
+    key = record_id_field(record, list(declared))
+    excluded = {record.get("owner_field"), key}
     inputs = {}
-    for field in fields:
+    for field in binding["fields"]:
         kind = declared.get(field)
         if field in excluded or kind not in {"string", "date", "datetime", "boolean", "integer", "number"}:
             raise ValueError(f"{path}.fields: {field!r} must name a scalar business field on the selected collection")
@@ -63,7 +88,7 @@ def page_input_types(surface: Mapping[str, Any], data_contract: Mapping[str, Any
     for field in inputs:
         if not policy.can_write(field, writer_id=CALLER_INPUT_WRITER):
             raise ValueError(f"{path}.fields: {field!r} cannot be supplied by a workflow caller")
-    return inputs
+    return key, inputs
 
 
 def validate_page_inputs(surface_map: dict, experience_spec: dict, data_contract: dict) -> None:

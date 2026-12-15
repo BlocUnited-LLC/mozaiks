@@ -312,9 +312,10 @@ def _unsafe_datetime_readback(function: ast.AsyncFunctionDef, clock_args: set[st
         if not isinstance(call.func, ast.Attribute) or not isinstance(call.func.value, ast.Name):
             continue
         handle = call.func.value.id
-        if call.func.attr not in {"update_one", "find_one"} or not call.args:
+        if call.func.attr not in {"update_one", "find_one"}:
             continue
-        query = {k: ast.dump(v) for k, v in fields(call.args[0]).items()}
+        query_arg = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "query"), None)
+        query = {k: ast.dump(v) for k, v in fields(query_arg).items()}
         if call.func.attr == "update_one":
             filters[handle] = query
             update = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "update"), None)

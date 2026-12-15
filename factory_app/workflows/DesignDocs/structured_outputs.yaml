@@ -26,7 +26,7 @@ models:
       fields:
         type: list
         items: str
-        description: Distinct scalar business fields needed for the answer. Use the exact collection field names as caller inputs. Exclude identity, ownership, credentials and whole records.
+        description: Distinct scalar business fields needed for the answer. The action requires a value for each field. Use exact collection field names and omit identity, ownership, credentials and whole records.
   DesignSurface:
     type: model
     fields:
