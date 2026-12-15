@@ -23,6 +23,7 @@ from factory_app.workflows.AppGenerator.tools.app_backend_admin_codegen import (
 )
 from factory_app.workflows.AppGenerator.tools.app_backend_admin_contract import (
     APP_SERVICE_ADMIN_PATHS,
+    validate_app_backend_admin_config,
 )
 from factory_app.workflows.AppGenerator.tools.module_entitlement_gates import (
     apply_entitlement_gates,
@@ -33,6 +34,8 @@ from factory_app.workflows.AppGenerator.tools.refinement_harness_codegen import 
 from factory_app.workflows.AppGenerator.tools.task_integrity import (
     WORKSPACE_PACK_CHANGE_REMEDY,
     RepairOwnershipError,
+    accepted_task_matches,
+    approved_task_inventory,
     mark_repair_rejected,
     mark_repair_responded,
     validate_repair_candidate,
@@ -45,6 +48,7 @@ from mozaiksai.core.runtime.app.auth_contract import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
+    _unwrap_output_envelope,
     compile_data_contract,
     discard_pack_owned_outputs,
     extract_deleted_file_paths_from_payload,
@@ -217,12 +221,18 @@ def extract_code_file_map_from_payload(
     for their canonical paths.
     """
     file_map = _base_extract(payload, build_timestamp=build_timestamp)
+    payload = _unwrap_output_envelope(payload)
 
     if not isinstance(payload, dict):
         return file_map
 
     mode = payload.get("mode")
     admin_config = payload.get("app_backend_admin_config")
+    checkpoint = any(field in payload for field in ("_task_id", "_worker_agent", "_owned_paths"))
+    if checkpoint and mode != "app_backend_admin_surface" and (
+        admin_config is not None or APP_SERVICE_ADMIN_PATHS.intersection(file_map)
+    ):
+        raise ValueError("Split admin checkpoint is missing its typed mode. Readmit the task.")
     if mode == "app_backend_admin_surface" and admin_config is None:
         raise ValueError("app_backend_admin_surface requires a typed app_backend_admin_config")
     if mode == "module_api_adapter" and (admin_config is not None or APP_SERVICE_ADMIN_PATHS.intersection(file_map)):
@@ -237,6 +247,10 @@ def extract_code_file_map_from_payload(
                 path = safe_relpath(item["filename"])
                 if not path:
                     raise ValueError(f"Unsafe generated path in {key}")
+                # An isolated checkpoint has no batch digest to authorize byte reuse.
+                # It can only replay if today's typed render still matches admission.
+                if key == "app_backend_admin_config" and checkpoint and file_map.get(path) != item["content"]:
+                    raise ValueError(f"Split admin file {path} differs from admission. Readmit the task.")
                 file_map[path] = item["content"]
 
     return file_map
@@ -492,15 +506,57 @@ def workspace_pack_output_paths(context_variables: Any) -> frozenset[str]:
 _OBSOLETE_TASK_RESULT_WRAPPERS = frozenset({"task_results", "results", "tasks"})
 
 
-def _planned_task_ids(context_variables: Any) -> set[str]:
-    """Task ids of the approved plan: its build_tasks, else the batch's projection of them (app_task_batch_items)."""
+def _planned_tasks(context_variables: Any) -> dict[str, dict[str, Any]]:
+    """Index the approved plan, or its batch projection before the plan is in context."""
     plan = detach(context_variables.get("app_build_plan"))
     tasks = plan.get("build_tasks") if isinstance(plan, dict) else None
     if not isinstance(tasks, list):
         tasks = detach(context_variables.get("app_task_batch_items"))
     if not isinstance(tasks, list):
-        return set()
-    return {str(task["task_id"]) for task in tasks if isinstance(task, dict) and task.get("task_id")}
+        return {}
+    return {str(task["task_id"]): task for task in tasks if isinstance(task, dict) and task.get("task_id")}
+
+
+def _accepted_admin_files(
+    context: Any, results: dict[str, Any], task: dict[str, Any], output: dict[str, Any],
+) -> dict[str, Any]:
+    """Use the exact typed renderer output covered by the batch's original acceptance digest."""
+    key = task["task_id"]
+    meta = results.get("_meta")
+    error = f"Split admin task {key!r} needs readmission: missing or changed accepted files or evidence"
+    if not (
+        isinstance(meta, dict) and meta.get("evidence_version") == 1
+        and meta.get("batch_id") == "app_build_tasks" and meta.get("result_context_key") == "app_task_batch_results"
+        and meta.get("task_inventory_digest") and isinstance(meta.get("input_digests"), dict)
+        and meta["input_digests"].get("app_build_plan")
+        and isinstance(meta.get("completed_tasks"), list) and key in meta["completed_tasks"]
+        and key not in (results.get("_failed") or {}) and key not in (meta.get("failed_tasks") or [])
+        and key not in (meta.get("in_flight") or {}) and key not in (meta.get("pending_tasks") or [])
+        and task.get("task_type") == "api_surface" and task.get("initial_agent") == "ControllerAgent"
+        and task.get("capability_pack_id") is None and output.get("mode") == "app_backend_admin_surface"
+        and isinstance(meta.get("accepted_output_digests"), dict)
+        and accepted_task_matches(task, output, meta["accepted_output_digests"].get(key))
+    ):
+        raise ValueError(error)
+    # Check the original plan and projection even during partial batch recovery.
+    approved_task_inventory(context)
+    validate_app_backend_admin_config(output.get("app_backend_admin_config"))
+    files = output.get("code_files")
+    owned = {safe_relpath(path) for path in task.get("owned_paths") or []}
+    if not isinstance(files, list) or not APP_SERVICE_ADMIN_PATHS.issubset(owned):
+        raise ValueError(error)
+    seen: set[str] = set()
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+            raise ValueError(error)
+        path = item.get("filename")
+        if not isinstance(path, str) or path not in owned or path in seen:
+            raise ValueError(error)
+        seen.add(path)
+    if not APP_SERVICE_ADMIN_PATHS.issubset(seen):
+        raise ValueError(error)
+    # Project only the accepted files. Leave the typed checkpoint intact for recovery.
+    return {"code_files": files}
 
 
 def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]]]:
@@ -524,18 +580,18 @@ def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]
         raise ValueError(
             f"app_task_batch_results must be {shape}; got {type(merged).__name__}. Rerun the task batch to rebuild it."
         )
-    task_ids = _planned_task_ids(context_variables)
+    tasks = _planned_tasks(context_variables)
     outputs: list[tuple[str, dict[str, Any]]] = []
     for key, value in merged.items():
         if key in {"_meta", "_failed"}:
             continue
-        if key not in task_ids:
+        if key not in tasks:
             obsolete = (
                 f"{key!r} is the obsolete wrapper shape that nested the result map under one key"
                 if key in _OBSOLETE_TASK_RESULT_WRAPPERS else f"{key!r} is not a task id of the approved plan"
             )
             raise ValueError(
-                f"app_task_batch_results must be {shape}; {obsolete} (approved task ids: {sorted(task_ids)}). "
+                f"app_task_batch_results must be {shape}; {obsolete} (approved task ids: {sorted(tasks)}). "
                 "Rerun the task batch to rebuild the result map."
             )
         if not isinstance(value, dict):
@@ -543,6 +599,12 @@ def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]
                 f"app_task_batch_results[{key!r}] must be that task's output object; got {type(value).__name__}. "
                 "Rerun the task batch to rebuild the result map."
             )
+        task = tasks[key]
+        if (
+            value.get("app_backend_admin_config") is not None or value.get("mode") == "app_backend_admin_surface"
+            or any(safe_relpath(path) in APP_SERVICE_ADMIN_PATHS for path in task.get("owned_paths") or [])
+        ):
+            value = _accepted_admin_files(context_variables, merged, task, value)
         outputs.append((str(key), value))
     return outputs
 
