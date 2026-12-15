@@ -77,6 +77,33 @@ enforces plan grants (#770). AgentGenerator rejects a saved contract that still
 selects a workflow pricing feature and asks for SubscriptionContractDesigner to
 rerun. Named event triggers carry an explicit capability ID regardless of pricing.
 
+### Selected records and event inputs
+
+For a transient answer requested from a selected record, DesignDocs binds the
+workflow surface to one page with `page_input`. Pattern selection requires
+exactly one matching `design_surface_id`. Factory resolves the field types from
+the approved collection in `data_contract`. The worker receives only the selected
+names and types in its brief. Workflow review records the route, module,
+collection and fields so a later change requires a new review.
+
+The page action starts a `UserDriven` workflow with `launch_behavior: auto_start`.
+Factory declares those fields as caller-supplied state and binds them to the
+initial agent. No other field may accept caller input on that workflow. The
+initial message describes the task. Every successful terminal agent appears in
+`visual_agents` and returns a required `agent_message` string with the answer.
+Additional typed output fields and intermediate steps remain available. The
+request requires no extra user turn and grants no record write. The workflow
+catalog carries `page_input` alongside `workflow_name`, `design_surface_id` and
+the compiled `launch_context_variables` type map for AppGenerator.
+
+For module events, the host supplies the validated `event_payload` object. A
+generated agent that consumes it needs both an explicit view in
+`context_variables.yaml` and replayable object state. Factory assigns
+`transition_router` as the only writer. A bare external placeholder would lose
+the payload when a session loads, so Factory resolves it to state. Conflicting
+providers, visibility, or writers fail validation. This binding applies
+independently of any permission to save a result.
+
 ### Automatic results on a triggering private record
 
 An event workflow that saves a result on a newly created private record declares

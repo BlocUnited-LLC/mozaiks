@@ -16,6 +16,19 @@ class DataContractFieldError(ValueError):
     """A collection field or write declaration that needs revision."""
 
 
+class MissingCreateDefaults(DataContractFieldError):
+    """Required values outside the declared client inputs lack server defaults."""
+
+    def __init__(self, collection: Mapping[str, Any], missing: set[str]) -> None:
+        self.collection = collection
+        self.fields = sorted(missing)
+        super().__init__(
+            f"collection {collection.get('name')!r} lifecycle.module_writes.create omits required fields "
+            f"{self.fields}. Declare typed defaults on their field definitions. "
+            "Keep server-assigned fields out of client inputs."
+        )
+
+
 def entity_identifier(entity: str) -> str:
     """Project a declared entity name such as ProjectMilestone to project_milestone."""
     if not isinstance(entity, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", entity):
@@ -124,7 +137,7 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
         required = {name for name in writable if fields[name].get("required") and fields[name].get("default") is None}
         missing = required.difference(operations["create"])
         if missing:
-            raise DataContractFieldError(f"{location}.create omits required fields {sorted(missing)}; allow them or declare a default")
+            raise MissingCreateDefaults(collection, missing)
     return operations
 
 

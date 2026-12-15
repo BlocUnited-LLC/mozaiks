@@ -15,6 +15,7 @@ from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_
 from mozaiksai.core.workflow.pack.schema import normalize_step_groups, parse_global_pack_graph
 
 from .workflow_quality_gate import (
+    expected_workflows_from_context,
     materialize_bundle_entries,
     prepare_workflow_bundle_repair,
     run_workflow_bundle_quality_gate,
@@ -96,6 +97,8 @@ def validate_workflow_registry(
         orchestrator = yaml.safe_load(orchestrators[0]["content"])
         if not isinstance(orchestrator, dict) or entry.startup_mode != orchestrator.get("workflow_startup_mode"):
             raise ValueError(f"Pack metadata startup_mode for {name!r} differs from its generated orchestrator")
+        if entries[name].get("page_input") and entry.launch_behavior != "auto_start":
+            raise ValueError(f"Pack metadata for page request {name!r} requires launch_behavior auto_start")
     TopologicalSorter({name: expected[name].get("depends_on") or [] for name in expected}).prepare()
     validate_workflow_input_contracts(graph, configs)
     TopologicalSorter(graph.artifact_dependency_graph).prepare()
@@ -125,6 +128,10 @@ def compile_pack_metadata(
     models, _ = load_workflow_structured_outputs("AgentGenerator")
     payload = models["PackMetadataOutput"].model_validate(detach(output)).model_dump(mode="json", exclude_none=True)
     raw = payload["PackMetadata"]["workflow_graph"]
+    page_requests = {item["workflow_name"] for item in bundle_entries if item.get("page_input")}
+    for workflow in raw["workflows"]:
+        if workflow["id"] in page_requests:
+            workflow.setdefault("launch_behavior", "auto_start")
     raw["artifact_dependency_graph"] = _decode_object(raw.get("artifact_dependency_graph"), "artifact_dependency_graph")
     for entrypoint in raw["entrypoints"]:
         entrypoint["meta"] = _decode_object(entrypoint.get("meta"), "entrypoint.meta")
@@ -152,7 +159,7 @@ def record_pack_metadata(context_variables: Any = None) -> dict[str, str]:
         context_variables.set("workflow_registry", None)
         context_variables.set("workflow_registry_feedback", "")
         return {"outcome": "needs_revision" if repair["status"] == "needs_revision" else "blocked"}
-    entries = materialize_bundle_entries(entries, detach(context_variables.get("workflows_spec")))
+    entries = materialize_bundle_entries(entries, expected_workflows_from_context(context_variables))
     try:
         registry = compile_pack_metadata(
             context_variables.get("structured_output"), bundle_entries=entries,

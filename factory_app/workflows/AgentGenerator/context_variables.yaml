@@ -480,6 +480,19 @@ definitions:
       fields:
       - surface_map
       default: null
+  data_contract:
+    type: object
+    description: Typed source for approved page launch fields. Only the selected field names and types reach the worker.
+    source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.data_contract}
+      type: data_reference
+      database_name: mozaiksai
+      collection: DataContracts
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+      fields:
+      - data_contract
+      default: null
   subscription_contract:
     type: object
     description: >

@@ -16,7 +16,6 @@ from factory_app.workflows._shared.workflow_integration import (
 from factory_app.workflows.AgentGenerator.tools.outcome_materialization import (
     materialize_workflow_outcomes,
 )
-from mozaiksai.core.workflow.context.authority import TRANSITION_ROUTER_WRITER
 from mozaiksai.core.workflow.declarative.contracts import (
     RESULT_TOOL_FILE as _FILE,
 )
@@ -24,11 +23,12 @@ from mozaiksai.core.workflow.declarative.contracts import (
     RESULT_TOOL_FUNCTION as _TOOL,
 )
 from mozaiksai.core.workflow.declarative.contracts import (
-    ContextVariableDefinitionSpec,
     parse_agents_config,
     parse_context_variables_config,
     parse_tools_config,
 )
+
+from .launch_inputs import bind_launch_input, materialize_launch_inputs
 
 _ADAPTER = '''from mozaiksai.core.workflow.module_tools import commit_workflow_result
 
@@ -37,30 +37,6 @@ async def save_workflow_result(context_variables):
     """Commit this turn's validated structured result to its triggering record."""
     return await commit_workflow_result(context_variables.get("structured_output"))
 '''
-
-
-def _materialize_event_input(context: dict[str, Any], agent: str) -> None:
-    """Only the event router can supply the result agent's triggering payload."""
-    parse_context_variables_config(context)
-    definitions = context.setdefault("definitions", {})
-    definition = definitions.setdefault("event_payload", {"source": {"type": "state", "default": {}}})
-    spec = ContextVariableDefinitionSpec.model_validate(definition)
-    source = spec.source.model_dump(exclude_defaults=True, exclude_none=True, by_alias=True)
-    if (spec.type not in (None, "object", "dict", "map") or spec.source.type != "state"
-            or set(source) - {"type", "default", "required", "persist"} or spec.source.default not in (None, {})
-            or spec.source.persist is False or spec.persisted is False or spec.authorization
-            or spec.authority_class not in (None, "model_visible_information", "mutable_workflow_state")
-            or spec.model_visible is False or spec.writer_ids not in ([], [TRANSITION_ROUTER_WRITER])):
-        raise ValueError(
-            f"{agent} requires event_payload as model-visible object state written only by transition_router. "
-            "Remove conflicting source, writer, or visibility declarations."
-        )
-    definition["type"] = spec.type or "object"
-    definition["writer_ids"] = [TRANSITION_ROUTER_WRITER]
-    definition["model_visible"] = True
-    variables = context.setdefault("agents", {}).setdefault(agent, {}).setdefault("variables", [])
-    if "event_payload" not in variables:
-        variables.append("event_payload")
 
 
 def _materialize_event_triggers(
@@ -124,7 +100,9 @@ def materialize_workflow_result_write(entry: dict[str, Any], spec: dict[str, Any
     if entry.get("result_write_plans") and workflow_result_write_plans(entry) != plans:
         raise ValueError("The workflow builder cannot change result_write_plans from workflow review")
     if not plans:
-        return entry
+        return materialize_launch_inputs(entry, spec)
+    if spec.get("page_input") or entry.get("page_input"):
+        raise ValueError("A direct page request cannot commit an automatic result write")
     agent = plans[0].agent
     fields = set(plans[0].result_write.fields)
     if any(plan.agent != agent or set(plan.result_write.fields) != fields for plan in plans):
@@ -138,7 +116,8 @@ def materialize_workflow_result_write(entry: dict[str, Any], spec: dict[str, Any
     orchestrator = yaml.safe_load(files["orchestrator.yaml"]["content"])
     _materialize_event_triggers(orchestrator, plans, str(spec.get("description") or "").strip())
     context = yaml.safe_load(files["context_variables.yaml"]["content"])
-    _materialize_event_input(context, agent)
+    parse_context_variables_config(context)
+    bind_launch_input(context, "event_payload", "object", [agent], event=True)
     tools = yaml.safe_load(files["tools.yaml"]["content"])
     parse_tools_config(tools)
     binding = {

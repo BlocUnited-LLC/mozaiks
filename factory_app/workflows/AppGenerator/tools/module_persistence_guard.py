@@ -32,6 +32,7 @@ COLLECTION_METHODS = {
     (APP_DATA, "literal_collection"): "<app_data_literal_collection>",
 }
 _COLLECTION_FACTORIES = frozenset(COLLECTION_METHODS.values())
+_QUERY_METHODS = {"find_one", "find_many", "count", "update_one", "delete_one", "delete_many"}
 _PROTECTED = {PERSISTENCE, COLLECTION, APP_DATA, _PRINCIPAL, _CURSOR}
 _PRIVATE_STORAGE = {
     "_client_handle", "_owner_scope", "_scope_metadata", "_ownership", "_collections", "_restrict_aggregation",
@@ -182,6 +183,79 @@ class PersistenceResolver:
             self.truncated = self.truncated or self.bounded
 
 
+class _QueryScope(ast.NodeVisitor):
+    """Trace explicit top-level app filters, keeping local variables separate between repo methods.
+
+    A document, projection or aggregate stage may contain app_id. Only inspect the query argument
+    of the injected collection API. A raw account-data handle has a different contract.
+    """
+
+    def __init__(self, resolver: PersistenceResolver) -> None:
+        self.resolver = resolver
+        self.locals: dict[str, str | None] = {}
+        self.helpers: dict[str, str | None] = {}
+        self.returns: set[str | None] = set()
+        self.rejected: set[ast.Call] = set()
+
+    def _kind(self, expr: ast.AST | None) -> str | None:
+        if isinstance(expr, ast.Await):
+            return self._kind(expr.value)
+        if isinstance(expr, ast.Name):
+            return self.locals.get(expr.id)
+        if isinstance(expr, ast.Dict):
+            if any(constant_text(k) == "app_id" if k else self._kind(v) == "filter"
+                   for k, v in zip(expr.keys, expr.values, strict=True)):
+                return "filter"
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+            if "filter" in (self._kind(expr.left), self._kind(expr.right)):
+                return "filter"
+        if isinstance(expr, ast.Call):
+            origins = self.resolver.resolve(expr.func)
+            if COLLECTION_METHODS[(PERSISTENCE, "collection")] in origins:
+                return "collection"
+            if f"{PERSISTENCE}.scope_filter" in origins:
+                return "filter"
+            if "dict" in origins and (
+                any(kw.arg == "app_id" or (kw.arg is None and self._kind(kw.value) == "filter") for kw in expr.keywords)
+                or (expr.args and self._kind(expr.args[0]) == "filter")
+            ):
+                return "filter"
+            if isinstance(expr.func, ast.Name):
+                return self.helpers.get(expr.func.id)
+            if isinstance(expr.func, ast.Attribute) and self.resolver.key(expr.func.value) in {"self", "cls"}:
+                return self.helpers.get(expr.func.attr)
+        return None
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        previous = self.locals, self.returns
+        self.locals, self.returns = {}, set()
+        self.generic_visit(node)
+        if len(self.returns) == 1:
+            self.helpers[node.name] = next(iter(self.returns))
+        self.locals, self.returns = previous
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.generic_visit(node)
+        self.returns.add(self._kind(node.value))
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name):
+                self.locals[target.id] = self._kind(node.value)
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _QUERY_METHODS:
+            query = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "query"), None)
+            if self._kind(node.func.value) == "collection" and self._kind(query) == "filter":
+                self.rejected.add(node)
+
+
 def _startup_files(files: dict[str, str]) -> set[str]:
     """Identify separate process-lifetime implementations, never driver exemptions."""
     allowed = set()
@@ -225,6 +299,16 @@ def _scan_source(path: str, tree: ast.Module, startup: set[str], *, bounded: boo
 
     def reject(node: ast.AST, message: str) -> None:
         errors.add((getattr(node, "lineno", 1), message))
+
+    if any(isinstance(n, ast.Attribute) and n.attr in _QUERY_METHODS for n in nodes):
+        scope = _QueryScope(resolver)
+        scope.visit(tree)
+        if scope.helpers:  # Local helper definitions may follow their callers.
+            scope.visit(tree)
+        for call in scope.rejected:
+            reject(call, "ctx.persistence.collection already adds app_id. Remove app_id from the query, "
+                   "including helper-supplied scope. Keep record, state and concurrency conditions. "
+                   "For one row per app use await collection.find_one({}).")
 
     for node in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
