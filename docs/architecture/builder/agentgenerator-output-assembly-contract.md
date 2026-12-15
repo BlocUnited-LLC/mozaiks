@@ -17,6 +17,25 @@
 
 ---
 
+## Format and ownership
+
+Use one typed, versioned contract per artifact. At the model boundary the
+workflow's structured outputs compile to JSON Schema and the worker replies
+with JSON. `WorkflowBundleBuilderOutput.files` still carries authored text,
+including YAML, Python tools and custom React. The quality gate parses and
+validates the files against the runtime contracts before export.
+
+Keep human-edited workflow declarations in YAML, including the v1 task batch
+and the versioned orchestrator and structured output documents. The workflow
+loader and AG2 adapter consume those declarations. The pack loader, ZIP
+exporter and AppGenerator consume `extended_orchestration/extension_registry.json`
+and the approved bundle metadata. Keep those JSON paths stable. For generated
+data, serialize either format deterministically from its validated values.
+Use trusted, versioned Jinja only for fixed source scaffolding with validated,
+target-encoded inputs. Leave workflow-specific tools, prompts and custom UI
+under their declared agent contracts. Neither a parallel hand-written schema
+nor a file extension migration is needed.
+
 ## How This Works
 
 `InterviewAgent` emits `WorkflowInterviewResult`: `agent_message` contains the
@@ -177,6 +196,9 @@ worker:
   mode: ag2_agent
   agent_field: initial_agent   # WorkflowBundleBuilderAgent
   prompt_field: initial_message
+  response_identity:
+    - {task_field: name, response_field: workflow_name}
+    - {task_field: pattern_id, response_field: pattern_id, optional: true}
 result:
   context_key: workflow_bundle_results
   status_key: workflow_bundle_status
@@ -203,6 +225,11 @@ The response remains `WorkflowBundleBuilderOutput`, including custom Python
 tools, UI components, outcome plans and statusbar middleware. The runtime
 assigns task identity. A mismatched `workflow_name` or `pattern_id` uses the
 worker's bounded retry before any dependent workflow can consume that result.
+The v1 `worker.response_identity` list binds distinct response fields to
+nonempty strings or integers from the assignment. An optional binding applies
+whenever the task supplies its field. A repair created without the original
+pattern still binds the workflow name. At least one binding must apply.
+Batches without this declaration retain their existing identity behavior.
 
 The reviewed `depends_on` values serve both generation and runtime contracts.
 The task batch uses them to schedule bundle-generation tasks within its configured

@@ -82,11 +82,15 @@ class TaskBatchEnvelope:
             "dependency_task_outputs": dependencies,
         }), include_lifecycle)
 
-    def prompt(self, instructions: str, *, echo_identity: bool = True) -> str:
+    def prompt(
+        self, instructions: str, *, echo_identity: bool = True, response_fields: dict[str, str] | None = None,
+    ) -> str:
         identity = (
             "The response `task_id` MUST equal `current_task_id`; the response `kind` MUST equal `current_task.kind`."
             if echo_identity else "Return only fields declared by the assigned response schema."
         )
+        if response_fields:
+            identity += " Copy these response fields from current_task: " + _task_json(response_fields)
         return (
             f"{instructions}\n\n[TASK BATCH CONTEXT]\n"
             f"This JSON envelope is authoritative for the worker response. {identity}\n"

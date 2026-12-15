@@ -62,10 +62,10 @@ def _update_section(agent: Any, header: str, body: str) -> None:
 def _requires_background_write(agent: Any) -> bool:
     # The result materializer accepts only BackendOnly workflows. Descriptions,
     # names and pattern choices alone never rule out a custom interactive UI.
-    context = getattr(agent, "context_variables", None)
-    if not hasattr(context, "get") or context.get("current_task_batch_id") != "workflow_generation_tasks":
+    getter = getattr(getattr(agent, "context_variables", None), "get", None)
+    if not callable(getter) or getter("current_task_batch_id") != "workflow_generation_tasks":
         return False
-    task = detach(context.get("current_task"))
+    task = detach(getter("current_task"))
     if not isinstance(task, dict) or not task.get("result_write_plans"):
         return False
     try:

@@ -425,7 +425,9 @@ def test_missing_typed_pack_name_blocks_before_archive_or_artifact_writes(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("drift", [{"workflow_name": "ListingReview"}, {"pattern_id": 9}])
+@pytest.mark.parametrize("drift", [
+    {"workflow_name": "ListingReview"}, {"pattern_id": 9}, {"workflow_name": "ListingReview", "pattern_id": 9},
+])
 async def test_parallel_workflows_correct_only_the_wrong_bundle_before_consumer(monkeypatch, drift):
     from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
     from mozaiksai.core.ports.orchestration import RunStatus
@@ -452,8 +454,11 @@ async def test_parallel_workflows_correct_only_the_wrong_bundle_before_consumer(
         agents={"WorkflowBundleBuilderAgent": object()}, context_variables=context, fresh_agents_per_task=False,
     )
     assert {name: len(reqs) for name, reqs in calls.items()} == {"ListingReview": 1, "PaidOrderReview": 2, "Fulfillment": 1}
-    assert "[REJECTED TASK OUTPUT]" in calls["PaidOrderReview"][1].prompt
+    retry = calls["PaidOrderReview"][1].prompt
+    assert "[REJECTED TASK OUTPUT]" in retry
+    assert all(f"{field} must match the assigned" in retry for field in drift)
     consumer = calls["Fulfillment"][0]
+    assert '"workflow_name":"name"' in consumer.prompt.splitlines()[-2]
     envelope = json.loads(consumer.prompt.splitlines()[-1])
     assert set(envelope["dependency_task_outputs"]) == {"PaidOrderReview"}
     producer = envelope["dependency_task_outputs"]["PaidOrderReview"]
