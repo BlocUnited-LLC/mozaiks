@@ -312,12 +312,19 @@ def test_every_flow_stops_selling(table: dict[str, Any]) -> None:
 
 
 def test_owner_decision_rows(table: dict[str, Any]) -> None:
-    # Defaults the owner confirms explicitly before live sales. A row added
-    # beyond the agreed design carries one, so the owner sees it as a choice.
+    # Defaults the owner confirms explicitly before live sales. A row that sets
+    # a new default beyond the agreed design carries one, so the owner sees it
+    # as a choice; so does the fee basis of every owner_share.<flow> row, which
+    # extends the hosted subscription basis to every flow. A row restating
+    # existing pack behaviour (orders.stock_reduced_once) does not (ADR 0029).
     marked = {row["id"] for row in _rows(table) if "owner_decision" in row}
     assert marked == {
         "plan_change.same_rank",
         "lifecycle.subject_deletion",
+        "owner_share.subscriptions",
+        "owner_share.token_purchases",
+        "owner_share.one_time_sales",
+        "owner_share.marketplace_payouts",
         "owner_share.available_after_settlement",
         "owner_share.refund_or_dispute_reverses",
         "payouts.setup_before_live_sales",

@@ -921,6 +921,17 @@ It must not silently create a different application model.
 
 # 18. Managed Capabilities
 
+> Superseded in part by
+> [ADR 0029](../adr/0029-deterministic-subscriptions.md) (see the
+> [ADR 0001 amendment](../adr/0001-public-architecture-and-oss-strategy-boundary.md#amendment-2026-12-15-mozaikspay-for-apps-that-take-money)
+> and the
+> [ADR 0004 amendment](../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
+> for payments, MozaiksPay is the only provider for apps that take money, so
+> "Default does not mean mandatory" and the default/recommended selection in
+> this section and section 19 no longer apply to payments. The self-managed
+> path and any other payment-provider choice are retired by ADR 0029's WP3C;
+> until then, do not extend them. Other managed capabilities are unchanged.
+
 Mozaiks OSS should support managed capabilities through provider-compatible contracts.
 
 Examples:

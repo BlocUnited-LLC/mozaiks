@@ -335,6 +335,32 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
+      - name: Subscription trust split
+        # Refuses a change that edits the subscription protected set (the
+        # policy table, the conformance oracle and scenarios, the goldens and
+        # this check) together with code under mozaiksai/, factory_app/ or
+        # mozaiks_cli/ (ADR 0029, "Trust split"). On pull_request the checkout
+        # is GitHub's merge commit, so HEAD^1 is the base branch tip and the
+        # diff is exactly what the pull request adds to main. On push HEAD^1 is
+        # the commit before the pushed head (the previous main commit for a
+        # squash or merge commit). The check that runs is the base commit's
+        # copy, so a pull request that edits the check is judged by the copy
+        # already on main; the head copy runs only while the base has no check
+        # yet. This step runs before any step that runs repository code, so
+        # nothing the change brings can tamper with the checkout or the
+        # environment first. ADR 0029 lists the edits to this file that would
+        # still defeat the check; tests/test_subscription_trust_split.py
+        # refuses them.
+        run: |
+          check=scripts/check_subscription_trust_split.py
+          runner="$RUNNER_TEMP/check_subscription_trust_split.py"
+          if git cat-file -e "HEAD^1:$check" 2>/dev/null; then
+            git show "HEAD^1:$check" > "$runner"
+          else
+            cp "$check" "$runner"
+          fi
+          python -I "$runner" --base HEAD^1
+
       - name: Install dev dependencies
         run: |
           python -m pip install --upgrade pip
@@ -392,28 +418,6 @@ jobs:
 
       - name: Governance guardrails
         run: python scripts/governance_guardrails.py --all --errors-only
-
-      - name: Subscription trust split
-        # Refuses a change that edits the subscription protected set (the
-        # policy table, the conformance oracle and scenarios, the goldens and
-        # this check) together with code under mozaiksai/, factory_app/ or
-        # mozaiks_cli/ (ADR 0029, "Trust split"). On pull_request the checkout
-        # is GitHub's merge commit, so HEAD^1 is the base branch tip and the
-        # diff is exactly what the pull request adds to main. On push HEAD^1 is
-        # the previous main commit. The check that runs is the base commit's
-        # copy, so a change cannot weaken the check that judges it; the head
-        # copy runs only while the base has no check yet. A step-level `if` or
-        # `continue-on-error` here, or on this job, defeats the check, and
-        # tests/test_subscription_trust_split.py refuses both.
-        run: |
-          check=scripts/check_subscription_trust_split.py
-          runner="$RUNNER_TEMP/check_subscription_trust_split.py"
-          if git cat-file -e "HEAD^1:$check" 2>/dev/null; then
-            git show "HEAD^1:$check" > "$runner"
-          else
-            cp "$check" "$runner"
-          fi
-          python "$runner" --base HEAD^1
 
       - name: Run ruff
         run: ruff check . --output-format=github

@@ -19,10 +19,12 @@ reports both its old and its new path. Uncommitted edits are not seen.
 In CI the required lint job runs ``--base HEAD^1``. On a pull request the
 checkout is GitHub's merge commit, whose first parent is the tip of the base
 branch, so the diff is exactly what the pull request adds to ``main``. On a
-push it is the previous ``main`` commit. CI runs the copy of this file from
-``HEAD^1``, not the one the change brings, so a change to this file is judged
-by the version already on ``main``. A new protected path therefore takes
-effect only after the change that adds it here has merged.
+push ``HEAD^1`` is the commit before the pushed head (the previous ``main``
+commit for a squash or merge commit). CI runs the copy of this file from
+``HEAD^1``, not the one the change brings, so a pull request that edits this
+file is judged by the copy already on ``main``. A new protected path, or a new
+command-line flag, therefore takes effect only after the change that adds it
+here has merged.
 
 Exit codes: 0 when the change is allowed, 1 when it mixes both groups, and 2
 when git cannot answer (an unknown revision, or git failing). The check fails
@@ -115,10 +117,10 @@ def _report_violation(protected: Sequence[str], runtime: Sequence[str]) -> None:
         "Subscription trust split: this change edits the subscription rules and the",
         "code they judge together. Split it into two pull requests.",
         "",
-        "protected set (land first, in a PR with no runtime code):",
+        "protected set (one pull request, with no runtime code):",
         *(f"  {path}" for path in protected),
         "",
-        "runtime code (land after, in a separate PR):",
+        "runtime code (a separate pull request; the ADR gives which lands first):",
         *(f"  {path}" for path in runtime),
         "",
         f"See {ADR_POINTER}.",

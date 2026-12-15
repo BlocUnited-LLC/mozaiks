@@ -1,8 +1,11 @@
 # Cash-to-Token Loop Plan for 0.1.10
 
 > Superseded in part by
-> [ADR 0029](../../adr/0029-deterministic-subscriptions.md): MozaiksPay is the
-> only payment provider for apps that take money.
+> [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
+> [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
+> MozaiksPay is the only payment provider for apps that take money. Any other
+> provider or fulfillment source described here is retired by ADR 0029's WP3C
+> and WP4; until then, do not extend them.
 
 ## Purpose
 
@@ -122,8 +125,8 @@ effects into OSS fulfillment code.
 OSS owns the cash-to-token contract.
 
 Payment providers own payment fulfillment only. MozaiksPay is the payment
-provider for every app that takes money (ADR 0029); the runtime fulfillment
-contract itself stays provider-neutral.
+provider for every app that takes money (ADR 0029, from WP3C); the runtime
+fulfillment contract itself stays provider-neutral.
 
 Do not add a second wallet ledger, usage ledger, plan catalog, entitlement
 system, or billing state machine. The `0.1.10` work should connect verified

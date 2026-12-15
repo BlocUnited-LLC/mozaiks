@@ -2,7 +2,9 @@
 
 Date: 2026-08-10
 
-Status: accepted
+Status: accepted. Amended 2026-12-15 by
+[ADR 0029](0029-deterministic-subscriptions.md) for apps that take money: see
+[Amendment 2026-12-15](#amendment-2026-12-15-mozaikspay-for-apps-that-take-money).
 
 ## Decision
 
@@ -78,6 +80,28 @@ Open interface with reviewed implementation for managed/operator capabilities.
 Keep OSS for canonical contracts, baseline generation/refinement/discovery,
 validators, App Intelligence for one app, provider-neutral contracts, and AG2
 adapters. Publication review is required for learned/operator assets.
+
+## Amendment 2026-12-15: MozaiksPay for apps that take money
+
+[ADR 0029](0029-deterministic-subscriptions.md) reverses two statements above
+for apps that take money: the Decision's "MozaiksPay may be the recommended
+payment capability, but it is not mandatory", and the rejection of the
+alternative "Make MozaiksPay mandatory". Every generated app that takes money
+uses MozaiksPay, selected by code from the money flows the owner approved. The
+reversal takes effect with ADR 0029's WP3C. Until then the self-managed
+`entitlement_dispatch` pack and the `custom_payments_provider` alternative
+still exist, and contributors must not extend them (see the
+[ADR 0004 amendment](0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)).
+
+- Replaceability now means replacing the payment processor inside the hosted
+  MozaiksPay service. The MozaiksPay client, facade and provider API contract
+  stay public OSS; BlocUnited payment internals stay out of OSS.
+- A self-hoster may own a different payment integration only outside the
+  generated billing contract, and Mozaiks hosting refuses apps that carry one
+  (ADR 0029, Consequences).
+- An app that takes money depends on the hosted MozaiksPay service. Apps that
+  take no money do not, and the rest of this ADR stands: other managed
+  capabilities keep public replaceable contracts.
 
 ## Validation
 

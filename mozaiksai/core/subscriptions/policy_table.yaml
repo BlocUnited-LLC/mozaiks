@@ -21,8 +21,9 @@
 #
 # Protected file: scripts/check_subscription_trust_split.py refuses a pull
 # request that changes this file together with runtime code (anything else
-# under mozaiksai/, factory_app/ or mozaiks_cli/). Change the rule first, then
-# the code.
+# under mozaiksai/, factory_app/ or mozaiks_cli/). Change the rule and the code
+# in separate pull requests, in the order ADR 0029 ("Trust split") gives for
+# that kind of change.
 #
 # Processor-neutral: no payment processor is named here. How MozaiksPay carries
 # out these rules with its processor is private to the hosted service.
@@ -168,7 +169,9 @@ access:
     plan: in_catalog
     window: beyond_past_due_limit
     access: default_plan
-    rule: After those 30 days, a past-due customer falls back to Free.
+    rule: >-
+      After those 30 days, or from 72 hours after the current period's end
+      date if that comes first, a past-due customer falls back to Free.
   - id: access.incomplete
     flows: [subscriptions]
     status: incomplete
@@ -410,6 +413,11 @@ owner_share:
     formula: >-
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+    owner_decision: >-
+      Net of the processing fee is the basis the hosted service decided for
+      its own subscription payments on 2026-09-12. Extending it to every app
+      and every flow, with the fee read on each payment, is a default the
+      owner confirms before live sales.
   - id: owner_share.token_purchases
     flows: [token_purchases]
     basis: net_of_processing_fee
@@ -418,6 +426,11 @@ owner_share:
     formula: >-
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+    owner_decision: >-
+      Net of the processing fee is the basis the hosted service decided for
+      its own subscription payments on 2026-09-12. Extending it to every app
+      and every flow, with the fee read on each payment, is a default the
+      owner confirms before live sales.
   - id: owner_share.one_time_sales
     flows: [one_time_sales]
     basis: net_of_processing_fee
@@ -426,6 +439,11 @@ owner_share:
     formula: >-
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+    owner_decision: >-
+      Net of the processing fee is the basis the hosted service decided for
+      its own subscription payments on 2026-09-12. Extending it to every app
+      and every flow, with the fee read on each payment, is a default the
+      owner confirms before live sales.
   - id: owner_share.marketplace_payouts
     flows: [marketplace_payouts]
     basis: net_of_processing_fee
@@ -439,6 +457,11 @@ owner_share:
       platform_fee = floor(net * fee_bps / 10000);
       commission = floor(net * commission_bps / 10000);
       seller_share = net - platform_fee - commission
+    owner_decision: >-
+      Net of the processing fee is the basis the hosted service decided for
+      its own subscription payments on 2026-09-12. Extending it to every app
+      and every flow, with the fee read on each payment, is a default the
+      owner confirms before live sales.
   - id: owner_share.recorded_on_each_payment
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-

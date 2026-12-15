@@ -232,12 +232,18 @@ time, with the few typed fields code will read. It names no processor.
 - The owner signs the rows off on the pull request that adds or changes them.
   Rows (and the `money` bounds) marked `owner_decision` are defaults the owner
   confirms explicitly before live sales, with counsel where the row says so.
-  Rows added beyond the agreed design carry `owner_decision`.
+  Rows that set a new default beyond the agreed design carry
+  `owner_decision`, and so do the four `owner_share.<flow>` rows, whose
+  net-of-processing-fee basis extends the basis the hosted service decided for
+  its own subscription payments to every app and flow. Rows that restate
+  existing pack behaviour, such as `orders.stock_reduced_once` (the `commerce`
+  pack's inventory rule), do not.
 - Proposed, not in the table: cancelling customer subscriptions at once, with
   no automatic refund, when Mozaiks suspends an app for abuse. Until the owner
   and counsel confirm it, suspension follows `lifecycle.app_stops_selling`
   (cancel at period end). Confirming it adds its own row in a protected pull
-  request.
+  request, after the runtime pull request that supports it (see
+  [Trust split](#trust-split)).
 - The table is protected: see [Trust split](#trust-split).
 
 ## Trust split
@@ -247,9 +253,14 @@ request as the code they judge. Current from this ADR's pull request:
 `scripts/check_subscription_trust_split.py` runs in the required `lint` job
 (`.github/workflows/ci.yml`, step "Subscription trust split") and refuses a
 change that touches both groups. The step runs the base commit's copy of the
-check (`git show HEAD^1:scripts/check_subscription_trust_split.py`), so a pull
-request that edits the check is judged by the version already on `main`; the
-head copy runs only while the base has none, which is this ADR's pull request.
+check (`git show HEAD^1:scripts/check_subscription_trust_split.py`) with
+`python -I`, so a pull request that edits the check is judged by the copy
+already on `main`. The head copy runs only while the base has none, which is
+this ADR's pull request and the push run of its merge to `main`. The step runs
+directly after checkout and Python setup, before any step that runs code from
+the repository (installing the package, the source hygiene scan and the
+governance guardrails), so nothing the pull request brings runs before the
+check.
 
 - **Protected set:** `mozaiksai/core/subscriptions/policy_table.yaml`,
   `mozaiksai/core/subscriptions/conformance/oracle.py`,
@@ -268,9 +279,33 @@ head copy runs only while the base has none, which is this ADR's pull request.
   the check on `main` still counts that path as runtime code, so the path is
   added to the check before any file is created at it.
 
-A protected change lands first, in a pull request with no runtime code; the
-runtime change lands after it. So that this order never leaves CI red in
-between (Planned, from WP3C):
+A protected change and the runtime change that goes with it land in separate
+pull requests. Which lands first depends on the kind of change, so that
+neither order leaves CI red in between (Planned, from WP3C, except the last
+item, which is Current):
+
+- **New compiled output** (the compiler, pack templates or serialization):
+  the protected pull request lands first, with goldens under the next
+  `compiler_id`; the runtime pull request that bumps `COMPILER_ID` follows
+  and switches them on.
+- **A changed value the runtime already reads and that alters no compiled
+  output** (a value inside the typed vocabulary the loader accepts, such as a
+  limit): one protected pull request. The runtime follows the table through
+  the loader, so no runtime pull request is needed.
+- **A new row, scenario or typed value that needs new runtime behaviour**
+  (for example confirming cancel-at-once on suspension, above): the runtime
+  pull request lands first. Its loader accepts the new value and its behaviour
+  stays dormant until the table uses it. The protected pull request that adds
+  the row or scenario follows.
+- **A row or scenario for a flow the runtime does not yet support**: one
+  protected pull request; binding tests skip it until the runtime declares the
+  flow supported.
+- **A change to the check's command line** (a new flag): the protected pull
+  request that teaches the script the flag lands first, and the `ci.yml`
+  change that passes it follows, because CI runs the copy of the script
+  already on `main`.
+
+The switches that make those orders safe:
 
 - Goldens live under `tests/goldens/subscriptions/<compiler_id>/`. Scenario
   classes and table rows carry the money flows they apply to (every table row
@@ -278,15 +313,10 @@ between (Planned, from WP3C):
 - Binding tests run only the entries whose `compiler_id` equals the runtime's
   declared `COMPILER_ID` and whose flows the runtime declares supported. They
   fail when no golden exists for the declared id.
-- Any runtime change that alters compiled output (the compiler, pack
-  templates or serialization) bumps `COMPILER_ID`.
+- Any runtime change that alters compiled output bumps `COMPILER_ID`.
 - Goldens for the currently declared `compiler_id` are never edited in place.
-  New output lands first as goldens under the next id, in a protected-only
-  pull request; the runtime pull request that bumps `COMPILER_ID` then
-  switches them on.
-- A protected pull request therefore lands next-version goldens, rows or
-  scenarios that stay skipped until the runtime pull request switches them on.
-  The next protected-only pull request deletes the goldens of the old version.
+  The protected-only pull request after a `COMPILER_ID` bump deletes the
+  goldens of the old version.
 - Empty package markers for the protected modules land with the preceding
   runtime pull request: WP3 creates `mozaiksai/core/subscriptions/__init__.py`
   and `mozaiksai/core/subscriptions/conformance/__init__.py`.
@@ -296,13 +326,17 @@ Residual risk. These are not protected, and review of the exact head is the
 last guard for each:
 
 - `.github/workflows/ci.yml`: a pull request can remove the step, make it
-  non-failing or switch it back to the head copy together with runtime code.
-  `tests/test_subscription_trust_split.py` refuses those edits (the exact step
-  body, no `if` or `continue-on-error` on the step or the `lint` job), but the
-  same pull request can edit that test too, so the test is a tripwire, not a
-  stop. Making the check unbypassable needs a separately required check that
-  runs from the base branch, which is a branch-protection change for the
-  owner.
+  non-failing, switch it back to the head copy, or move it after a step that
+  runs repository code (which could then tamper with the checkout or the
+  environment), together with runtime code.
+  `tests/test_subscription_trust_split.py` refuses those edits: the exact step
+  body; no `if`, `continue-on-error`, `env`, `shell` or `working-directory` on
+  the step; no `if`, `continue-on-error`, `needs`, `env`, `defaults` or
+  `container` on the `lint` job; no workflow-level `env` or `defaults`; and
+  only checkout and Python setup before the step. The same pull request can
+  edit that test too, so the test is a tripwire, not a stop. Making the check
+  unbypassable needs a separately required check that runs from the base
+  branch, which is a branch-protection change for the owner.
 - The binding tests outside `tests/goldens/subscriptions/` and the planned
   `policy_spec.py` loader are runtime-side, so a runtime pull request can
   change how the runtime reads a row. The oracle stays independent because it
@@ -368,6 +402,11 @@ authority cutover is untouched.
 
 ## Relationship to other ADRs
 
+- [ADR 0001](0001-public-architecture-and-oss-strategy-boundary.md): for apps
+  that take money, this ADR reverses its "MozaiksPay ... is not mandatory"
+  sentence and its rejection of "Make MozaiksPay mandatory"; see that ADR's
+  amendment. Replaceability now means replacing the processor inside hosted
+  MozaiksPay.
 - [ADR 0004](0004-mozaikspay-first-commercialization-boundary.md): this ADR
   supersedes its default-provider clause and its `entitlement_dispatch`
   override; see that ADR's amendment.
@@ -379,8 +418,11 @@ authority cutover is untouched.
 - [ADR 0023](0023-approved-role-grants-for-generated-apps.md): a gated action
   must be callable by the roles the approved access policy grants; repairs may
   not add roles.
-- [ADR 0026](0026-build-scoped-reviewed-pack-selection.md): the `mozaikspay`
-  pack is selected by code from `money_flows`, inside reviewed pack selection.
+- [ADR 0026](0026-build-scoped-reviewed-pack-selection.md) (proposed): the
+  `mozaikspay` pack is selected by code from `money_flows`, inside reviewed
+  pack selection. Its provider-choice language (an explicit owner provider
+  choice at design review, and a distinct self-managed assignment provider) is
+  superseded from WP3C; see the note under that ADR's status.
 - [ADR 0003](0003-pre-1-0-oss-proprietary-boundary-freeze.md) and
   [ADR 0005](0005-reference-factory-and-proprietary-build-intelligence-boundary.md):
   learned pricing and packaging strategy stay private; the OSS mechanism is
@@ -421,12 +463,13 @@ authority cutover is untouched.
 - Builds that sell nothing stop depending on a pricing model turn (WP3E), which
   directly serves the build-reliability priority.
 - Owners see one payment name, one set of rules and one proof per selling build.
-- Changing a rule takes two pull requests: the rule first, then the code.
-- The self-managed path, the non-MozaiksPay fulfillment sources and
-  `MONETIZATION_ENABLED` are deleted by their replacing work packages. A
-  self-hoster who wants a different payment integration owns it outside the
-  generated billing contract, and Mozaiks hosting refuses apps that carry one
-  (Planned: G15, hosted work).
+- Changing a rule and the code that follows it takes two pull requests, in the
+  order [Trust split](#trust-split) gives for that kind of change.
+- The self-managed path (WP3C), the fulfillment sources other than
+  `mozaikspay` and `test` (WP4) and `MONETIZATION_ENABLED` (WP3C) are deleted
+  by their replacing work packages. A self-hoster who wants a different
+  payment integration owns it outside the generated billing contract, and
+  Mozaiks hosting refuses apps that carry one (Planned: G15, hosted work).
 - The hosted service must read each payment's processing fee, because the
   owner's share is computed net of it (policy rows `owner_share.*`).
 
@@ -451,9 +494,13 @@ authority cutover is untouched.
 14. WP8: marketplace payouts; `marketplace_payouts` enters `money_flows`.
 
 Current: no money flow of a generated app works end to end, and the
-`money_flows` enum does not exist yet. Code paths exist today for subscriptions
-and token top-ups (the `mozaikspay` pack and the fulfillment commands), not for
-one-time orders or marketplace payouts.
+`money_flows` enum does not exist yet. MozaiksPay code paths exist today for
+subscriptions and token top-ups (the `mozaikspay` pack and the fulfillment
+commands). One-time orders have only the `commerce` pack's app-owned
+merchant-integration path (`start_checkout` emits a checkout request, and
+`record_checkout_result` records a payment the app's own integration
+verified), which WP3C removes and WP6c replaces. Marketplace payouts have no
+path.
 
 ## Reversibility
 
@@ -496,8 +543,9 @@ Current, in this ADR's pull request:
   access row decides some input; every flow has the stop-selling row.
 - `tests/test_subscription_trust_split.py`: the classification matrix, real
   merge commits checked with the exact CI step body, a change that weakens the
-  check itself refused by the base copy, and the step's exact body with no
-  `if` or `continue-on-error`.
+  check itself refused by the base copy, the step's exact body and position
+  (only checkout and Python setup before it), and none of the step, job or
+  workflow keys listed under the residual risks above.
 - `tests/test_user_facing_processor_names.py`: no listed processor name in
   public Markdown, the reference prompts or the table, outside the legal
   section above.

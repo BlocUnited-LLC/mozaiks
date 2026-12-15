@@ -20,13 +20,16 @@ This project follows a practical pre-1.0 changelog format:
   type every price, a fixed compiler turns the owner's confirmed choices into
   plans and gates, and a build must pass a proof before it sells. The rules are
   a plain-language table at `mozaiksai/core/subscriptions/policy_table.yaml`,
-  which no code reads yet. The required lint job now runs
+  which no runtime code reads yet. The required lint job now runs
   `scripts/check_subscription_trust_split.py`, which refuses a pull request
   that changes that table, the planned conformance oracle, scenarios or
   goldens, or the check itself, together with code under `mozaiksai/`,
   `factory_app/` or `mozaiks_cli/`. CI runs the base branch's copy of the
-  check, so a pull request cannot weaken the check that judges it. Public docs
-  and contributor guidance name MozaiksPay and no listed payment processor. `scripts/journeys/` holds the reference
+  check before any repository code, so a pull request that edits the check is
+  judged by the copy already on `main`; ADR 0029 records the remaining
+  `ci.yml` risk. ADR 0001 and ADR 0004 are amended: from ADR 0029's WP3C, apps
+  that take money must use MozaiksPay. Public docs and contributor guidance name
+  MozaiksPay and no listed payment processor. `scripts/journeys/` holds the reference
   build prompts, and the live traversal reads one through
   `MOZAIKS_TRAVERSAL_SCENARIO`.
 - Customer plans shows each plan's own description beside its price, and the

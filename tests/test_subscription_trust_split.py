@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import yaml
@@ -35,7 +36,7 @@ CI_RUN = (
     "else\n"
     '  cp "$check" "$runner"\n'
     "fi\n"
-    'python "$runner" --base HEAD^1\n'
+    'python -I "$runner" --base HEAD^1\n'
 )
 
 TABLE = "mozaiksai/core/subscriptions/policy_table.yaml"
@@ -132,30 +133,101 @@ def test_protected_set_names_the_policy_table() -> None:
     assert trust_split.RUNTIME_PREFIXES == ("mozaiksai/", "factory_app/", "mozaiks_cli/")
 
 
-def _lint_job() -> dict[str, object]:
+def _workflow() -> dict[str, Any]:
     workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
-    job = workflow["jobs"]["lint"]
+    assert isinstance(workflow, dict)
+    return workflow
+
+
+def _lint_job() -> dict[str, Any]:
+    job = _workflow()["jobs"]["lint"]
     assert isinstance(job, dict)
     return job
 
 
+# The only steps allowed before the check. Neither runs repository code, so
+# nothing a pull request brings can rewrite the checkout (a git replace ref, a
+# moved HEAD) or the environment ($GITHUB_ENV, $GITHUB_PATH) before the check
+# reads it. Each may set only the inputs listed; checkout's `ref`, for one,
+# would change what the check diffs.
+_STEPS_BEFORE_THE_CHECK = (
+    ("actions/checkout@", {"persist-credentials", "fetch-depth"}),
+    ("actions/setup-python@", {"python-version", "cache"}),
+)
+
+
 def test_ci_lint_job_runs_the_base_copy_of_the_check() -> None:
+    workflow = _workflow()
     job = _lint_job()
     steps = job["steps"]
     assert isinstance(steps, list)
-    matching = [step for step in steps if step.get("name") == CI_STEP_NAME]
+    matching = [index for index, step in enumerate(steps) if step.get("name") == CI_STEP_NAME]
     assert len(matching) == 1, "the required lint job must run the subscription trust split (ADR 0029)"
-    step = matching[0]
+    position = matching[0]
+    step = steps[position]
     assert step.get("run") == CI_RUN
-    # Anything that lets the step fail without failing the required job
-    # defeats the check.
-    for key in ("if", "continue-on-error", "shell", "working-directory"):
+    # Anything that lets the step fail without failing the required job, or
+    # changes what the step runs or reads, defeats the check.
+    for key in ("if", "continue-on-error", "shell", "working-directory", "env"):
         assert key not in step, f"the trust-split step must not set {key!r}"
-    for key in ("if", "continue-on-error"):
+    # `needs` can skip the required job, and a skipped required job reports
+    # success; env, defaults and container change which git and python run.
+    for key in ("if", "continue-on-error", "needs", "env", "defaults", "container"):
         assert key not in job, f"the lint job must not set {key!r}"
-    checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
-    depth = int(checkout.get("with", {}).get("fetch-depth", 1))
+    for key in ("env", "defaults"):
+        assert key not in workflow, f"the CI workflow must not set top-level {key!r}"
+    before = steps[:position]
+    assert len(before) == len(_STEPS_BEFORE_THE_CHECK), (
+        "only checkout and Python setup may run before the trust-split step"
+    )
+    for earlier, (action, inputs) in zip(before, _STEPS_BEFORE_THE_CHECK, strict=True):
+        assert str(earlier.get("uses", "")).startswith(action), earlier
+        assert set(earlier) <= {"name", "uses", "with"}, earlier
+        assert set(earlier.get("with", {})) <= inputs, earlier
+    depth = int(before[0].get("with", {}).get("fetch-depth", 1))
     assert depth == 0 or depth >= 2, "HEAD^1 must be fetched for the diff"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "step_env",
+        "job_needs",
+        "job_env",
+        "workflow_env",
+        "earlier_run_step",
+        "checkout_ref",
+        "step_after_install",
+    ],
+)
+def test_ci_guard_refuses_known_bypasses(
+    mutation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each mutation is an edit to ci.yml that would let a pull request defeat
+    # the check without editing it; the guard above must fail on every one.
+    workflow = _workflow()
+    job = workflow["jobs"]["lint"]
+    steps = job["steps"]
+    position = next(i for i, step in enumerate(steps) if step.get("name") == CI_STEP_NAME)
+    if mutation == "step_env":
+        steps[position]["env"] = {"GIT_DIR": "/tmp/other"}
+    elif mutation == "job_needs":
+        job["needs"] = ["frontend"]
+    elif mutation == "job_env":
+        job["env"] = {"PATH": "/tmp/fake-git:/usr/bin"}
+    elif mutation == "workflow_env":
+        workflow["env"] = {"GIT_DIR": "/tmp/other"}
+    elif mutation == "earlier_run_step":
+        steps.insert(position, {"name": "Prepare", "run": "git replace HEAD HEAD^1"})
+    elif mutation == "checkout_ref":
+        steps[0]["with"]["ref"] = "main"
+    elif mutation == "step_after_install":
+        step = steps.pop(position)
+        install = next(i for i, s in enumerate(steps) if s.get("name") == "Install dev dependencies")
+        steps.insert(install + 1, step)
+    monkeypatch.setattr(sys.modules[__name__], "_workflow", lambda: workflow)
+    with pytest.raises(AssertionError):
+        test_ci_lint_job_runs_the_base_copy_of_the_check()
 
 
 # --- the script as CI runs it, against real merge commits -------------------
@@ -251,8 +323,8 @@ def test_table_and_runtime_in_one_change_fail(tmp_path: Path) -> None:
     assert result.returncode == 1, result.stdout + result.stderr
     assert TABLE in result.stderr
     assert "mozaiksai/core/runtime/app/entitlements.py" in result.stderr
-    assert "protected set (land first" in result.stderr
-    assert "runtime code (land after" in result.stderr
+    assert "protected set (one pull request, with no runtime code)" in result.stderr
+    assert "runtime code (a separate pull request" in result.stderr
     assert "Trust split" in result.stderr
 
 
