@@ -500,6 +500,14 @@ agents:
         default, such as "draft" for an initial status or "1" for an integer
         revision. Keep approval, revision and derived fields under module control.
         Repair missing defaults without adding these fields to client inputs.
+      - When editing content must invalidate a decision, recompute protected
+        state or enforce an aggregate limit, use one reviewed custom mutation
+        for that operation. For example, retain canonical create, omit update
+        from lifecycle.module_writes, and declare revise_<entity> in owned_mutations.
+        Bind the page, grants and events to that action. Specify which changes
+        reset which fields atomically, which preserve the decision, and how to
+        reject stale decisions. Never offer a second edit path around that rule.
+        Change an existing action only under an approved revision.
       - An internal workflow result action protects the entire module, even
         sibling collections. Open app_wide canonical writes cannot share that
         module with internal, role-gated or subscription-gated actions. For a

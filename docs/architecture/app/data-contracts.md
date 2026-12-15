@@ -21,6 +21,10 @@ The default module persistence model remains:
 ctx.persistence.collection(module_id, collection_name)
 ```
 
+Module collections read BSON datetimes as timezone-aware UTC values, including
+timestamps inside nested objects. Compare them with an aware clock such as
+`datetime.now(timezone.utc)`. The setting is local to the module collection.
+
 Use the declared collection `name` for `collection_name`; an explicit declared
 `entity` resolves to the same collection and ownership policy. Unknown references
 fail closed when a data contract is loaded. Generated durable data declares
@@ -117,6 +121,12 @@ For module-owned business data, each collection should declare:
 - `indexes` when runtime startup should plan/apply indexes
 - `lifecycle.write_mode`
 - `lifecycle.migration_policy`
+
+When editing a field must invalidate protected state, declare a single reviewed
+module action for the edit. For example, a revision can atomically store a new
+text and clear a prior approval. Keep the approval and its timestamp out of
+public inputs. Compare against the saved version, preserve approval on unchanged
+text and exclude a parallel canonical update that would bypass the rule.
 
 For a module-owned collection, `lifecycle.module_writes` can specify the
 canonical actions and public input fields. For example, this collection allows

@@ -2168,6 +2168,9 @@ The existing attempt cap and no-progress guard remain authoritative.
 Both the standalone save tool and task-batch materializer validate custom page
 file ownership through `generator_support.code_files.validate_custom_page_files`
 and use the same route manifest, component registry, and page file renderer.
+For a custom page whose only use of the identifier `PageFrame` is as a JSX tag,
+the renderer supplies its named import from `@mozaiks/chat-ui`. Existing bindings,
+ambiguous scopes and invalid syntax stay unchanged.
 The registry is derived from typed `page_files` and their registration keys;
 agents do not supply an extra `ui_index` field or put `ui/index.js` or
 `ui/route_manifest.json` inside `page_files`. Non-page and traversal paths are

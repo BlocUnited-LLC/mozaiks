@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC
 from typing import Any
+
+from bson.codec_options import CodecOptions
 
 from mozaiksai.core.core_config import get_mongo_client
 
@@ -340,6 +343,11 @@ class MongoPersistenceContext:
         if key not in self._collections:
             collection_name = self.collection_name(module_id, collection_name)
             collection = self._client_handle()[self._database_name][collection_name]
+            # BSON stores UTC instants. Decode them consistently with generated
+            # writes, including timestamps nested in reservation documents.
+            codec = getattr(collection, "codec_options", None)
+            if isinstance(codec, CodecOptions):
+                collection = collection.with_options(codec_options=codec.with_options(tz_aware=True, tzinfo=UTC))
             self._collections[key] = MongoPersistenceCollection(
                 collection=collection,
                 app_id=self.app_id,

@@ -229,7 +229,7 @@ models:
       module_writes:
         type: optional_list
         items: DataContractModuleWrite
-        description: For module_action collections, declare each enabled client operation once. List only fields the person controls. Set typed defaults for required server-owned state on create and keep it out of client writes during repairs. An empty list disables canonical writes. Omit to retain default create, update and delete. Preserve the accepted app's public inputs during refinement.
+        description: For module_action collections, declare each enabled client operation once. List only fields the person controls. Set typed defaults for required server-owned state on create and keep it out of client writes during repairs. Omit an operation that must change protected state alongside editable fields and declare a distinct owned mutation for it. An empty list disables canonical writes. Omit the list to retain default create, update and delete. Preserve the accepted app's public inputs during refinement.
       migration_policy:
         type: literal
         values:

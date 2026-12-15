@@ -56,6 +56,22 @@ def _bundle():
     return bundle
 
 
+def test_reviewed_revision_owns_edit_without_parallel_canonical_update(persistence):
+    context = _context()
+    raw = _bundle()
+    record = raw["data_contract"]["surfaces"][0]["collections"][0]
+    record["lifecycle"]["module_writes"] = [{"operation": "create", "fields": ["original", "proposal"]}]
+    raw["surface_map"]["surfaces"][0]["owned_mutations"].append("revise_entry")
+    models, _ = load_workflow_structured_outputs("DesignDocs")
+    bundle = models["DesignDocsBundle"].model_validate(raw).model_dump(mode="json")
+    result = inventory._save(context, bundle)
+    assert result["outcome"] == "saved", result
+    saved = persistence[2].await_args.kwargs["summary_payload"]
+    collection = saved["data_contract"]["surfaces"][0]["collections"][0]
+    assert collection["lifecycle"]["module_writes"] == record["lifecycle"]["module_writes"]
+    assert set(saved["surface_map"]["surfaces"][0]["owned_mutations"]) == {"accept_entry", "revise_entry"}
+
+
 def test_page_input_survives_structured_save_without_adding_trigger_or_writes(persistence):
     context = _context()
     models, _ = load_workflow_structured_outputs("DesignDocs")

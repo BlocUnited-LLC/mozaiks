@@ -250,6 +250,58 @@ def _build_custom_ui_index(custom_route_bundle: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _materialize_page_frame_import(source: str) -> str:
+    """Supply the public custom-page frame only when JSX is its sole use."""
+    if "PageFrame" not in source:
+        return source
+    from mozaiksai.core.app_context.context_graph import _tree_sitter_parser
+
+    parser = _tree_sitter_parser("javascript")
+    if parser is None:
+        return source
+    raw = source.encode()
+    root = parser.parse(raw).root_node
+    if root.has_error:
+        return source
+
+    # A non-tag occurrence anywhere may bind or reference a different value.
+    # Decline ambiguous scopes instead of trying to resolve JavaScript names.
+    used = False
+    named_imports = None
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type == "named_imports":
+            module = node.parent.parent.child_by_field_name("source")
+            if module and module.text[1:-1] == b"@mozaiks/chat-ui":
+                named_imports = node
+        if node.type not in {"identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier"}:
+            continue
+        if b"\\" in node.text:  # Unicode escapes can spell the same binding.
+            return source
+        if node.text == b"PageFrame":
+            if node.parent.type not in {"jsx_opening_element", "jsx_self_closing_element", "jsx_closing_element"}:
+                return source
+            used = True
+    if not used:
+        return source
+    if named_imports is not None:
+        at = named_imports.start_byte + 1
+        return (raw[:at] + b" PageFrame," + raw[at:]).decode()
+
+    # Preserve the hashbang and directive prologue, including 'use client'.
+    for statement in root.named_children:
+        if statement.type in {"hash_bang_line", "comment"}:
+            continue
+        if statement.type == "expression_statement" and statement.named_children[0].type == "string":
+            continue
+        at = statement.start_byte
+        newline = b"\r\n" if b"\r\n" in raw else b"\n"
+        return (raw[:at] + b"import { PageFrame } from '@mozaiks/chat-ui';" + newline + raw[at:]).decode()
+    return source
+
+
 def _custom_route_bundle_code_files(custom_route_bundle: Any) -> list[dict[str, str]]:
     if not isinstance(custom_route_bundle, dict):
         return []
@@ -273,7 +325,7 @@ def _custom_route_bundle_code_files(custom_route_bundle: Any) -> list[dict[str, 
         files.append(
             {
                 "filename": str(entry.get("path") or "").replace("\\", "/"),
-                "content": str(entry.get("content") or ""),
+                "content": _materialize_page_frame_import(entry["content"]),
             }
         )
     return files
