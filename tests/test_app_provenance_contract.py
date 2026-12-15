@@ -16,7 +16,11 @@ from mozaiksai.core.runtime.app.provenance import (
     set_app_provenance_runtime,
     write_app_provenance,
 )
-from mozaiksai.source_revision import RuntimeRevisionRefused, runtime_requirement
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    runtime_requirement,
+    unpinned_runtime_comment,
+)
 
 
 def test_default_app_provenance_round_trips(tmp_path) -> None:
@@ -164,3 +168,49 @@ def test_bundle_runtime_requires_requirements_to_install_the_recorded_revision()
     }).source == "vendored"
     with pytest.raises(RuntimeRevisionRefused):
         read_bundle_runtime({"provenance.yaml": vendored, "requirements.txt": f"./{wheel}\n"})
+
+
+@pytest.mark.parametrize("line", [
+    "git+https://github.com/someone/mozaiks.git",
+    "https://github.com/someone/mozaiks/archive/main.zip",
+    "./vendor/mozaiks-0.2.0.tar.gz",
+    "-e ../mozaiks",
+    "--extra-index-url https://example.invalid/simple",
+    "-r more-requirements.txt",
+])
+def test_bundle_runtime_refuses_any_line_that_could_install_mozaiks_from_elsewhere(line) -> None:
+    # Only the recorded runtime line may install Mozaiks; the name check alone
+    # cannot see what a link, a path or another index installs.
+    pinned = set_app_provenance_runtime(
+        _generated_provenance_text(), AppProvenanceRuntime(revision="a" * 40, source="pinned"),
+    )
+    requirements = f"{runtime_requirement('a' * 40)}\nhttpx>=0.27 ; python_version >= '3.11'\n# a comment\n"
+    assert read_bundle_runtime({"provenance.yaml": pinned, "requirements.txt": requirements}).source == "pinned"
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        read_bundle_runtime({"provenance.yaml": pinned, "requirements.txt": requirements + line + "\n"})
+    assert (refused.value.code, refused.value.reason) == ("RUNTIME_REVISION_UNKNOWN", "requirement_outside_index")
+    assert "Python Package Index" in refused.value.message
+
+
+@pytest.mark.parametrize("provenance", [True, False])
+def test_bundle_without_a_runtime_names_the_refusal_its_build_recorded(provenance) -> None:
+    # The GitHub export and `mozaiks export` read the bundle, not the build
+    # record; they give the same reason as the Launch page.
+    refusal = RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "x", reason="factory_elsewhere")
+    files = {"requirements.txt": f"{unpinned_runtime_comment(refusal)}\nhttpx\n"}
+    if provenance:
+        files["provenance.yaml"] = _generated_provenance_text()
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        read_bundle_runtime(files)
+    assert (refused.value.code, refused.value.reason) == ("RUNTIME_REVISION_UNKNOWN", "factory_elsewhere")
+    mismatch = RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "y")
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        read_bundle_runtime({**files, "requirements.txt": f"{unpinned_runtime_comment(mismatch)}\n"})
+    assert refused.value.code == "RUNTIME_REVISION_MISMATCH"
+
+
+def test_bundle_built_before_pinning_says_so() -> None:
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        read_bundle_runtime({"provenance.yaml": _generated_provenance_text(), "requirements.txt": "mozaiks==0.2.0\n"})
+    assert (refused.value.code, refused.value.reason) == ("RUNTIME_REVISION_UNKNOWN", "built_before_pinning")
+    assert "built before" in refused.value.message

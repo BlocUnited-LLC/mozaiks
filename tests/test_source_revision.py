@@ -9,21 +9,28 @@ import importlib.metadata
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from mozaiksai import source_revision
 from mozaiksai.source_revision import (
     RUNTIME_REFUSAL_MESSAGES,
+    RUNTIME_REFUSAL_REASONS,
     RUNTIME_SOURCE_PATHS,
     RuntimeRevision,
     RuntimeRevisionRefused,
     capture_process_runtime_revision,
     current_runtime_revision,
+    image_runtime_revision,
     is_runtime_requirement_line,
+    pinned_runtime_extras,
+    require_validator_runtime,
     resolve_runtime_revision,
+    runtime_archive_url,
     runtime_requirement,
     verify_runtime_published,
 )
@@ -116,6 +123,45 @@ def test_installed_wheel_pins_its_verified_revision_file(tmp_path):
     assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
 
 
+@pytest.mark.parametrize("change", ["edited", "added", "removed", "unhashed"])
+def test_installed_sources_must_be_the_files_the_distribution_recorded(tmp_path, change):
+    # A hot patch in site-packages (for example through docker exec) runs code
+    # the recorded commit does not contain.
+    url = f"https://github.com/BlocUnited-LLC/mozaiks/archive/{COMMIT}.zip"
+    for evidence, kwargs in (("installed_revision_file", {"revision": _revision_bytes()}),
+                             ("installed_archive_url", {"direct_url": {"url": url, "archive_info": {}}})):
+        site, distribution = _installed(tmp_path, name=f"{evidence}-{change}", **kwargs)
+        assert _resolve(site, distribution=distribution).evidence == evidence
+        if change == "edited":
+            (site / "factory_app/__init__.py").write_text("PATCHED = True\n", encoding="utf-8")
+        elif change == "added":
+            (site / "mozaiksai/core").mkdir()
+            (site / "mozaiksai/core/injected.py").write_text("X = 1\n", encoding="utf-8")
+        elif change == "removed":
+            (site / "mozaiks_cli/__init__.py").unlink()
+        else:
+            record = site / "mozaiks-0.2.0.dist-info" / "RECORD"
+            record.write_text(record.read_text(encoding="utf-8").replace(
+                "mozaiks_cli/__init__.py,sha256=", "mozaiks_cli/__init__.py,md5=",
+            ), encoding="utf-8")
+        with pytest.raises(RuntimeRevisionRefused) as refused:
+            _resolve(site, distribution=distribution)
+        expected = "RUNTIME_REVISION_UNKNOWN" if change == "unhashed" else "RUNTIME_REVISION_DIRTY"
+        assert refused.value.code == expected, refused.value.detail
+
+
+def test_installed_outputs_and_non_python_files_do_not_block(tmp_path):
+    # Bytecode, a dependency tree an `npm install` adds inside an installed
+    # package (node-gyp ships .py files) and other files are not Python
+    # sources of the package.
+    site, distribution = _installed(tmp_path, revision=_revision_bytes())
+    for relative in ("mozaiksai/__pycache__/x.cpython-313.pyc", "factory_app/node_modules/gyp/pylib/gyp/x.py",
+                     "mozaiksai/notes.txt"):
+        (site / relative).parent.mkdir(parents=True, exist_ok=True)
+        (site / relative).write_bytes(b"\0")
+    assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
+
+
 def test_archive_install_pins_the_commit_in_its_canonical_url(tmp_path):
     url = f"https://github.com/BlocUnited-LLC/mozaiks/archive/{COMMIT}.zip"
     site, distribution = _installed(tmp_path, direct_url={"url": url, "archive_info": {}})
@@ -151,6 +197,32 @@ def test_unverifiable_revision_file_is_unknown(tmp_path, problem):
     assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
 
 
+def test_revision_file_must_match_the_archive_it_was_installed_from(tmp_path):
+    # A revision file copied into a source archive of another commit must not win.
+    url = f"https://github.com/BlocUnited-LLC/mozaiks/archive/{OTHER}.zip"
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), direct_url={"url": url, "archive_info": {}})
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(site, distribution=distribution)
+    assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
+    assert "archive" in refused.value.detail
+    agreeing = {"url": f"https://github.com/BlocUnited-LLC/mozaiks/archive/{COMMIT}.zip", "archive_info": {}}
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), direct_url=agreeing, name="agreeing")
+    assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
+
+
+def test_revision_file_is_never_tracked_in_this_repository():
+    # setup.py trusts a source-tree revision file when there is no .git.
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "--", "mozaiksai/_build_revision.json"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert tracked == ""
+    ignored = subprocess.run(
+        ["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", "mozaiksai/_build_revision.json"], check=False,
+    )
+    assert ignored.returncode == 0
+
+
 def test_docker_context_without_metadata_is_unknown(tmp_path):
     # `pip install .` from a build context without .git and without the build argument.
     site, distribution = _installed(tmp_path, direct_url={"url": "file:///build", "dir_info": {}})
@@ -158,6 +230,9 @@ def test_docker_context_without_metadata_is_unknown(tmp_path):
         _resolve(site, distribution=distribution)
     assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
     assert "no Git checkout" in refused.value.detail
+    # The cause is named, not advice for a Studio that already runs from Git.
+    assert refused.value.reason == "no_revision_record"
+    assert "MOZAIKS_SOURCE_REVISION" in refused.value.message
 
 
 def _editable(tmp_path: Path) -> importlib.metadata.Distribution:
@@ -185,53 +260,103 @@ def test_metadata_not_describing_the_imported_package_is_ignored(tmp_path, check
 
 
 @pytest.mark.asyncio
-async def test_clean_pushed_checkout_pins_and_the_archive_check_is_cached(checkout):
+@pytest.mark.parametrize("comparison", ["behind", "identical"])
+async def test_commit_on_main_pins_and_the_check_is_cached(checkout, comparison):
     revision = _resolve(checkout)
     assert revision.evidence == "git_checkout" and revision.commit == _git(checkout, "rev-parse", "HEAD")
     requests: list[httpx.Request] = []
 
     def github(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if request.url.host == "github.com":
-            return httpx.Response(302, headers={"location": f"https://codeload.github.com/BlocUnited-LLC/mozaiks/zip/{revision.commit}"})
-        return httpx.Response(200)
+        return httpx.Response(200, json={"status": comparison, "behind_by": 3, "commits": []})
 
     transport = httpx.MockTransport(github)
     await verify_runtime_published(revision.commit, transport=transport)
-    assert [(request.method, request.url.host) for request in requests] == [("HEAD", "github.com"), ("HEAD", "codeload.github.com")]
-    assert str(requests[0].url) == f"https://github.com/BlocUnited-LLC/mozaiks/archive/{revision.commit}.zip"
+    assert [(request.method, request.url.host, request.url.path) for request in requests] == [
+        ("GET", "api.github.com", f"/repos/BlocUnited-LLC/mozaiks/compare/main...{revision.commit}"),
+    ]
+    assert requests[0].headers["accept"] == "application/vnd.github+json"
     await verify_runtime_published(revision.commit, transport=transport)
-    assert len(requests) == 2
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
-async def test_unpushed_commit_is_unpublished_and_not_cached(checkout):
-    commit = _resolve(checkout).commit
+@pytest.mark.parametrize("response", [
+    httpx.Response(404, json={"message": "Not Found"}),  # never pushed
+    # GitHub serves a fork's commit, or one on a branch that never merged,
+    # through the upstream archive URL; it is still not Mozaiks main.
+    httpx.Response(200, json={"status": "ahead", "ahead_by": 6}),
+    httpx.Response(200, json={"status": "diverged", "ahead_by": 1, "behind_by": 4}),
+])
+async def test_commit_not_on_main_is_unpublished_and_rechecked_after_a_minute(response, monkeypatch):
     requests: list[httpx.Request] = []
+    now = [1000.0]
+    monkeypatch.setattr(source_revision, "_clock", lambda: now[0])
 
-    def missing(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(404)
+        return response
 
-    for _ in range(2):
+    for elapsed in (0.0, 59.0, 61.0):
+        now[0] = 1000.0 + elapsed
         with pytest.raises(RuntimeRevisionRefused) as refused:
-            await verify_runtime_published(commit, transport=httpx.MockTransport(missing))
+            await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
         assert refused.value.code == "RUNTIME_REVISION_UNPUBLISHED"
         assert refused.value.retryable is True
+        assert "main" in refused.value.message
+    # The repeat within a minute is answered from memory; the check after it asks again.
     assert len(requests) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["offline", "503"])
-async def test_unreachable_archive_is_unverified(outcome):
+async def test_rate_limited_check_is_not_repeated_by_every_poll(monkeypatch):
+    requests: list[httpx.Request] = []
+    now = [0.0]
+    monkeypatch.setattr(source_revision, "_clock", lambda: now[0])
+    answers = [httpx.Response(403, json={"message": "API rate limit exceeded"}),
+               httpx.Response(200, json={"status": "behind"})]
+
     def respond(request: httpx.Request) -> httpx.Response:
-        if outcome == "offline":
-            raise httpx.ConnectError("offline", request=request)
-        return httpx.Response(503)
+        requests.append(request)
+        return answers[len(requests) - 1]
+
+    for _ in range(5):  # a Launch page polling for a minute
+        with pytest.raises(RuntimeRevisionRefused) as refused:
+            await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+        assert refused.value.reason == "github_error"
+        now[0] += 10.0
+    now[0] = 61.0
+    await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+    await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_unreachable_github_is_unverified_and_says_to_check_the_connection():
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
 
     with pytest.raises(RuntimeRevisionRefused) as refused:
-        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(offline))
     assert refused.value.code == "RUNTIME_REVISION_UNVERIFIED"
+    assert refused.value.reason is None
+    assert "Check the connection" in refused.value.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    httpx.Response(403, json={"message": "API rate limit exceeded"}),
+    httpx.Response(429),
+    httpx.Response(503),
+    httpx.Response(200, json={"status": "unexpected"}),
+    httpx.Response(200, content=b"not json"),
+])
+async def test_github_error_is_unverified_without_blaming_the_connection(response):
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(lambda request: response))
+    assert refused.value.code == "RUNTIME_REVISION_UNVERIFIED" and refused.value.retryable is True
+    assert refused.value.reason == "github_error"
+    assert "connection" not in refused.value.message and "GitHub answered" in refused.value.message
 
 
 @pytest.mark.parametrize("change", ["modified_runtime_file", "untracked_workflow_file"])
@@ -244,6 +369,142 @@ def test_uncommitted_packaged_change_is_dirty(checkout, change):
         _resolve(checkout)
     assert refused.value.code == "RUNTIME_REVISION_DIRTY"
     assert refused.value.retryable is False
+
+
+@pytest.mark.parametrize("hiding", ["assume_unchanged", "skip_worktree", "info_exclude", "gitignore_pattern", "pricing_catalog"])
+def test_packaged_change_hidden_from_git_status_is_dirty(checkout, hiding):
+    if hiding in ("assume_unchanged", "skip_worktree"):
+        flag = "--assume-unchanged" if hiding == "assume_unchanged" else "--skip-worktree"
+        _git(checkout, "update-index", flag, "mozaiksai/version.py")
+        (checkout / "mozaiksai/version.py").write_text('__version__ = "9.9.9"\n', encoding="utf-8")
+    elif hiding == "info_exclude":
+        (checkout / ".git/info/exclude").write_text("factory_app/workflows/Injected/\n", encoding="utf-8")
+        (checkout / "factory_app/workflows/Injected").mkdir()
+        (checkout / "factory_app/workflows/Injected/orchestrator.yaml").write_text("injected: 1\n", encoding="utf-8")
+    elif hiding == "gitignore_pattern":
+        (checkout / ".gitignore").write_text("__pycache__/\nlib/\n", encoding="utf-8")
+        _git(checkout, "commit", "--quiet", "-am", "ignore lib")
+        (checkout / "mozaiksai/lib").mkdir()
+        (checkout / "mozaiksai/lib/__init__.py").write_text("X = 1\n", encoding="utf-8")
+    else:
+        # pricing reads this tracked catalog from the checkout root first.
+        catalog = checkout / "ai-pricing/catalogs/usage-pricing.generated.json"
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text("{}\n", encoding="utf-8")
+        _git(checkout, "add", ".")
+        _git(checkout, "commit", "--quiet", "-m", "pricing")
+        catalog.write_text('{"changed": true}\n', encoding="utf-8")
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(checkout)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+
+
+def test_replacement_object_cannot_make_a_changed_checkout_look_clean(checkout):
+    # `git replace` makes git status compare against another commit's tree,
+    # while HEAD still names the original commit that would be pinned.
+    original = _git(checkout, "rev-parse", "HEAD")
+    (checkout / "mozaiksai/version.py").write_text("REPLACED = True\n", encoding="utf-8")
+    _git(checkout, "commit", "--quiet", "-am", "replacement")
+    replacement = _git(checkout, "rev-parse", "HEAD")
+    _git(checkout, "replace", original, replacement)
+    _git(checkout, "reset", "--soft", original)
+    assert _git(checkout, "status", "--porcelain") == ""  # what plain git reports
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(checkout)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+
+
+@pytest.mark.parametrize("variable", ["config_env", "git_dir", "index_file"])
+def test_git_variables_of_the_caller_do_not_decide(checkout, tmp_path, variable):
+    (checkout / "mozaiksai/injected.py").write_text("X = 1\n", encoding="utf-8")
+    if variable == "config_env":
+        # GIT_CONFIG_* injecting an excludes file that hides the new file.
+        excludes = tmp_path / "excludes"
+        excludes.write_text("mozaiksai/injected.py\n", encoding="utf-8")
+        env = _env(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.excludesFile", GIT_CONFIG_VALUE_0=str(excludes))
+    elif variable == "git_dir":
+        # Another repository whose HEAD and index describe other files.
+        other = tmp_path / "other"
+        _git(tmp_path, "init", "--quiet", str(other))
+        env = _env(GIT_DIR=str(checkout / ".git"), GIT_OBJECT_DIRECTORY=str(other / ".git" / "objects"))
+    else:
+        env = _env(GIT_INDEX_FILE=str(tmp_path / "missing-index"))
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(checkout, env=env)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+
+
+def test_runtime_source_excludes_are_exactly_what_manifest_prunes_under_packaged_paths():
+    pruned = {
+        line.split()[1] for line in (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+        if line.startswith("prune ")
+    }
+    packaged = {path for path in pruned if any(path.startswith(root + "/") for root in RUNTIME_SOURCE_PATHS)}
+    assert set(source_revision.RUNTIME_SOURCE_EXCLUDES) == packaged
+
+
+def test_edit_to_a_pruned_test_file_does_not_block_pinning(checkout):
+    # Playwright specs and snapshots never ship in a package.
+    spec = checkout / "web_shell/playwright/apps.spec.js"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("test('x', () => {})\n", encoding="utf-8")
+    (checkout / "web_shell/main.jsx").write_text("export {}\n", encoding="utf-8")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "--quiet", "-m", "web shell")
+    spec.write_text("test('changed', () => {})\n", encoding="utf-8")
+    (checkout / "web_shell/playwright/new-snapshot.png").write_bytes(b"\x89PNG")
+    assert _resolve(checkout).commit == _git(checkout, "rev-parse", "HEAD")
+    (checkout / "web_shell/main.jsx").write_text("export const changed = 1\n", encoding="utf-8")
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(checkout)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+
+
+def test_dockerignore_keeps_every_allowed_output_out_of_images():
+    # An output the clean check allows beside committed files must never reach
+    # an image that records the commit.
+    ignored = set((ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines())
+    for part in source_revision._OUTPUT_PARTS:
+        assert f"**/{part}/" in ignored, part
+    for pattern in ("**/.env", "**/.env.*", "!**/.env.example", "**/*.egg-info/", "**/*.log", "**/*.py[cod]"):
+        assert pattern in ignored, pattern
+
+
+def test_ignored_build_cache_and_local_outputs_still_pin(checkout):
+    # What a working Studio checkout carries under packaged paths without
+    # running different code: dependency trees, builds, caches, run logs, local env.
+    (checkout / ".gitignore").write_text(
+        "__pycache__/\nnode_modules/\ndist/\n*.egg-info/\nlogs/logs/\n.env.local\nmozaiksai/core/cache/\n",
+        encoding="utf-8",
+    )
+    _git(checkout, "commit", "--quiet", "-am", "ignore outputs")
+    for relative, text in {
+        "chat-ui/node_modules/react/index.js": "module.exports = 1\n",
+        "web_shell/dist/index.html": "<html></html>\n",
+        "web_shell/.env.local": "VITE_X=1\n",
+        "logs/logs/mozaiks.log": "started\n",
+        "mozaiks.egg-info/PKG-INFO": "Name: mozaiks\n",
+        "mozaiksai/core/cache/__pycache__/x.cpython-313.pyc": "\0",
+    }.items():
+        (checkout / relative).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / relative).write_text(text, encoding="utf-8")
+    assert _resolve(checkout).evidence == "git_checkout"
+
+
+def test_clean_head_command_prints_only_a_clean_commit(checkout):
+    # The program the validator image launcher runs, from the checkout itself.
+    program = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from mozaiksai.source_revision import main; "
+        "sys.exit(main(['--clean-head', '--root', sys.argv[2]]))"
+    )
+    clean = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT), str(checkout)],
+                           capture_output=True, text=True, check=False)
+    assert (clean.returncode, clean.stdout.strip()) == (0, _git(checkout, "rev-parse", "HEAD"))
+    (checkout / "mozaiksai/version.py").write_text('__version__ = "9.9.9"\n', encoding="utf-8")
+    dirty = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT), str(checkout)],
+                           capture_output=True, text=True, check=False)
+    assert dirty.returncode == 1 and dirty.stdout == ""
+    assert "RUNTIME_REVISION_DIRTY" in dirty.stderr
 
 
 def test_editable_install_with_unrelated_dirty_files_still_pins(tmp_path, checkout):
@@ -282,15 +543,24 @@ def test_package_below_another_repository_root_is_unknown(checkout):
     assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
 
 
-@pytest.mark.parametrize("variable", ["MOZAIKS_FACTORY_APP_PATH", "MOZAIKS_WORKFLOWS_PATH"])
-def test_factory_paths_outside_the_running_checkout_are_unknown(checkout, tmp_path, variable):
+def test_factory_app_path_outside_the_running_checkout_is_unknown(checkout, tmp_path):
     elsewhere = tmp_path / "elsewhere" / "factory_app"
     elsewhere.mkdir(parents=True)
     with pytest.raises(RuntimeRevisionRefused) as refused:
-        _resolve(checkout, env=_env(**{variable: str(elsewhere)}))
+        _resolve(checkout, env=_env(MOZAIKS_FACTORY_APP_PATH=str(elsewhere)))
     assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
-    inside = checkout / "factory_app" / ("workflows" if variable == "MOZAIKS_WORKFLOWS_PATH" else "")
-    assert _resolve(checkout, env=_env(**{variable: str(inside)})).evidence == "git_checkout"
+    assert refused.value.reason == "factory_elsewhere"
+    assert _resolve(checkout, env=_env(MOZAIKS_FACTORY_APP_PATH=str(checkout / "factory_app"))).evidence == "git_checkout"
+
+
+def test_product_workflows_root_still_pins(checkout, tmp_path):
+    # Hosted App Zero, product workspaces and `mozaiks gen app` bind their own
+    # workflows root; the generator code that pins is the imported factory_app.
+    product = tmp_path / "product" / "workflows"
+    (product / "SubscriptionPlanDesigner").mkdir(parents=True)
+    (product / "SubscriptionPlanDesigner/orchestrator.yaml").write_text("name: plans\n", encoding="utf-8")
+    pinned = _resolve(checkout, env=_env(MOZAIKS_WORKFLOWS_PATH=str(product)))
+    assert pinned == RuntimeRevision(_git(checkout, "rev-parse", "HEAD"), "git_checkout")
 
 
 def test_factory_app_imported_from_another_root_is_unknown(checkout, tmp_path):
@@ -351,6 +621,59 @@ def test_real_process_inputs_resolve_or_refuse_by_name():
         assert len(revision.commit) == 40
 
 
+# --- app test image ----------------------------------------------------------
+
+
+def test_image_revision_is_read_from_the_label_of_that_exact_image(monkeypatch):
+    image = "sha256:" + "c" * 64
+    calls: list[list[str]] = []
+
+    def docker(command, **kwargs):
+        calls.append(command)
+        assert set(kwargs["env"]) <= {"PATH", "PATHEXT", "SystemRoot", "WINDIR"}
+        return subprocess.CompletedProcess(command, 0, stdout=f"{image} {COMMIT}\n", stderr="")
+
+    monkeypatch.setattr(source_revision.subprocess, "run", docker)
+    assert image_runtime_revision(image) == COMMIT
+    assert calls[0][-1] == image and "image" in calls[0] and "inspect" in calls[0]
+    assert '"org.mozaiks.source-revision"' in calls[0][calls[0].index("--format") + 1]
+    assert image_runtime_revision(None) is None and len(calls) == 1
+
+
+@pytest.mark.parametrize("stdout,returncode", [
+    ("sha256:" + "c" * 64 + " <no value>\n", 0),          # built without the build argument
+    ("sha256:" + "c" * 64 + " \n", 0),
+    ("sha256:" + "d" * 64 + " " + COMMIT + "\n", 0),      # another image answered
+    ("", 1),                                              # no such image
+])
+def test_image_without_a_matching_revision_label_records_none(monkeypatch, stdout, returncode):
+    monkeypatch.setattr(source_revision.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(
+        command, returncode, stdout=stdout, stderr=""))
+    assert image_runtime_revision("sha256:" + "c" * 64) is None
+
+
+@pytest.mark.parametrize("recorded", [OTHER, None])
+def test_pin_requires_the_app_test_image_to_record_the_same_commit(monkeypatch, recorded):
+    monkeypatch.setattr(source_revision, "image_runtime_revision", lambda image_id: recorded)
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        require_validator_runtime(COMMIT, "sha256:" + "c" * 64)
+    assert refused.value.code == "RUNTIME_REVISION_MISMATCH" and refused.value.retryable is False
+    monkeypatch.setattr(source_revision, "image_runtime_revision", lambda image_id: COMMIT)
+    require_validator_runtime(COMMIT, "sha256:" + "c" * 64)
+
+
+def test_app_test_image_records_the_revision_from_its_build_argument():
+    dockerfile = (ROOT / "infra/docker/Dockerfile.preview").read_text(encoding="utf-8")
+    argument = dockerfile.index("ARG MOZAIKS_SOURCE_REVISION=")
+    # After the dependency layers, so a new commit with the same sources reuses them.
+    assert dockerfile.index("pip install --no-cache-dir .") < argument < dockerfile.index("USER sandbox")
+    assert "grep -Eqx '[0-9a-f]{40}'" in dockerfile
+    assert f'LABEL {source_revision.VALIDATOR_IMAGE_REVISION_LABEL}="${{MOZAIKS_SOURCE_REVISION}}"' in dockerfile
+    launcher = (ROOT / "scripts/validator-image.ps1").read_text(encoding="utf-8")
+    assert "MOZAIKS_SOURCE_REVISION=$revision" in launcher
+    assert f'.Config.Labels "{source_revision.VALIDATOR_IMAGE_REVISION_LABEL}"' in launcher
+
+
 # --- helpers -----------------------------------------------------------------
 
 
@@ -369,6 +692,8 @@ def test_runtime_requirement_is_the_exact_archive_line():
     ("mozaiks @ file:///C:/src/mozaiks", True),
     ("-e git+https://example.invalid/mozaiks.git#egg=mozaiks", True),
     ("./vendor/mozaiks-0.2.0-py3-none-any.whl", True),
+    ("./vendor/mozaiks-0.2.0-py3-none-any.whl[azure]", True),
+    (f"mozaiks[azure] @ {runtime_archive_url(COMMIT)}", True),
     ("http://host.docker.internal:8080/mozaiks-0.2.0-py3-none-any.whl", True),
     ("mozaiksai", False),
     ("mozaiks-ops @ git+https://example.invalid/ops.git", False),
@@ -381,17 +706,79 @@ def test_runtime_requirement_lines_are_recognized(line, expected):
     assert is_runtime_requirement_line(line) is expected
 
 
+def test_runtime_requirement_extras_are_read_from_every_runtime_line_form():
+    url = runtime_archive_url(COMMIT)
+    assert runtime_requirement(COMMIT, ["Azure", "gemini", "azure"]) == f"mozaiks[azure,gemini] @ {url}"
+    with pytest.raises(ValueError):
+        runtime_requirement(COMMIT, ["azure]; os_name=='nt"])
+    for line, extras in (
+        ("mozaiks[gemini,azure]==0.2.0", ["azure", "gemini"]),
+        (f"mozaiks[azure] @ {url}", ["azure"]),
+        ("./vendor/mozaiks-0.2.0-py3-none-any.whl[azure]", ["azure"]),
+        ("-e git+https://example.invalid/mozaiks.git#egg=mozaiks[dev]", ["dev"]),
+        ("mozaiks==0.2.0", []),
+        ("httpx[http2]", []),  # not a runtime line
+    ):
+        assert source_revision.runtime_requirement_extras(line) == extras, line
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("httpx", True), ("httpx>=0.27,<1", True), ("python-dateutil==2.9.0 ; python_version < '3.12'", True),
+    ("pydantic[email]~=2.7", True), ("PyYAML==6.0.2 --hash=sha256:" + "a" * 64, True), ("# comment", True), ("", True),
+    ("git+https://github.com/someone/mozaiks.git", False),
+    ("https://files.pythonhosted.org/packages/mozaiks-0.2.0.tar.gz", False),
+    ("https://github.com/someone/mozaiks/archive/main.zip", False),
+    ("./vendor/mozaiks-0.2.0.tar.gz", False), ("../mozaiks", False), ("C:\\src\\mozaiks", False),
+    ("-e ../mozaiks", False), ("-r base.txt", False), ("-c constraints.txt", False),
+    ("--index-url https://example.invalid/simple", False), ("--extra-index-url https://example.invalid", False),
+    ("--find-links ./wheels", False), ("helper @ https://example.invalid/helper.zip", False),
+    ("helper.whl", False), ("helper-1.0.tar.gz", False),
+])
+def test_index_requirement_lines(line, expected):
+    assert source_revision.is_index_requirement_line(line) is expected
+
+
+@pytest.mark.parametrize("refusal", [
+    RuntimeRevisionRefused("RUNTIME_REVISION_DIRTY", "uncommitted packaged changes: mozaiksai/x.py"),
+    RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "no Git checkout", reason="no_revision_record"),
+    RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "the app test image records no Mozaiks commit"),
+])
+def test_unpinned_comment_records_the_refusal_without_its_detail(refusal):
+    comment = source_revision.unpinned_runtime_comment(refusal)
+    assert comment.startswith(source_revision.UNPINNED_RUNTIME_PREFIX) and "\n" not in comment
+    assert "mozaiksai/x.py" not in comment and not is_runtime_requirement_line(comment)
+    recorded = source_revision.recorded_runtime_refusal(f"{comment}\nhttpx\n")
+    assert recorded is not None and (recorded.code, recorded.reason) == (refusal.code, refusal.reason)
+    assert recorded.message == refusal.message
+    assert source_revision.recorded_runtime_refusal("httpx\n# Mozaiks runtime not pinned: nonsense\n") is None
+
+
+def test_pinned_line_may_carry_extras_but_nothing_else():
+    url = runtime_archive_url(COMMIT)
+    assert pinned_runtime_extras(f"mozaiks @ {url}", COMMIT) == ""
+    assert pinned_runtime_extras(f"mozaiks[azure] @ {url}", COMMIT) == "[azure]"
+    assert pinned_runtime_extras(f"  mozaiks[azure,dev]@{url}  ", COMMIT) == "[azure,dev]"
+    for other in (f"mozaiks @ {runtime_archive_url(OTHER)}", f"mozaiks-ops @ {url}", f"mozaiks @ {url}#egg=x",
+                  f"mozaiks[] @ {url}", "mozaiks==0.2.0"):
+        assert pinned_runtime_extras(other, COMMIT) is None
+
+
 def test_refusal_messages_are_plain_and_path_free():
     assert set(RUNTIME_REFUSAL_MESSAGES) == {
-        "RUNTIME_REVISION_UNKNOWN", "RUNTIME_REVISION_DIRTY",
-        "RUNTIME_REVISION_UNPUBLISHED", "RUNTIME_REVISION_UNVERIFIED",
+        "RUNTIME_REVISION_UNKNOWN", "RUNTIME_REVISION_DIRTY", "RUNTIME_REVISION_UNPUBLISHED",
+        "RUNTIME_REVISION_UNVERIFIED", "RUNTIME_REVISION_MISMATCH",
     }
-    for code, message in RUNTIME_REFUSAL_MESSAGES.items():
-        refusal = RuntimeRevisionRefused(code, r"C:\private\path")
+    messages = [(code, None, message) for code, message in RUNTIME_REFUSAL_MESSAGES.items()]
+    messages += [(code, reason, message) for reason, (code, message) in RUNTIME_REFUSAL_REASONS.items()]
+    for code, reason, message in messages:
+        refusal = RuntimeRevisionRefused(code, r"C:\private\path", reason=reason)
         assert refusal.message == message and len(message) > 40
         assert "\\" not in message and "/" not in message and "RUNTIME_" not in message
+        assert RuntimeRevisionRefused.from_record(refusal.record()).message == message
     with pytest.raises(ValueError):
         RuntimeRevisionRefused("RUNTIME_SOMETHING_ELSE")
+    with pytest.raises(ValueError):
+        RuntimeRevisionRefused("RUNTIME_REVISION_DIRTY", reason="github_error")
 
 
 def test_runtime_source_paths_cover_every_packaged_root():
@@ -407,6 +794,12 @@ def test_runtime_source_paths_cover_every_packaged_root():
         for keyword in node.keywords if keyword.arg == "package_dir"
     }
     assert roots | package_dirs | {"pyproject.toml", "setup.py", "MANIFEST.in"} <= set(RUNTIME_SOURCE_PATHS)
+    # Every file MANIFEST.in ships is inside a checked path.
+    for line in (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] in (["include"], ["recursive-include"]):
+            target = words[1]
+            assert any(target == path or target.startswith(path + "/") for path in RUNTIME_SOURCE_PATHS), target
     assert source_revision.REVISION_FILE == "mozaiksai/_build_revision.json"
     assert '"mozaiks.source_revision.v1"' in (ROOT / "setup.py").read_text(encoding="utf-8")
 
@@ -419,7 +812,14 @@ def test_studio_image_records_the_revision_only_from_its_build_argument():
     assert '\'{"commit":"%s","schema_version":"mozaiks.source_revision.v1"}\\n\'' in dockerfile
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "mozaiksai/_build_revision.json" in ignored
-    prod = (ROOT / "infra/compose/docker-compose.prod.yml").read_text(encoding="utf-8")
-    assert "MOZAIKS_SOURCE_REVISION: ${MOZAIKS_SOURCE_REVISION:-}" in prod
-    assert "factory_app/workflows:/app/factory_app/workflows" not in prod
-    assert "MOZAIKS_WORKFLOWS_PATH:" not in prod
+    prod_text = (ROOT / "infra/compose/docker-compose.prod.yml").read_text(encoding="utf-8")
+    runtime = yaml.safe_load(prod_text)["services"]["runtime"]
+    # The value never comes from Compose interpolation (an --env-file outlives
+    # a git pull); the documented build sends exactly one commit.
+    assert "MOZAIKS_SOURCE_REVISION" not in prod_text and "args" not in runtime["build"]
+    assert "factory_app/workflows:/app/factory_app/workflows" not in prod_text
+    # A host path for local Studio in the --env-file never reaches the container.
+    assert runtime["environment"]["MOZAIKS_WORKFLOWS_PATH"] == ""
+    assert runtime["environment"]["MOZAIKS_FACTORY_APP_PATH"] == ""
+    guide = (ROOT / "docs/guides/self-hosting.md").read_text(encoding="utf-8")
+    assert 'git archive "$rev" | docker build' in guide and "git rev-parse HEAD)\" ." not in guide

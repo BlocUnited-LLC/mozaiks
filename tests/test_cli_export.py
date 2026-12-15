@@ -85,7 +85,60 @@ def test_pinned_bundle_with_a_published_runtime_is_copied_unchanged(tmp_path, ca
     output = tmp_path / "out"
     assert export_command.run(_args(bundle, output)) == 0
     assert _tree(output) == _tree(bundle)
-    assert json.loads(capsys.readouterr().out)["runtime"] == {"revision": "f" * 40, "source": "pinned"}
+    result = json.loads(capsys.readouterr().out)
+    assert result["runtime"] == {"revision": "f" * 40, "source": "pinned"}
+    assert result["skipped"] == []
+
+
+def test_local_secrets_logs_and_caches_of_a_served_bundle_are_left_out(tmp_path, capsys):
+    # `mozaiks serve` creates .env from .env.example and the developer fills in
+    # real keys; the host writes logs; Python and Node leave caches.
+    bundle = _write_bundle(tmp_path / "bundle", revision="f" * 40)
+    canonical = _tree(bundle)
+    for relative, text in {
+        ".env.example": "OPENAI_API_KEY=\n",
+        ".env.production.example": "MONGO_URI=\n",
+        ".env": "OPENAI_API_KEY=PLACEHOLDER_SECRET_VALUE\n",
+        ".env.local": "MONGO_URI=PLACEHOLDER_SECRET_VALUE\n",
+        "modules/notes/.env": "TOKEN=PLACEHOLDER_SECRET_VALUE\n",
+        "logs/app.log": "user data\n",
+        "modules/notes/backend/__pycache__/service.cpython-313.pyc": "\0",
+        "ui/node_modules/pkg/index.js": "module.exports = 1\n",
+        ".venv/pyvenv.cfg": "home = x\n",
+        "modules/notes/logs/README.md": "a module folder named logs is app content\n",
+    }.items():
+        (bundle / relative).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / relative).write_text(text, encoding="utf-8")
+    output = tmp_path / "out"
+    assert export_command.run(_args(bundle, output)) == 0
+    captured = capsys.readouterr()
+    exported = _tree(output)
+    assert set(exported) == set(canonical) | {
+        ".env.example", ".env.production.example", "modules/notes/logs/README.md",
+    }
+    assert b"PLACEHOLDER_SECRET_VALUE" not in b"".join(exported.values())
+    assert json.loads(captured.out)["skipped"] == [
+        ".env", ".env.local", ".venv/", "logs/", "modules/notes/.env", "modules/notes/backend/__pycache__/",
+        "ui/node_modules/",
+    ]
+    assert "Left out local files" in captured.err
+
+
+def test_runtime_line_with_extras_is_exported_and_vendored_with_them(tmp_path, monkeypatch, runtime_checkout, capsys):
+    repo, commit = runtime_checkout
+    monkeypatch.setattr(export_command, "_runtime_checkout", lambda: repo)
+    bundle = _write_bundle(tmp_path / "bundle", revision=commit)
+    # The documented Key Vault edit: same commit, with the azure extra.
+    (bundle / "requirements.txt").write_text(
+        runtime_requirement(commit).replace("mozaiks @", "mozaiks[azure] @") + "\nhttpx\n", encoding="utf-8",
+    )
+    assert read_bundle_runtime(_bundle_runtime_files(bundle)) == AppProvenanceRuntime(revision=commit, source="pinned")
+    assert export_command.run(_args(bundle, tmp_path / "pinned")) == 0, capsys.readouterr().err
+    assert export_command.run(_args(bundle, tmp_path / "vendored", vendor=True)) == 0, capsys.readouterr().err
+    wheel = next((tmp_path / "vendored" / "vendor").glob("mozaiks-*.whl")).name
+    requirements = (tmp_path / "vendored" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert requirements == [f"./vendor/{wheel}[azure]", "httpx"]
+    assert read_bundle_runtime(_bundle_runtime_files(tmp_path / "vendored")).source == "vendored"
 
 
 def test_bundle_without_a_recorded_runtime_is_refused(tmp_path, capsys):
@@ -96,10 +149,10 @@ def test_bundle_without_a_recorded_runtime_is_refused(tmp_path, capsys):
 
 
 def test_unpublished_runtime_is_refused_with_the_vendoring_hint(tmp_path, monkeypatch, capsys):
-    async def missing(url, *, transport=None):
-        return 404
+    async def fork_only(url, *, transport=None):
+        return 200, "ahead"
 
-    monkeypatch.setattr(source_revision, "_archive_status", missing)
+    monkeypatch.setattr(source_revision, "_mainline_status", fork_only)
     bundle = _write_bundle(tmp_path / "bundle", revision="f" * 40)
     assert export_command.run(_args(bundle, tmp_path / "out")) == 1
     error = capsys.readouterr().err
@@ -191,3 +244,22 @@ def test_vendoring_requires_a_recorded_commit_in_the_local_checkout(tmp_path, mo
     assert export_command.run(_args(bundle, tmp_path / "out", vendor=True)) == 1
     assert "(RUNTIME_REVISION_UNKNOWN)" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_wheel_build_failure_names_the_exact_build_requirements(tmp_path, monkeypatch, runtime_checkout, capsys):
+    # The repo venv once held setuptools older than pyproject requires; the
+    # message must name the version, not only "setuptools and wheel".
+    repo, _ = runtime_checkout
+    (repo / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=999.0.0", "wheel"]\nbuild-backend = "setuptools.build_meta"\n'
+        '\n[project]\nname = "mozaiks"\nversion = "0.0.0"\n', encoding="utf-8",
+    )
+    subprocess.run(["git", "commit", "--quiet", "-am", "newer setuptools"], cwd=repo, check=True, capture_output=True)
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                            text=True).stdout.strip()
+    monkeypatch.setattr(export_command, "_runtime_checkout", lambda: repo)
+    bundle = _write_bundle(tmp_path / "bundle", revision=commit)
+    assert export_command.run(_args(bundle, tmp_path / "out", vendor=True)) == 1
+    error = capsys.readouterr().err
+    assert "setuptools>=999.0.0, wheel" in error
+    assert '-m pip install "setuptools>=999.0.0" "wheel"' in error

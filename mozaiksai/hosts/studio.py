@@ -2938,13 +2938,11 @@ async def _runtime_export_refusal(version: BuildRecord) -> RuntimeRevisionRefuse
     """
     record = _version_metadata(version).get("runtime_revision")
     if not isinstance(record, dict):
-        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build recorded no runtime revision")
+        return RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", "the build recorded no runtime revision", reason="built_before_pinning",
+        )
     if record.get("status") == "refused":
-        code = str(record.get("code") or "")
-        try:
-            return RuntimeRevisionRefused(code, str(record.get("detail") or ""))
-        except ValueError:
-            return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build recorded an unknown refusal")
+        return RuntimeRevisionRefused.from_record(record)
     revision = record.get("revision")
     if record.get("status") != "pinned" or not isinstance(revision, str):
         return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build's runtime record is invalid")

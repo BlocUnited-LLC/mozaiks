@@ -51,11 +51,14 @@ COPY web_shell/ ./web_shell/
 COPY chat-ui/ ./chat-ui/
 
 # Optional: the exact Mozaiks commit these sources were copied from. The build
-# context has no .git, so this value is the operator's attestation: pass the
-# HEAD of a clean checkout that is in the Mozaiks repository on GitHub, never a commit with local
-# changes. setup.py records it in the installed package, and Studio pins the
-# apps it builds to that commit. Left empty, no revision is recorded and Studio
-# refuses app downloads by name (RUNTIME_REVISION_UNKNOWN).
+# context has no .git, so this build cannot check the value. Build from the
+# commit itself so it is true by construction:
+#   rev="$(git rev-parse HEAD)"; git archive "$rev" | docker build -f infra/docker/Dockerfile \
+#     --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
+# Never pass it to a build of a working folder. setup.py records it in the
+# installed package, and Studio pins the apps it builds to that commit (handed
+# out once the commit is on main on GitHub). Left empty, no revision is
+# recorded and Studio refuses app downloads by name (RUNTIME_REVISION_UNKNOWN).
 ARG MOZAIKS_SOURCE_REVISION=
 RUN rm -f mozaiksai/_build_revision.json \
     && if [ -n "$MOZAIKS_SOURCE_REVISION" ]; then \

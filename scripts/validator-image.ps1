@@ -13,7 +13,10 @@
   load_dotenv call uvicorn's --env-file makes, so the two cannot disagree. Otherwise
   Resolve-ValidatorImage builds infra/docker/Dockerfile.preview from this
   checkout as mozaiks-sandbox:local, the tag Docker previews also use, and
-  returns that image's ID for the backend. Docker reuses cached layers: a start
+  returns that image's ID for the backend. The image is labelled with the
+  checkout's commit when no packaged Mozaiks file is changed, hidden or
+  ignored; Studio pins an app to its own commit only when the image the app
+  was checked in records that same commit. Docker reuses cached layers: a start
   without code changes takes seconds, while the first build, or the first after
   an update, takes several minutes. Superseded images are not removed, because
   a backend started from another checkout may still be pinned to one.
@@ -72,6 +75,50 @@ function Get-DotEnvValue {
   return ([string]($output -join "")).Trim()
 }
 
+function Get-CleanSourceRevision {
+  <#
+  .SYNOPSIS
+    The HEAD commit of the checkout at RepoRoot when its packaged Mozaiks
+    files have no uncommitted, hidden or ignored change; otherwise "".
+
+  .DESCRIPTION
+    Runs the same check Studio applies before it pins an app, from the
+    checkout's own mozaiksai.source_revision.
+  #>
+  param([string]$Python, [string]$RepoRoot)
+
+  $ErrorActionPreference = "Continue"
+  if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
+    return ""
+  }
+  $program = "import sys; sys.path.insert(0, sys.argv[1]); from mozaiksai.source_revision import main; sys.exit(main(['--clean-head', '--root', sys.argv[1]]))"
+  $output = & $Python -I -c $program $RepoRoot 2> $null
+  if ($LASTEXITCODE -ne 0) {
+    return ""
+  }
+  $value = ([string]($output -join "")).Trim()
+  if ($value -notmatch '^[0-9a-f]{40}$') {
+    return ""
+  }
+  return $value
+}
+
+function Get-ImageSourceRevision {
+  # The Mozaiks commit an image records in its org.mozaiks.source-revision label, or "".
+  param([string]$Reference)
+
+  $ErrorActionPreference = "Continue"
+  $output = & docker image inspect --format '{{index .Config.Labels "org.mozaiks.source-revision"}}' $Reference 2> $null
+  if ($LASTEXITCODE -ne 0 -or -not $output) {
+    return ""
+  }
+  $value = ([string]($output | Select-Object -First 1)).Trim()
+  if ($value -notmatch '^[0-9a-f]{40}$') {
+    return ""
+  }
+  return $value
+}
+
 function Resolve-ValidatorImage {
   <#
   .SYNOPSIS
@@ -114,6 +161,11 @@ function Resolve-ValidatorImage {
       Write-Host "$LogPrefix $name is set, but Docker cannot find that image. App builds will end unverified until it exists. Clear it to have this script build one." -ForegroundColor Yellow
     } else {
       Write-Host "$LogPrefix App test image (configured): $configured" -ForegroundColor DarkCyan
+      $python = if ($PythonCommand) { $PythonCommand } else { Get-RepoPython -RepoRoot $RepoRoot }
+      $revision = Get-CleanSourceRevision -Python $python -RepoRoot $RepoRoot
+      if (-not $revision -or (Get-ImageSourceRevision -Reference $configured) -ne $revision) {
+        Write-Host "$LogPrefix That image does not record this checkout's Mozaiks commit, so apps checked in it can be built but not downloaded (RUNTIME_REVISION_MISMATCH). Clear $name to have this script build a current image." -ForegroundColor Yellow
+      }
     }
     return $null
   }
@@ -129,9 +181,17 @@ function Resolve-ValidatorImage {
   }
 
   $dockerfile = Join-Path $RepoRoot "infra/docker/Dockerfile.preview"
+  $python = if ($PythonCommand) { $PythonCommand } else { Get-RepoPython -RepoRoot $RepoRoot }
+  $revision = Get-CleanSourceRevision -Python $python -RepoRoot $RepoRoot
+  $buildArgs = @("--file", $dockerfile, "--tag", $tag)
+  if ($revision) {
+    $buildArgs += @("--build-arg", "MOZAIKS_SOURCE_REVISION=$revision")
+  } else {
+    Write-Host "$LogPrefix This checkout has uncommitted, hidden or ignored changes to Mozaiks files (or its commit could not be read), so the app test image records no commit. Apps built now can be tested but not downloaded; commit the changes and restart Studio." -ForegroundColor Yellow
+  }
   Write-Host "$LogPrefix Building the app test image ($tag) from this checkout. The first build, or the first after an update, takes several minutes." -ForegroundColor Cyan
   # Out-Host keeps build output on screen and out of this function's return value.
-  & docker build --file $dockerfile --tag $tag $RepoRoot | Out-Host
+  & docker build @buildArgs $RepoRoot | Out-Host
   if ($LASTEXITCODE -ne 0) {
     Write-Host "$LogPrefix The app test image did not build; see the Docker output above. App builds will end unverified until it does." -ForegroundColor Yellow
     return $null

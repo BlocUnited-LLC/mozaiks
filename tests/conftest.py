@@ -180,15 +180,17 @@ _REAL_RUNTIME_REVISION_TESTS = {"test_source_revision.py"}
 
 @pytest.fixture(autouse=True)
 def _hermetic_runtime_revision(monkeypatch, request):
-    """Builds and exports pin a fixed commit and never reach GitHub.
+    """Builds and exports pin a fixed commit, never reach GitHub and never ask Docker.
 
-    A test checkout's own Git state (uncommitted edits, an unpushed commit) must
-    not decide whether a generated bundle is pinned or exportable.
+    A test checkout's own Git state (uncommitted edits, an unpushed commit) or
+    the local app test image must not decide whether a generated bundle is
+    pinned or exportable.
     """
     from mozaiksai import source_revision
 
     monkeypatch.setattr(source_revision, "_PROCESS_REVISION", None)
     monkeypatch.setattr(source_revision, "_PUBLISHED", set())
+    monkeypatch.setattr(source_revision, "_REFUSED_CHECKS", {})
     if request.node.path.name in _REAL_RUNTIME_REVISION_TESTS:
         return
     monkeypatch.setattr(
@@ -196,10 +198,11 @@ def _hermetic_runtime_revision(monkeypatch, request):
         lambda: source_revision.RuntimeRevision("f" * 40, "git_checkout"),
     )
 
-    async def published(url, *, transport=None):
-        return 200
+    async def on_main(url, *, transport=None):
+        return 200, "behind"
 
-    monkeypatch.setattr(source_revision, "_archive_status", published)
+    monkeypatch.setattr(source_revision, "_mainline_status", on_main)
+    monkeypatch.setattr(source_revision, "image_runtime_revision", lambda image_id: "f" * 40)
 
 
 def _repo_factory_app_bundle() -> Path:

@@ -46,19 +46,25 @@ package source, app registry/artifact records remain live hosted state, and
 
 ## Runtime
 
-A Studio build records the Mozaiks commit it ran on, which is the commit its
-validation checks ran against:
+A Studio build records the Mozaiks commit it ran on. It records it only when
+the app test image its validation checks ran in records the same commit, so
+the recorded runtime is the one those checks ran against:
 
 | Field | Meaning |
 | --- | --- |
 | `revision` | The full 40-character Git commit. |
 | `source` | `pinned`: `requirements.txt` installs `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<revision>.zip`. `vendored`: `requirements.txt` installs one wheel built from that commit, shipped as `vendor/mozaiks-*.whl` (made by `mozaiks export --vendor-runtime`). |
 
-`requirements.txt` must install exactly the recorded runtime, and nothing else
-that installs Mozaiks. When Studio cannot establish the commit (no recorded
-version, uncommitted Mozaiks changes, or a checkout that moved after Studio
-started), the build still completes but writes no `runtime` and no Mozaiks
-line, and Studio refuses to hand the bundle out, naming the reason.
+`requirements.txt` must install exactly the recorded runtime, optionally with
+extras such as `[azure]`, and every other line must install a package by name
+from the Python Package Index. A link, a local path, an editable install or an
+option line such as `--index-url` is refused at export, because it could
+install Mozaiks code from elsewhere. When Studio cannot establish the commit
+(no recorded version, uncommitted Mozaiks changes, a checkout that moved after
+Studio started, or an app test image that records another commit), the build
+still completes but writes no `runtime` and no Mozaiks line;
+`requirements.txt` starts with a `# Mozaiks runtime not pinned: <code>`
+comment, and Studio refuses to hand the bundle out, naming the reason.
 `runtime` is omitted when it is not set, so provenance files without it keep
 their bytes.
 

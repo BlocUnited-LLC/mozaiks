@@ -4,8 +4,9 @@ requirements_scanner — render a generated app's requirements.txt.
 Called by generate_and_download.py after the full files_map is assembled.
 Third-party packages come from the generated Python imports (stdlib ast only).
 The Mozaiks runtime line is code-owned: the caller passes the exact runtime
-requirement (or none when the runtime revision was refused), and any runtime
-line an agent or a compilation plan wrote is replaced by it.
+requirement (or the refusal when the runtime revision was refused), and any
+runtime line an agent or a compilation plan wrote is replaced by it, keeping
+the extras that line asked for.
 """
 
 from __future__ import annotations
@@ -13,7 +14,13 @@ from __future__ import annotations
 import ast
 import sys
 
-from mozaiksai.source_revision import is_runtime_requirement_line
+from mozaiksai.source_revision import (
+    UNPINNED_RUNTIME_PREFIX,
+    RuntimeRevisionRefused,
+    is_runtime_requirement_line,
+    runtime_requirement_extras,
+    unpinned_runtime_comment,
+)
 
 # sys.stdlib_module_names is Python 3.10+; fall back to a curated set.
 try:
@@ -143,21 +150,44 @@ def scan_requirements(files_map: dict[str, str], *, runtime_requirement: str | N
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def render_requirements(files_map: dict[str, str], *, runtime_requirement: str | None) -> str:
+def _with_extras(requirement: str, extras: list[str]) -> str:
+    """``requirement`` (``mozaiks @ <archive>``) asking also for ``extras``."""
+    name, separator, location = requirement.partition(" @ ")
+    merged = sorted(set(runtime_requirement_extras(requirement)) | set(extras))
+    if not merged or not separator:
+        return requirement
+    return f"{name.split('[', 1)[0].strip()}[{','.join(merged)}]{separator}{location}"
+
+
+def render_requirements(
+    files_map: dict[str, str], *, runtime_requirement: str | None,
+    unpinned: RuntimeRevisionRefused | None = None,
+) -> str:
     """Return the bundle's requirements.txt with exactly the code-owned runtime line.
 
     An existing requirements.txt (from a compilation plan or an agent) keeps its
     lines except any that install the Mozaiks runtime; otherwise the generated
-    imports are scanned. ``runtime_requirement`` is prepended when given.
+    imports are scanned. ``runtime_requirement`` is prepended when given, with
+    any extras (such as ``[azure]``) the replaced runtime lines asked for. When
+    the runtime was refused, ``unpinned`` is recorded as the first line, a
+    comment that names the refusal for anyone who opens the folder.
     """
     existing = files_map.get("requirements.txt")
-    if not isinstance(existing, str):
-        return scan_requirements(files_map, runtime_requirement=runtime_requirement)
-    kept = [line for line in existing.splitlines() if not is_runtime_requirement_line(line)]
-    while kept and not kept[-1].strip():
-        kept.pop()
-    lines = [*([runtime_requirement] if runtime_requirement else []), *kept]
-    return "\n".join(lines) + "\n" if lines else ""
+    if isinstance(existing, str):
+        lines = [line for line in existing.splitlines() if not line.strip().startswith(UNPINNED_RUNTIME_PREFIX.strip())]
+        extras = sorted({extra for line in lines for extra in runtime_requirement_extras(line)})
+        kept = [line for line in lines if not is_runtime_requirement_line(line)]
+        while kept and not kept[-1].strip():
+            kept.pop()
+        if runtime_requirement:
+            runtime_requirement = _with_extras(runtime_requirement, extras)
+        rendered = [*([runtime_requirement] if runtime_requirement else []), *kept]
+        text = "\n".join(rendered) + "\n" if rendered else ""
+    else:
+        text = scan_requirements(files_map, runtime_requirement=runtime_requirement)
+    if unpinned is not None and not runtime_requirement:
+        text = unpinned_runtime_comment(unpinned) + "\n" + text
+    return text
 
 
 __all__ = ["render_requirements", "scan_requirements"]

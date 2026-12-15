@@ -16,7 +16,11 @@ from mozaiksai.core.runtime.app.provenance import (
     set_app_provenance_runtime,
 )
 from mozaiksai.hosts import studio
-from mozaiksai.source_revision import RUNTIME_REFUSAL_MESSAGES, runtime_requirement
+from mozaiksai.source_revision import (
+    RUNTIME_REFUSAL_MESSAGES,
+    RUNTIME_REFUSAL_REASONS,
+    runtime_requirement,
+)
 
 PINNED = "f" * 40
 
@@ -207,27 +211,51 @@ async def test_unpinned_build_names_why_it_cannot_be_downloaded(selected_app, re
     else:
         version.commit_metadata.metadata["runtime_revision"] = record
     code = record["code"] if record else "RUNTIME_REVISION_UNKNOWN"
+    # A build made before pinning says so, instead of advice about how Studio runs.
+    message = RUNTIME_REFUSAL_MESSAGES[code] if record else RUNTIME_REFUSAL_REASONS["built_before_pinning"][1]
     launch = await studio.get_dashboard_app_launch("notes", principal="owner")
     assert launch == {
         "status": "runtime_unavailable", "artifact_version_id": "version_1", "filename": "notes-version_1.zip",
-        "runtime": {"code": code, "message": RUNTIME_REFUSAL_MESSAGES[code], "retryable": False},
+        "runtime": {"code": code, "message": message, "retryable": False},
     }
     with pytest.raises(HTTPException) as download:
         await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
     assert download.value.status_code == 409
-    assert download.value.detail == f"{RUNTIME_REFUSAL_MESSAGES[code]} ({code})"
+    assert download.value.detail == f"{message} ({code})"
     assert "C:/src" not in str(launch) and "C:/src" not in download.value.detail
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("record,message", [
+    ({"status": "refused", "code": "RUNTIME_REVISION_UNKNOWN", "detail": "no Git checkout", "reason": "no_revision_record"},
+     RUNTIME_REFUSAL_REASONS["no_revision_record"][1]),
+    ({"status": "refused", "code": "RUNTIME_REVISION_MISMATCH", "detail": "the app test image records no Mozaiks commit"},
+     RUNTIME_REFUSAL_MESSAGES["RUNTIME_REVISION_MISMATCH"]),
+    # An unknown reason for a code falls back to a plain UNKNOWN refusal, never a crash.
+    ({"status": "refused", "code": "RUNTIME_REVISION_DIRTY", "detail": "x", "reason": "github_error"},
+     RUNTIME_REFUSAL_MESSAGES["RUNTIME_REVISION_UNKNOWN"]),
+])
+async def test_recorded_refusal_reason_reaches_the_launch_page(selected_app, record, message):
+    _, version, _, _ = selected_app
+    version.commit_metadata.metadata["runtime_revision"] = record
+    launch = await studio.get_dashboard_app_launch("notes", principal="owner")
+    assert launch["status"] == "runtime_unavailable"
+    assert launch["runtime"]["message"] == message
+
+
+@pytest.mark.asyncio
 async def test_unpublished_pin_can_be_checked_again(selected_app, monkeypatch):
-    status = {"code": 404}
+    status = {"code": 404, "comparison": None}
+    asked: list[str] = []
+    now = [0.0]
 
-    async def archive_status(url, *, transport=None):
-        assert url == f"https://github.com/BlocUnited-LLC/mozaiks/archive/{PINNED}.zip"
-        return status["code"]
+    async def mainline_status(url, *, transport=None):
+        assert url == f"https://api.github.com/repos/BlocUnited-LLC/mozaiks/compare/main...{PINNED}"
+        asked.append(url)
+        return status["code"], status["comparison"]
 
-    monkeypatch.setattr(source_revision, "_archive_status", archive_status)
+    monkeypatch.setattr(source_revision, "_mainline_status", mainline_status)
+    monkeypatch.setattr(source_revision, "_clock", lambda: now[0])
     launch = await studio.get_dashboard_app_launch("notes", principal="owner")
     assert launch["status"] == "runtime_unavailable"
     assert launch["runtime"] == {
@@ -237,8 +265,18 @@ async def test_unpublished_pin_can_be_checked_again(selected_app, monkeypatch):
     with pytest.raises(HTTPException) as download:
         await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
     assert download.value.status_code == 409 and "(RUNTIME_REVISION_UNPUBLISHED)" in download.value.detail
-    status["code"] = 200
+    # Within a minute the refusal is repeated without asking GitHub again.
+    assert len(asked) == 1
+    # A commit GitHub serves only from a fork, or from a branch never merged, is still refused.
+    status.update(code=200, comparison="diverged")
+    now[0] = 61.0
+    assert (await studio.get_dashboard_app_launch("notes", principal="owner"))["runtime"]["code"] == (
+        "RUNTIME_REVISION_UNPUBLISHED"
+    )
+    status.update(code=200, comparison="behind")
+    now[0] = 122.0
     assert (await studio.get_dashboard_app_launch("notes", principal="owner"))["status"] == "ready"
+    assert len(asked) == 3
 
 
 @pytest.mark.asyncio

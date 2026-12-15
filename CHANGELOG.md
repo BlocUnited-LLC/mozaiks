@@ -25,39 +25,70 @@ This project follows a practical pre-1.0 changelog format:
   for a subscription revision, and for a revision of an app whose saved plans
   sell (or cannot be verified).
   [How the Factory builds your app](docs/getting-started/how-the-factory-builds-your-app.md).
-- Generated apps now install the exact Mozaiks commit that built and
-  validated them. `requirements.txt` starts with
+- Generated apps now install the exact Mozaiks commit that built them and
+  that their checks ran on. `requirements.txt` starts with
   `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`
-  instead of `mozaiks==<version>`, and `provenance.yaml` records the commit
-  under a new `runtime` block (`revision`, `source`). Studio takes the commit
-  from the installed package's verified revision record, or from the `HEAD` of
-  the Git checkout it runs from when no packaged file has uncommitted changes;
-  edits outside the package, such as `AGENTS.md` or local scripts, do not
-  count. Studio records the commit when it starts.
+  (keeping extras such as `[azure]` that a runtime line asked for) instead of
+  `mozaiks==<version>`, and `provenance.yaml` records the commit under a new
+  `runtime` block (`revision`, `source`). Studio takes the commit from the
+  installed package's verified revision record, whose installed Python sources
+  must match the package's own file hashes, or from the `HEAD` of the Git
+  checkout it runs from when no packaged file has an uncommitted, hidden
+  (assume-unchanged or skip-worktree) or ignored change. Edits outside the
+  package, such as `AGENTS.md`, local scripts or the web shell's Playwright
+  tests, do not count. Studio records the commit when it starts. A build is
+  pinned only when the app test image it is checked in
+  (`MOZAIKS_APP_RUNTIME_IMAGE_ID`) records that same commit in its
+  `org.mozaiks.source-revision` label; `scripts/run-studio.ps1` writes the
+  label when it builds the image from a clean checkout.
   [Generated app deployment](docs/architecture/deployment/oss-infra-and-generated-app-deployment.md#the-runtime-a-generated-app-installs).
-- A build whose Mozaiks commit cannot be established still completes, but
-  Studio's Launch page and downloads, the GitHub export and `mozaiks export`
-  refuse its bundle and say why in plain words, with a code:
-  `RUNTIME_REVISION_UNKNOWN`, `RUNTIME_REVISION_DIRTY` (also when the checkout
-  changed after Studio started; restart Studio), `RUNTIME_REVISION_UNPUBLISHED`
-  (the commit is not in the Mozaiks repository on GitHub) or `RUNTIME_REVISION_UNVERIFIED` (GitHub could
-  not be reached). Builds saved before this change recorded no commit and are
-  refused as `RUNTIME_REVISION_UNKNOWN` until the app is built again.
+- A build whose Mozaiks commit cannot be established still completes, and the
+  App Workbench says at once that it cannot be downloaded yet and why. Its
+  `requirements.txt` installs no Mozaiks and starts with a comment naming the
+  refusal. Studio's Launch page and downloads, the GitHub export and
+  `mozaiks export` refuse its bundle and say why in plain words, with a code:
+  `RUNTIME_REVISION_UNKNOWN` (with its cause, such as a build made before this
+  change, an image without a recorded version, Factory files loaded from
+  outside the running Mozaiks, or a `requirements.txt` line that installs from
+  a link, a local path or another package index), `RUNTIME_REVISION_DIRTY`
+  (also when the checkout changed after Studio started; restart Studio),
+  `RUNTIME_REVISION_MISMATCH` (the app test image records another commit),
+  `RUNTIME_REVISION_UNPUBLISHED` (the commit is not on the main branch of the
+  Mozaiks repository on GitHub; a commit only on another branch or in a fork is
+  refused even though GitHub serves its archive) or
+  `RUNTIME_REVISION_UNVERIFIED` (GitHub could not be reached, or answered with
+  an error such as a rate limit). Studio asks GitHub once per commit while it
+  runs, and repeats a refusal for a minute instead of asking again. Builds
+  saved before this change recorded no commit and must be built again.
 - App previews no longer install the bundle's Mozaiks line: the preview image
   already is the runtime, so only the app's other packages are installed.
 - The repo image (`infra/docker/Dockerfile`) takes a
   `MOZAIKS_SOURCE_REVISION` build argument that records the commit it is built
-  from, so a Studio running in that image can pin the apps it builds. The value
-  is the operator's statement that the sources are a clean, pushed commit.
-  `docker-compose.prod.yml` passes it and no longer mounts
-  `factory_app/workflows` from the host or sets `MOZAIKS_WORKFLOWS_PATH`, so
-  production Studio runs the workflows baked into the image; a workflow change
-  needs an image rebuild. The development compose file runs unrecorded live
-  source and refuses app downloads by design.
+  from, so a Studio running in that image can pin the apps it builds. Build it
+  from the commit itself, `git archive <commit> | docker build ... -`, as the
+  [self-hosting guide](docs/guides/self-hosting.md) shows, so the image holds
+  exactly the files of the commit it records. `docker-compose.prod.yml` no
+  longer passes the argument, so a value left in an env file can never label
+  other sources; build the image first, then start the stack. The file no
+  longer mounts `factory_app/workflows` from the host, and it sets
+  `MOZAIKS_WORKFLOWS_PATH` and `MOZAIKS_FACTORY_APP_PATH` to empty so a host
+  path in the `--env-file` cannot reach the container; production Studio runs
+  the Factory baked into the image, and a workflow change needs an image
+  rebuild. The development compose file runs unrecorded live source and
+  refuses app downloads by design. `.dockerignore` now leaves local env files,
+  build trees, caches and logs out at any depth.
+- `mozaiks export` leaves out what running an app adds beside it, such as
+  `.env` files with real keys, `logs/`, virtual environments and caches, and
+  lists what it left out. When `--vendor-runtime` cannot build the wheel, it
+  names the build requirements of that Mozaiks commit and the command that
+  installs them.
 - A validator image pinned through `MOZAIKS_APP_RUNTIME_IMAGE_ID` that was built
   before this change rejects the new `runtime` block in `provenance.yaml`, so
   app validation fails until the image is rebuilt from a current checkout
-  (`scripts/run-studio.ps1` rebuilds it automatically).
+  (`scripts/run-studio.ps1` rebuilds it automatically). An image built without
+  the revision label still validates apps, but they cannot be downloaded
+  (`RUNTIME_REVISION_MISMATCH`) until the image is rebuilt from a clean
+  checkout of the commit Studio runs.
 
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.

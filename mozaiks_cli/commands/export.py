@@ -2,7 +2,8 @@
 
 A Studio build records its runtime in provenance.yaml and pins it in
 requirements.txt as the public GitHub archive of that commit. ``mozaiks export``
-checks that archive can be fetched and copies the bundle. With
+checks that commit is on the main branch of the public Mozaiks repository and
+copies the bundle, leaving out local files a run adds beside it. With
 ``--vendor-runtime`` it instead builds a wheel from that commit in the local
 Mozaiks checkout and ships it inside the bundle, for a commit that is not
 published. Nothing is pushed or published.
@@ -22,8 +23,12 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-_GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 _TEXT_FILES = ("provenance.yaml", "requirements.txt")
+# What running or developing an app leaves beside it, never part of a build:
+# `mozaiks serve` creates .env with real keys, the host writes logs, Python and
+# Node write caches and environments. Studio's ZIP never contains them.
+_LOCAL_DIRS = frozenset({"__pycache__", "node_modules", ".venv", "venv", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_LOCAL_TOP_DIRS = frozenset({"logs"})
 
 
 class ExportError(Exception):
@@ -37,16 +42,32 @@ def _is_link(path: Path) -> bool:
     )
 
 
-def _bundle_files(bundle: Path) -> list[str]:
+def _is_local_file(name: str) -> bool:
+    secret = (name == ".env" or name.startswith(".env.")) and not name.endswith(".example")
+    return secret or name.endswith((".pyc", ".pyo"))
+
+
+def _bundle_files(bundle: Path) -> tuple[list[str], list[str]]:
+    """The app's files, and the local files and folders left out (folders end with ``/``)."""
     if not (bundle / "app.json").is_file():
         raise ExportError(f"{bundle} is not an app bundle root: it has no app.json")
     files: list[str] = []
+    skipped: list[str] = []
     for directory, folders, names in os.walk(bundle):
+        relative = Path(directory).relative_to(bundle)
+        local = {
+            name for name in folders
+            if name in _LOCAL_DIRS or (name in _LOCAL_TOP_DIRS and relative == Path("."))
+        }
+        skipped.extend(f"{(relative / name).as_posix()}/" for name in sorted(local))
+        folders[:] = [name for name in folders if name not in local]
+        skipped.extend((relative / name).as_posix() for name in names if _is_local_file(name))
+        names = [name for name in names if not _is_local_file(name)]
         for name in [*folders, *names]:
             if _is_link(Path(directory) / name):
-                raise ExportError(f"Links are not exported: {Path(directory, name).relative_to(bundle).as_posix()}")
-        files.extend(Path(directory, name).relative_to(bundle).as_posix() for name in names)
-    return sorted(files)
+                raise ExportError(f"Links are not exported: {(relative / name).as_posix()}")
+        files.extend((relative / name).as_posix() for name in names)
+    return sorted(files), sorted(skipped)
 
 
 def _runtime_files(bundle: Path, names: list[str]) -> dict[str, str | bytes]:
@@ -79,10 +100,11 @@ def _runtime_checkout() -> Path:
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
-    env = {key: value for key, value in os.environ.items() if key not in _GIT_ENV_OVERRIDES}
+    # The commit's own tree: no GIT_* variable and no replacement object can substitute another.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     try:
         result = subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(repo), *args],
+            ["git", "--no-replace-objects", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(repo), *args],
             capture_output=True, check=False, timeout=600, env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -92,6 +114,17 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     if check and result.returncode:
         raise ExportError(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
     return result
+
+
+def _build_requirements(source: Path) -> list[str]:
+    """The ``[build-system] requires`` of the archived commit, exactly as it declares them."""
+    import tomllib
+
+    try:
+        declared = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [str(item) for item in declared] if isinstance(declared, list) else []
 
 
 def _build_runtime_wheel(repo: Path, revision: str, workdir: Path) -> Path:
@@ -121,9 +154,13 @@ def _build_runtime_wheel(repo: Path, revision: str, workdir: Path) -> Path:
     )
     if built.returncode:
         tail = "\n".join((built.stdout + built.stderr).strip().splitlines()[-15:])
+        requires = _build_requirements(source)
+        install = " ".join(f'"{requirement}"' for requirement in requires) or '"setuptools" "wheel"'
         raise ExportError(
-            "Building the Mozaiks runtime wheel failed. Install the build requirements declared in "
-            f"pyproject.toml (setuptools and wheel) into this Python environment, then retry.\n{tail}"
+            "Building the Mozaiks runtime wheel failed. The build runs in this Python environment and needs "
+            f"the build requirements of that Mozaiks commit ({', '.join(requires) or 'setuptools, wheel'}). "
+            f'Install them with: "{sys.executable}" -m pip install {install}\n'
+            f"then run this command again. pip reported:\n{tail}"
         )
     found = sorted(wheels.glob("mozaiks-*.whl"))
     if len(found) != 1:
@@ -146,14 +183,16 @@ def _vendor_bundle(output: Path, wheel: Path, revision: str) -> None:
         AppProvenanceRuntime,
         set_app_provenance_runtime,
     )
-    from mozaiksai.source_revision import is_runtime_requirement_line
+    from mozaiksai.source_revision import is_runtime_requirement_line, pinned_runtime_extras
 
     (output / "vendor").mkdir(exist_ok=True)
     shutil.copyfile(wheel, output / "vendor" / wheel.name)
     requirements = output / "requirements.txt"
     lines = requirements.read_text(encoding="utf-8").splitlines()
     runtime_lines = [index for index, line in enumerate(lines) if is_runtime_requirement_line(line)]
-    vendored = f"./vendor/{wheel.name}"
+    # Extras such as [azure] on the pinned line stay on the wheel line.
+    extras = pinned_runtime_extras(lines[runtime_lines[0]], revision) if len(runtime_lines) == 1 else None
+    vendored = f"./vendor/{wheel.name}{extras or ''}"
     lines = [line for index, line in enumerate(lines) if index not in runtime_lines]
     lines.insert(runtime_lines[0] if runtime_lines else 0, vendored)
     requirements.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
@@ -181,22 +220,22 @@ def export_bundle(bundle: Path, output: Path, *, vendor_runtime: bool) -> dict[s
     _check_output(output)
     if output.is_relative_to(bundle):
         raise ExportError("The output directory must be outside the bundle")
-    names = _bundle_files(bundle)
+    names, skipped = _bundle_files(bundle)
     runtime = read_bundle_runtime(_runtime_files(bundle, names))
     if runtime.source != "pinned":
         raise ExportError("This bundle already ships a vendored Mozaiks runtime; export the bundle it came from")
     if not vendor_runtime:
         asyncio.run(verify_runtime_published(runtime.revision))
         _copy_bundle(bundle, names, output)
-        return {"status": "exported", "output": str(output), "runtime": runtime.model_dump()}
+        return {"status": "exported", "output": str(output), "runtime": runtime.model_dump(), "skipped": skipped}
     with tempfile.TemporaryDirectory(prefix="mozaiks-vendor-") as temporary:
         wheel = _build_runtime_wheel(_runtime_checkout(), runtime.revision, Path(temporary))
         _copy_bundle(bundle, names, output)
         _vendor_bundle(output, wheel, runtime.revision)
-    vendored = read_bundle_runtime(_runtime_files(output, _bundle_files(output)))
+    vendored = read_bundle_runtime(_runtime_files(output, _bundle_files(output)[0]))
     if vendored.revision != runtime.revision or vendored.source != "vendored":
         raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the vendored bundle does not record its runtime")
-    return {"status": "exported", "output": str(output), "runtime": vendored.model_dump()}
+    return {"status": "exported", "output": str(output), "runtime": vendored.model_dump(), "skipped": skipped}
 
 
 def run(args) -> int:
@@ -218,5 +257,8 @@ def run(args) -> int:
     except (ExportError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    skipped = result["skipped"]
+    if isinstance(skipped, list) and skipped:
+        print("Left out local files that are not part of the app: " + ", ".join(skipped), file=sys.stderr)
     print(json.dumps(result))
     return 0

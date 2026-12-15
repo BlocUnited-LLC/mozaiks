@@ -69,11 +69,15 @@ from mozaiksai.core.workflow.generator_support.agent_endpoints import (
     resolve_agent_api_url,
     resolve_agent_websocket_url,
 )
+from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+    configured_app_runtime_image_id,
+)
 from mozaiksai.core.workflow.generator_support.workflow_exports import get_latest_workflow_export
 from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
 from mozaiksai.source_revision import (
     RuntimeRevisionRefused,
     current_runtime_revision,
+    require_validator_runtime,
     runtime_requirement,
 )
 
@@ -104,19 +108,25 @@ def add_deployment_files(files_map: dict[str, str], deployment_files: dict[str, 
 async def apply_runtime_pin(files_map: dict[str, str], *, context_variables: Any) -> dict[str, Any]:
     """Pin the exact Mozaiks commit this process runs into the bundle, or record why not.
 
+    The commit must also be the one the configured app test image records,
+    because the final acceptance gate checks the app only inside that image.
     Pinned: requirements.txt starts with the archive line of that commit and
-    provenance.yaml records ``runtime`` (created when absent). Refused: no
-    runtime line is written and any carried ``runtime`` is removed, so a repair
-    or revision never re-exports a baseline's pin. The build itself continues
-    either way; only export reads the returned record. Runs before the final
-    acceptance gate, so acceptance covers the pinned bytes.
+    provenance.yaml records ``runtime`` (created when absent); the record names
+    the app test image whose label matched. Refused: no runtime line is
+    written, requirements.txt starts with a comment naming the refusal, and any
+    carried ``runtime`` is removed, so a repair or revision never re-exports a
+    baseline's pin. The build itself continues either way; only export reads
+    the returned record. Runs before the final acceptance gate, so acceptance
+    covers the pinned bytes.
     """
+    image_id = configured_app_runtime_image_id()
     try:
         revision = await asyncio.to_thread(current_runtime_revision)
+        await asyncio.to_thread(require_validator_runtime, revision.commit, image_id)
     except RuntimeRevisionRefused as refusal:
-        files_map["requirements.txt"] = render_requirements(files_map, runtime_requirement=None)
+        files_map["requirements.txt"] = render_requirements(files_map, runtime_requirement=None, unpinned=refusal)
         _set_bundle_runtime(files_map, None, context_variables=context_variables)
-        return {"status": "refused", "code": refusal.code, "detail": refusal.detail}
+        return refusal.record()
     files_map["requirements.txt"] = render_requirements(
         files_map, runtime_requirement=runtime_requirement(revision.commit),
     )
@@ -124,7 +134,15 @@ async def apply_runtime_pin(files_map: dict[str, str], *, context_variables: Any
         files_map, AppProvenanceRuntime(revision=revision.commit, source="pinned"),
         context_variables=context_variables,
     )
-    return {"status": "pinned", "revision": revision.commit}
+    return {"status": "pinned", "revision": revision.commit, **({"validator_image_id": image_id} if image_id else {})}
+
+
+def runtime_revision_notice(runtime_revision: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the App Workbench shows for a build whose runtime was not pinned, else ``None``."""
+    if runtime_revision.get("status") != "refused":
+        return None
+    refusal = RuntimeRevisionRefused.from_record(runtime_revision)
+    return {"status": "refused", "code": refusal.code, "message": refusal.message}
 
 
 def _set_bundle_runtime(
@@ -1199,6 +1217,13 @@ async def generate_and_download(
         # Workbench context (best-effort): allow ChatUI to render file tree + editor + preview.
         "generated_files": files_map,
     }
+    runtime_notice = runtime_revision_notice(runtime_revision)
+    if runtime_notice is not None:
+        # Said where the owner looks after a build, not first at download.
+        ui_payload["runtime_revision"] = runtime_notice
+        ui_payload["agent_message"] = ui_payload["description"] = (
+            f"Your app was built, but it cannot be downloaded yet. {runtime_notice['message']}"
+        )
     if include_dockerfiles or include_workflow or include_compose:
         ui_payload["deployment_profile"] = deployment_profile
         ui_payload["deployment_artifacts_included"] = True

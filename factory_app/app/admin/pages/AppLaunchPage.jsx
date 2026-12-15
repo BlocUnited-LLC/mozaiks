@@ -91,8 +91,10 @@ function AppLaunch({ appId }) {
       {launch.status === 'ready' ? (
         <Panel title="App bundle" subtitle={launch.filename}>
           <p className="mb-4 text-sm text-muted-foreground">
-            Extract the ZIP. In the folder containing <code>app.json</code> or <code>app/app.json</code>, configure MongoDB and
-            the app’s sign-in provider, then start the platform backend with <code>mozaiks serve . --host platform</code>.
+            Extract the ZIP. In the folder containing <code>app.json</code> or <code>app/app.json</code>, install the exact
+            Mozaiks this app was validated on with <code>pip install -r requirements.txt</code> (a bundle with a
+            Dockerfile installs it the same way when the image is built), configure MongoDB and the app’s sign-in provider, then start the platform backend with{' '}
+            <code>mozaiks serve . --host platform</code>.
           </p>
           <Button onClick={downloadBundle} disabled={busy}>{busy ? 'Downloading…' : 'Download app bundle'}</Button>
           {downloadError && (

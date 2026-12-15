@@ -99,9 +99,28 @@ sys.exit(2)
 '''
 
 
+def _clean_checkout(repo: Path) -> str:
+    """Make ``repo`` a committed checkout carrying this repository's revision resolver."""
+    for relative in ("mozaiksai/__init__.py", "mozaiksai/version.py", "mozaiksai/source_revision.py"):
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_bytes((REPO_ROOT / relative).read_bytes())
+    (repo / ".gitignore").write_text("__pycache__/\n.env\n", encoding="utf-8")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "--quiet")
+    for key, value in (("core.autocrlf", "false"), ("commit.gpgsign", "false"),
+                       ("user.name", "Launcher Test"), ("user.email", "launcher-test@example.invalid")):
+        git("config", key, value)
+    git("add", ".")
+    git("commit", "--quiet", "-m", "checkout")
+    return git("rev-parse", "HEAD")
+
+
 def _resolve_validator_image(
     tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing="", python_command=None,
-    extra_env=None,
+    extra_env=None, checkout=False,
 ):
     """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output).
 
@@ -122,6 +141,8 @@ def _resolve_validator_image(
         shim = bin_dir / "docker"
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
         shim.chmod(0o755)
+    if checkout:
+        _clean_checkout(repo)
     if dotenv is not None:
         (repo / ".env").write_text(dotenv, encoding="utf-8", newline="")
     env = {key: value for key, value in os.environ.items() if key != "MOZAIKS_APP_RUNTIME_IMAGE_ID"}
@@ -161,6 +182,26 @@ def test_validator_image_builds_from_the_checkout_and_returns_only_its_id(tmp_pa
     assert Path(build[build.index("--file") + 1]) == tmp_path / "repo" / "infra" / "docker" / "Dockerfile.preview"
     assert Path(build[-1]) == tmp_path / "repo"
     assert "sha256:" + "e" * 64 in output  # the build output stayed on screen
+
+
+def test_validator_image_records_a_clean_checkout_commit_and_nothing_else(tmp_path) -> None:
+    # Studio pins an app only when the image it was checked in records Studio's commit.
+    result, calls, _ = _resolve_validator_image(tmp_path, checkout=True)
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    head = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    assert build[build.index("--build-arg") + 1] == f"MOZAIKS_SOURCE_REVISION={head}"
+    assert Path(build[-1]) == tmp_path / "repo"
+
+
+def test_validator_image_from_a_changed_or_unversioned_checkout_records_no_commit(tmp_path) -> None:
+    # tmp_path/"repo" is not a Git checkout: the image is built, unlabelled, and the owner is told.
+    result, calls, output = _resolve_validator_image(tmp_path)
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    assert "--build-arg" not in build
+    assert "records no commit" in output
 
 
 _CONFIGURED_IMAGE_ID = "sha256:" + "a" * 64

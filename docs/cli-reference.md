@@ -56,7 +56,7 @@ repository's own Studio bundle under `factory_app/app` instead.
 | `python -m mozaiks add <feature>` | Enable one feature in `app/app.json` |
 | `python -m mozaiks add --preset <preset>` | Switch `app/app.json` to a preset |
 | `python -m mozaiks gen {workflow,app} --prompt "..."` | Generate from a one-shot prompt |
-| `python -m mozaiks export <bundle> --output <dir>` | Copy a generated app after checking its pinned Mozaiks runtime can be downloaded |
+| `python -m mozaiks export <bundle> --output <dir>` | Copy a generated app after checking its pinned Mozaiks commit is on the main branch on GitHub |
 | `python -m mozaiks export <bundle> --output <dir> --vendor-runtime` | Ship the app with its Mozaiks runtime built into a wheel |
 | `python -m mozaiks migrations status` | Report generated-app migration health |
 | `python -m mozaiks context index --app-id <id>` | Index a local workspace for App Intelligence |
@@ -536,8 +536,8 @@ reports an error.
 
 ### `export`
 
-Export a generated app with the exact Mozaiks runtime that built and validated
-it. A Studio build pins that commit in the app's `requirements.txt`
+Export a generated app with the exact Mozaiks runtime that built it and that
+its checks ran on. A Studio build pins that commit in the app's `requirements.txt`
 (`mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`)
 and records it under `runtime` in `provenance.yaml`. The command never pushes
 or publishes anything.
@@ -557,19 +557,30 @@ Studio saves each build under
 `MOZAIKS_GENERATED_ARTIFACTS_PATH` when set). A ZIP downloaded from Studio's
 Launch page holds the same files in one top-level folder.
 
-Without `--vendor-runtime`, the command checks that GitHub serves the archive
-of the pinned commit, then copies the app unchanged. It refuses, naming the
-reason, when the app records no runtime (for example a build made from
-uncommitted Mozaiks changes), when the commit is not in the Mozaiks repository on GitHub, or when GitHub
-cannot be reached.
+Without `--vendor-runtime`, the command checks that the pinned commit is on
+the `main` branch of the Mozaiks repository on GitHub, then copies the app's
+files unchanged. It leaves out what running or developing the app adds beside
+it, never part of a build: `.env` files (a `.env.example` is kept), `logs/`,
+virtual environments, `node_modules`, `.git` and caches. It lists what it left
+out on standard error and under `skipped` in its JSON result. It refuses,
+naming the reason, when the app records no runtime (for example a build made
+from uncommitted Mozaiks changes; the build's `requirements.txt` then starts
+with a `# Mozaiks runtime not pinned` comment naming the code), when
+`requirements.txt` installs anything from a link, a local path or another
+package index, when the commit is not on `main` (a commit only on another
+branch or in a fork is refused even though GitHub serves its archive), or
+when GitHub cannot be reached or answers with an error.
 
 With `--vendor-runtime`, run the command from a Mozaiks Git checkout that
 contains the pinned commit. It builds a wheel from that commit (not from your
 working files), adds it as `vendor/mozaiks-*.whl`, points `requirements.txt` at
 it, adds `COPY vendor/ ./vendor/` to the generated `Dockerfile`, and records
-`runtime.source: vendored`. Building the wheel uses the build requirements in
-`pyproject.toml` (`setuptools` and `wheel`), which must already be installed in
-the same Python environment. Use it when the commit is not published.
+`runtime.source: vendored`. Extras on the runtime line, such as `[azure]`,
+stay on the wheel line. Building the wheel uses the build requirements that
+commit's `pyproject.toml` declares (for example `setuptools>=83.0.0` and
+`wheel`), which must already be installed in the same Python environment; when
+they are missing or too old, the command names them and the `pip install`
+command that installs them. Use it when the commit is not on `main`.
 
 ```bash
 python -m mozaiks export generated/apps/my-app/build-1/app --output ../my-app-release

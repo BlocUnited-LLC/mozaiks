@@ -103,30 +103,59 @@ They are **not** currently the same thing as this repo's `infra/` directory.
 ### The runtime a generated app installs
 
 The generated `requirements.txt` starts with the exact Mozaiks commit that built
-and validated the app:
+the app and that its checks ran on:
 `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`.
 `provenance.yaml` records the same commit under `runtime`, and the generated
 `Dockerfile` installs it with the app's other requirements. The line is code
-owned: any Mozaiks line an agent or a compilation plan wrote is replaced.
+owned: any Mozaiks line an agent or a compilation plan wrote is replaced, and
+extras that line asked for, such as `[azure]`, stay on the pin. Every other
+line must install a package by name from the Python Package Index; a link, a
+local path, an editable install or an index option is refused at export, so
+nothing else can install Mozaiks code.
 
 Studio takes the commit from the running Mozaiks, in this order:
 
 1. the installed package's verified revision record (written by `setup.py`, or
    by the repo image's `MOZAIKS_SOURCE_REVISION` build argument), or the
-   archive URL pip recorded when Mozaiks itself was installed from such a pin;
+   archive URL pip recorded when Mozaiks itself was installed from such a pin.
+   The two must agree when both exist, and every installed Python source must
+   match the hash the package recorded for it, with no unlisted Python file;
 2. the `HEAD` of the Git checkout it runs from, when no packaged file
    (`mozaiksai`, `mozaiks`, `mozaiks_cli`, `factory_app`, `logs`, `web_shell`,
-   `chat-ui`, `pyproject.toml`, `setup.py`, `MANIFEST.in`) has uncommitted
-   changes. Changes outside those paths do not count.
+   `chat-ui`, `pyproject.toml`, `setup.py`, `MANIFEST.in` and the pricing
+   catalog) has an uncommitted change, a change hidden from `git status`
+   (assume-unchanged or skip-worktree) or an ignored file that is not a known
+   output such as a cache, `node_modules`, a build tree, a log or a local
+   `.env` file. Git runs without replacement objects and without the caller's
+   `GIT_*` variables. Changes outside those paths, and in the paths
+   `MANIFEST.in` prunes from every package (the web shell's Playwright tests
+   and reports), do not count.
+
+The app's checks run only in the app test image named by
+`MOZAIKS_APP_RUNTIME_IMAGE_ID`. That image records the commit it was built from
+in its `org.mozaiks.source-revision` label, and a build is pinned only when the
+label equals Studio's commit; otherwise it is refused as
+`RUNTIME_REVISION_MISMATCH`. `scripts/run-studio.ps1` writes the label when the
+checkout is clean, after the same check Studio applies
+(`python -m mozaiksai.source_revision --clean-head`), and builds the image
+unlabelled otherwise. The pin record names the image ID whose label matched.
 
 Studio records the commit when it starts. A build still completes when no
-commit can be established, but its bundle carries no Mozaiks line, and Studio's
-Launch page and downloads, the GitHub export and `mozaiks export` refuse it
-with a named reason: `RUNTIME_REVISION_UNKNOWN`, `RUNTIME_REVISION_DIRTY`
-(including a checkout that changed after Studio started), and, at export time,
-`RUNTIME_REVISION_UNPUBLISHED` when GitHub does not serve the commit's archive
-or `RUNTIME_REVISION_UNVERIFIED` when GitHub cannot be reached. That check is a
-read-only `HEAD` request; a build itself makes no such request.
+commit can be established, but its bundle carries no Mozaiks line and its
+`requirements.txt` starts with a comment naming the refusal; the App Workbench
+says at once that it cannot be downloaded. Studio's Launch page and downloads,
+the GitHub export and `mozaiks export` refuse it with a named reason:
+`RUNTIME_REVISION_UNKNOWN`, `RUNTIME_REVISION_DIRTY` (including a checkout that
+changed after Studio started), `RUNTIME_REVISION_MISMATCH`, and, at export
+time, `RUNTIME_REVISION_UNPUBLISHED` when the commit is not on the `main`
+branch of the Mozaiks repository on GitHub, or `RUNTIME_REVISION_UNVERIFIED`
+when GitHub cannot be reached or answers with an error. GitHub serves any
+commit of the repository's fork network through the archive URL, so that
+check asks GitHub's comparison API whether the commit is `main` or behind it;
+a commit only on another branch or in a fork is refused. The check is one
+read-only, unauthenticated request per commit while Studio runs; a refusal is
+repeated for a minute without asking again. A build itself makes no such
+request.
 
 `mozaiks export --vendor-runtime` is the one alternative: it builds the recorded
 commit into a wheel from a local checkout and ships it as

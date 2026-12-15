@@ -17,7 +17,11 @@ from mozaiksai.core.runtime.app.provenance import (
     set_app_provenance_runtime,
 )
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge, _wrap_tool_with_context
-from mozaiksai.source_revision import RUNTIME_REFUSAL_MESSAGES, runtime_requirement
+from mozaiksai.source_revision import (
+    RUNTIME_REFUSAL_MESSAGES,
+    RUNTIME_REFUSAL_REASONS,
+    runtime_requirement,
+)
 from tests.test_app_validation_strategy import _accept_support_tasks, _Context
 
 _HANDLER = "modules/support_tickets/backend/handler.py"
@@ -174,19 +178,26 @@ async def test_github_export_checks_the_zip_before_any_external_call(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("defect", ["unpublished", "unpinned"])
+@pytest.mark.parametrize("defect", ["unpublished", "unpinned", "unpinned_legacy"])
 @pytest.mark.usefixtures("mock_runtime_smoke_for_export_contract")
 async def test_github_export_requires_a_published_runtime_pin_before_any_external_call(monkeypatch, tmp_path, defect):
     context = await _accepted_context()
     files = dict(context.get("generated_files"))
     if defect == "unpublished":
         async def missing(url, *, transport=None):
-            return 404
+            return 404, None
 
-        monkeypatch.setattr(source_revision, "_archive_status", missing)
+        monkeypatch.setattr(source_revision, "_mainline_status", missing)
     else:
-        # A build whose runtime revision was refused carries no pin; it is never exported.
-        files["requirements.txt"] = render_requirements(files, runtime_requirement=None)
+        # A build whose runtime revision was refused carries no pin; it is never
+        # exported, and the export names the reason the build recorded, as the
+        # Launch page does. A bundle that recorded none was built before pinning.
+        refusal = source_revision.RuntimeRevisionRefused(
+            "RUNTIME_REVISION_DIRTY", "uncommitted packaged changes: mozaiksai/x.py",
+        )
+        files["requirements.txt"] = render_requirements(
+            files, runtime_requirement=None, unpinned=refusal if defect == "unpinned" else None,
+        )
         files["provenance.yaml"] = set_app_provenance_runtime(files["provenance.yaml"], None)
         context.set("generated_files", files)
         accepted = await run_app_bundle_acceptance_gate(files=files, context_variables=context)
@@ -204,9 +215,12 @@ async def test_github_export_requires_a_published_runtime_pin_before_any_externa
         app_id="accepted-app", bundle_path=str(bundle), context_variables=context,
     )
 
-    code = "RUNTIME_REVISION_UNPUBLISHED" if defect == "unpublished" else "RUNTIME_REVISION_UNKNOWN"
+    code = {"unpublished": "RUNTIME_REVISION_UNPUBLISHED", "unpinned": "RUNTIME_REVISION_DIRTY",
+            "unpinned_legacy": "RUNTIME_REVISION_UNKNOWN"}[defect]
+    message = (RUNTIME_REFUSAL_REASONS["built_before_pinning"][1] if defect == "unpinned_legacy"
+               else RUNTIME_REFUSAL_MESSAGES[code])
     assert result["blocked"] is True
-    assert result["reasons"] == [RUNTIME_REFUSAL_MESSAGES[code]]
+    assert result["reasons"] == [message]
     assert result["runtime_revision_code"] == code
     latest.assert_not_awaited()
     external.assert_not_awaited()

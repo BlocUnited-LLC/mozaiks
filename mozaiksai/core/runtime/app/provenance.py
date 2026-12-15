@@ -13,9 +13,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from mozaiksai.core.runtime.app.paths import APP_PROVENANCE_PATH
 from mozaiksai.source_revision import (
+    RUNTIME_EXTRAS_PATTERN,
     RuntimeRevisionRefused,
+    is_index_requirement_line,
     is_runtime_requirement_line,
-    runtime_requirement,
+    pinned_runtime_extras,
+    recorded_runtime_refusal,
 )
 from mozaiksai.version import __version__
 
@@ -41,7 +44,7 @@ DEFAULT_APP_CONTRACTS: dict[str, str] = {
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
-_VENDORED_RUNTIME_LINE = re.compile(r"\./(vendor/mozaiks-[^/\\\s]+\.whl)")
+_VENDORED_RUNTIME_LINE = re.compile(rf"\./(vendor/mozaiks-[^/\\\s\[]+\.whl)(?:{RUNTIME_EXTRAS_PATTERN})?")
 REQUIREMENTS_PATH = "requirements.txt"
 
 
@@ -406,24 +409,43 @@ def read_bundle_runtime(files: Mapping[str, str | bytes]) -> AppProvenanceRuntim
     ``files`` maps app-root-relative paths to contents. The bundle must record
     ``runtime`` in provenance.yaml, and requirements.txt must install exactly
     that runtime: the archive line of a pinned revision, or the one shipped
-    wheel of a vendored one.
+    wheel of a vendored one, either with optional extras such as ``[azure]``.
+    Every other line must install a package by name from the package index,
+    so nothing else can install Mozaiks code. A build that could not pin a
+    runtime is refused with the reason it recorded in requirements.txt.
     """
 
+    requirements = _bundle_text(files, REQUIREMENTS_PATH)
+    recorded = recorded_runtime_refusal(requirements) if requirements is not None else None
     text = _bundle_text(files, APP_PROVENANCE_PATH)
     if text is None:
+        if recorded is not None:
+            raise recorded
         raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle has no provenance.yaml")
     try:
         runtime = _parse_app_provenance_text(text).runtime
     except AppProvenanceLoadError as exc:
         raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "provenance.yaml is invalid") from exc
     if runtime is None:
-        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle records no runtime revision")
-    requirements = _bundle_text(files, REQUIREMENTS_PATH)
+        if recorded is not None:
+            raise recorded
+        raise RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", "the bundle records no runtime revision", reason="built_before_pinning",
+        )
     if requirements is None:
         raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle has no requirements.txt")
+    outside = [
+        line.strip() for line in requirements.splitlines()
+        if not is_runtime_requirement_line(line) and not is_index_requirement_line(line)
+    ]
+    if outside:
+        raise RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", f"requirements.txt installs from outside the package index: {outside[0]}",
+            reason="requirement_outside_index",
+        )
     lines = [line.strip() for line in requirements.splitlines() if is_runtime_requirement_line(line)]
     if runtime.source == "pinned":
-        if lines != [runtime_requirement(runtime.revision)]:
+        if len(lines) != 1 or pinned_runtime_extras(lines[0], runtime.revision) is None:
             raise RuntimeRevisionRefused(
                 "RUNTIME_REVISION_UNKNOWN", "requirements.txt does not install the recorded runtime revision",
             )

@@ -61,7 +61,11 @@ No image is pulled automatically. On Windows, `scripts/run-studio.ps1` and
 `scripts/run-backend.ps1` build `infra/docker/Dockerfile.preview` from the
 checkout as `mozaiks-sandbox:local` and start the backend with that image's ID,
 unless the ID is already set in the shell or `.env`
-(`scripts/validator-image.ps1`). When the operator explicitly selects
+(`scripts/validator-image.ps1`). When no packaged Mozaiks file in the checkout
+has an uncommitted, hidden or ignored change, the script labels the image
+`org.mozaiks.source-revision=<commit>`; Studio pins a generated app to its own
+commit only when that label equals it, so the app installs the runtime its
+checks ran on (otherwise `RUNTIME_REVISION_MISMATCH`). When the operator explicitly selects
 `MOZAIKS_APP_VALIDATION_STRATEGY=docker` and no well-formed image ID is set,
 AppPlanAgent's second auto tool (`require_app_validation_setup`, which runs
 after `review_app_build_plan` in the same turn) withdraws the reviewed plan and
