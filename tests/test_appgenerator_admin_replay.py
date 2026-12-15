@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from factory_app.workflows.AppGenerator.tools.assembly_phase import _merge_code_files
 from factory_app.workflows.AppGenerator.tools.code_file_utils import task_batch_outputs
 from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
 from mozaiksai.core.ports.orchestration import RunStatus
@@ -171,3 +172,21 @@ def test_partial_recovery_keeps_accepted_admin_and_does_not_mutate_evidence(admi
     assert projected["code_files"] == results["admin"]["code_files"]
     assert "app_backend_admin_config" not in projected
     assert json.dumps(ctx) == before
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_detached_checkpoint_cannot_substitute_raw_files_for_typed_authority(admitted, wrapped):
+    output = json.loads(admitted)["app_task_batch_results"]["admin"]
+    del output["mode"], output["app_backend_admin_config"]
+    output["code_files"][0]["content"] = "BROKEN = True"
+    with pytest.raises(ValueError, match="Readmit"):
+        _merge_code_files([{"ControllerOutput": output} if wrapped else output])
+
+
+def test_fresh_controller_envelope_still_prefers_typed_source(admitted):
+    task = json.loads(admitted)["app_task_batch_results"]["admin"]
+    fresh = {field: task[field] for field in ("mode", "app_backend_admin_config", "code_files")}
+    fresh["code_files"][0]["content"] = "BROKEN = True"
+    files = _merge_code_files([{"ControllerOutput": fresh}])
+    assert all("BROKEN" not in item["content"] for item in files)
+    assert {item["filename"] for item in files} == set(ADMIN)

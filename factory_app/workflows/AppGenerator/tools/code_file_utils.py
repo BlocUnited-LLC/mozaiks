@@ -48,6 +48,7 @@ from mozaiksai.core.runtime.app.auth_contract import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
+    _unwrap_output_envelope,
     compile_data_contract,
     discard_pack_owned_outputs,
     extract_deleted_file_paths_from_payload,
@@ -220,12 +221,18 @@ def extract_code_file_map_from_payload(
     for their canonical paths.
     """
     file_map = _base_extract(payload, build_timestamp=build_timestamp)
+    payload = _unwrap_output_envelope(payload)
 
     if not isinstance(payload, dict):
         return file_map
 
     mode = payload.get("mode")
     admin_config = payload.get("app_backend_admin_config")
+    checkpoint = any(field in payload for field in ("_task_id", "_worker_agent", "_owned_paths"))
+    if checkpoint and mode != "app_backend_admin_surface" and (
+        admin_config is not None or APP_SERVICE_ADMIN_PATHS.intersection(file_map)
+    ):
+        raise ValueError("Split admin checkpoint is missing its typed mode. Readmit the task.")
     if mode == "app_backend_admin_surface" and admin_config is None:
         raise ValueError("app_backend_admin_surface requires a typed app_backend_admin_config")
     if mode == "module_api_adapter" and (admin_config is not None or APP_SERVICE_ADMIN_PATHS.intersection(file_map)):
@@ -242,7 +249,7 @@ def extract_code_file_map_from_payload(
                     raise ValueError(f"Unsafe generated path in {key}")
                 # An isolated checkpoint has no batch digest to authorize byte reuse.
                 # It can only replay if today's typed render still matches admission.
-                if key == "app_backend_admin_config" and "_task_id" in payload and file_map.get(path) != item["content"]:
+                if key == "app_backend_admin_config" and checkpoint and file_map.get(path) != item["content"]:
                     raise ValueError(f"Split admin file {path} differs from admission. Readmit the task.")
                 file_map[path] = item["content"]
 
@@ -549,7 +556,7 @@ def _accepted_admin_files(
     if not APP_SERVICE_ADMIN_PATHS.issubset(seen):
         raise ValueError(error)
     # Project only the accepted files. Leave the typed checkpoint intact for recovery.
-    return {"_task_id": key, "code_files": files}
+    return {"code_files": files}
 
 
 def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]]]:
