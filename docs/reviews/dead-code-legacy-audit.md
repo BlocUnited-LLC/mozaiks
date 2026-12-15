@@ -12,7 +12,7 @@ Scope: active source, contracts, docs, tests, scripts, and first-party app bundl
 - Targeted tests around AppGenerator assembly and AG2 orchestration.
 - Text scans for legacy/deprecated/obsolete/shim/unused/stub/demo/placeholder terminology.
 - Route and registry alignment for Studio/admin pages.
-- Provider terminology scan for standalone Stripe references.
+- Provider terminology scan for standalone payment-processor references.
 
 ## Cleaned Immediately
 
@@ -44,9 +44,9 @@ After cleanup, high-confidence vulture findings are signature slots:
 
 Recommendation: keep these unless the hook/tool/protocol call contracts are changed. They are not dead behavior in the same sense as unreachable code.
 
-### 2. Standalone Stripe References
+### 2. Standalone Payment-Processor References
 
-No active standalone `Stripe`/`STRIPE` payment references were found in the checked source paths. The only `stripe` hits came from generated LiteLLM model/provider names such as `pinstripes` inside the usage pricing catalog.
+No active standalone payment-processor references were found in the checked source paths. The only hits were substring matches inside generated model names in the usage pricing catalog.
 
 ## Intentional Non-Issues
 

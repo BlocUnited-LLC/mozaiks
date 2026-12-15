@@ -15,6 +15,19 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- [ADR 0029](docs/adr/0029-deterministic-subscriptions.md) records the rules
+  for apps that take money: MozaiksPay is the only payment provider, owners
+  type every price, a fixed compiler turns the owner's confirmed choices into
+  plans and gates, and a build must pass a proof before it sells. The rules are
+  a plain-language table at `mozaiksai/core/subscriptions/policy_table.yaml`,
+  which no code reads yet. The required lint job now runs
+  `scripts/check_subscription_trust_split.py`, which refuses a pull request
+  that changes that table, the planned conformance oracle, scenarios or
+  goldens, or the check itself, together with code under `mozaiksai/`,
+  `factory_app/` or `mozaiks_cli/`. Public docs and contributor guidance name
+  MozaiksPay and no payment processor. `scripts/journeys/` holds the reference
+  build prompts, and the live traversal reads one through
+  `MOZAIKS_TRAVERSAL_SCENARIO`.
 - Customer plans shows each plan's own description beside its price, and the
   subscription chat can now take context from the workspace: a
   `build_context/{name}/context.yaml` that applies to
@@ -3262,7 +3275,7 @@ This project follows a practical pre-1.0 changelog format:
   stores differed from the default only in `active_statuses` (`[active]` or
   `[active, trial]`), so generated apps now entitle the `pending` status hosted
   MozaiksPay sends for past-due, incomplete, and paused subscriptions, and the
-  raw `trialing` status a Stripe-vocabulary writer sends. AppGenerator no longer
+  raw `trialing` status a processor-vocabulary writer sends. AppGenerator no longer
   schedules a model task for the file: assembly writes it from the approved
   contract, and `AppBuildPlan.monetization_provider` is validated against that
   contract. Removed usage-metering entries are explained in the review as plain
@@ -5588,7 +5601,7 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
-- Removed `@stripe/stripe-js` from the OSS `web_shell` dependencies. Stripe belongs in `mozaiks-app` only; the package was unused in any source file.
+- Removed an unused payment-processor browser SDK from the OSS `web_shell` dependencies. Payment-processor code belongs only in the hosted MozaiksPay service; the package was unused in any source file.
 - Fixed `optional_list`, `optional_str`, `optional_dict`, and nullable union fields to correctly default to `None` in generated Pydantic models when no explicit default is declared, so they are truly optional without requiring the LLM to emit them.
 - Fixed generated bundle scanner to detect `api_endpoint: /api/modules/...` values in YAML pages (unquoted) alongside quoted string literals. Billing and usage page contract validation now works correctly for the canonical YAML page format.
 

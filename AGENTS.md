@@ -358,7 +358,10 @@ When working in or generating app services:
 - Do not create entitlement grant adapters under services. SaaS plans live in
   `app/config/subscriptions.yaml`, assignment state lives in the configured app
   data alias, and runtime enforcement is handled by the OSS
-  `ConfiguredEntitlementAdapter`.
+  `ConfiguredEntitlementAdapter`. Assignment records must change only through
+  MozaiksPay fulfillment commands (ADR 0029). The self-managed
+  `entitlement_dispatch` pack and non-MozaiksPay fulfillment sources still exist
+  until that ADR's retirement work lands; do not extend them.
 
 ## Generated Secret Contract
 

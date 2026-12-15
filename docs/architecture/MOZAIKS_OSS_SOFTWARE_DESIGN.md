@@ -965,7 +965,7 @@ Public OSS may contain:
 
 OSS should not require:
 
-* BlocUnited Stripe implementation;
+* the hosted MozaiksPay payment-processor implementation;
 * wallet implementation;
 * payouts;
 * settlement;

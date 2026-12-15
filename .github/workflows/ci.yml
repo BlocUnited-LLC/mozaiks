@@ -326,6 +326,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The subscription trust split diffs HEAD against its first parent.
+          fetch-depth: 2
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -390,6 +392,16 @@ jobs:
 
       - name: Governance guardrails
         run: python scripts/governance_guardrails.py --all --errors-only
+
+      - name: Subscription trust split
+        # Refuses a change that edits the subscription protected set (the
+        # policy table, the conformance oracle and scenarios, the goldens and
+        # this check) together with code under mozaiksai/, factory_app/ or
+        # mozaiks_cli/ (ADR 0029, "Trust split"). On pull_request the checkout
+        # is GitHub's merge commit, so HEAD^1 is the base branch tip and the
+        # diff is exactly what the pull request adds to main. On push HEAD^1 is
+        # the previous main commit.
+        run: python scripts/check_subscription_trust_split.py --base HEAD^1
 
       - name: Run ruff
         run: ruff check . --output-format=github
