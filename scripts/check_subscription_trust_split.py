@@ -19,7 +19,10 @@ reports both its old and its new path. Uncommitted edits are not seen.
 In CI the required lint job runs ``--base HEAD^1``. On a pull request the
 checkout is GitHub's merge commit, whose first parent is the tip of the base
 branch, so the diff is exactly what the pull request adds to ``main``. On a
-push it is the previous ``main`` commit.
+push it is the previous ``main`` commit. CI runs the copy of this file from
+``HEAD^1``, not the one the change brings, so a change to this file is judged
+by the version already on ``main``. A new protected path therefore takes
+effect only after the change that adds it here has merged.
 
 Exit codes: 0 when the change is allowed, 1 when it mixes both groups, and 2
 when git cannot answer (an unknown revision, or git failing). The check fails

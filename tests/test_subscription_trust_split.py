@@ -1,15 +1,17 @@
 """The subscription trust split (ADR 0029) refuses rules and code in one change.
 
 ``scripts/check_subscription_trust_split.py`` runs in the required lint job as
-``--base HEAD^1``. These tests pin its classification and run it, through a
-subprocess, against real merge commits built the way GitHub builds the
-pull_request checkout, including a depth-2 shallow clone like the CI checkout.
+``--base HEAD^1``, from the base commit's copy of the file. These tests pin its
+classification and run it, through a subprocess, against real merge commits
+built the way GitHub builds the pull_request checkout, including a depth-2
+shallow clone like the CI checkout and a change that weakens the check itself.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,9 +21,22 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / "scripts" / "check_subscription_trust_split.py"
+SCRIPT_RELATIVE = "scripts/check_subscription_trust_split.py"
+SCRIPT = REPO_ROOT / SCRIPT_RELATIVE
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-CI_COMMAND = "python scripts/check_subscription_trust_split.py --base HEAD^1"
+CI_STEP_NAME = "Subscription trust split"
+# The exact step body: the base commit's copy of the check judges the change,
+# and the head copy runs only while the base has none.
+CI_RUN = (
+    "check=scripts/check_subscription_trust_split.py\n"
+    'runner="$RUNNER_TEMP/check_subscription_trust_split.py"\n'
+    'if git cat-file -e "HEAD^1:$check" 2>/dev/null; then\n'
+    '  git show "HEAD^1:$check" > "$runner"\n'
+    "else\n"
+    '  cp "$check" "$runner"\n'
+    "fi\n"
+    'python "$runner" --base HEAD^1\n'
+)
 
 TABLE = "mozaiksai/core/subscriptions/policy_table.yaml"
 
@@ -117,12 +132,27 @@ def test_protected_set_names_the_policy_table() -> None:
     assert trust_split.RUNTIME_PREFIXES == ("mozaiksai/", "factory_app/", "mozaiks_cli/")
 
 
-def test_ci_lint_job_runs_the_check_on_the_merge_commit_parent() -> None:
+def _lint_job() -> dict[str, object]:
     workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["lint"]["steps"]
-    assert any(step.get("run") == CI_COMMAND for step in steps), (
-        "the required lint job must run the subscription trust split (ADR 0029)"
-    )
+    job = workflow["jobs"]["lint"]
+    assert isinstance(job, dict)
+    return job
+
+
+def test_ci_lint_job_runs_the_base_copy_of_the_check() -> None:
+    job = _lint_job()
+    steps = job["steps"]
+    assert isinstance(steps, list)
+    matching = [step for step in steps if step.get("name") == CI_STEP_NAME]
+    assert len(matching) == 1, "the required lint job must run the subscription trust split (ADR 0029)"
+    step = matching[0]
+    assert step.get("run") == CI_RUN
+    # Anything that lets the step fail without failing the required job
+    # defeats the check.
+    for key in ("if", "continue-on-error", "shell", "working-directory"):
+        assert key not in step, f"the trust-split step must not set {key!r}"
+    for key in ("if", "continue-on-error"):
+        assert key not in job, f"the lint job must not set {key!r}"
     checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
     depth = int(checkout.get("with", {}).get("fetch-depth", 1))
     assert depth == 0 or depth >= 2, "HEAD^1 must be fetched for the diff"
@@ -161,11 +191,16 @@ def _commit_all(repo: Path, message: str) -> None:
     _git(repo, "commit", "-q", "-m", message)
 
 
-def _pull_request_merge(tmp_path: Path, changes: dict[str, str | None]) -> Path:
+def _pull_request_merge(
+    tmp_path: Path,
+    changes: dict[str, str | None],
+    base_files: dict[str, str] | None = None,
+) -> Path:
     """Build main, a feature branch with ``changes``, and a --no-ff merge commit.
 
     The merge commit on ``main`` has the base tip as its first parent, exactly
     like GitHub's ``refs/pull/<n>/merge`` checkout. ``None`` deletes a path.
+    ``base_files`` are extra files committed on ``main`` before the branch.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -173,6 +208,8 @@ def _pull_request_merge(tmp_path: Path, changes: dict[str, str | None]) -> Path:
     _write(repo, TABLE, "schema_version: mozaiks.subscription_policy_table.v1\n")
     _write(repo, "mozaiksai/core/runtime/app/entitlements.py", "VALUE = 1\n")
     _write(repo, "docs/index.md", "# Docs\n")
+    for relative, text in (base_files or {}).items():
+        _write(repo, relative, text)
     _commit_all(repo, "base")
     _git(repo, "checkout", "-q", "-b", "feature")
     for relative, text in changes.items():
@@ -299,6 +336,121 @@ def test_repo_option_runs_git_in_that_directory(tmp_path: Path) -> None:
     )
     result = _run_script(tmp_path, "--base", "HEAD^1", "--repo", str(repo))
     assert result.returncode == 1, result.stdout + result.stderr
+
+
+# --- a change that weakens the check itself ---------------------------------
+
+_EDITED_TABLE = "schema_version: mozaiks.subscription_policy_table.v1\nlimits: {}\n"
+_RUNTIME_FILE = "mozaiksai/core/runtime/app/entitlements.py"
+
+
+def _weakened_script() -> str:
+    """The real check with an empty protected set, as a bypass would edit it."""
+    weakened, count = re.subn(
+        r"PROTECTED_PATHS: tuple\[str, \.\.\.\] = \(\n.*?\n\)\n",
+        "PROTECTED_PATHS: tuple[str, ...] = ()\n",
+        SCRIPT.read_text(encoding="utf-8"),
+        flags=re.DOTALL,
+    )
+    assert count == 1
+    return weakened
+
+
+def _self_edit_merge(tmp_path: Path) -> Path:
+    # main carries the real check; the change weakens it and edits the table
+    # and runtime code together.
+    return _pull_request_merge(
+        tmp_path,
+        {SCRIPT_RELATIVE: _weakened_script(), TABLE: _EDITED_TABLE, _RUNTIME_FILE: "VALUE = 2\n"},
+        base_files={SCRIPT_RELATIVE: SCRIPT.read_text(encoding="utf-8")},
+    )
+
+
+def _run_file(script: Path, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script), "--base", "HEAD^1"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_base_copy_refuses_a_change_that_weakens_the_check(tmp_path: Path) -> None:
+    repo = _self_edit_merge(tmp_path)
+    # The change's own copy judges itself and passes: the hole the base copy closes.
+    head = _run_file(repo / SCRIPT_RELATIVE, repo)
+    assert head.returncode == 0, head.stdout + head.stderr
+    base_copy = tmp_path / "base_copy.py"
+    base_copy.write_text(_git(repo, "show", f"HEAD^1:{SCRIPT_RELATIVE}"), encoding="utf-8")
+    base = _run_file(base_copy, repo)
+    assert base.returncode == 1, base.stdout + base.stderr
+    for path in (SCRIPT_RELATIVE, TABLE, _RUNTIME_FILE):
+        assert path in base.stderr, path
+
+
+def _run_ci_step(repo: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Run the CI step body with bash -e, as GitHub runs a `run` step."""
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "python").symlink_to(sys.executable)
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(runner_temp),
+        "PATH": os.pathsep.join([str(shims), os.environ.get("PATH", "")]),
+    }
+    return subprocess.run(
+        ["bash", "-e", "-c", CI_RUN],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+_CI_SHELL_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="the lint job runs this step with bash on ubuntu"
+)
+
+
+@_CI_SHELL_ONLY
+def test_ci_step_refuses_a_change_that_weakens_the_check(tmp_path: Path) -> None:
+    repo = _self_edit_merge(tmp_path)
+    result = _run_ci_step(repo, tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert SCRIPT_RELATIVE in result.stderr
+    assert _RUNTIME_FILE in result.stderr
+
+
+@_CI_SHELL_ONLY
+def test_ci_step_uses_the_head_copy_while_the_base_has_none(tmp_path: Path) -> None:
+    # The pull request that adds the check: main has no copy yet.
+    repo = _pull_request_merge(
+        tmp_path,
+        {
+            SCRIPT_RELATIVE: SCRIPT.read_text(encoding="utf-8"),
+            TABLE: _EDITED_TABLE,
+            _RUNTIME_FILE: "VALUE = 2\n",
+        },
+    )
+    result = _run_ci_step(repo, tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert TABLE in result.stderr
+
+
+@_CI_SHELL_ONLY
+def test_ci_step_passes_a_runtime_only_change(tmp_path: Path) -> None:
+    repo = _pull_request_merge(
+        tmp_path,
+        {_RUNTIME_FILE: "VALUE = 2\n", "docs/index.md": "# Docs, edited\n"},
+        base_files={SCRIPT_RELATIVE: SCRIPT.read_text(encoding="utf-8")},
+    )
+    result = _run_ci_step(repo, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "protected 0, runtime 1, changed 2" in result.stdout
 
 
 def test_outside_a_git_repository_fails_closed(tmp_path: Path) -> None:

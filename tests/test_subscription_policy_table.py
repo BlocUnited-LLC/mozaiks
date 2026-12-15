@@ -97,11 +97,68 @@ def test_row_ids_are_unique_and_every_row_has_a_rule(table: dict[str, Any]) -> N
         assert isinstance(row.get("id"), str) and row["id"], row
         ids.append(row["id"])
         assert isinstance(row.get("rule"), str) and row["rule"].strip(), row["id"]
-        if "flows" in row:
-            assert row["flows"], row["id"]
-            assert set(row["flows"]) <= flow_names, row["id"]
+        # Binding tests run a row only when the runtime supports its flows, so
+        # every row must say which flows it applies to (ADR 0029, Trust split).
+        flows = row.get("flows")
+        assert isinstance(flows, list) and flows, f"{row['id']} must list its flows"
+        assert len(flows) == len(set(flows)), row["id"]
+        assert set(flows) <= flow_names, row["id"]
     duplicates = sorted({row_id for row_id in ids if ids.count(row_id) > 1})
     assert not duplicates, f"duplicate row ids: {duplicates}"
+
+
+# The time windows, as predicates over two facts about "now": whether the
+# renewal backstop (expires_at plus renewal_backstop_hours) has passed, and
+# whether max_past_due_days have passed since status_since. This restates the
+# prose of the table's `windows` section; a new window must be added here.
+_WINDOW_PREDICATES = {
+    "any": lambda backstop_passed, past_due_days_passed: True,
+    "before_backstop_end": lambda backstop_passed, past_due_days_passed: not backstop_passed,
+    "after_backstop_end": lambda backstop_passed, past_due_days_passed: backstop_passed,
+    "within_past_due_limit": lambda backstop_passed, past_due_days_passed: (
+        not backstop_passed and not past_due_days_passed
+    ),
+    "beyond_past_due_limit": lambda backstop_passed, past_due_days_passed: (
+        backstop_passed or past_due_days_passed
+    ),
+}
+
+
+def _access_inputs(table: dict[str, Any]) -> list[tuple[str | None, str | None, bool, bool]]:
+    """Every (status, plan, backstop_passed, past_due_days_passed) input.
+
+    ``None`` status and plan mean there is no subscription record.
+    """
+    times = [(backstop, days) for backstop in (False, True) for days in (False, True)]
+    inputs: list[tuple[str | None, str | None, bool, bool]] = [
+        (None, None, backstop, days) for backstop, days in times
+    ]
+    for status in table["statuses"]["canonical"]:
+        for plan in ("in_catalog", "not_in_catalog"):
+            inputs.extend((status, plan, backstop, days) for backstop, days in times)
+    return inputs
+
+
+def _row_matches(
+    row: dict[str, Any], status: str | None, plan: str | None, backstop: bool, days: bool
+) -> bool:
+    if row["status"] == "none":
+        status_ok = status is None
+    elif row["status"] == "any":
+        status_ok = status is not None
+    else:
+        status_ok = row["status"] == status
+    plan_ok = row["plan"] == "any" or row["plan"] == plan
+    return status_ok and plan_ok and _WINDOW_PREDICATES[row["window"]](backstop, days)
+
+
+def _first_match(
+    table: dict[str, Any], status: str | None, plan: str | None, backstop: bool, days: bool
+) -> dict[str, Any] | None:
+    for row in table["access"]:
+        if _row_matches(row, status, plan, backstop, days):
+            return row
+    return None
 
 
 def test_access_rows_are_consistent(table: dict[str, Any]) -> None:
@@ -111,16 +168,59 @@ def test_access_rows_are_consistent(table: dict[str, Any]) -> None:
     assert len(statuses["canonical"]) == len(canonical)
     assert access_statuses <= canonical
     assert table["access_evaluation"] == "first_match"
+    assert set(table["windows"]) == set(_WINDOW_PREDICATES)
+    assert set(table["plan_conditions"]) == {"any", "in_catalog", "not_in_catalog"}
 
-    windows = set(table["windows"])
-    covered: set[str] = set()
     for row in table["access"]:
-        assert row["window"] in windows, row["id"]
+        assert row["status"] in canonical | {"none", "any"}, row["id"]
+        assert row["plan"] in table["plan_conditions"], row["id"]
+        assert row["window"] in table["windows"], row["id"]
         assert row["access"] in {"record_plan", "default_plan"}, row["id"]
-        covered.add(row["status"])
         if row["access"] == "record_plan":
             assert row["status"] in access_statuses, row["id"]
-    assert canonical | {"none"} <= covered
+            assert row["plan"] == "in_catalog", row["id"]
+
+
+def test_access_rows_are_total_and_every_row_is_reachable(table: dict[str, Any]) -> None:
+    # access_evaluation is first_match on the typed fields alone, as the
+    # resolver, the oracle and the kill matrix will read it. Every input must
+    # find a row, and every row must decide at least one input; a row that a
+    # row above it always shadows is a rule that can never apply.
+    reached: set[str] = set()
+    for status, plan, backstop, days in _access_inputs(table):
+        row = _first_match(table, status, plan, backstop, days)
+        assert row is not None, (status, plan, backstop, days)
+        reached.add(row["id"])
+        if plan == "not_in_catalog" or status not in table["statuses"]["access"]:
+            assert row["access"] == "default_plan", (row["id"], status, plan)
+    unreachable = [row["id"] for row in table["access"] if row["id"] not in reached]
+    assert not unreachable, f"access rows no input reaches: {unreachable}"
+
+
+@pytest.mark.parametrize(
+    ("status", "plan", "backstop_passed", "past_due_days_passed", "row_id"),
+    [
+        (None, None, False, False, "access.no_record"),
+        ("active", "in_catalog", False, False, "access.active"),
+        ("active", "not_in_catalog", False, False, "access.unknown_plan"),
+        ("active", "in_catalog", True, False, "access.active_after_backstop"),
+        ("trialing", "in_catalog", False, True, "access.trialing"),
+        ("past_due", "in_catalog", False, False, "access.past_due_within_limit"),
+        ("past_due", "in_catalog", False, True, "access.past_due_beyond_limit"),
+        ("past_due", "in_catalog", True, False, "access.past_due_beyond_limit"),
+        ("cancelled", "in_catalog", False, False, "access.cancelled"),
+    ],
+)
+def test_access_first_match_examples(
+    table: dict[str, Any],
+    status: str | None,
+    plan: str | None,
+    backstop_passed: bool,
+    past_due_days_passed: bool,
+    row_id: str,
+) -> None:
+    row = _first_match(table, status, plan, backstop_passed, past_due_days_passed)
+    assert row is not None and row["id"] == row_id
 
 
 def test_signed_limits(table: dict[str, Any]) -> None:
@@ -179,13 +279,53 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
     assert "SUBJECT_DELETED" in deletion["rule"]
     stops = _row(table, "lifecycle", "lifecycle.app_stops_selling")
     assert "APP_NOT_SELLING" in stops["rule"]
+    # Suspension cancels at period end, like every other way an app stops
+    # selling, until the owner and counsel confirm another rule.
     assert set(stops["triggers"]) == {
         "owner_stops_selling",
         "app_deleted",
+        "app_suspended",
         "hosting_ended",
         "credential_revoked",
         "required_plan_lapsed",
     }
+
+
+def test_each_stop_trigger_has_exactly_one_row(table: dict[str, Any]) -> None:
+    triggers: list[str] = []
+    for row in table["lifecycle"]:
+        triggers.extend(row.get("triggers", []))
+    repeated = sorted({trigger for trigger in triggers if triggers.count(trigger) > 1})
+    assert not repeated, f"triggers claimed by more than one lifecycle row: {repeated}"
+
+
+def test_every_flow_stops_selling(table: dict[str, Any]) -> None:
+    # Every flow takes a payment at checkout, so when an app stops selling no
+    # flow may keep taking money.
+    for flow in table["flow_names"]:
+        rows = [
+            row["id"]
+            for row in table["lifecycle"]
+            if row.get("triggers") and flow in row["flows"]
+        ]
+        assert rows == ["lifecycle.app_stops_selling"], (flow, rows)
+
+
+def test_owner_decision_rows(table: dict[str, Any]) -> None:
+    # Defaults the owner confirms explicitly before live sales. A row added
+    # beyond the agreed design carries one, so the owner sees it as a choice.
+    marked = {row["id"] for row in _rows(table) if "owner_decision" in row}
+    assert marked == {
+        "plan_change.same_rank",
+        "lifecycle.subject_deletion",
+        "owner_share.available_after_settlement",
+        "owner_share.refund_or_dispute_reverses",
+        "payouts.setup_before_live_sales",
+    }
+    for row in _rows(table):
+        if "owner_decision" in row:
+            assert isinstance(row["owner_decision"], str) and row["owner_decision"].strip()
+    assert table["money"]["owner_decision"].strip()
 
 
 def test_owner_share_basis_for_every_flow(table: dict[str, Any]) -> None:

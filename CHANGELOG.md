@@ -24,8 +24,9 @@ This project follows a practical pre-1.0 changelog format:
   `scripts/check_subscription_trust_split.py`, which refuses a pull request
   that changes that table, the planned conformance oracle, scenarios or
   goldens, or the check itself, together with code under `mozaiksai/`,
-  `factory_app/` or `mozaiks_cli/`. Public docs and contributor guidance name
-  MozaiksPay and no payment processor. `scripts/journeys/` holds the reference
+  `factory_app/` or `mozaiks_cli/`. CI runs the base branch's copy of the
+  check, so a pull request cannot weaken the check that judges it. Public docs
+  and contributor guidance name MozaiksPay and no listed payment processor. `scripts/journeys/` holds the reference
   build prompts, and the live traversal reads one through
   `MOZAIKS_TRAVERSAL_SCENARIO`.
 - Customer plans shows each plan's own description beside its price, and the

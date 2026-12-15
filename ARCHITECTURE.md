@@ -719,7 +719,11 @@ contains thin clients for external or hosted APIs. `app/services/adapters/` cont
 provider-specific implementation boundaries such as auth/OIDC/OAuth,
 source-control, deployment, DNS, registrar, cloud, storage, search, email, or
 payment provider mechanics only when the app itself directly owns that provider
-integration. `app/services/routes/` contains explicit app-level routes only when
+integration. App-owned payment adapters are being retired: every app that takes
+money uses MozaiksPay
+([ADR 0029](docs/adr/0029-deterministic-subscriptions.md)), and its WP3C
+removes the factory's app-owned payment adapter path.
+`app/services/routes/` contains explicit app-level routes only when
 a host or module extension contract requires them. These files are not modules:
 they must not own runtime actions, lifecycle state, emitted events, permissions,
 or persistence authority. Modules own business behavior and may call these

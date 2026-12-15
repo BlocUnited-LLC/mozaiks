@@ -21,10 +21,32 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# "square" is deliberately absent: it is a common English word (an image can
-# be square), so a word match would only produce false positives.
+# A fixed list: a processor missing from it is not caught, so review of the
+# exact head remains the guard for any other name (ADR 0029). Processors whose
+# names are ordinary words (square, paddle, a person's name) match only in
+# forms that point at the processor, such as its domain, package or product,
+# so a paddle board rental or a user called Mollie is not a hit.
+_PROCESSOR_WORDS = "|".join(
+    (
+        "stripe",
+        "paypal",
+        "braintree",
+        "adyen",
+        "razorpay",
+        "lemon ?squeezy",
+        "worldpay",
+        "klarna",
+        "gocardless",
+        r"checkout\.com",
+        r"authorize\.net",
+        "squareup",
+        "square,? inc",
+        r"paddle[ _.-]?(?:billing|checkout|js|com|api)",
+        r"mollie[ _.-]?(?:api|payments|com)",
+    )
+)
 PROCESSOR_NAME = re.compile(
-    r"(?<![a-z])(?:stripe|paypal|braintree|adyen|razorpay|mollie|paddle|lemon ?squeezy)(?![a-z])",
+    rf"(?<![a-z])(?:{_PROCESSOR_WORDS})(?![a-z])|@(?:paddle|mollie)/",
     re.IGNORECASE,
 )
 
@@ -110,6 +132,18 @@ def test_public_text_names_no_payment_processor() -> None:
         "Lemon Squeezy",
         "lemonsqueezy",
         "paddle_billing",
+        "Paddle Billing",
+        "paddle.com",
+        "@paddle/paddle-js",
+        "mollie_api",
+        "@mollie/api-client",
+        "Checkout.com",
+        "Authorize.Net",
+        "Worldpay",
+        "pay later with Klarna",
+        "GoCardless",
+        "squareup.com",
+        "Square, Inc.",
     ],
 )
 def test_processor_name_matches(text: str) -> None:
@@ -118,7 +152,17 @@ def test_processor_name_matches(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["pinstripe", "pinstripes", "a square image", "paddleboard", "MozaiksPay"],
+    [
+        "pinstripe",
+        "pinstripes",
+        "a square image",
+        "square up the corners",
+        "paddleboard",
+        "A kayak and paddle board rental shop",
+        "Mollie signs in as an admin",
+        "the checkout page",
+        "MozaiksPay",
+    ],
 )
 def test_processor_name_ignores_ordinary_words(text: str) -> None:
     assert not PROCESSOR_NAME.search(text), text

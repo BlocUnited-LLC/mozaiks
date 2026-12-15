@@ -423,7 +423,7 @@ The tool receives already-reasoned data and just persists/emits it.
 | EntitlementPort | generic contract for capability entitlement checks at module action dispatch time; default is no-op (non-SaaS apps unaffected) |
 | entitlement_gate | optional `ActionDef` field — capability_id the executor checks via `EntitlementPort` before dispatching the action |
 | subscriptions.yaml | SaaS-only plan catalog at `app/config/subscriptions.yaml` — declares plan_ids and the capability_ids each plan grants; loaded at startup and passed to `ConfiguredEntitlementAdapter` |
-| ConfiguredEntitlementAdapter | OSS `EntitlementPort` implementation that reads `app/config/subscriptions.yaml` and its assignment-store data alias; MozaiksPay fulfillment commands create or update assignment records through the runtime fulfillment path (ADR 0029); apps do not add their own payment providers or assignment writers |
+| ConfiguredEntitlementAdapter | OSS `EntitlementPort` implementation that reads `app/config/subscriptions.yaml` and its assignment-store data alias; MozaiksPay fulfillment commands create or update assignment records through the runtime fulfillment path (ADR 0029). The rule is that apps do not add their own payment providers or assignment writers; the self-managed `entitlement_dispatch` pack and non-MozaiksPay fulfillment sources still exist until that ADR's retirement work (WP3C) lands, so do not extend them |
 | app_backend_url | optional base URL of an external/generated backend for split deployments |
 | module | self-contained deterministic capability unit declared in an app workspace `modules/` root or a generated app bundle |
 | module.yaml | handler/action manifest — identity, capabilities, and action definitions; event declarations live in `events.yaml` |
@@ -456,8 +456,11 @@ without hosting their app on the mozaiks-app platform.
    `/api/mozaikspay/v1/` endpoints for subscription status, billing portal,
    checkout sessions, and token top-up.
 
-Apps, their users and this repository deal only with MozaiksPay; the payment
-processor it uses is an internal detail of the hosted service (ADR 0029).
+The rule (ADR 0029): apps and their users deal only with MozaiksPay, and the
+payment processor it uses is an internal detail of the hosted service.
+Processor-specific code paths that remain in this repository, such as a
+fulfillment source and factory prompt examples, are removed by that ADR's
+retirement work (WP3C); do not add new ones.
 
 ### What lives where
 
@@ -473,6 +476,9 @@ processor it uses is an internal detail of the hosted service (ADR 0029).
 
 - Do not add a payment-processor adapter, SDK or webhook handler to OSS or to
   generated apps. Every app that takes money uses MozaiksPay (ADR 0029).
+  Current: factory prompts, the `custom_payments_provider` alternative and the
+  `commerce` pack still describe an app-owned `services/adapters/payments/`
+  path; WP3C removes it. Until then, do not extend it.
 - Do not build credential issuance in OSS. It requires the hosted MozaiksPay
   service, which owns the payment-processor accounts.
 - Do not build a second wallet or subscription state store for self-hosted

@@ -61,13 +61,16 @@ or its DO-NOT-MOVE families.
 
 [ADR 0029](0029-deterministic-subscriptions.md) replaces the default-provider
 decision above. Every generated app that takes money uses MozaiksPay, selected
-by code from the money flows the owner approved. There is no provider choice
-and no self-managed path: the `entitlement_dispatch` override and "Default does
-not mean mandatory" are superseded.
+by code from the money flows the owner approved. The `entitlement_dispatch`
+override and "Default does not mean mandatory" are superseded. The decision
+takes effect with ADR 0029's WP3C: from then there is no provider choice and no
+self-managed path.
 
-- Current: the `entitlement_dispatch` pack and its tests still exist until ADR
-  0029's retirement work lands (WP3C). Contributors must not extend them.
+- Current: the `entitlement_dispatch` pack and its tests, and the
+  `custom_payments_provider` alternative in
+  `factory_app/build_context/AppGenerator/capability_directory.yaml`, still
+  exist until WP3C removes them. Contributors must not extend them.
 - `monetization_provider: mozaiks_pay` remains the provider id.
 - Provider replaceability now means replacing the payment processor inside the
-  hosted MozaiksPay service. Generated apps depend only on the MozaiksPay
-  contract.
+  hosted MozaiksPay service. From WP3C, generated apps depend only on the
+  MozaiksPay contract.

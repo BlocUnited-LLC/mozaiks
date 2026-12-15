@@ -400,8 +400,20 @@ jobs:
         # mozaiks_cli/ (ADR 0029, "Trust split"). On pull_request the checkout
         # is GitHub's merge commit, so HEAD^1 is the base branch tip and the
         # diff is exactly what the pull request adds to main. On push HEAD^1 is
-        # the previous main commit.
-        run: python scripts/check_subscription_trust_split.py --base HEAD^1
+        # the previous main commit. The check that runs is the base commit's
+        # copy, so a change cannot weaken the check that judges it; the head
+        # copy runs only while the base has no check yet. A step-level `if` or
+        # `continue-on-error` here, or on this job, defeats the check, and
+        # tests/test_subscription_trust_split.py refuses both.
+        run: |
+          check=scripts/check_subscription_trust_split.py
+          runner="$RUNNER_TEMP/check_subscription_trust_split.py"
+          if git cat-file -e "HEAD^1:$check" 2>/dev/null; then
+            git show "HEAD^1:$check" > "$runner"
+          else
+            cp "$check" "$runner"
+          fi
+          python "$runner" --base HEAD^1
 
       - name: Run ruff
         run: ruff check . --output-format=github

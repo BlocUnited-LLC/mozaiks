@@ -6,9 +6,15 @@
 # adds or changes them.
 #
 # Who reads this file:
-# - today: tests/test_subscription_policy_table.py (parse and shape only);
+# - today: tests only, tests/test_subscription_policy_table.py (parse and
+#   shape) and tests/test_user_facing_processor_names.py (naming); no runtime
+#   code reads it;
 # - planned (ADR 0029, implementation order): the runtime resolver and writer,
-#   the compiler and the conformance oracle, each reading the same rows.
+#   the compiler and the conformance oracle, each reading the same rows. The
+#   oracle parses this file itself and imports no runtime code.
+#
+# Rows with an owner_decision field are defaults the owner confirms
+# explicitly, with counsel where the field says so, before live sales.
 #
 # Rows whose flows are only one_time_sales or marketplace_payouts take effect
 # when that money flow ships; until then nothing reads them.
@@ -40,6 +46,10 @@ money:
     - {code: aud, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
   max_token_amount: 1000000000
   max_token_packs: 3
+  owner_decision: >-
+    The price bounds (100 to 1,000,000 cents per period), the largest token
+    amount and the three-pack limit are defaults added with this table; the
+    owner confirms them.
 
 intervals:
   rule: One billing interval per catalog, monthly or yearly.
@@ -80,26 +90,38 @@ windows:
     expires_at plus renewal_backstop_hours.
   beyond_past_due_limit: Any time that is not within_past_due_limit.
 
-# Rows are checked from the top; the first row that matches decides.
+# What the plan named on a record must be for an access row to match.
+plan_conditions:
+  any: Always, including when there is no record.
+  in_catalog: The record names a plan the app's catalog contains.
+  not_in_catalog: The record names a plan the app's catalog does not contain.
+
+# Each access row matches on three typed fields: status (a canonical status,
+# none for no record, or any for any record), plan (a plan_conditions name)
+# and window (a windows name). Rows are checked from the top; the first row
+# whose three fields all match decides.
 access_evaluation: first_match
 access:
   - id: access.no_record
     flows: [subscriptions]
     status: none
+    plan: any
     window: any
     access: default_plan
     rule: A customer with no subscription record uses the Free plan.
   - id: access.unknown_plan
     flows: [subscriptions]
     status: any
+    plan: not_in_catalog
     window: any
     access: default_plan
     rule: >-
-      A record naming a plan the catalog does not contain gives Free, and the
-      app logs an error.
+      A record naming a plan the catalog does not contain gives Free, whatever
+      its status, and the app logs an error.
   - id: access.active
     flows: [subscriptions]
     status: active
+    plan: in_catalog
     window: before_backstop_end
     access: record_plan
     rule: >-
@@ -110,6 +132,7 @@ access:
   - id: access.active_after_backstop
     flows: [subscriptions]
     status: active
+    plan: in_catalog
     window: after_backstop_end
     access: default_plan
     rule: >-
@@ -118,18 +141,21 @@ access:
   - id: access.trialing
     flows: [subscriptions]
     status: trialing
+    plan: in_catalog
     window: before_backstop_end
     access: record_plan
     rule: A trial gives its plan on the same terms as an active subscription.
   - id: access.trialing_after_backstop
     flows: [subscriptions]
     status: trialing
+    plan: in_catalog
     window: after_backstop_end
     access: default_plan
     rule: A trial with no renewal 72 hours after its end date falls back to Free.
   - id: access.past_due_within_limit
     flows: [subscriptions]
     status: past_due
+    plan: in_catalog
     window: within_past_due_limit
     access: record_plan
     rule: >-
@@ -139,30 +165,35 @@ access:
   - id: access.past_due_beyond_limit
     flows: [subscriptions]
     status: past_due
+    plan: in_catalog
     window: beyond_past_due_limit
     access: default_plan
     rule: After those 30 days, a past-due customer falls back to Free.
   - id: access.incomplete
     flows: [subscriptions]
     status: incomplete
+    plan: in_catalog
     window: any
     access: default_plan
     rule: A subscription whose first payment never succeeded gives nothing.
   - id: access.paused
     flows: [subscriptions]
     status: paused
+    plan: in_catalog
     window: any
     access: default_plan
     rule: A paused subscription gives nothing until it resumes.
   - id: access.cancelled
     flows: [subscriptions]
     status: cancelled
+    plan: in_catalog
     window: any
     access: default_plan
     rule: A cancelled subscription falls back to Free.
   - id: access.expired
     flows: [subscriptions]
     status: expired
+    plan: in_catalog
     window: any
     access: default_plan
     rule: An expired subscription falls back to Free.
@@ -186,16 +217,23 @@ resolution:
       ENTITLEMENT_UNAVAILABLE, never a 402.
   - id: resolve.reads_never_gated
     flows: [subscriptions]
-    rule: Viewing the records an app shows to everyone is never behind a paid plan.
+    rule: >-
+      The standard list and detail views of a module's own records, and the
+      MozaiksPay billing pages and other managed-service actions an app calls,
+      are never behind a paid plan. Only features the owner confirmed can be.
 
 writes:
   - id: writes.single_writer
     flows: [subscriptions, token_purchases, one_time_sales]
     rule: >-
-      Subscription records, token balances and order payments change only
-      through MozaiksPay messages to the app, pushed or pulled. App code and
-      generated code never write them. The one exception is deleting a
-      customer's billing data (lifecycle.subject_deletion).
+      Subscription records, paid token credits (paid periods and token packs)
+      and order payments change only through MozaiksPay messages to the app,
+      pushed or pulled. App code and generated code never write them, and
+      never write a token balance. The runtime itself makes exactly three
+      other billing writes: the debit for each metered AI use
+      (grants.metered_use_debited_once), the Free plan's monthly token grant
+      (grants.default_plan_monthly), and the deletion of a customer's billing
+      data (lifecycle.subject_deletion).
   - id: writes.state_by_revision
     flows: [subscriptions]
     rule: >-
@@ -274,23 +312,28 @@ plan_changes:
     rule: >-
       Moving between plans of the same rank, such as from a retired version to
       the current one, applies now with credit, like an upgrade.
+    owner_decision: Default added with this table; the owner confirms it.
 
 offers:
   - id: offer.self_serve
+    flows: [subscriptions]
     offer: self_serve
     purchasable: true
     rule: A priced paid tier that anyone signed in can buy.
   - id: offer.draft
+    flows: [subscriptions]
     offer: draft
     purchasable: false
     rule: A paid tier without a price. Nobody can buy it, and its features stay free.
   - id: offer.retired
+    flows: [subscriptions]
     offer: retired
     purchasable: false
     rule: >-
       A sold plan replaced by a newer version. Existing subscribers keep it and
       renew at its price; nobody new can buy it.
   - id: offer.contact_sales
+    flows: [subscriptions]
     offer: contact_sales
     purchasable: false
     rule: Hand-written catalogs only. Sold by arrangement, with no self-serve checkout.
@@ -322,22 +365,20 @@ lifecycle:
       No refund of the current period is the default; the owner and counsel
       confirm it before live sales.
   - id: lifecycle.app_stops_selling
-    flows: [subscriptions, one_time_sales]
-    triggers: [owner_stops_selling, app_deleted, hosting_ended, credential_revoked, required_plan_lapsed]
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    triggers:
+      - owner_stops_selling
+      - app_deleted
+      - app_suspended
+      - hosting_ended
+      - credential_revoked
+      - required_plan_lapsed
     rule: >-
-      When an app stops selling, every customer subscription is set to cancel
-      at the end of its current period, customers get a notice, and new
-      checkouts are refused (APP_NOT_SELLING).
-  - id: lifecycle.app_suspended_for_abuse
-    flows: [subscriptions, one_time_sales]
-    triggers: [app_suspended]
-    rule: >-
-      When Mozaiks suspends an app for abuse, customer subscriptions are
-      cancelled at once, with no automatic refund, and new checkouts are
-      refused (APP_NOT_SELLING).
-    owner_decision: >-
-      Default pending the owner and counsel; until confirmed, hosting applies
-      lifecycle.app_stops_selling instead.
+      When an app stops selling, including when Mozaiks suspends it, every
+      customer subscription is set to cancel at the end of its current period,
+      customers get a notice, and every new checkout is refused
+      (APP_NOT_SELLING): subscriptions, token packs, orders and marketplace
+      sales alike.
 
 orders:
   - id: orders.total_from_server
@@ -406,6 +447,7 @@ owner_share:
   - id: owner_share.available_after_settlement
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: An owner's or seller's share can be paid out only after the payment's funds have settled.
+    owner_decision: Default added with this table; the owner confirms it before live sales.
   - id: owner_share.refund_or_dispute_reverses
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
@@ -413,6 +455,9 @@ owner_share:
       all of it for a full refund, the same fraction rounded up to the cent for
       a partial one. A balance may go below zero, and payouts are refused while
       it is below zero.
+    owner_decision: >-
+      Default added with this table; the owner and counsel confirm it before
+      live sales.
 
 payouts:
   - id: payouts.onboarding_required

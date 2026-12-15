@@ -7,9 +7,10 @@ Status: accepted (implementation staged). The work lands in the order given in
 [policy table](#policy-table) take effect with the owner's sign-off, recorded
 on the pull request that adds or changes them.
 
-Every statement below is labelled. **Current** means verified in this
-repository at `95caf8e09`, cited by path and symbol. **Planned** names the work
-package (WP) that delivers it; nothing labelled Planned exists yet.
+The Decision and Rules sections state the target. A statement about the
+repository as it is today is marked **Current**: verified at `95caf8e09` and
+cited by path and symbol. Everything else is target state that does not exist
+yet; **Planned** names the work package (WP) that delivers it.
 
 ## Decision
 
@@ -110,19 +111,23 @@ Current:
   never improvises them. Planned: WP3C (factory prompts and chat), WP6b
   (hosted surfaces).
 - Current from this ADR's pull request: public docs, `README.md`, `CLAUDE.md`,
-  `AGENTS.md` and `CHANGELOG.md` name no payment processor, checked by
-  `tests/test_user_facing_processor_names.py`. The only docs region where a
-  processor may be named is [Legal and disclosure limits](#legal-and-disclosure-limits).
+  `AGENTS.md` and `CHANGELOG.md` name no payment processor from the fixed list
+  of names kept in `tests/test_user_facing_processor_names.py`. A name missing
+  from that list is not caught, so review of the exact head remains the guard
+  for any other processor. The only docs region where a processor may be named
+  is [Legal and disclosure limits](#legal-and-disclosure-limits).
 
 ### The selling switch: `money_flows`
 
 - `money_flows` is a closed list the owner approves on the concept card. It
   replaces `MONETIZATION_ENABLED`, so one process can build selling and
   non-selling apps side by side. An empty list means the app takes no money.
+  Planned: WP3C.
 - The list is staged: a value enters the enum only in the pull request that
   makes it work end to end. `subscriptions` and `token_purchases` enter in
   WP3C, `one_time_sales` in WP6c and `marketplace_payouts` in WP8. Until then a
   wanted flow is recorded as not available, and the concept card says so.
+  Planned: WP3C, WP6c, WP8.
 - Each value maps to exactly one set of compiled outputs. Planned: WP3C.
 
 ### The entry outcome
@@ -134,9 +139,9 @@ Current:
   WP3E.
 - It is factory-only: generated-workflow validation refuses it
   (`ENTRY_OUTCOME_FACTORY_ONLY`). It does not replace AG2 execution; when the
-  function does not end the run, the AG2 run proceeds unchanged. A `run_when`
-  condition on sequence steps was rejected because it breaks required
-  dependencies.
+  function does not end the run, the AG2 run proceeds unchanged. Planned:
+  WP3E. A `run_when` condition on sequence steps was rejected because it breaks
+  required dependencies.
 
 ### What a model may decide
 
@@ -144,6 +149,7 @@ Current:
   tier of `free`, `basic`, `plus`, `pro` or `premium` that unlocks it, plus an
   AI-usage proposal and closed unsupported needs. Every field has a default.
   It may propose at most three paid tiers; the owner may add a fourth.
+  Planned: WP3C.
 - The owner types every amount: prices, currency, interval, token allowances
   and packs. No model writes an amount, a plan id, a capability id, a gate or
   any customer-facing text about payments. Planned: WP3C.
@@ -211,15 +217,27 @@ above that decides who gets access, what is granted, how plans change, how
 money is split and what happens when things end, one plain-language row at a
 time, with the few typed fields code will read. It names no processor.
 
-- Current: only `tests/test_subscription_policy_table.py` reads it, for parse
-  and shape. It is not packaged and no runtime code reads it.
+- Current: only tests read it: `tests/test_subscription_policy_table.py` for
+  parse, shape and first-match reachability of the access rows, and
+  `tests/test_user_facing_processor_names.py` for naming. It is not packaged
+  and no runtime code reads it.
 - Planned: a strict loader (`policy_spec.py`, WP3) reads it, and packaging
-  includes it then. The resolver (WP3), the fulfillment writer (WP4), the
-  compiler (WP3C) and the conformance oracle (WP4, WP5) read the same rows.
-- Rows whose flows are only `one_time_sales` or `marketplace_payouts` take
-  effect when that flow ships.
+  includes it then. The resolver (WP3), the fulfillment writer (WP4) and the
+  compiler (WP3C) read the rows through that loader. The conformance oracle
+  (WP4, WP5) parses the table itself and imports no runtime code, including
+  `policy_spec.py`, so the oracle never shares an interpretation of a row with
+  the code it judges.
+- Every row names the money flows it applies to. Rows whose flows are only
+  `one_time_sales` or `marketplace_payouts` take effect when that flow ships.
 - The owner signs the rows off on the pull request that adds or changes them.
-  Rows marked `owner_decision` are defaults pending the owner and counsel.
+  Rows (and the `money` bounds) marked `owner_decision` are defaults the owner
+  confirms explicitly before live sales, with counsel where the row says so.
+  Rows added beyond the agreed design carry `owner_decision`.
+- Proposed, not in the table: cancelling customer subscriptions at once, with
+  no automatic refund, when Mozaiks suspends an app for abuse. Until the owner
+  and counsel confirm it, suspension follows `lifecycle.app_stops_selling`
+  (cancel at period end). Confirming it adds its own row in a protected pull
+  request.
 - The table is protected: see [Trust split](#trust-split).
 
 ## Trust split
@@ -228,7 +246,10 @@ The rules that judge subscription behaviour must not change in the same pull
 request as the code they judge. Current from this ADR's pull request:
 `scripts/check_subscription_trust_split.py` runs in the required `lint` job
 (`.github/workflows/ci.yml`, step "Subscription trust split") and refuses a
-change that touches both groups.
+change that touches both groups. The step runs the base commit's copy of the
+check (`git show HEAD^1:scripts/check_subscription_trust_split.py`), so a pull
+request that edits the check is judged by the version already on `main`; the
+head copy runs only while the base has none, which is this ADR's pull request.
 
 - **Protected set:** `mozaiksai/core/subscriptions/policy_table.yaml`,
   `mozaiksai/core/subscriptions/conformance/oracle.py`,
@@ -242,16 +263,27 @@ change that touches both groups.
 - The check diffs the head against its merge base with the base branch, with
   rename detection off, so both sides of a rename count. It fails closed (exit
   2) when git cannot answer.
+- Because the base copy judges each change, a new protected path takes effect
+  only once the pull request that adds it to the check has merged. Until then
+  the check on `main` still counts that path as runtime code, so the path is
+  added to the check before any file is created at it.
 
 A protected change lands first, in a pull request with no runtime code; the
 runtime change lands after it. So that this order never leaves CI red in
 between (Planned, from WP3C):
 
 - Goldens live under `tests/goldens/subscriptions/<compiler_id>/`. Scenario
-  classes and table rows carry the money flows they apply to.
+  classes and table rows carry the money flows they apply to (every table row
+  already does).
 - Binding tests run only the entries whose `compiler_id` equals the runtime's
   declared `COMPILER_ID` and whose flows the runtime declares supported. They
   fail when no golden exists for the declared id.
+- Any runtime change that alters compiled output (the compiler, pack
+  templates or serialization) bumps `COMPILER_ID`.
+- Goldens for the currently declared `compiler_id` are never edited in place.
+  New output lands first as goldens under the next id, in a protected-only
+  pull request; the runtime pull request that bumps `COMPILER_ID` then
+  switches them on.
 - A protected pull request therefore lands next-version goldens, rows or
   scenarios that stay skipped until the runtime pull request switches them on.
   The next protected-only pull request deletes the goldens of the old version.
@@ -260,9 +292,21 @@ between (Planned, from WP3C):
   and `mozaiksai/core/subscriptions/conformance/__init__.py`.
 - A compiler change that alters a golden's `terms_fingerprint` must name an ADR.
 
-Residual risk: a pull request can still edit the CI step itself together with
-runtime code, because `.github/workflows/ci.yml` is not protected. A test checks
-that the step exists, and review of the exact head is the last guard.
+Residual risk. These are not protected, and review of the exact head is the
+last guard for each:
+
+- `.github/workflows/ci.yml`: a pull request can remove the step, make it
+  non-failing or switch it back to the head copy together with runtime code.
+  `tests/test_subscription_trust_split.py` refuses those edits (the exact step
+  body, no `if` or `continue-on-error` on the step or the `lint` job), but the
+  same pull request can edit that test too, so the test is a tripwire, not a
+  stop. Making the check unbypassable needs a separately required check that
+  runs from the base branch, which is a branch-protection change for the
+  owner.
+- The binding tests outside `tests/goldens/subscriptions/` and the planned
+  `policy_spec.py` loader are runtime-side, so a runtime pull request can
+  change how the runtime reads a row. The oracle stays independent because it
+  imports neither.
 
 ## Legal and disclosure limits
 
@@ -276,8 +320,9 @@ path only, never by directory:
   (Planned: WP6b).
 - Terms of service.
 - Payout setup, where a payee accepts the payment processor's terms.
-- The processor's own hosted pages and card statements, which MozaiksPay does
-  not control.
+- The processor's own hosted payment pages, which MozaiksPay does not control.
+  The business name on customers' card statements is not exempt: the owner
+  sets it to MozaiksPay in the processor account (an owner decision).
 - Public git history and earlier pull request text, which stay discoverable.
 
 Seller of record, tax and payout terms are decided by the owner with counsel
@@ -446,12 +491,16 @@ service.
 Current, in this ADR's pull request:
 
 - `tests/test_subscription_policy_table.py`: the table parses with a loader
-  that refuses duplicate keys, and its rows are complete and consistent.
+  that refuses duplicate keys; its rows are complete and consistent; every row
+  names its flows; under first-match every input finds an access row and every
+  access row decides some input; every flow has the stop-selling row.
 - `tests/test_subscription_trust_split.py`: the classification matrix, real
-  merge commits checked with the exact CI command line, and the CI step's
-  presence.
-- `tests/test_user_facing_processor_names.py`: no processor name in public
-  Markdown, the reference prompts or the table, outside the legal section above.
+  merge commits checked with the exact CI step body, a change that weakens the
+  check itself refused by the base copy, and the step's exact body with no
+  `if` or `continue-on-error`.
+- `tests/test_user_facing_processor_names.py`: no listed processor name in
+  public Markdown, the reference prompts or the table, outside the legal
+  section above.
 - `web_shell/tests/traversalScenarios.test.js`: the reference build prompts
   load through the strict scenario loader.
 
