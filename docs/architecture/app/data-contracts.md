@@ -25,6 +25,28 @@ Module collections read BSON datetimes as timezone-aware UTC values, including
 timestamps inside nested objects. Compare them with an aware clock such as
 `datetime.now(timezone.utc)`. The setting is local to the module collection.
 
+For a conditional edit, include the expected version and any content or state
+conditions in the atomic update filter. A zero `matched_count` means the
+condition failed. A matched write can leave the data unchanged. Return the
+persisted record to the client, including its stored version.
+
+BSON stores dates to the millisecond. A fresh Python clock value can differ
+from the reread value even after a successful write. When `updated_at` serves
+as a version, use `next_record_timestamp(stored["updated_at"])` from
+`mozaiksai.core.runtime.persistence` for the new value. Pass the current
+database value to this helper. Keep the client's expected version in the
+filter. Even two edits in the same millisecond must have distinct versions.
+AppGenerator flags direct equality checks against a newly written raw
+datetime in custom repositories and returns the location to the service owner.
+
+When items can only be appended and share a hard limit, the list itself can
+own the total. Declare a unique index on the scoped list identity and position.
+Compute the sum and maximum position together in a scoped aggregation across
+the full list. Check the limit before inserting at the next position. If a
+competing insert wins that position, recompute both values and check capacity
+again before a bounded retry. Preserve other uniqueness errors. Changes to
+existing items require separate concurrency controls.
+
 Use the declared collection `name` for `collection_name`; an explicit declared
 `entity` resolves to the same collection and ownership policy. Unknown references
 fail closed when a data contract is loaded. Generated durable data declares

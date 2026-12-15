@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 CANONICAL_WRITE_OPERATIONS = ("create", "update", "delete")
@@ -51,6 +52,14 @@ def record_id_field(collection: Mapping[str, Any], names: list[str]) -> str:
         if candidate in names and candidate != collection.get("owner_field"):
             return candidate
     return "_id"
+
+
+def next_record_timestamp(previous: datetime) -> datetime:
+    """Advance a stored UTC version even for two writes in one BSON millisecond."""
+    if previous.utcoffset() is None:
+        raise ValueError("A stored record version must be timezone-aware")
+    candidate = max(datetime.now(UTC), previous.astimezone(UTC) + timedelta(milliseconds=1))
+    return candidate.replace(microsecond=candidate.microsecond // 1000 * 1000)
 
 
 def is_managed_timestamp(field: Mapping[str, Any]) -> bool:
