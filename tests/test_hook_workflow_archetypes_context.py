@@ -109,6 +109,43 @@ class TestHooksYamlRegistration:
 # Functional injection tests
 # ---------------------------------------------------------------------------
 
+def test_planner_sees_both_features_but_only_assigned_trigger_guides_worker():
+    from factory_app.workflows.AgentGenerator.tools.hook_ai_pack_archetype_context import (
+        inject_ai_pack_archetype_context,
+    )
+
+    context = _worker_context("proposals-review-workflow")
+    surfaces = context["design_surface_map"]["surfaces"]
+    surfaces.extend(_worker_context("invoices-extraction-workflow")["design_surface_map"]["surfaces"])
+    planner = _FakeAgent("PatternAgent", context)
+    inject_ai_pack_archetype_context(planner, [])
+    assert "proposals-review-workflow" in planner.system_message
+    assert "invoices-extraction-workflow" in planner.system_message
+
+    def render():
+        worker = _FakeAgent("WorkflowBundleBuilderAgent", context)
+        inject_ai_pack_archetype_context(worker, [])
+        _run_hook(worker)
+        return worker.system_message
+
+    context["current_task"]["design_surface_id"] = surfaces[0]["surface_id"]
+    prompt = render()
+    assert "proposals-review-workflow" in prompt and "ai_review" in prompt
+    assert "invoices-extraction-workflow" not in prompt and "ai_extraction" not in prompt
+    assert "result_write_plans" in prompt and "record_review_result" not in prompt
+
+    # An explicit surface mismatch or ambiguous name must never impose a sibling's roster.
+    context["current_task"]["design_surface_id"] = surfaces[1]["surface_id"]
+    prompt = render()
+    assert "[WORKFLOW ARCHETYPE]" not in prompt and "Assigned workflow trigger" not in prompt
+    assert "result_write_plans" in prompt
+    context["current_task"]["design_surface_id"] = None
+    surfaces[1]["workflow_triggers"].append("proposals-review-workflow")
+    assert "[WORKFLOW ARCHETYPE]" not in render()
+    context["current_task"]["name"] = "CustomProposalCoach"
+    assert "Assigned workflow trigger" not in render()
+
+
 class TestInjectWorkflowArchetypesContext:
     def test_injects_for_review_workflow(self):
         agent = _FakeAgent(

@@ -69,6 +69,31 @@ through an AG2 Network task channel.
 `trigger_agent` names the agent turn after which the source path is expected to
 exist; it is not a planner by itself.
 
+### Binding response identity
+
+A v1 batch whose response schema has its own identifying fields may declare
+`worker.response_identity`. For example, a review worker can copy the
+assigned document and revision into its existing response schema.
+
+```yaml
+response_identity:
+  - {task_field: document, response_field: document_id}
+  - {task_field: revision, response_field: revision, optional: true}
+```
+
+Each response field must be distinct. Use top-level names and exact nonempty
+strings or integers. An optional binding skips an absent task field. At least
+one binding must apply when the list is nonempty. The task envelope carries
+the field mapping and declared dependency outputs without AG2 lifecycle events.
+The text brief appears once unless the prompt field itself is bound. Exact
+mirrors reference the envelope. Separate system prompt templates and hooks
+still control their own content.
+
+The runtime checks every binding before releasing dependent tasks. A mismatch uses the
+existing retry policy. Task IDs, ownership and checkpoint evidence remain
+runtime responsibilities. Changing the bindings invalidates recovery against
+an earlier batch. Omitting the list preserves existing prompts and fingerprints.
+
 ### Decomposition Conveyors
 
 For the common case where YAML should declare only the static conveyor contract,

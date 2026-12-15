@@ -9,15 +9,9 @@ higher-level workflow archetypes that define:
   - Per-archetype hard constraints (workflow_startup_mode, result action contract, forbidden operations)
   - Orchestrator defaults (human_in_the_loop, max_turns, workflow_startup_mode)
 
-The worker's current_task is a WorkflowInPack item. That model forbids extra
-fields, so it never carries a capability_id; the capability id lives on the
-design surface the workflow implements. PatternAgent names each AI-native pack
-workflow `_to_pascal(capability_id)` (hook_ai_pack_archetype_context), and the
-worker receives design_surface_map through its task-batch context fields, so
-this hook finds the declared workflow surface whose trigger maps to the task's
-name and injects the matching archetype from workflow_archetypes.yaml as
-[WORKFLOW ARCHETYPE: <name>], so the agent has the full agent sequence and
-behavioral constraints, not just the AG2 pattern topology.
+The worker and callback hooks share one trigger match. An explicit reviewed
+surface id restricts the lookup. Unmatched and ambiguous assignments keep
+the general guidance and can author custom agents.
 
 No-ops for non-AI-native workflows.
 """
@@ -30,6 +24,10 @@ from typing import Any
 import yaml
 
 from factory_app.workflows._shared.hook_utils import workflow_context_path
+from factory_app.workflows.AgentGenerator.tools.hook_ai_pack_archetype_context import (
+    _detect_ai_workflow_surfaces,
+    task_ai_surface,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 
 logger = logging.getLogger(__name__)
@@ -37,12 +35,6 @@ logger = logging.getLogger(__name__)
 _WORKFLOW_ARCHETYPES_PATH = workflow_context_path("AppGenerator", "workflow_archetypes.yaml")
 
 _HEADER_PREFIX = "[WORKFLOW ARCHETYPE]"
-
-_SUFFIX_TO_ARCHETYPE = {
-    "-review-workflow": "ai_review",
-    "-analysis-workflow": "ai_analysis",
-    "-extraction-workflow": "ai_extraction",
-}
 
 
 def _load_archetypes() -> dict[str, Any]:
@@ -53,49 +45,6 @@ def _load_archetypes() -> dict[str, Any]:
     except Exception as exc:
         logger.warning("[hook_workflow_archetypes_context] Failed to load workflow_archetypes.yaml: %s", exc)
         return {}
-
-
-def _to_pascal(capability_id: str) -> str:
-    """The workflow name PatternAgent is told to use for an AI-native capability id.
-
-    Mirrors hook_ai_pack_archetype_context._to_pascal, which instructs PatternAgent
-    `workflow_name={_to_pascal(cap_id)}` for exactly these workflows.
-    """
-    return "".join(part.capitalize() for part in capability_id.split("-"))
-
-
-def _declared_workflow_triggers(design_surface_map: Any) -> list[str]:
-    if not isinstance(design_surface_map, dict):
-        return []
-    triggers: list[str] = []
-    for surface in design_surface_map.get("surfaces") or []:
-        if not isinstance(surface, dict) or surface.get("surface_kind") != "workflow":
-            continue
-        triggers.extend(str(t or "").strip() for t in surface.get("workflow_triggers") or [])
-    return [t for t in triggers if t]
-
-
-def _detect_archetype_name(context_variables: Any) -> str | None:
-    """Return the archetype for the current task when it implements a declared AI-native surface."""
-    # No live container exposes `.data` (#300 renamed the bridge's store), and
-    # every one freezes reads, so read through `get` and detach before type-testing.
-    getter = getattr(context_variables, "get", None)
-    if not callable(getter):
-        return None
-    current_task = detach(getter("current_task"))
-    if not isinstance(current_task, dict):
-        return None
-    workflow_name = str(current_task.get("name") or "").strip()
-    if not workflow_name:
-        return None
-
-    for capability_id in _declared_workflow_triggers(detach(getter("design_surface_map"))):
-        if _to_pascal(capability_id) != workflow_name:
-            continue
-        for suffix, archetype_name in _SUFFIX_TO_ARCHETYPE.items():
-            if capability_id.endswith(suffix):
-                return archetype_name
-    return None
 
 
 def _render_archetype_section(name: str, archetype: dict[str, Any]) -> str:
@@ -128,7 +77,7 @@ def _render_archetype_section(name: str, archetype: dict[str, Any]) -> str:
 
     canon_seq = archetype.get("canonical_agent_sequence") or []
     if canon_seq:
-        lines.append("CANONICAL AGENT SEQUENCE (follow exactly):")
+        lines.append("CANONICAL AGENT SEQUENCE (use the exact result agent and fields from result_write_plans when present):")
         for entry in canon_seq:
             if isinstance(entry, dict):
                 for agent_name, agent_spec in entry.items():
@@ -211,8 +160,8 @@ def inject_workflow_archetypes_context(
         return
 
     context_variables = getattr(agent, "context_variables", None)
-    archetype_name = _detect_archetype_name(context_variables)
-    if not archetype_name:
+    surface = task_ai_surface(context_variables, _detect_ai_workflow_surfaces(context_variables))
+    if not surface:
         getter = getattr(context_variables, "get", None)
         task = detach(getter("current_task")) if callable(getter) else None
         logger.info(
@@ -222,6 +171,7 @@ def inject_workflow_archetypes_context(
         )
         return
 
+    archetype_name = surface["archetype"]
     archetypes = _load_archetypes()
     archetype = archetypes.get(archetype_name)
     if not isinstance(archetype, dict):
