@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
@@ -142,6 +143,24 @@ def test_service_agent_treats_runtime_persistence_as_ownership_boundary() -> Non
     assert "no implicit admin or cross-owner bypass" in block
     assert "Do not access raw Mongo collections" in block
     assert "must not import or call `get_mongo_client()`" in block
+
+
+def test_service_agent_gets_the_injected_query_contract_and_runtime_write_semantics() -> None:
+    from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+        _build_file_contracts_body,
+    )
+
+    contracts = yaml.safe_load(_read(APPGEN_CATALOGS / "file_contracts.yaml"))
+    agent = SimpleNamespace(name="ServiceAgent", context_variables={"current_build_task": {
+        "capability_pack_id": "tasks", "owned_paths": ["modules/tasks/backend/repo.py"],
+    }})
+    prompt = _build_file_contracts_body(agent, contracts)
+    constraints = "\n".join(contracts["task_contracts"]["module_contract"]["hard_constraints"])
+    for guidance in (prompt, _agent_block("ServiceAgent"), constraints):
+        assert "app_id" in guidance and "await collection.find_one({})" in guidance
+    assert "insert_one stamps app_id" in prompt
+    assert "runtime prepends the scoped match" in prompt
+    assert "re-read by stable record key" in prompt
 
 
 def test_service_agent_distinguishes_final_inventory_from_model_source() -> None:

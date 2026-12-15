@@ -1546,7 +1546,10 @@ def validate_workflow_integration_contract(
             "workflow_count": 0,
         }
 
+    from factory_app.workflows.AppGenerator.tools.page_workflow import validate_page_workflows
+
     wiring, failed_tests = _collect_workflow_integration_wiring(generated_files)
+    failed_tests.extend(validate_page_workflows(generated_files, metadata["workflows"]))
     workflow_capabilities = wiring["workflow_capabilities"]
     declared_events = wiring["declared_events"]
     action_emits = wiring["action_emits"]
@@ -1630,12 +1633,14 @@ def validate_workflow_integration_contract(
         capability_id = str(workflow.get("capability_id") or "").strip()
         if not workflow_name or not capability_id:
             continue
+        page_owner = (workflow.get("page_input") or {}).get("module_id")
         matching_capability = next(
             (
                 capability
                 for capability in workflow_capabilities
                 if capability["capability_id"] == capability_id
                 and capability["target"] == workflow_name
+                and (not page_owner or capability["module_id"] == page_owner)
             ),
             None,
         )
@@ -1643,7 +1648,8 @@ def validate_workflow_integration_contract(
             failed_tests.append(
                 {
                     "test": "workflow_capability_declared",
-                    "path": assigned_module_path(capability_id, workflow_name, "module.yaml"),
+                    "path": (f"modules/{page_owner}/module.yaml" if page_owner
+                             else assigned_module_path(capability_id, workflow_name, "module.yaml")),
                     "error": (
                         f"Workflow {workflow_name!r} must be declared as a module workflow capability "
                         f"with capability_id {capability_id!r}."

@@ -1568,7 +1568,8 @@ models:
         description: >
           Controls whether an empty workflow chat starts immediately. Use auto_start
           for user-reachable workflow sessions and sequence handoffs, including
-          UserDriven workflows reached after a transition. Use wait_for_user only
+          UserDriven workflows reached after a transition or launched with
+          selected record fields by a page action. Use wait_for_user only
           for an intentionally blank chat. Use none only for BackendOnly workflows.
       handoff_style:
         type: union

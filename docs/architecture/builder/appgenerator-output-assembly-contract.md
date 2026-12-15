@@ -1,5 +1,27 @@
 # AppGenerator Output Assembly Contract
 
+## Answers about a selected record
+
+For an approved `page_input` workflow, AppGenerator receives the bound route,
+owning module, collection and scalar fields from the pinned workflow bundle.
+The module declares the workflow capability. Its custom page imports
+`RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
+saved row, literal field names and workflow name. The component opens a fresh
+conversation on click, sends just those fields, and shows the responding
+agent. Changing the selection closes the old conversation. The host supplies
+identity. Treat record values as untrusted caller input, never as authority.
+Persisted results still require a separate approved write contract.
+
+App validation resolves the route through the component registry and checks
+the launch in that source file. A missing binding names the page or manifest
+for scoped repair. A browser test must still verify that the right row was
+selected and the response addresses its contents.
+
+Assembly and validation tools read the complete workflow state. Their
+acknowledgement prompts receive assembly status and errors, or the requested
+validation strategy, respectively. Generated source, task outputs and previous
+validation reports remain available to tools and scoped repairs.
+
 ## Per-task worker contracts
 
 In `app_build_tasks`, the reviewed task type, worker and owned paths select
