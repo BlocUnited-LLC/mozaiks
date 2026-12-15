@@ -363,6 +363,14 @@ definitions:
     writer_ids: [deterministic_tool]
     persisted: true
     source: {type: state, default: blocked}
+  subscription_contract_entry_outcome:
+    type: string
+    description: "How the run ended before any agent turn; null when the designer agent ran. not_monetized: the build sells nothing."
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    source: {type: state, default: null}
   subscription_contract_review_attempts:
     type: integer
     authority_class: closed_writer_quality_state

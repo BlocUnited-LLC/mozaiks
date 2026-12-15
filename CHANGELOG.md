@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Builds with monetization off (the default) no longer ask the plans-and-pricing
+  agent anything. The "this app sells no subscription" result is recorded from
+  code before any agent runs, so this step can no longer fail on a malformed model
+  reply. Guided builds also no longer show a Subscription Plan Review card for an
+  app that sells nothing. Builds with monetization on, and subscription revisions,
+  run the agent as before.
+  [How the Factory builds your app](docs/getting-started/how-the-factory-builds-your-app.md).
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.
   On December 12, 2026, one project reported a 20-request daily limit for
@@ -543,6 +550,11 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- Factory workflows can declare `entry_outcome` in `orchestrator.yaml`: a
+  function that runs once before any agent and can complete the run from code
+  when there is nothing for the agents to decide. Generated workflows cannot
+  declare it; validation refuses it with `ENTRY_OUTCOME_FACTORY_ONLY`.
+  [Workflow Authoring Contracts](docs/architecture/workflows/workflow-authoring-contracts.md).
 - A new guide, "How the Factory builds your app", follows an app through each
   Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can

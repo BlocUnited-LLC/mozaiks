@@ -47,7 +47,9 @@ OSS subscription runtime.
 2. `AppGenerator.AppPlanAgent` resolves the final core `revenue_model` and optional
    `monetization_plan`.
 3. `SubscriptionContractDesigner` decides whether `contract_required=true`.
-   The concept's answer has precedence where it is specific: when monetization
+   When monetization is off for the build (the default), this step records from
+   code that the app sells nothing (`contract_required=false`); no agent runs
+   and there is nothing to approve. The concept's answer has precedence where it is specific: when monetization
    is enabled and `concept_blueprint.monetization_intent` records
    `monetized=true` and `subscription_contract_likely=true`, the contract is
    required. The save tool refuses a contradicting `contract_required=false`

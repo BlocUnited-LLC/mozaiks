@@ -238,6 +238,14 @@ def validate_generated_workflow_bundle(request: GeneratedWorkflowValidationReque
     for name, files in sorted(grouped.items()):
         try:
             config = _parse_workflow(name, files)
+            if config.get("entry_outcome") is not None:
+                # Inherited default workflows are parsed in _validate_registry, not here.
+                diagnostics.append(_issue(
+                    "ENTRY_OUTCOME_FACTORY_ONLY",
+                    "entry_outcome is reserved for Factory workflows; generated workflows cannot "
+                    "finish a run from code before their agents run",
+                    f"workflows/{name}/orchestrator.yaml",
+                ))
             for error in _validate_workflow(name, files, config):
                 diagnostics.append(_issue("workflow_implementation_invalid", error, f"workflows/{name}"))
             configs[name] = config
