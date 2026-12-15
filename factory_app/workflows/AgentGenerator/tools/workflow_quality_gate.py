@@ -1235,13 +1235,15 @@ def merge_workflow_bundle_repair_results(context_variables: Any | None = None) -
         for value in repair_entries.values()
         if str(value.get("workflow_name") or "").strip()
     }
+    # The repair batch contains only failed workflows. Page inputs belong to
+    # the full plan, validated after the original specs are restored below.
     expected_names = {
-        str(spec.get("name") or "").strip()
-        for spec in expected_workflows_from_context(context_variables)
-        if str(spec.get("name") or "").strip()
+        _workflow_spec_name(spec)
+        for spec in _context_get(context_variables, "workflows_spec", [])
+        if isinstance(spec, dict)
     }
-    if not repair_names or not expected_names.issubset(repair_names):
-        raise ValueError("workflow bundle repair results must include every requested workflow")
+    if not repair_names or repair_names != expected_names:
+        raise ValueError("workflow bundle repair results must match the requested workflows")
     merged: dict[str, Any] = {}
     for key, value in base_results.items():
         if not isinstance(key, str) or key.startswith("_"):

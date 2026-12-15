@@ -26,6 +26,8 @@ from factory_app.workflows.AgentGenerator.tools.pattern_selection import (
 from factory_app.workflows.AgentGenerator.tools.workflow_quality_gate import (
     expected_workflows_from_context,
     materialize_bundle_entries,
+    merge_workflow_bundle_repair_results,
+    prepare_workflow_bundle_repair,
     run_workflow_bundle_quality_gate,
 )
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
@@ -69,9 +71,19 @@ def selection():
     }]}
 
 
-def reviewed():
+def test_page_request_rejects_a_different_review_even_when_fields_match():
+    ctx = design()
+    ctx.set("design_docs_artifact_version_id", "requested")
+    ctx.set("design_docs_artifact", {"_id": "unrelated"})
+    with pytest.raises(ValueError, match="same reviewed DesignDocs"):
+        page_requests(selection()["workflows"], ctx)
+    ctx.set("design_docs_build_artifact", {"_id": "requested"})
+    assert page_requests(selection()["workflows"], ctx)[FLOW]["page_input"] == PAGE
+
+
+def reviewed(plan=None):
     context = design()
-    result = pattern_selection(PatternSelection=selection(), context_variables=context)
+    result = pattern_selection(PatternSelection=plan or selection(), context_variables=context)
     assert result["outcome"] == "selected", result
     plan = detach(context.get("PatternSelection"))
     context.set("workflow_plan_review", {
@@ -111,9 +123,49 @@ def documents(*, event=False):
 
 
 def bundle(docs):
-    return {"workflow_name": FLOW, "files": [
+    return {"workflow_name": docs["orchestrator.yaml"]["workflow_name"], "files": [
         {"filename": name, "content": yaml.safe_dump(value)} for name, value in docs.items()
     ]}
+
+
+def test_scoped_repair_restores_untouched_page_workflow_before_checking_all_inputs():
+    plan = selection()
+    plan["is_multi_workflow"] = True
+    plan["workflows"].append({
+        **plan["workflows"][0], "name": "Summarize", "role": "supporting", "design_surface_id": None,
+        "description": "Summarize notes.", "initial_message": "Summarize the notes.",
+    })
+    context = reviewed(plan)
+    original = detach(context.get("workflows_spec"))
+    comparison = bundle(documents())
+    docs = documents()
+    docs["orchestrator.yaml"]["workflow_name"] = "Summarize"
+    summary = bundle(docs)
+    del docs["ui_config.yaml"]
+    broken = bundle(docs)
+    context.set("workflow_bundle_results", {FLOW: comparison, "Summarize": broken})
+    entries = [comparison, broken]
+    gate = run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=context)
+    repair = prepare_workflow_bundle_repair(quality_gate=gate, bundle_entries=entries, context_variables=context)
+    assert repair["failed_workflows"] == ["Summarize"]
+    assert [item["name"] for item in context.get("workflows_spec")] == ["Summarize"]
+
+    context.set("workflow_bundle_results", {"Summarize": summary, FLOW: {"workflow_name": FLOW, "files": []}})
+    with pytest.raises(ValueError, match="repair results must match"):
+        merge_workflow_bundle_repair_results(context)
+
+    context.set("workflow_bundle_results", {"Summarize": summary})
+    assert merge_workflow_bundle_repair_results(context)["repaired_workflows"] == ["Summarize"]
+    merged = detach(context.get("workflow_bundle_results"))
+    assert merged[FLOW] == comparison and merged["Summarize"] == summary
+    assert detach(context.get("workflows_spec")) == original
+    entries = [merged[FLOW], merged["Summarize"]]
+    assert run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=context)["passed"]
+    assert expected_workflows_from_context(context)[0]["page_input"] == PAGE
+
+    context.set("workflows_spec", original[1:])
+    with pytest.raises(ValueError, match="Assign page_input surface 'comparison'"):
+        expected_workflows_from_context(context)
 
 
 @pytest.mark.asyncio

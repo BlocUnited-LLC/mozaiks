@@ -33,6 +33,10 @@ def page_requests(workflows: list[dict[str, Any]], context: Any) -> dict[str, di
     for surface in (surface_map or {}).get("surfaces", []):
         if surface.get("page_input") is None:
             continue
+        pin = context.get("design_docs_artifact_version_id")
+        record = context.get("design_docs_build_artifact") or context.get("design_docs_artifact")
+        if pin and (not record or record.get("_id") != pin):
+            raise ValueError("Page inputs require the same reviewed DesignDocs artifact as this build")
         key = surface["surface_id"]
         matches = [item for item in workflows if item.get("design_surface_id") == key]
         if len(matches) != 1:

@@ -86,6 +86,17 @@ the approved collection in `data_contract`. The worker receives only the selecte
 names and types in its brief. Workflow review records the route, module,
 collection and fields so a later change requires a new review.
 
+AgentGenerator loads the same runtime-only review records as AppGenerator.
+An exact-build review takes priority over the current design. A supplied
+version must match before a selected-record request can be approved. Batch
+workers verify the reviewed write rules and selected packs before generation.
+Scoped repair checks only the requested workflow names while merging. It
+restores the full plan before checking every page binding again.
+
+The review card shows those inputs before approval. The workflow diagram
+opens on demand, keeping the same decisions available when its renderer
+is offline.
+
 The page action starts a `UserDriven` workflow with `launch_behavior: auto_start`.
 Factory declares those fields as caller-supplied state and binds them to the
 initial agent. No other field may accept caller input on that workflow. The
