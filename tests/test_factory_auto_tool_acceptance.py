@@ -410,6 +410,8 @@ async def test_typed_interview_readiness_reaches_chat_and_routes_through_auto_to
     _, registry = _so.load_workflow_structured_outputs(workflow)
     pattern = _PatternContext()
     pattern.data.update(interview_outcome="blocked", interview_attempts=0)
+    if workflow == "ValueEngine":
+        pattern.data["interview_input_received"] = True
     # Sufficient brand evidence must not override a pending typed decision.
     pattern.data["value_manifest"] = {"brand_intent": {
         "style_summary": "Navy and coral, DM Sans, compact spacing", "appearance_hint": "dark",

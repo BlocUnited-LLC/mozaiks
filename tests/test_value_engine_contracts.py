@@ -30,7 +30,8 @@ def test_value_engine_interview_agent_infers_recognizable_concept_shorthand() ->
     assert 'Do NOT ask "what niche or user group?"' in agents_text
     assert "For recognizable shorthand, you MUST include concrete pain points and app directions" in agents_text
     assert "Present one flexible working direction plus 1-2 lighter suggestion angles" in agents_text
-    assert "infer the likely niche" in orchestrator["initial_message"]
+    assert "initial_message" not in orchestrator
+    assert orchestrator["initial_agent"] == "ValueOpeningAgent"
 
 
 def test_value_engine_interview_agent_keeps_domain_signal_instead_of_generic_fallback() -> None:

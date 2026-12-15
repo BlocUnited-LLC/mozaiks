@@ -36,6 +36,26 @@ const render = (payload) => renderToStaticMarkup(
   createElement(module.exports.default, { payload, onResponse: () => {}, onCancel: () => {} }),
 );
 
+test('a workflow review shows each decision once before an optional diagram', async () => {
+  const review = await build({
+    entryPoints: [path.resolve(shell, '../factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx')],
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', '@mozaiks/chat-ui'],
+  });
+  const api = { exports: {} };
+  const nodeRequire = createRequire(import.meta.url);
+  new Function('module', 'exports', 'require', review.outputFiles[0].text)(
+    api, api.exports, name => name === '@mozaiks/chat-ui' ? {
+      ApprovalCard: module.exports.default,
+      DiagramViewer: () => assert.fail('The diagram must wait for the reader to open it'),
+    } : nodeRequire(name),
+  );
+  const payload = {workflow_count: 1, title: 'Review plan', checkpoints: ['Send only the selected note']};
+  const html = renderToStaticMarkup(createElement(api.exports.default, {payload}));
+  assert.equal(html.split('Send only the selected note').length, 2);
+  assert.match(html, /approval-action-approve.*Workflow diagram/s);
+});
+
 test('default approval actions expose handles derived from their ids', () => {
   const html = render({ title: 'Plan' });
   assert.match(html, /data-testid="approval-action-approve"/);
