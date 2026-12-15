@@ -338,7 +338,7 @@ def _ends_in_raise(statements: list[ast.stmt]) -> bool:
 
 
 def _backend_calls(
-    source: str, target: str, actions: set[str] | None = None,
+    source: str, target: str, actions: set[str] | None = None, *, seen_methods: set[str] | None = None,
 ) -> tuple[dict[str, int], dict[str, set[str]]]:
     """Find mandatory sibling calls and the keyword arguments passed raw clock values.
 
@@ -355,7 +355,13 @@ def _backend_calls(
         handlers = [cls for cls in tree.body if isinstance(cls, ast.ClassDef)]
         if len(handlers) != 1:  # Do not guess which class provides the declared methods.
             return calls, clocks
-        functions = handlers[0].body
+        methods = [node for node in handlers[0].body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        functions: list[ast.stmt] = [
+            method for method in methods
+            if not method.name.startswith("_") and (not seen_methods or method.name not in seen_methods)
+        ]
+        if seen_methods is not None:
+            seen_methods.update(method.name for method in methods)
     else:
         functions = tree.body
     for fn in functions:
@@ -381,12 +387,14 @@ def _backend_calls(
         mandatory = actions is None or fn.name in actions
         raw: set[str] = set()
         for stmt in fn.body:
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                var = stmt.targets[0].id
-                if _raw_clock(stmt.value):
-                    raw.add(var)
-                else:
-                    raw.discard(var)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for bound in targets:
+                    if isinstance(bound, ast.Name):
+                        if _raw_clock(stmt.value):
+                            raw.add(bound.id)
+                        else:
+                            raw.discard(bound.id)
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Return)):
                 value = stmt.value
                 if isinstance(value, ast.Await) and isinstance(value.value, ast.Call):
@@ -411,10 +419,13 @@ def _repository_calls(
     path: str, sources: Mapping[str, str], failures: dict[str, int],
 ) -> tuple[list[str], dict[str, set[str]]]:
     backend = path.removesuffix("repo.py")
-    actions = {
-        name for file in ("handler.py", "base_handler.py")
-        for name in _backend_calls(sources.get(backend + file, ""), "service")[0]
-    } if failures else set()
+    actions: set[str] = set()
+    if failures:
+        seen_methods: set[str] = set()
+        for file in ("handler.py", "base_handler.py"):
+            # A hand-written override takes precedence over its inherited dispatch.
+            dispatch, _ = _backend_calls(sources.get(backend + file, ""), "service", seen_methods=seen_methods)
+            actions.update(dispatch)
     service = backend + "service.py"
     calls, clocks = _backend_calls(sources.get(service, ""), "repo", actions)
     return [

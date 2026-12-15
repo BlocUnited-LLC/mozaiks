@@ -367,6 +367,14 @@ def test_timestamp_guard_allows_prepared_versions_from_the_service(source):
     assert "record.get('updated_at') != stamp" in files[REPO]
 
 
+def test_preparing_an_existing_clock_variable_clears_the_raw_value():
+    service = _REVISE_SERVICE.replace(
+        "    return await", "    stamp: datetime = stamp.replace(microsecond=0)\n    return await",
+    )
+    files = _files(model_files={REPO: _REVISE_REPO, SERVICE: service})
+    assert "record.get('updated_at') != stamp" in files[REPO]
+
+
 def test_timestamp_check_reports_only_owned_repositories_during_refinement():
     from mozaiksai.core.workflow.generator_support.module_revision import (
         validate_scoped_service_repositories,
@@ -431,6 +439,19 @@ def test_required_repo_failure_reports_the_action_owner(repo, service):
 def test_required_repo_failure_ignores_conditional_helpers_and_other_actions(service, repo):
     business = {SERVICE: service, f"{BACKEND}/base_handler.py": _HANDLER}
     assert prune_repository(REPO, repo, module_id=MODULE, business_sources=business, code_owned=set(), prune_unused=False) == repo
+
+
+@pytest.mark.parametrize("method", ["reserve", "_reject"])
+def test_unused_base_method_is_not_a_required_call(method):
+    business = {
+        SERVICE: _SERVICE,
+        f"{BACKEND}/base_handler.py": _HANDLER.replace("def reserve", f"def {method}"),
+        f"{BACKEND}/handler.py": (
+            "from .base_handler import Actions\nclass Handler(Actions):\n"
+            "    async def reserve(self, ctx):\n        return {'ok': True}\n"
+        ),
+    }
+    assert prune_repository(REPO, _RAISES, module_id=MODULE, business_sources=business, code_owned=set()) == _RAISES
 
 
 def test_required_repo_failure_ignores_non_owned_definitions():
