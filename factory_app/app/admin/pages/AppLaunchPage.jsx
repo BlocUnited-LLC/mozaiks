@@ -71,6 +71,20 @@ function AppLaunch({ appId }) {
   if (!launch) return <LoadingState label="Loading launch details…" />
 
   const needsBuild = launch.status === 'no_build'
+  if (launch.status === 'runtime_unavailable') {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Launch" subtitle="Download this app’s validated build for self-hosting." />
+        <Panel title="Download unavailable" subtitle={launch.filename}>
+          <p className="text-sm">{launch.runtime?.message}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{launch.runtime?.code}</p>
+          {launch.runtime?.retryable && (
+            <Button className="mt-4" variant="outline" onClick={refresh}>Check again</Button>
+          )}
+        </Panel>
+      </div>
+    )
+  }
   return (
     <div className="space-y-6">
       <PageHeader title="Launch" subtitle="Download this app’s validated build for self-hosting." />

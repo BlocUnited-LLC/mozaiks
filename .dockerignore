@@ -43,6 +43,10 @@ web_shell/playwright-report/
 web_shell/playwright-report-visual/
 web_shell/test-results/
 
+# A revision file is written only from the MOZAIKS_SOURCE_REVISION build
+# argument; a stray local copy must never reach an image.
+mozaiksai/_build_revision.json
+
 # Build/output directories not part of the installable package
 build/
 dist/

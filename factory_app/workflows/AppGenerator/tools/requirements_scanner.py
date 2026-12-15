@@ -1,11 +1,11 @@
 """
-requirements_scanner — scan generated Python files for third-party imports.
+requirements_scanner — render a generated app's requirements.txt.
 
 Called by generate_and_download.py after the full files_map is assembled.
-Uses stdlib ast only — no extra dependencies.
-
-Output is written to requirements.txt in the bundle if the agents did not
-already produce one.
+Third-party packages come from the generated Python imports (stdlib ast only).
+The Mozaiks runtime line is code-owned: the caller passes the exact runtime
+requirement (or none when the runtime revision was refused), and any runtime
+line an agent or a compilation plan wrote is replaced by it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 import sys
 
-from mozaiksai.version import __version__
+from mozaiksai.source_revision import is_runtime_requirement_line
 
 # sys.stdlib_module_names is Python 3.10+; fall back to a curated set.
 try:
@@ -91,7 +91,7 @@ def _extract_top_level_imports(source: str) -> set[str]:
     return names
 
 
-def scan_requirements(files_map: dict[str, str]) -> str:
+def scan_requirements(files_map: dict[str, str], *, runtime_requirement: str | None) -> str:
     """
     Scan every .py file in files_map and return requirements.txt content.
 
@@ -103,7 +103,7 @@ def scan_requirements(files_map: dict[str, str]) -> str:
     - names starting with _ (private / test artifacts)
 
     Applies known import-name → PyPI-name mappings and sorts alphabetically.
-    Always includes the version of Mozaiks running the generator.
+    ``runtime_requirement``, the exact Mozaiks runtime line, comes first when given.
     """
     packages: set[str] = set()
     local_roots: set[str] = set()
@@ -136,12 +136,29 @@ def scan_requirements(files_map: dict[str, str]) -> str:
                 continue
             packages.add(_IMPORT_TO_PYPI.get(raw, raw))
 
-    # mozaiks is always required — it's the runtime that loads and serves the app bundle.
+    # The runtime line is owned by the caller, never inferred from an import.
     packages.discard("mozaiks")
     extras = sorted(packages, key=str.lower)
-    lines = [f"mozaiks=={__version__}", *extras]
-    return "\n".join(lines) + "\n"
+    lines = [*([runtime_requirement] if runtime_requirement else []), *extras]
+    return "\n".join(lines) + "\n" if lines else ""
 
 
-__all__ = ["scan_requirements"]
+def render_requirements(files_map: dict[str, str], *, runtime_requirement: str | None) -> str:
+    """Return the bundle's requirements.txt with exactly the code-owned runtime line.
+
+    An existing requirements.txt (from a compilation plan or an agent) keeps its
+    lines except any that install the Mozaiks runtime; otherwise the generated
+    imports are scanned. ``runtime_requirement`` is prepended when given.
+    """
+    existing = files_map.get("requirements.txt")
+    if not isinstance(existing, str):
+        return scan_requirements(files_map, runtime_requirement=runtime_requirement)
+    kept = [line for line in existing.splitlines() if not is_runtime_requirement_line(line)]
+    while kept and not kept[-1].strip():
+        kept.pop()
+    lines = [*([runtime_requirement] if runtime_requirement else []), *kept]
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+__all__ = ["render_requirements", "scan_requirements"]
 

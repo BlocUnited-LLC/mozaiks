@@ -48,6 +48,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from factory_app.workflows.AppGenerator.tools.deployment_contract import (
     DEFAULT_RUNTIME_PORT,
     _default_ci_secret_requirements,
@@ -433,3 +435,23 @@ class TestRenderCompose:
         lines = _render_compose({}).splitlines()
         assert lines[0] == "services:"
         assert not any(line.startswith("version:") for line in lines)
+
+
+def test_vendored_runtime_dockerfile_copies_the_wheel_before_installing_requirements():
+    from factory_app.workflows.AppGenerator.tools.deployment_contract import (
+        generate_deployment_artifacts,
+        vendored_runtime_dockerfile,
+    )
+
+    rendered = generate_deployment_artifacts(
+        app_id="notes", deployment_profile="production_container",
+        include_dockerfiles=True, include_workflow=False, include_compose=False,
+    )["artifacts"]["Dockerfile"]
+    vendored = vendored_runtime_dockerfile(rendered).split("\n")
+    copy = vendored.index("COPY requirements.txt ./")
+    assert vendored[copy + 1] == "COPY vendor/ ./vendor/"
+    assert vendored[copy + 2] == "RUN pip install --no-cache-dir -r requirements.txt"
+    assert "\n".join(vendored).replace("COPY vendor/ ./vendor/\n", "", 1) == rendered
+    for shape in ("\n".join(vendored), "FROM python:3.13-slim\nCOPY . .\n", rendered + "COPY requirements.txt ./\n"):
+        with pytest.raises(ValueError, match="canonical"):
+            vendored_runtime_dockerfile(shape)

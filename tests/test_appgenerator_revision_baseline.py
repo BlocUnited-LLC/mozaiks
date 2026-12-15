@@ -1793,6 +1793,8 @@ async def test_export_verifies_revision_binary_against_bound_source_before_provi
         "app_bundle_acceptance_status": "passed", "app_validation_status": "passed",
         "app_validation_strategy_used": "docker", "integration_tests_passed": True,
     })
+    # Binary-source checks only; the runtime pin check is covered in test_appgenerator_export_snapshot.
+    monkeypatch.setattr(export_app_code, "_verify_snapshot_runtime", AsyncMock(return_value=None))
     provider = AsyncMock(return_value=SimpleNamespace(success=False, model_dump=lambda: {"success": False}))
     monkeypatch.setattr(export_app_code.export_to_github_tool, "execute", provider)
     monkeypatch.setattr(export_app_code, "get_latest_workflow_export", AsyncMock(return_value=None))

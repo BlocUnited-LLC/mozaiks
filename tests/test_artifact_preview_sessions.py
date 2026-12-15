@@ -806,6 +806,23 @@ async def test_sync_uses_the_same_workspace_layout_as_promotion():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("extra,expected", [("httpx\n", "httpx\n"), ("", "")])
+async def test_preview_never_installs_the_bundle_runtime_pin(extra, expected):
+    # The preview image is the runtime; installing the archive pin would rebuild it.
+    adapter = FakeSandboxAdapter()
+    manager = _manager(adapter)
+    state = await _create(manager)
+    pin = "mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/" + "f" * 40 + ".zip"
+    await _sync_manifest(manager, state, **{"requirements.txt": f"{pin}\n{extra}"})
+    written = next(data for kind, data in adapter.calls if kind == "write_files")
+    assert written["files"]["requirements.txt"] == expected
+    assert _metadata(await _read(manager, state))[2] is bool(expected)
+    await manager.start(state.sandbox_id)
+    installs = [data for kind, data in adapter.calls if kind == "run_command" and "pip install" in data["command"]]
+    assert len(installs) == (1 if expected else 0)
+
+
+@pytest.mark.asyncio
 async def test_sync_quotes_deleted_paths_and_updates_snapshot():
     adapter = FakeSandboxAdapter()
     manager = _manager(adapter)

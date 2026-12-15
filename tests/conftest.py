@@ -174,6 +174,34 @@ def _trusted_generated_app_fixture_probe(monkeypatch, request):
         monkeypatch.setattr(smoke_module, "resolve_smoke_mongo_uri", lambda: None)
 
 
+# These files test the runtime revision resolver and archive check themselves.
+_REAL_RUNTIME_REVISION_TESTS = {"test_source_revision.py"}
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_runtime_revision(monkeypatch, request):
+    """Builds and exports pin a fixed commit and never reach GitHub.
+
+    A test checkout's own Git state (uncommitted edits, an unpushed commit) must
+    not decide whether a generated bundle is pinned or exportable.
+    """
+    from mozaiksai import source_revision
+
+    monkeypatch.setattr(source_revision, "_PROCESS_REVISION", None)
+    monkeypatch.setattr(source_revision, "_PUBLISHED", set())
+    if request.node.path.name in _REAL_RUNTIME_REVISION_TESTS:
+        return
+    monkeypatch.setattr(
+        source_revision, "_resolve_process_revision",
+        lambda: source_revision.RuntimeRevision("f" * 40, "git_checkout"),
+    )
+
+    async def published(url, *, transport=None):
+        return 200
+
+    monkeypatch.setattr(source_revision, "_archive_status", published)
+
+
 def _repo_factory_app_bundle() -> Path:
     """The first-party factory app bundle, honoring MOZAIKS_FACTORY_APP_PATH.
 

@@ -21,9 +21,12 @@ from pathlib import Path
 
 from factory_app.workflows.AppGenerator.tools.requirements_scanner import (
     _extract_top_level_imports,
+    render_requirements,
     scan_requirements,
 )
-from mozaiksai.version import __version__
+from mozaiksai.source_revision import runtime_requirement
+
+RUNTIME = runtime_requirement("c" * 40)
 
 
 class TestExtractTopLevelImports:
@@ -100,13 +103,13 @@ class TestScanRequirements:
             "modules/notes/backend/service.py": "import bson\nimport pymongo\n",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\npymongo\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\npymongo\n"
 
     def test_recorded_bundle_lists_only_framework_and_third_party_packages(self):
         fixture = Path(__file__).parent / "fixtures" / "runtime_smoke_good_bundle_fdfa818e.json"
         files = json.loads(fixture.read_text(encoding="utf-8"))["files"]
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nhttpx\nPyYAML\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\nPyYAML\n"
 
     def test_bundle_root_directories_are_not_dependencies(self):
         files = {
@@ -125,7 +128,7 @@ class TestScanRequirements:
             "ui/pages/home.yaml": "",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nhttpx\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\n"
 
     def test_bundle_root_python_file_is_not_a_dependency(self):
         files = {
@@ -133,4 +136,29 @@ class TestScanRequirements:
             "helpers.py": "def helper():\n    pass\n",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nrequests\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nrequests\n"
+
+    def test_refused_runtime_writes_only_third_party_packages(self):
+        files = {"modules/notes/backend/service.py": "import httpx\nimport mozaiks\n"}
+
+        assert scan_requirements(files, runtime_requirement=None) == "httpx\n"
+        assert scan_requirements({"app.json": "{}"}, runtime_requirement=None) == ""
+
+
+class TestRenderRequirements:
+    def test_existing_runtime_lines_are_replaced_and_other_lines_kept(self):
+        existing = (
+            "# runtime support\nmozaiks==0.2.0\nhttpx>=0.27\n"
+            "mozaiks @ https://example.invalid/old.zip\nPyYAML\n\n"
+        )
+        files = {"requirements.txt": existing, "main.py": "import requests\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == (
+            f"{RUNTIME}\n# runtime support\nhttpx>=0.27\nPyYAML\n"
+        )
+        assert render_requirements(files, runtime_requirement=None) == "# runtime support\nhttpx>=0.27\nPyYAML\n"
+
+    def test_missing_requirements_are_scanned(self):
+        files = {"main.py": "import requests\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nrequests\n"

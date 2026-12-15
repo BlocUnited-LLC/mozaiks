@@ -7,16 +7,40 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from mozaiksai import source_revision
 from mozaiksai.core.artifacts import BuildRecord
+from mozaiksai.core.runtime.app.provenance import (
+    AppProvenanceRuntime,
+    build_default_app_provenance,
+    dump_app_provenance_yaml,
+    set_app_provenance_runtime,
+)
 from mozaiksai.hosts import studio
+from mozaiksai.source_revision import RUNTIME_REFUSAL_MESSAGES, runtime_requirement
+
+PINNED = "f" * 40
+
+
+def _pinned_provenance(revision: str = PINNED) -> str:
+    return set_app_provenance_runtime(
+        dump_app_provenance_yaml(build_default_app_provenance(app_kind="generated", created_mode="factory")),
+        AppProvenanceRuntime(revision=revision, source="pinned"),
+    )
+
+
+def _write_archive(archive, *, provenance_revision: str = PINNED) -> bytes:
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("Notes/app.json", '{"appId":"notes"}')
+        bundle.writestr("Notes/config/shell.json", "{}")
+        bundle.writestr("Notes/provenance.yaml", _pinned_provenance(provenance_revision))
+        bundle.writestr("Notes/requirements.txt", runtime_requirement(provenance_revision) + "\nhttpx\n")
+    return archive.read_bytes()
 
 
 @pytest.fixture
 def selected_app(monkeypatch, tmp_path):
     archive = tmp_path / "Notes.zip"
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("Notes/app.json", '{"appId":"notes"}')
-        bundle.writestr("Notes/config/shell.json", "{}")
+    _write_archive(archive)
     content = archive.read_bytes()
     record = {
         "build_registry_id": "reg_notes", "app_id": "notes", "chat_app_id": "factory",
@@ -30,6 +54,7 @@ def selected_app(monkeypatch, tmp_path):
         commit_metadata={"metadata": {
             "target_app_id": "notes", "build_registry_id": "reg_notes", "build_id": "build_1", "phase": "genesis",
             "bundle_name": "Notes", "artifact_path": str(archive),
+            "runtime_revision": {"status": "pinned", "revision": PINNED},
         }},
     )
     monkeypatch.setattr(studio, "_dashboard_host_scope", lambda principal: ("factory", principal))
@@ -162,3 +187,75 @@ async def test_launch_does_not_advertise_a_known_unexportable_archive(selected_a
     with pytest.raises(HTTPException) as download:
         await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
     assert unavailable.value.status_code == download.value.status_code == 409
+
+
+def _reseal(version, content: bytes) -> None:
+    """Record the replaced archive's identity so only the runtime check can refuse it."""
+    entry = version.files_manifest[0]
+    entry.sha256, entry.size_bytes = hashlib.sha256(content).hexdigest(), len(content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", [
+    {"status": "refused", "code": "RUNTIME_REVISION_DIRTY", "detail": "uncommitted packaged changes: C:/src/x.py"},
+    None,
+])
+async def test_unpinned_build_names_why_it_cannot_be_downloaded(selected_app, record):
+    _, version, _, _ = selected_app
+    if record is None:  # a build saved before runtime pinning
+        del version.commit_metadata.metadata["runtime_revision"]
+    else:
+        version.commit_metadata.metadata["runtime_revision"] = record
+    code = record["code"] if record else "RUNTIME_REVISION_UNKNOWN"
+    launch = await studio.get_dashboard_app_launch("notes", principal="owner")
+    assert launch == {
+        "status": "runtime_unavailable", "artifact_version_id": "version_1", "filename": "notes-version_1.zip",
+        "runtime": {"code": code, "message": RUNTIME_REFUSAL_MESSAGES[code], "retryable": False},
+    }
+    with pytest.raises(HTTPException) as download:
+        await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
+    assert download.value.status_code == 409
+    assert download.value.detail == f"{RUNTIME_REFUSAL_MESSAGES[code]} ({code})"
+    assert "C:/src" not in str(launch) and "C:/src" not in download.value.detail
+
+
+@pytest.mark.asyncio
+async def test_unpublished_pin_can_be_checked_again(selected_app, monkeypatch):
+    status = {"code": 404}
+
+    async def archive_status(url, *, transport=None):
+        assert url == f"https://github.com/BlocUnited-LLC/mozaiks/archive/{PINNED}.zip"
+        return status["code"]
+
+    monkeypatch.setattr(source_revision, "_archive_status", archive_status)
+    launch = await studio.get_dashboard_app_launch("notes", principal="owner")
+    assert launch["status"] == "runtime_unavailable"
+    assert launch["runtime"] == {
+        "code": "RUNTIME_REVISION_UNPUBLISHED",
+        "message": RUNTIME_REFUSAL_MESSAGES["RUNTIME_REVISION_UNPUBLISHED"], "retryable": True,
+    }
+    with pytest.raises(HTTPException) as download:
+        await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
+    assert download.value.status_code == 409 and "(RUNTIME_REVISION_UNPUBLISHED)" in download.value.detail
+    status["code"] = 200
+    assert (await studio.get_dashboard_app_launch("notes", principal="owner"))["status"] == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defect", ["other_revision", "no_requirements_pin"])
+async def test_download_requires_the_archive_to_install_the_recorded_revision(selected_app, defect):
+    _, version, archive, _ = selected_app
+    if defect == "other_revision":
+        content = _write_archive(archive, provenance_revision="e" * 40)
+    else:
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Notes/app.json", '{"appId":"notes"}')
+            bundle.writestr("Notes/provenance.yaml", _pinned_provenance())
+            bundle.writestr("Notes/requirements.txt", "mozaiks==0.2.0\n")
+        content = archive.read_bytes()
+    _reseal(version, content)
+    assert (await studio.get_dashboard_app_launch("notes", principal="owner"))["status"] == "ready"
+    with pytest.raises(HTTPException) as download:
+        await studio.download_dashboard_app_bundle("notes", "version_1", principal="owner")
+    assert download.value.status_code == 409
+    assert download.value.detail.endswith("(RUNTIME_REVISION_UNKNOWN)")

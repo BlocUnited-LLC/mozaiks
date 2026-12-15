@@ -100,6 +100,41 @@ They are:
 
 They are **not** currently the same thing as this repo's `infra/` directory.
 
+### The runtime a generated app installs
+
+The generated `requirements.txt` starts with the exact Mozaiks commit that built
+and validated the app:
+`mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`.
+`provenance.yaml` records the same commit under `runtime`, and the generated
+`Dockerfile` installs it with the app's other requirements. The line is code
+owned: any Mozaiks line an agent or a compilation plan wrote is replaced.
+
+Studio takes the commit from the running Mozaiks, in this order:
+
+1. the installed package's verified revision record (written by `setup.py`, or
+   by the repo image's `MOZAIKS_SOURCE_REVISION` build argument), or the
+   archive URL pip recorded when Mozaiks itself was installed from such a pin;
+2. the `HEAD` of the Git checkout it runs from, when no packaged file
+   (`mozaiksai`, `mozaiks`, `mozaiks_cli`, `factory_app`, `logs`, `web_shell`,
+   `chat-ui`, `pyproject.toml`, `setup.py`, `MANIFEST.in`) has uncommitted
+   changes. Changes outside those paths do not count.
+
+Studio records the commit when it starts. A build still completes when no
+commit can be established, but its bundle carries no Mozaiks line, and Studio's
+Launch page and downloads, the GitHub export and `mozaiks export` refuse it
+with a named reason: `RUNTIME_REVISION_UNKNOWN`, `RUNTIME_REVISION_DIRTY`
+(including a checkout that changed after Studio started), and, at export time,
+`RUNTIME_REVISION_UNPUBLISHED` when GitHub does not serve the commit's archive
+or `RUNTIME_REVISION_UNVERIFIED` when GitHub cannot be reached. That check is a
+read-only `HEAD` request; a build itself makes no such request.
+
+`mozaiks export --vendor-runtime` is the one alternative: it builds the recorded
+commit into a wheel from a local checkout and ships it as
+`vendor/mozaiks-*.whl` (`runtime.source: vendored`).
+
+Previews and validation sandboxes already run the Mozaiks runtime, so they do
+not install the runtime line.
+
 ## What Generated Apps Do Not Inherit From `infra/`
 
 Generated apps do **not** automatically inherit the repo-local:

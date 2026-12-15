@@ -12,6 +12,11 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from mozaiksai.core.runtime.app.paths import APP_PROVENANCE_PATH
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    is_runtime_requirement_line,
+    runtime_requirement,
+)
 from mozaiksai.version import __version__
 
 PROVENANCE_SCHEMA_VERSION = "mozaiks.provenance.v1"
@@ -35,6 +40,9 @@ DEFAULT_APP_CONTRACTS: dict[str, str] = {
 
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$")
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+_VENDORED_RUNTIME_LINE = re.compile(r"\./(vendor/mozaiks-[^/\\\s]+\.whl)")
+REQUIREMENTS_PATH = "requirements.txt"
 
 
 class AppProvenanceLoadError(ValueError):
@@ -155,6 +163,26 @@ class AppProvenanceArtifactRefs(BaseModel):
         return _clean_unique_refs(value, field_name=f"artifact_refs.{info.field_name}")
 
 
+class AppProvenanceRuntime(BaseModel):
+    """The exact Mozaiks runtime an exported app installs.
+
+    ``pinned`` installs the public archive of ``revision`` from requirements.txt;
+    ``vendored`` installs a wheel built from that revision and shipped in the bundle.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision: str
+    source: Literal["pinned", "vendored"]
+
+    @field_validator("revision")
+    @classmethod
+    def _revision(cls, value: str) -> str:
+        if not _COMMIT_RE.fullmatch(value):
+            raise ValueError("runtime.revision must be a 40-character lowercase Git commit")
+        return value
+
+
 class AppProvenance(BaseModel):
     """Validated contents of ``app/provenance.yaml``."""
 
@@ -165,6 +193,7 @@ class AppProvenance(BaseModel):
     created_with: AppProvenanceRunRef
     last_refined_with: AppProvenanceRunRef | None = None
     last_validated_with: AppProvenanceRunRef | None = None
+    runtime: AppProvenanceRuntime | None = None
     contracts: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_APP_CONTRACTS))
     overlays: dict[str, str] = Field(default_factory=dict)
     artifact_refs: AppProvenanceArtifactRefs = Field(default_factory=AppProvenanceArtifactRefs)
@@ -317,17 +346,9 @@ def write_app_provenance(
     return path
 
 
-def load_app_provenance(app_root: str | Path, *, required: bool = False) -> AppProvenance | None:
-    """Load optional ``provenance.yaml`` from an app root."""
-
-    path = resolve_app_provenance_path(app_root)
-    if not path.exists():
-        if required:
-            raise AppProvenanceLoadError(f"{APP_PROVENANCE_PATH} not found")
-        return None
-
+def _parse_app_provenance_text(text: str) -> AppProvenance:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = yaml.safe_load(text)
     except Exception as exc:
         raise AppProvenanceLoadError(f"Failed to read {APP_PROVENANCE_PATH}: {exc}") from exc
 
@@ -340,6 +361,83 @@ def load_app_provenance(app_root: str | Path, *, required: bool = False) -> AppP
         raise AppProvenanceLoadError(f"Invalid {APP_PROVENANCE_PATH}: {exc}") from exc
 
 
+def load_app_provenance(app_root: str | Path, *, required: bool = False) -> AppProvenance | None:
+    """Load optional ``provenance.yaml`` from an app root."""
+
+    path = resolve_app_provenance_path(app_root)
+    if not path.exists():
+        if required:
+            raise AppProvenanceLoadError(f"{APP_PROVENANCE_PATH} not found")
+        return None
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception as exc:
+        raise AppProvenanceLoadError(f"Failed to read {APP_PROVENANCE_PATH}: {exc}") from exc
+    return _parse_app_provenance_text(text)
+
+
+def set_app_provenance_runtime(text: str, runtime: AppProvenanceRuntime | None) -> str:
+    """Return ``provenance.yaml`` text recording ``runtime``, or without one when ``None``.
+
+    Text that already records exactly ``runtime`` is returned unchanged.
+    Raises :class:`AppProvenanceLoadError` when ``text`` is not valid provenance.
+    """
+
+    provenance = _parse_app_provenance_text(text)
+    if provenance.runtime == runtime:
+        return text
+    return dump_app_provenance_yaml(provenance.model_copy(update={"runtime": runtime}))
+
+
+def _bundle_text(files: Mapping[str, str | bytes], path: str) -> str | None:
+    value = files.get(path)
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    return value if isinstance(value, str) else None
+
+
+def read_bundle_runtime(files: Mapping[str, str | bytes]) -> AppProvenanceRuntime:
+    """Return the runtime an app bundle installs, refused unless its files agree.
+
+    ``files`` maps app-root-relative paths to contents. The bundle must record
+    ``runtime`` in provenance.yaml, and requirements.txt must install exactly
+    that runtime: the archive line of a pinned revision, or the one shipped
+    wheel of a vendored one.
+    """
+
+    text = _bundle_text(files, APP_PROVENANCE_PATH)
+    if text is None:
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle has no provenance.yaml")
+    try:
+        runtime = _parse_app_provenance_text(text).runtime
+    except AppProvenanceLoadError as exc:
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "provenance.yaml is invalid") from exc
+    if runtime is None:
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle records no runtime revision")
+    requirements = _bundle_text(files, REQUIREMENTS_PATH)
+    if requirements is None:
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the bundle has no requirements.txt")
+    lines = [line.strip() for line in requirements.splitlines() if is_runtime_requirement_line(line)]
+    if runtime.source == "pinned":
+        if lines != [runtime_requirement(runtime.revision)]:
+            raise RuntimeRevisionRefused(
+                "RUNTIME_REVISION_UNKNOWN", "requirements.txt does not install the recorded runtime revision",
+            )
+        return runtime
+    match = _VENDORED_RUNTIME_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+    if match is None:
+        raise RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", "requirements.txt does not install one vendored runtime wheel",
+        )
+    if match.group(1) not in files:
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the vendored runtime wheel is missing")
+    return runtime
+
+
 __all__ = [
     "DEFAULT_APP_CONTRACTS",
     "PROVENANCE_SCHEMA_VERSION",
@@ -349,10 +447,14 @@ __all__ = [
     "AppProvenanceLoadError",
     "AppProvenanceMode",
     "AppProvenanceRunRef",
+    "AppProvenanceRuntime",
+    "REQUIREMENTS_PATH",
     "build_default_app_provenance",
     "current_mozaiks_package_ref",
     "dump_app_provenance_yaml",
     "load_app_provenance",
+    "read_bundle_runtime",
     "resolve_app_provenance_path",
+    "set_app_provenance_runtime",
     "write_app_provenance",
 ]

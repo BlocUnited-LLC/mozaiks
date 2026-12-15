@@ -56,6 +56,8 @@ repository's own Studio bundle under `factory_app/app` instead.
 | `python -m mozaiks add <feature>` | Enable one feature in `app/app.json` |
 | `python -m mozaiks add --preset <preset>` | Switch `app/app.json` to a preset |
 | `python -m mozaiks gen {workflow,app} --prompt "..."` | Generate from a one-shot prompt |
+| `python -m mozaiks export <bundle> --output <dir>` | Copy a generated app after checking its pinned Mozaiks runtime can be downloaded |
+| `python -m mozaiks export <bundle> --output <dir> --vendor-runtime` | Ship the app with its Mozaiks runtime built into a wheel |
 | `python -m mozaiks migrations status` | Report generated-app migration health |
 | `python -m mozaiks context index --app-id <id>` | Index a local workspace for App Intelligence |
 | `python -m mozaiks sync-agent-guidance --dir <path>` | Check or repair coding-agent guidance files |
@@ -529,6 +531,52 @@ spends tokens, and writes no files, so use it only for a run you will continue
 somewhere else. A run that does complete prints `Generation complete!` and
 lists the files it wrote; one that fails, pauses for input, or writes nothing
 reports an error.
+
+## Export Command
+
+### `export`
+
+Export a generated app with the exact Mozaiks runtime that built and validated
+it. A Studio build pins that commit in the app's `requirements.txt`
+(`mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`)
+and records it under `runtime` in `provenance.yaml`. The command never pushes
+or publishes anything.
+
+```text
+mozaiks export [-h] --output OUTPUT [--vendor-runtime] bundle_dir
+```
+
+| Argument | Effect |
+| --- | --- |
+| `bundle_dir` | The app root: the folder holding `app.json`, `provenance.yaml` and `requirements.txt` |
+| `--output OUTPUT` | A new or empty directory for the exported app |
+| `--vendor-runtime` | Build the recorded commit into a wheel and ship it in the app instead of downloading it from GitHub |
+
+Studio saves each build under
+`generated/apps/<app_id>/<build_id>/app/` (or under
+`MOZAIKS_GENERATED_ARTIFACTS_PATH` when set). A ZIP downloaded from Studio's
+Launch page holds the same files in one top-level folder.
+
+Without `--vendor-runtime`, the command checks that GitHub serves the archive
+of the pinned commit, then copies the app unchanged. It refuses, naming the
+reason, when the app records no runtime (for example a build made from
+uncommitted Mozaiks changes), when the commit is not in the Mozaiks repository on GitHub, or when GitHub
+cannot be reached.
+
+With `--vendor-runtime`, run the command from a Mozaiks Git checkout that
+contains the pinned commit. It builds a wheel from that commit (not from your
+working files), adds it as `vendor/mozaiks-*.whl`, points `requirements.txt` at
+it, adds `COPY vendor/ ./vendor/` to the generated `Dockerfile`, and records
+`runtime.source: vendored`. Building the wheel uses the build requirements in
+`pyproject.toml` (`setuptools` and `wheel`), which must already be installed in
+the same Python environment. Use it when the commit is not published.
+
+```bash
+python -m mozaiks export generated/apps/my-app/build-1/app --output ../my-app-release
+python -m mozaiks export generated/apps/my-app/build-1/app --output ../my-app-release --vendor-runtime
+```
+
+The command prints the export result as JSON and exits with `1` when it refuses.
 
 ## Diagnostic Commands
 

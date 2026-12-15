@@ -33,8 +33,9 @@ If you already have MongoDB running — or are using
 start Mozaiks with two commands from the repo root:
 
 ```bash
-# Build the Mozaiks container image
-docker build -t mozaiks -f infra/docker/Dockerfile .
+# Build the Mozaiks container image, recording the exact commit it is built from
+docker build -t mozaiks -f infra/docker/Dockerfile \
+  --build-arg MOZAIKS_SOURCE_REVISION="$(git rev-parse HEAD)" .
 
 # Run it locally with explicit development access
 docker run -p 127.0.0.1:8000:8000 \
@@ -68,6 +69,14 @@ For authenticated access, configure the issuer, audience, public browser client,
 and callback described in [Factory security](factory-security.md). The audience
 (`AUTH_AUDIENCE`) is required: with JWT authentication enabled, Mozaiks refuses
 to start without it.
+
+**Record the commit you build.** Apps that Studio builds install the exact
+Mozaiks commit Studio runs, downloaded from GitHub. The image has no Git
+history, so `MOZAIKS_SOURCE_REVISION` is how it knows that commit. The value is
+your statement that the sources match it: build only from a checkout with no
+uncommitted changes, on a commit that is in the Mozaiks repository on GitHub. Without the build
+argument the image still runs, but Studio refuses to hand out the apps it
+builds and names the reason (`RUNTIME_REVISION_UNKNOWN`).
 
 **What just happened:** Docker built a container image from the `Dockerfile` in
 `infra/docker/`. Think of a container image like a self-contained box that has
@@ -228,10 +237,16 @@ callbacks, non-HTTPS origins, and a local Keycloak hostname before Keycloak star
 
 ```bash
 cd infra/compose
-docker compose --env-file ../../.env -f docker-compose.prod.yml up -d
+MOZAIKS_SOURCE_REVISION="$(git rev-parse HEAD)" \
+  docker compose --env-file ../../.env -f docker-compose.prod.yml up -d --build
 ```
 
-The `-d` flag runs everything in the background.
+The `-d` flag runs everything in the background. `MOZAIKS_SOURCE_REVISION` is
+passed to the image build, as in Option 1: build only from a clean checkout of
+a commit that is in the Mozaiks repository on GitHub, or Studio cannot hand out the apps it builds.
+The production Studio runs the workflows built into the image at that commit;
+it does not mount `factory_app/workflows` from the host, so a workflow change
+needs an image rebuild.
 
 Required environment variables for production (set these in `.env`):
 

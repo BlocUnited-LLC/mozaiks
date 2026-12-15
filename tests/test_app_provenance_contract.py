@@ -8,11 +8,15 @@ import yaml
 from mozaiksai.core.runtime.app import AppLoader, AppLoadError
 from mozaiksai.core.runtime.app.provenance import (
     AppProvenanceLoadError,
+    AppProvenanceRuntime,
     build_default_app_provenance,
     dump_app_provenance_yaml,
     load_app_provenance,
+    read_bundle_runtime,
+    set_app_provenance_runtime,
     write_app_provenance,
 )
+from mozaiksai.source_revision import RuntimeRevisionRefused, runtime_requirement
 
 
 def test_default_app_provenance_round_trips(tmp_path) -> None:
@@ -103,3 +107,60 @@ async def test_app_loader_rejects_invalid_provenance(tmp_path) -> None:
 
     with pytest.raises(AppLoadError, match="Invalid provenance.yaml"):
         await AppLoader.load(str(tmp_path))
+
+
+def _generated_provenance_text() -> str:
+    return dump_app_provenance_yaml(build_default_app_provenance(
+        app_kind="generated", created_mode="factory", workflow="AppGenerator", timestamp="2026-12-15T00:00:00Z",
+    ))
+
+
+def test_runtime_round_trips_and_absent_runtime_keeps_existing_bytes(tmp_path) -> None:
+    legacy = _generated_provenance_text()
+    assert "runtime" not in yaml.safe_load(legacy)
+    assert set_app_provenance_runtime(legacy, None) == legacy  # unchanged bytes, not re-serialized
+
+    pinned = set_app_provenance_runtime(legacy, AppProvenanceRuntime(revision="a" * 40, source="pinned"))
+    assert yaml.safe_load(pinned)["runtime"] == {"revision": "a" * 40, "source": "pinned"}
+    (tmp_path / "provenance.yaml").write_text(pinned, encoding="utf-8")
+    assert load_app_provenance(tmp_path).runtime == AppProvenanceRuntime(revision="a" * 40, source="pinned")
+    assert set_app_provenance_runtime(pinned, None) == legacy
+
+
+@pytest.mark.parametrize("runtime", [
+    {"revision": "A" * 40, "source": "pinned"},
+    {"revision": "a" * 39, "source": "pinned"},
+    {"revision": "a" * 40, "source": "pypi"},
+    {"revision": "a" * 40, "source": "pinned", "url": "https://example.invalid"},
+])
+def test_invalid_runtime_is_rejected(tmp_path, runtime) -> None:
+    payload = yaml.safe_load(_generated_provenance_text())
+    (tmp_path / "provenance.yaml").write_text(yaml.safe_dump({**payload, "runtime": runtime}), encoding="utf-8")
+    with pytest.raises(AppProvenanceLoadError, match="runtime"):
+        load_app_provenance(tmp_path)
+
+
+def test_bundle_runtime_requires_requirements_to_install_the_recorded_revision() -> None:
+    pinned = set_app_provenance_runtime(
+        _generated_provenance_text(), AppProvenanceRuntime(revision="a" * 40, source="pinned"),
+    )
+    good = {"provenance.yaml": pinned, "requirements.txt": runtime_requirement("a" * 40) + "\nhttpx\n"}
+    assert read_bundle_runtime(good) == AppProvenanceRuntime(revision="a" * 40, source="pinned")
+    for files in (
+        {"requirements.txt": good["requirements.txt"]},
+        {**good, "provenance.yaml": _generated_provenance_text()},
+        {**good, "requirements.txt": "mozaiks==0.2.0\n"},
+        {**good, "requirements.txt": runtime_requirement("b" * 40) + "\n"},
+        {**good, "requirements.txt": good["requirements.txt"] + "mozaiks==0.2.0\n"},
+        {"provenance.yaml": pinned},
+    ):
+        with pytest.raises(RuntimeRevisionRefused) as refused:
+            read_bundle_runtime(files)
+        assert refused.value.code == "RUNTIME_REVISION_UNKNOWN"
+    vendored = set_app_provenance_runtime(pinned, AppProvenanceRuntime(revision="a" * 40, source="vendored"))
+    wheel = "vendor/mozaiks-0.2.0-py3-none-any.whl"
+    assert read_bundle_runtime({
+        "provenance.yaml": vendored, "requirements.txt": f"./{wheel}\nhttpx\n", wheel: b"wheel",
+    }).source == "vendored"
+    with pytest.raises(RuntimeRevisionRefused):
+        read_bundle_runtime({"provenance.yaml": vendored, "requirements.txt": f"./{wheel}\n"})

@@ -45,6 +45,7 @@ from mozaiksai.core.sandbox.preview_store import (
     PreviewOperationBusy,
 )
 from mozaiksai.core.semantics.archive import read_archive_manifest
+from mozaiksai.source_revision import is_runtime_requirement_line
 
 logger = get_core_logger("artifact_preview_sessions")
 _ARTIFACT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
@@ -716,6 +717,13 @@ class ArtifactPreviewSessionManager:
         self._validate_identity(state, manifest)
         has_requirements = state.has_requirements
         if "requirements.txt" in next_files:
+            # The preview image is the Mozaiks runtime; installing the bundle's
+            # runtime pin would download and rebuild it inside every preview.
+            requirements = next_files["requirements.txt"]
+            lines = (requirements.decode("utf-8") if isinstance(requirements, bytes) else requirements).splitlines()
+            kept = [line for line in lines if not is_runtime_requirement_line(line)]
+            if len(kept) != len(lines):
+                next_files["requirements.txt"] = "\n".join(kept) + "\n" if kept else ""
             has_requirements = bool(next_files["requirements.txt"].strip())
         if "requirements.txt" in deleted_paths:
             has_requirements = False

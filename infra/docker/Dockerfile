@@ -50,6 +50,21 @@ COPY factory_app/ ./factory_app/
 COPY web_shell/ ./web_shell/
 COPY chat-ui/ ./chat-ui/
 
+# Optional: the exact Mozaiks commit these sources were copied from. The build
+# context has no .git, so this value is the operator's attestation: pass the
+# HEAD of a clean checkout that is in the Mozaiks repository on GitHub, never a commit with local
+# changes. setup.py records it in the installed package, and Studio pins the
+# apps it builds to that commit. Left empty, no revision is recorded and Studio
+# refuses app downloads by name (RUNTIME_REVISION_UNKNOWN).
+ARG MOZAIKS_SOURCE_REVISION=
+RUN rm -f mozaiksai/_build_revision.json \
+    && if [ -n "$MOZAIKS_SOURCE_REVISION" ]; then \
+        printf '%s\n' "$MOZAIKS_SOURCE_REVISION" | grep -Eqx '[0-9a-f]{40}' \
+            || { echo "MOZAIKS_SOURCE_REVISION must be a 40-character lowercase Git commit" >&2; exit 1; }; \
+        printf '{"commit":"%s","schema_version":"mozaiks.source_revision.v1"}\n' "$MOZAIKS_SOURCE_REVISION" \
+            > mozaiksai/_build_revision.json; \
+    fi
+
 # Install from pyproject.toml (the canonical dependency contract), not the
 # standalone root requirements.txt, so the image always matches the package's
 # real runtime dependencies (e.g. jsonschema, limits, jinja2).

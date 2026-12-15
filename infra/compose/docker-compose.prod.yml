@@ -111,6 +111,12 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile
+      args:
+        # The exact commit being built: the HEAD of a clean checkout pushed to
+        # GitHub (for example MOZAIKS_SOURCE_REVISION=$(git rev-parse HEAD)).
+        # Studio pins generated apps to it; left empty, app downloads are
+        # refused (RUNTIME_REVISION_UNKNOWN).
+        MOZAIKS_SOURCE_REVISION: ${MOZAIKS_SOURCE_REVISION:-}
     image: mozaiks/runtime:latest
     container_name: mozaiksai-runtime
     env_file:
@@ -132,7 +138,8 @@ services:
       AG2_RUNTIME_LOGGING: "sqlite"
       LOGS_BASE_DIR: /app/logs
       DOCKERIZED: "true"
-      MOZAIKS_WORKFLOWS_PATH: /app/factory_app/workflows
+      # Studio runs the workflows baked into the image at that revision; a
+      # workflow change needs an image rebuild.
       # Multi-tenant settings (override in .env for production)
       # DEFAULT_APP_ID: "your-app-id"
     depends_on:
@@ -143,8 +150,6 @@ services:
     volumes:
       # Persist logs outside container
       - ../../logs:/app/logs
-      # Mount factory-owned workflow packs (read-only in production)
-      - ../../factory_app/workflows:/app/factory_app/workflows:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]

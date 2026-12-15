@@ -25,6 +25,40 @@ This project follows a practical pre-1.0 changelog format:
   for a subscription revision, and for a revision of an app whose saved plans
   sell (or cannot be verified).
   [How the Factory builds your app](docs/getting-started/how-the-factory-builds-your-app.md).
+- Generated apps now install the exact Mozaiks commit that built and
+  validated them. `requirements.txt` starts with
+  `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`
+  instead of `mozaiks==<version>`, and `provenance.yaml` records the commit
+  under a new `runtime` block (`revision`, `source`). Studio takes the commit
+  from the installed package's verified revision record, or from the `HEAD` of
+  the Git checkout it runs from when no packaged file has uncommitted changes;
+  edits outside the package, such as `AGENTS.md` or local scripts, do not
+  count. Studio records the commit when it starts.
+  [Generated app deployment](docs/architecture/deployment/oss-infra-and-generated-app-deployment.md#the-runtime-a-generated-app-installs).
+- A build whose Mozaiks commit cannot be established still completes, but
+  Studio's Launch page and downloads, the GitHub export and `mozaiks export`
+  refuse its bundle and say why in plain words, with a code:
+  `RUNTIME_REVISION_UNKNOWN`, `RUNTIME_REVISION_DIRTY` (also when the checkout
+  changed after Studio started; restart Studio), `RUNTIME_REVISION_UNPUBLISHED`
+  (the commit is not in the Mozaiks repository on GitHub) or `RUNTIME_REVISION_UNVERIFIED` (GitHub could
+  not be reached). Builds saved before this change recorded no commit and are
+  refused as `RUNTIME_REVISION_UNKNOWN` until the app is built again.
+- App previews no longer install the bundle's Mozaiks line: the preview image
+  already is the runtime, so only the app's other packages are installed.
+- The repo image (`infra/docker/Dockerfile`) takes a
+  `MOZAIKS_SOURCE_REVISION` build argument that records the commit it is built
+  from, so a Studio running in that image can pin the apps it builds. The value
+  is the operator's statement that the sources are a clean, pushed commit.
+  `docker-compose.prod.yml` passes it and no longer mounts
+  `factory_app/workflows` from the host or sets `MOZAIKS_WORKFLOWS_PATH`, so
+  production Studio runs the workflows baked into the image; a workflow change
+  needs an image rebuild. The development compose file runs unrecorded live
+  source and refuses app downloads by design.
+- A validator image pinned through `MOZAIKS_APP_RUNTIME_IMAGE_ID` that was built
+  before this change rejects the new `runtime` block in `provenance.yaml`, so
+  app validation fails until the image is rebuilt from a current checkout
+  (`scripts/run-studio.ps1` rebuilds it automatically).
+
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.
   On December 12, 2026, one project reported a 20-request daily limit for
@@ -561,6 +595,13 @@ This project follows a practical pre-1.0 changelog format:
   run it from an app's own workflows root unless that app is the Factory's own
   bundle.
   [Workflow Authoring Contracts](docs/architecture/workflows/workflow-authoring-contracts.md).
+- `mozaiks export <bundle> --output <dir>` copies a generated app after
+  checking that GitHub serves the Mozaiks commit it pins. With
+  `--vendor-runtime` it builds that commit (not the working files) into a wheel
+  from the local Mozaiks checkout, ships it as `vendor/mozaiks-*.whl`, points
+  `requirements.txt` and the generated `Dockerfile` at it, and records
+  `runtime.source: vendored`. Nothing is pushed or published.
+  [CLI reference](docs/cli-reference.md#export).
 - A new guide, "How the Factory builds your app", follows an app through each
   Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can
