@@ -1204,10 +1204,24 @@ async def _run_one_task(
                 "and checks their acceptance criteria after your response."
             )
     app_build_task = workflow_name == "AppGenerator" and batch.id == "app_build_tasks"
-    envelope = TaskBatchEnvelope.from_context(task_context, include_lifecycle=not app_build_task)
-    # AppGenerator stamps identity after admission. Its closed worker schemas
-    # do not declare the generic batch worker's task_id and kind response keys.
-    scoped_prompt = envelope.prompt(prompt, echo_identity=not app_build_task)
+    bundle_task = (
+        workflow_name == "AgentGenerator" and batch.id == "workflow_generation_tasks"
+        and agent_name == "WorkflowBundleBuilderAgent" and batch.worker.prompt_field == "initial_message"
+    )
+    # Both factories own task identity. Their closed response schemas omit
+    # task_id/kind and their workers need each dependency once, without AG2 events.
+    factory_task = app_build_task or bundle_task
+    prompt_context = task_context
+    if bundle_task:
+        # The brief (including repair excerpts) precedes the envelope. Leave
+        # the full dispatch row intact for hooks, admission and recovery.
+        prompt_context = {
+            **task_context,
+            "current_task": {key: value for key, value in task.items() if key != "initial_message"},
+        }
+        prompt = f"[initial_message]\n{prompt}"
+    envelope = TaskBatchEnvelope.from_context(prompt_context, include_lifecycle=not factory_task)
+    scoped_prompt = envelope.prompt(prompt, echo_identity=not factory_task)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
@@ -1465,6 +1479,13 @@ async def _run_one_task(
                 # AG2 task attempts have independent streams; preserve the candidate for repair.
                 candidate_json = json.dumps(output, separators=(",", ":"), default=str)
                 _reject_task_output_identity_drift(task, output)
+                if bundle_task:
+                    for expected, field in (("name", "workflow_name"), ("pattern_id", "pattern_id")):
+                        if expected in task and output.get(field) != task[expected]:
+                            raise ValueError(
+                                f"Workflow bundle {field} must match the assigned {task[expected]!r}, "
+                                f"received {output.get(field)!r}"
+                            )
                 if read_repair is not None:
                     output = read_repair.resolve(output)
                     candidate_json = json.dumps(output, separators=(",", ":"), default=str)

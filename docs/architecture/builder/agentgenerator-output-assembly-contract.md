@@ -182,9 +182,27 @@ result:
   status_key: workflow_bundle_status
 ```
 
-Each task receives one `WorkflowInPack` entry from `workflows_spec`. Its optional
-`design_surface_id` references the approved DesignDocs workflow surface.
-The runtime injects it as `context_variables["structured_output"]` for the worker.
+The worker receives one reviewed `WorkflowInPack` as `current_task`. Its
+`initial_message` appears once before the JSON task envelope, including any
+repair instructions, accepted source and preserved producer declarations.
+The envelope carries the other task fields, including input bindings and
+`result_write_plans`, and each declared dependency's complete accepted output.
+AG2 lifecycle events stay in runtime evidence. Prompt middleware and validation
+retain the original task and dependency records.
+
+`PatternAgent` sees every declared AI surface. A bundle worker receives
+archetype instructions for a unique trigger matching its workflow name and,
+when supplied, its reviewed `design_surface_id`. Ambiguous or custom names
+keep the general rules without inheriting another workflow's agent roster.
+Only the reviewed write plans specify automatic writes. A validated nonempty
+result plan requires `BackendOnly`, so the worker skips interactive widget
+catalogs while retaining progress, generated media and UI configuration rules.
+A workflow name or a phrase in a brief cannot disable the catalogs.
+
+The response remains `WorkflowBundleBuilderOutput`, including custom Python
+tools, UI components, outcome plans and statusbar middleware. The runtime
+assigns task identity. A mismatched `workflow_name` or `pattern_id` uses the
+worker's bounded retry before any dependent workflow can consume that result.
 
 The reviewed `depends_on` values serve both generation and runtime contracts.
 The task batch uses them to schedule bundle-generation tasks within its configured
