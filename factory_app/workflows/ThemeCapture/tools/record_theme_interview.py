@@ -17,4 +17,6 @@ def record_theme_interview(agent_message: str, context_variables: Any = None) ->
         raise ValueError("Theme interview requires a user-facing message")
     if agent_message != result["agent_message"]:
         raise ValueError("Theme interview message must match its validated output")
+    if result["outcome"] == "ready" and hasattr(context_variables, "set"):
+        context_variables.set("theme_background_picker_ready", result["choose_chat_background"])
     return {"outcome": result["outcome"]}

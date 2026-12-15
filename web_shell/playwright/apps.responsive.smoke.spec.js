@@ -1316,6 +1316,15 @@ test.beforeEach(async ({ page }) => {
   await mockStudioApis(page);
 });
 
+test('Studio chat layers its space artwork behind a translucent surface', async ({ page }) => {
+  await page.goto(`/chat?mode=workflow&workflow=AppReview&app_id=${appConfig.appId}`);
+  const backdrop = page.locator('img[src$="/chat_bg_template.png"]');
+  await expect.poll(() => backdrop.evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  const workspace = backdrop.locator('xpath=..');
+  await expect(workspace).toHaveCSS('isolation', 'isolate');
+  await expect(workspace.locator('.chat-shell').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.4)');
+});
+
 test('mobile shell navigation uses icons and keeps readable action labels', async ({ page }, testInfo) => {
   await page.goto('/apps');
   await page.getByRole('dialog', { name: /Onboarding step 1 of 3/i })

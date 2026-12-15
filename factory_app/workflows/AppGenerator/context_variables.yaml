@@ -922,6 +922,19 @@ definitions:
       fields:
       - theme_config
       default: null
+  theme_capture_artifact_version_id:
+    type: string
+    model_visible: false
+    description: Exact ThemeCapture summary paired with the captured theme for this app build.
+    source:
+      type: data_reference
+      database_name: mozaiksai
+      collection: ThemeCaptures
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+      fields:
+      - artifact_version_id
+      default: null
   subscription_contract:
     type: object
     description: >

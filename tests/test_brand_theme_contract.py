@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
+
+from mozaiksai.hosts.routers import shell
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = REPO_ROOT / "factory_app" / "app"
@@ -95,6 +98,23 @@ def test_brand_theme_config_is_visual_authority() -> None:
     compact_theme = theme["theme"]
     for key in ("primary", "radius", "font", "font_heading", "appearance", "density"):
         assert key in compact_theme
+
+
+def test_only_the_active_app_owns_the_chat_background(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(shell, "resolve_active_app_root", lambda: APP_ROOT)
+    studio = asyncio.run(shell.get_theme_config())
+    studio_image = studio["assets"]["chatbackgroundImage"]
+    assert studio_image == "chat_bg_template.png"
+    assert (APP_ROOT / "brand" / "assets" / studio_image).is_file()
+
+    monkeypatch.setattr(shell, "resolve_active_app_root", lambda: tmp_path)
+    fallback = asyncio.run(shell.get_theme_config())
+    assert fallback["assets"]["chatbackgroundImage"] is None
+
+    theme_path = tmp_path / "brand" / "theme_config.json"
+    theme_path.parent.mkdir()
+    theme_path.write_text(json.dumps({"assets": {"chatbackgroundImage": "saved.png"}}), encoding="utf-8")
+    assert asyncio.run(shell.get_theme_config())["assets"]["chatbackgroundImage"] == "saved.png"
 
 
 def test_shell_config_does_not_own_visual_tokens() -> None:

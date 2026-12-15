@@ -85,6 +85,23 @@ Asset filenames served from `app/brand/assets/`.
 - `logo` and `wordmark` are referenced by `shell.json → header.logo`
 - `chatbackgroundImage` is the subtle texture behind the chat feed (optional)
 
+### Choose a chat backdrop in ThemeCapture
+
+New apps start with a solid backdrop from the app's palette. Ask to customize
+the chat background during the theme interview to choose **Solid**, **Logo**,
+**Upload**, or **Generate**. Logo reuses
+your saved app logo or accepts an uploaded image and centers it as a faint
+watermark. Upload accepts a JPEG, PNG, or WebP up to 5 MB. Generate uses an
+image-capable model for the run and presents the result for approval.
+
+Choose **Keep current** to leave a saved backdrop in place. Theme changes
+that only touch colors or typography carry the backdrop forward. An explicitly
+selected image is saved with the app under `brand/assets/`. Solid clears the
+image reference by setting `assets.chatbackgroundImage` to `null`.
+
+Studio ships its own space backdrop in the Factory bundle. Each generated app
+uses its own theme and assets.
+
 ### fonts
 
 Define body, heading, and logo fonts. Use `googleFont` for web fonts or

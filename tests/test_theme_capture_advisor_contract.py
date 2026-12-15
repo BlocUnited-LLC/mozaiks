@@ -54,13 +54,13 @@ def test_theme_interview_receives_the_approved_concept() -> None:
         assert key in injected, f"{key} must reach ThemeInterviewAgent"
 
 
-def test_every_theme_stage_preserves_explicit_intent_and_interview_waits_for_answers():
-    agents = yaml.safe_load(_agents_text())["agents"]
-    for agent in agents:
-        prompt = "\n".join(section["content"] for section in agent["prompt_sections"])
+def test_theme_design_stages_preserve_explicit_intent_and_interview_waits_for_answers():
+    agents = {agent["name"]: agent for agent in yaml.safe_load(_agents_text())["agents"]}
+    for name in ("ThemeInterviewAgent", "ThemeAnalysisAgent", "ThemeConfigAssemblerAgent"):
+        prompt = "\n".join(section["content"] for section in agents[name]["prompt_sections"])
         assert "value_manifest.brand_intent" in prompt
         assert "palette, appearance, font and density" in prompt
-    interview = "\n".join(section["content"] for section in agents[0]["prompt_sections"])
+    interview = "\n".join(section["content"] for section in agents["ThemeInterviewAgent"]["prompt_sections"])
     assert "Set outcome to needs_input whenever your message asks for a decision" in interview
     assert "Set ready only when no question remains unanswered" in interview
     model = yaml.safe_load((THEME_DIR / "structured_outputs.yaml").read_text(encoding="utf-8"))

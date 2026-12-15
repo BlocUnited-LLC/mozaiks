@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 
 import yaml
 
+from factory_app.workflows._shared.theme_background import theme_background_reference
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_baseline_required,
 )
@@ -322,10 +323,16 @@ def artifact_snapshot_digest(
         "binding": _get(context, "run_build_binding"),
         "files": files,
     }
+    theme_background = theme_background_reference(context, files)
+    if theme_background is not None and _get(context, "theme_capture_artifact_version_id"):
+        snapshot["theme_capture_artifact_version_id"] = _get(context, "theme_capture_artifact_version_id")
     if binary_assets:
         snapshot["binary_assets"] = {
             path: hashlib.sha256(content).hexdigest() for path, content in binary_assets.items()
         }
+    elif theme_background is not None:
+        path, digest = theme_background
+        snapshot["binary_assets"] = {path: digest}
     if _get(context, "revision_first_generation") is True:
         snapshot["revision_first_generation"] = True
     if revision:

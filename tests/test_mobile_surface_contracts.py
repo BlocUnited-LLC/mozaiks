@@ -358,6 +358,8 @@ def test_factory_app_react_files_are_classified() -> None:
         # AppReview workflow-owned browser artifacts — summary and preview workspace
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewSummary.jsx",
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewWorkspace.jsx",
+        # ThemeCapture uses a workflow-owned backdrop chooser on both layouts.
+        "factory_app/workflows/ThemeCapture/ui/ThemeCapture/components/ThemeBackgroundPicker.jsx",
         # SubscriptionContractDesigner agentic UI artifact — approval card for contract review
         "factory_app/workflows/SubscriptionContractDesigner/ui/SubscriptionContractDesigner/SubscriptionContractReview.jsx",
     }

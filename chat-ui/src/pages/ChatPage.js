@@ -6594,6 +6594,7 @@ const ChatPage = () => {
   return (
     <div
       className="relative flex flex-col h-screen min-h-screen overflow-hidden"
+      data-chat-workspace=""
       style={chatPageShellStyle}
     >
       {showInitSpinner && (

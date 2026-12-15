@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from factory_app.workflows._shared.theme_background import read_theme_background_assets
 from factory_app.workflows.AgentGenerator.tools.export_to_github import export_to_github_tool
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_asset_evidence,
@@ -169,12 +170,15 @@ async def export_app_code_to_github(
         try:
             snapshot: dict[str, str] = {}
             binary_assets: dict[str, bytes] = {}
+            generated_files = _read_ctx(context_variables, "generated_files") or {}
             if revision_baseline_required(context_variables):
-                binary_assets, source_evidence = await revision_asset_evidence(
-                    context_variables, _read_ctx(context_variables, "generated_files") or {},
-                )
+                binary_assets, source_evidence = await revision_asset_evidence(context_variables, generated_files)
                 if source_evidence != _read_ctx(context_variables, "revision_asset_evidence"):
                     raise ValueError("revision source assets differ from accepted evidence")
+            for path, data in (await read_theme_background_assets(context_variables, generated_files)).items():
+                if path in binary_assets and binary_assets[path] != data:
+                    raise ValueError("The approved background conflicts with a source asset")
+                binary_assets[path] = data
             seen_binary: set[str] = set()
             prefix = Path(bundle_path).stem + "/"
             with zipfile.ZipFile(bundle_path) as archive:
@@ -191,12 +195,12 @@ async def export_app_code_to_github(
                 raw = base64.b64decode(entry["contentBase64"], validate=True)
                 if path in binary_assets:
                     if raw != binary_assets[path]:
-                        raise ValueError(f"changed revision binary asset: {path}")
+                        raise ValueError(f"changed binary asset: {path}")
                     seen_binary.add(path)
                 else:
                     snapshot[path] = raw.decode("utf-8")
             if seen_binary != set(binary_assets):
-                raise ValueError("missing revision binary assets: " + ", ".join(sorted(set(binary_assets) - seen_binary)))
+                raise ValueError("missing binary assets: " + ", ".join(sorted(set(binary_assets) - seen_binary)))
             gate = resolve_export_gate(context_variables, files=snapshot)
         except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
             gate = {**gate, "allow_export": False, "reasons": [f"Final export snapshot unavailable: {exc}"]}

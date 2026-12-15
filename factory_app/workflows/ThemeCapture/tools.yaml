@@ -2,7 +2,7 @@
 #
 # before_chat preloads deterministic theme evidence.
 # ThemeConfigAssemblerAgent then persists the canonical theme artifact and emits
-# the ThemePreviewCard UI summary.
+# a background choice before emitting the saved ThemePreviewCard.
 
 tools:
 - agent: ThemeInterviewAgent
@@ -26,23 +26,39 @@ tools:
   function: save_captured_theme
   description: >
     Auto-invoked after ThemeConfigAssemblerAgent outputs the structured
-    CapturedThemeConfig. Persists the artifact set and emits a preview card.
-  tool_type: UI_Surface
+    CapturedThemeConfig. Collects a background choice in interactive runs.
+  tool_type: UI_Tool
   auto_tool_call: true
   bind_to_agent: false
   outcome:
     context_key: theme_save_outcome
     attempts_key: theme_save_attempts
     result_field: outcome
-    values: [saved, blocked]
+    values: [saved, blocked, generate]
     error_value: blocked
     max_attempts: 1
     retry_on: []
-  ui:
-    component: ThemePreviewCard
+  ui: &background_picker
+    component: ThemeBackgroundPicker
     mode: artifact
-    workflow_primitive: document_preview
-    realization: generated_component
+    workflow_primitive: form_card
+    realization: workflow_wrapper
+- agent: ThemeBackgroundReviewAgent
+  file: save_captured_theme.py
+  function: review_generated_background
+  description: Preview this run's generated chat background and continue with the maker's selected option.
+  tool_type: UI_Tool
+  auto_tool_call: true
+  bind_to_agent: false
+  outcome:
+    context_key: theme_background_review_outcome
+    attempts_key: theme_background_review_attempts
+    result_field: outcome
+    values: [saved, blocked, generate]
+    error_value: blocked
+    max_attempts: 6
+    retry_on: [generate]
+  ui: *background_picker
 
 lifecycle_tools:
 - trigger: before_chat
