@@ -1245,15 +1245,12 @@ async def _run_one_task(
     # Schema-bound workers use their own response keys. Keep the complete
     # task and AG2 events for hooks, admission, checkpoints and recovery.
     schema_bound = app_build_task or bool(identity)
-    prompt_context = task_context
-    if identity and batch.worker.prompt_field not in identity.values():
-        field = batch.worker.prompt_field
-        prompt_context = {
-            **task_context,
-            "current_task": {key: value for key, value in task.items() if key != field},
-        }
-        prompt = f"[{field}]\n{prompt}"
-    envelope = TaskBatchEnvelope.from_context(prompt_context, include_lifecycle=not schema_bound)
+    field = batch.worker.prompt_field
+    split_brief = identity and field not in identity.values() and prompt == str(task[field]).strip()
+    envelope = TaskBatchEnvelope.from_context(
+        task_context, include_lifecycle=not schema_bound,
+        prompt_field=field if split_brief else None,
+    )
     scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))

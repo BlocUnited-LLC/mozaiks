@@ -83,10 +83,13 @@ response_identity:
 
 Each response field must be distinct. Use top-level names and exact nonempty
 strings or integers. An optional binding skips an absent task field. At least
-one binding must apply when the list is nonempty. The worker sees the field
-mapping and declared dependency outputs without AG2 lifecycle events. Its
-instructions appear once unless the prompt field itself is bound. The runtime
-checks every binding before releasing dependent tasks. A mismatch uses the
+one binding must apply when the list is nonempty. The task envelope carries
+the field mapping and declared dependency outputs without AG2 lifecycle events.
+The text brief appears once unless the prompt field itself is bound. Exact
+mirrors reference the envelope. Separate system prompt templates and hooks
+still control their own content.
+
+The runtime checks every binding before releasing dependent tasks. A mismatch uses the
 existing retry policy. Task IDs, ownership and checkpoint evidence remain
 runtime responsibilities. Changing the bindings invalidates recovery against
 an earlier batch. Omitting the list preserves existing prompts and fingerprints.
