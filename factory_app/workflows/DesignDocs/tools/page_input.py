@@ -21,6 +21,8 @@ def page_input_types(surface: Mapping[str, Any], data_contract: Mapping[str, Any
     if binding is None:
         return {}
     name = surface.get("surface_id")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("page_input requires a workflow surface_id")
     path = f"{name}.page_input"
     if surface.get("surface_kind") != "workflow" or surface.get("owner") != "app":
         raise ValueError(f"{path} belongs only to an app-owned workflow surface")

@@ -589,6 +589,57 @@ class _StructuredOutputDispatcher:
 
 
 @pytest.mark.asyncio
+async def test_ag2_projection_shows_only_validated_visual_answers_once(monkeypatch) -> None:
+    class Answer(BaseModel):
+        agent_message: str
+        private_score: int
+
+    class Internal(BaseModel, extra="allow"):
+        private_score: int
+
+    manager = workflow_manager_module.workflow_manager
+    monkeypatch.setitem(manager._config_cache, "writelink", {
+        "visual_agents": ["Writer", "Tool", "Internal"],
+        "tools": [{"agent": "Tool", "auto_tool_call": True}],
+    })
+    assert "Tool" in manager.get_auto_tool_agents("WriteLink")
+    cue = {"agent_message": "Lina records the ferry bell.", "private_score": 91}
+    packets = [
+        ("Writer", json.dumps(cue)),
+        ("Writer", {"agent_message": "Invalid without the score"}),
+        ("Writer", dict(cue, agent_message="  ")),
+        ("Writer", dict(cue, agent_message="NEXT")),
+        ("Writer", dict(cue, agent_message='{"private_score": 91}')),
+        ("Writer", '{"agent_message": "truncated"'),
+        ("Hidden", cue),
+        ("Tool", cue),
+        ("Internal", cue),
+        ("Writer", dict(cue, agent_message=" Arlo opens the greenhouse. ")),
+    ]
+    runner = SimpleNamespace(
+        workflow_name="WriteLink", channel_id="channel-1",
+        wal=[{"event_type": "ag2.packet", "sender_id": agent, "event_data": {"body": body}}
+             for agent, body in packets],
+    )
+    transport = _ProjectionTransport()
+    persistence = _ProjectionPersistence()
+    sequence = await orchestration_patterns_module._project_ag2_wal_to_mozaiks_transport(
+        runner_result=runner, transport=transport, persistence_manager=persistence,
+        chat_id="chat-1", app_id="app-1", agent_name_by_id={agent: agent for agent, _ in packets},
+        initial_sequence=5,
+        structured_registry={"Writer": Answer, "Hidden": Answer, "Tool": Answer, "Internal": Internal},
+    )
+    assert sequence == 7
+    answers = ["Lina records the ferry bell.", "Arlo opens the greenhouse."]
+    assert [item["event"]["content"] for item in transport.events] == answers
+    assert [item["event"]["sequence"] for item in transport.events] == [5, 6]
+    assert len(persistence.messages) == len(packets) + len(answers)
+    visible = [m for m in persistence.messages if m["metadata"].get("ui_visibility") != "hidden"]
+    assert [m["content"] for m in visible] == answers
+    assert all(m["metadata"]["presentation_only"] for m in visible)
+
+
+@pytest.mark.asyncio
 async def test_ag2_projection_hides_control_signal_and_structured_json() -> None:
     runner_result = SimpleNamespace(
         channel_id="channel-1",

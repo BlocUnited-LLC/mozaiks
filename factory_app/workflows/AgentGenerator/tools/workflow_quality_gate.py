@@ -97,7 +97,7 @@ def expected_workflows_from_context(context_variables: Any | None) -> list[dict[
     specs = [dict(item) for item in workflows_spec if isinstance(item, dict)]
     # The worker can choose its implementation, never the record or fields supplied by the page.
     requests = page_requests(specs, context_variables)
-    return [{**item, **requests.get(item.get("name"), {})} for item in specs]
+    return [{**item, **requests.get(item.get("name", ""), {})} for item in specs]
 
 
 def load_bundle_entries_from_root(

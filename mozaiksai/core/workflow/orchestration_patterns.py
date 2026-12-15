@@ -47,6 +47,7 @@ from mozaiksai.core.workflow.execution.network_graph import (
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     normalize_json_candidate_text,
     structured_model_for_agent,
+    validate_agent_structured_output,
 )
 
 from .context import DerivedContextManager
@@ -398,6 +399,33 @@ async def _dispatch_agent_packet_output(
         raise ValueError(f"structured output validation failed for {agent_name}: invalid packet output")
 
 
+def _visual_agent_message(
+    workflow_name: str,
+    agent_name: str,
+    body: Any,
+    structured_registry: dict[str, Any] | None,
+) -> str | None:
+    """Expose only the declared reply of this packet. Auto tools own their own presentation."""
+    from .workflow_manager import workflow_manager
+
+    model = structured_model_for_agent(structured_registry, agent_name)
+    if "agent_message" not in getattr(model, "model_fields", {}):
+        return None
+    if agent_name not in workflow_manager.get_visual_agents(workflow_name):
+        return None
+    if agent_name in workflow_manager.get_auto_tool_agents(workflow_name):
+        return None
+    result = validate_agent_structured_output(
+        agent_name=agent_name, reply=body, structured_registry={agent_name: model}
+    )
+    if not result or not result.validation_passed or not result.structured_data:
+        return None
+    message = result.structured_data.get("agent_message")
+    if not isinstance(message, str) or not message.strip() or message.strip() == "NEXT":
+        return None
+    return message.strip()
+
+
 async def _project_ag2_wal_to_mozaiks_transport(
     *,
     runner_result: Any,
@@ -431,7 +459,7 @@ async def _project_ag2_wal_to_mozaiks_transport(
         if not content:
             continue
 
-        metadata = {"source": "ag2_network_wal", "channel_id": runner_result.channel_id}
+        metadata: dict[str, Any] = {"source": "ag2_network_wal", "channel_id": runner_result.channel_id}
         hidden_reason = _agent_text_visibility_reason(
             agent_name=agent_name,
             content=content,
@@ -464,7 +492,18 @@ async def _project_ag2_wal_to_mozaiks_transport(
                     "trace_reason": hidden_reason,
                 },
             )
-            continue
+            if hidden_reason != "structured_output_artifact":
+                continue
+            message = _visual_agent_message(runner_workflow_name, agent_name, body, structured_registry)
+            if not message or _agent_text_visibility_reason(
+                agent_name=agent_name,
+                content=message,
+                derived_context_manager=derived_context_manager,
+                structured_registry=structured_registry,
+            ):
+                continue
+            content = message
+            metadata["presentation_only"] = True
 
         _conv_logger.info(
             "[%s] AGENT_REPLY_VISIBLE agent=%s chars=%s",

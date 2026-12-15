@@ -139,7 +139,7 @@ async def read(ctx):
 async def raw(ctx, db):
     rows = app_data_from_context(ctx).collection("billing.subscriptions")
     await rows.find_one({'app_id': ctx.app_id})
-    await db['legacy'].delete_many({'app_id': ctx.app_id, 'user_id': ctx.user_id})
+    await db['archive'].delete_many({'app_id': ctx.app_id, 'user_id': ctx.user_id})
 """
     assert scan_module_persistence({PATH: source}) == []
 

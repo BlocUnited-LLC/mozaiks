@@ -171,6 +171,10 @@ def jsx_nodes(source: str, *, tsx: bool = False):
         pending.extend(node.named_children)
 
 
+def _class_literals(content: str) -> list[str]:
+    return [value for match in CLASS_LITERAL_RE.finditer(content) for value in match.groups() if value]
+
+
 def _jsx_quality_input(content: str, suffix: str) -> tuple[int, str]:
     """A styled input is not a panel. Its placeholder value is still user copy."""
     if "className" not in content and "placeholder" not in content:
@@ -188,8 +192,7 @@ def _jsx_quality_input(content: str, suffix: str) -> tuple[int, str]:
             if name.text == b"placeholder":
                 source[name.start_byte:name.end_byte] = b" " * (name.end_byte - name.start_byte)
             if name.text == b"className" and tag.text not in {b"input", b"select", b"textarea", b"button"}:
-                match = CLASS_LITERAL_RE.fullmatch(attr.text.decode())
-                if match and _looks_like_local_card_shell(next((v for v in match.groups() if v), "")):
+                if any(_looks_like_local_card_shell(value) for value in _class_literals(attr.text.decode())):
                     shells += 1
     return shells, source.decode()
 

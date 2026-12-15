@@ -37,7 +37,7 @@ async def mermaid_sequence_diagram(
     diagram = models["MermaidSequenceDiagram"].model_validate(detach(raw)).model_dump(mode="json")
     review_id = f"workflow_review_{uuid4().hex}"
     fingerprint = selection_fingerprint(selection)
-    review = {"review_id": review_id, "selection_hash": fingerprint, "status": "pending"}
+    review: dict[str, Any] = {"review_id": review_id, "selection_hash": fingerprint, "status": "pending"}
     pages = page_requests(selection["workflows"], context_variables)
     if pages:
         review["page_requests"] = pages
