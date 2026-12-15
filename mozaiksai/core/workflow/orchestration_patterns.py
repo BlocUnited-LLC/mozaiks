@@ -421,7 +421,9 @@ def _visual_agent_message(
     if not result or not result.validation_passed or not result.structured_data:
         return None
     message = result.structured_data.get("agent_message")
-    if not isinstance(message, str) or not message.strip() or message.strip() == "NEXT":
+    if not isinstance(message, str) or not message.strip():
+        return None
+    if AG2PersistenceManager._is_ui_hidden_run_message(message, {"source": "ag2_network_wal"}):
         return None
     return message.strip()
 
@@ -460,6 +462,8 @@ async def _project_ag2_wal_to_mozaiks_transport(
             continue
 
         metadata: dict[str, Any] = {"source": "ag2_network_wal", "channel_id": runner_result.channel_id}
+        envelope_id = envelope.get("envelope_id")
+        packet_key = f"wal:{runner_result.channel_id}:{envelope_id}" if envelope_id else None
         hidden_reason = _agent_text_visibility_reason(
             agent_name=agent_name,
             content=content,
@@ -491,6 +495,7 @@ async def _project_ag2_wal_to_mozaiks_transport(
                     "ui_visibility": "hidden",
                     "trace_reason": hidden_reason,
                 },
+                idempotency_key=f"{packet_key}:trace" if packet_key else None,
             )
             if hidden_reason != "structured_output_artifact":
                 continue
@@ -499,12 +504,24 @@ async def _project_ag2_wal_to_mozaiks_transport(
                 agent_name=agent_name,
                 content=message,
                 derived_context_manager=derived_context_manager,
-                structured_registry=structured_registry,
+                structured_registry=None,
             ):
                 continue
             content = message
             metadata["presentation_only"] = True
 
+        # A cold resume may include the entire channel. Persist before delivery
+        # so an already projected packet is available through history exactly once.
+        inserted = await persistence_manager.append_run_assistant_message(
+            chat_id=chat_id,
+            app_id=app_id,
+            content=content,
+            agent_name=agent_name,
+            metadata=metadata,
+            idempotency_key=f"{packet_key}:text" if packet_key else None,
+        )
+        if inserted is False:
+            continue
         _conv_logger.info(
             "[%s] AGENT_REPLY_VISIBLE agent=%s chars=%s",
             runner_workflow_name,
@@ -528,13 +545,6 @@ async def _project_ag2_wal_to_mozaiks_transport(
                 "source": "ag2_network_wal",
             },
             chat_id,
-        )
-        await persistence_manager.append_run_assistant_message(
-            chat_id=chat_id,
-            app_id=app_id,
-            content=content,
-            agent_name=agent_name,
-            metadata=metadata,
         )
         sequence += 1
     return sequence

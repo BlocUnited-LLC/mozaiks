@@ -105,6 +105,9 @@ initial message describes the task. Every successful terminal agent appears in
 For live delivery and replay, the runtime shows only this field from a
 validated packet. It keeps the structured object hidden. When an agent has
 an automatic tool, that tool owns the presentation to avoid duplicate replies.
+The runtime stores the trace and reply separately by channel and packet ID
+before sending text. Reopening a paused run can replay its history without
+sending the same packet again. Two different turns can still say the same thing.
 Additional typed output fields and intermediate steps remain available. The
 request requires no extra user turn and grants no record write. The workflow
 catalog carries `page_input` alongside `workflow_name`, `design_surface_id` and

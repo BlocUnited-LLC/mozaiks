@@ -125,6 +125,7 @@ class _LiveRunResult:
             {
                 "event_type": "ag2.packet",
                 "sender_id": "agent-1",
+                "envelope_id": "packet-1",
                 "event_data": {"body": "I would start with founder validation."},
             }
         ]
@@ -529,6 +530,7 @@ async def test_handle_user_input_from_api_prefers_live_ag2_network_channel(monke
             "app_id": "app-1",
             "content": "I would start with founder validation.",
             "agent_name": "ValueInterviewAgent",
+            "idempotency_key": "wal:channel-1:packet-1:text",
             "metadata": {"source": "ag2_network_wal", "channel_id": "channel-1"},
         }
     ]
