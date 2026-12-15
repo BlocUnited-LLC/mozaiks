@@ -156,6 +156,17 @@ def repair_inventory(context: Any) -> list[dict[str, Any]]:
     return [*tasks, registry]
 
 
+def accepted_task_matches(task: dict[str, Any], output: Any, digest: str | None) -> bool:
+    """Verify one completed owner, including when a different task still needs repair."""
+    return (
+        isinstance(output, dict)
+        and output.get("_task_id") == output.get("task_id") == task["task_id"]
+        and output.get("_worker_agent") == task.get("initial_agent")
+        and output.get("_owned_paths") == task.get("owned_paths")
+        and digest == task_evidence_digest(output)
+    )
+
+
 def settled_task_snapshot(context: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Validate and detach original settled execution evidence for artifact capture."""
     items = _get(context, "app_task_batch_items")
@@ -199,12 +210,8 @@ def settled_task_snapshot(context: Any) -> tuple[list[dict[str, Any]], dict[str,
     for task in tasks:
         task_id = str(task["task_id"])
         output = results[task_id]
-        if not isinstance(output, dict) or (
-            output.get("_task_id") != task_id or output.get("task_id") != task_id
-            or output.get("_worker_agent") != task.get("initial_agent")
-            or output.get("_owned_paths") != task.get("owned_paths")
-            or digests[task_id] != task_evidence_digest(output)
-            or any(dependency not in ids for dependency in task.get("depends_on") or [])
+        if not accepted_task_matches(task, output, digests[task_id]) or any(
+            dependency not in ids for dependency in task.get("depends_on") or []
         ):
             raise ValueError(f"Approved compilation accepted task evidence is missing or changed for {task_id}")
     return items, results
