@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from collections import defaultdict
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -81,7 +82,8 @@ def _candidate(*, authored=True):
     args = _arguments()
     baseline = close_module_actions(_payload([]), app_build_plan=args["app_build_plan"], data_contract=args["data_contract"])
     actions = [a for name, a in _actions(baseline).items() if name not in WRITES]
-    output_fields = {"borrow_request_id": "string", "requester_user_id": "string", **CLIENT_FIELDS, "status": "string"}
+    output_fields = {"borrow_request_id": "string", "requester_user_id": "string", **CLIENT_FIELDS,
+                     "status": "string", "created_at": "string", "updated_at": "string"}
     if authored:
         requests = [CLIENT_FIELDS, {"borrow_request_id": "string", **{k: v for k, v in CLIENT_FIELDS.items() if k != "tool_id"}},
                     {"borrow_request_id": "string"}]
@@ -423,12 +425,15 @@ def _sources():
         f"    async def {name}(self, ctx, **params):\n        return await service.{name}(ctx, **params)\n"
         for name in (*WRITES, "approve_borrow_request")
     )
-    service = '''from . import repo
+    service = '''from datetime import UTC, datetime
+from . import repo
 from mozaiksai.core.runtime import ModuleRecordNotFoundError
+from mozaiksai.core.runtime.persistence import next_record_timestamp
 
 async def create_borrow_request(ctx, **params):
+    stamp = datetime(2027, 1, 1, tzinfo=UTC)
     record = {**params, "borrow_request_id": "request-1", "requester_user_id": ctx.user_id, "status": "pending",
-              "created_at": "2027-01-01T00:00:00Z", "updated_at": "2027-01-01T00:00:00Z"}
+              "created_at": stamp, "updated_at": stamp}
     await repo.insert_request(ctx, record)
     return record
 
@@ -436,6 +441,7 @@ async def update_borrow_request(ctx, borrow_request_id, **changes):
     record = await repo.load_request(ctx, borrow_request_id)
     if not record or record["requester_user_id"] != ctx.user_id or record["status"] != "pending":
         raise ModuleRecordNotFoundError("Request is not editable")
+    changes["updated_at"] = next_record_timestamp(record["updated_at"])
     await repo.update_request(ctx, borrow_request_id, changes)
     return {**record, **changes}
 
@@ -451,7 +457,7 @@ async def approve_borrow_request(ctx, borrow_request_id):
     if not record or record["status"] != "pending":
         raise ModuleRecordNotFoundError("Request is not pending")
     await repo.update_request(ctx, borrow_request_id, {"status": "approved"})
-    return {**record, "status": "approved"}
+    return await repo.load_request(ctx, borrow_request_id)
 '''
     repo = '''def collection(ctx):
     return ctx.persistence.collection("borrowing", "borrow_requests")
@@ -474,10 +480,8 @@ async def delete_request(ctx, borrow_request_id):
 @pytest.mark.asyncio
 async def test_actual_executor_keeps_identity_and_lifecycle_behind_authored_closed_requests(tmp_path, monkeypatch):
     from mozaiksai.core.runtime.composition.module_authority import ModuleDispatchAuthority
-    from mozaiksai.core.runtime.composition.module_context import ModuleContext
     from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor, ModuleRequest
     from mozaiksai.core.runtime.persistence.adapter import PersistencePrincipal
-    from mozaiksai.core.runtime.persistence.mongo import MongoPersistenceCollection
     from tests.test_appgenerator_module_write_actions import _RawCollection
 
     args = _arguments()
@@ -493,24 +497,20 @@ async def test_actual_executor_keeps_identity_and_lifecycle_behind_authored_clos
     handler = importlib.import_module("authored_borrowing.handler").BorrowingHandler()
     manifest = yaml.safe_load(files[MANIFEST])
     actions = [a for a in manifest["actions"] if a["id"] in (*WRITES, "approve_borrow_request")]
-    executor = ModuleExecutor()
+    raw = _RawCollection()
+    executor = ModuleExecutor(data_contract=args["data_contract"], persistence_client=defaultdict(lambda: defaultdict(lambda: raw)))
     monkeypatch.setattr(executor, "_emit_dispatch_audit", AsyncMock())
     executor.register(MODULE, handler, action_method_map={a["id"]: a["handler_method"] for a in actions},
                       action_permissions={a["id"]: a["permissions"] for a in actions},
                       action_schemas={a["id"]: {"input": a["input_schema"], "output": a["output_schema"]} for a in actions})
-    raw = _RawCollection()
     grants = {row["id"]: tuple(row["permissions"]) for row in compiled_role_grants(args["access_policy"])}
 
     async def invoke(action, params, *, user="member-a", role="member"):
         authority = ModuleDispatchAuthority(kind="authenticated_user", permission_mode="enforce", reason="test request",
                                             actor_id=user, permissions=grants.get(role, ()))
         principal = PersistencePrincipal(user_id=user, workspace_id="library")
-        collection = MongoPersistenceCollection(collection=raw, app_id="test-app", user_id=user,
-                                                 ownership=None, principal=principal)
-        context = ModuleContext(app_id="test-app", user_id=user, workspace_id="library")
-        context.persistence = SimpleNamespace(collection=lambda module, name: collection)
         return await executor.execute(ModuleRequest(module=MODULE, action=action, params=params, app_id="test-app",
-                                                     user_id=user, authority=authority), context=context)
+                                                     user_id=user, authority=authority, persistence_principal=principal))
 
     payload = {"tool_id": "tool-1", "requested_start_date": "2027-01-01", "requested_duration_days": 2, "reason": "Repair"}
     assert (await invoke(WRITES[0], payload, role="roleless")).error_code == "PERMISSION_DENIED"
@@ -522,13 +522,26 @@ async def test_actual_executor_keeps_identity_and_lifecycle_behind_authored_clos
     assert created.success, created
     assert raw.rows[0]["requester_user_id"] == "member-a" and raw.rows[0]["status"] == "pending"
     identity = {"borrow_request_id": "request-1"}
+    approval = {**identity, "expected_updated_at": created.data["updated_at"]}
+    admin = {"user": "admin-a", "role": "admin"}
     before = deepcopy(raw.rows)
     assert (await invoke(WRITES[1], {**identity, "reason": "stolen"}, user="member-b")).error_code == "RECORD_NOT_FOUND"
     assert (await invoke(WRITES[1], {**identity, "status": "approved"})).error_code == "INVALID_PARAMS"
     assert (await invoke("approve_borrow_request", identity)).error_code == "PERMISSION_DENIED"
+    assert (await invoke("approve_borrow_request", approval)).error_code == "PERMISSION_DENIED"
+    assert (await invoke("approve_borrow_request", identity, **admin)).error_code == "INVALID_PARAMS"
     assert raw.rows == before
-    assert (await invoke(WRITES[1], {**identity, "reason": "Updated"})).success
-    assert (await invoke("approve_borrow_request", identity, user="admin-a", role="admin")).success
+    edited = await invoke(WRITES[1], {**identity, "reason": "Updated"})
+    assert edited.success, edited
+    before = deepcopy(raw.rows)
+    assert (await invoke("approve_borrow_request", approval, **admin)).error_code == "RECORD_CONFLICT"
+    assert raw.rows == before
+    fresh = {**identity, "expected_updated_at": edited.data["updated_at"]}
+    approved = await invoke("approve_borrow_request", fresh, **admin)
+    assert approved.success, approved
+    assert approved.data["updated_at"] == raw.rows[0]["updated_at"].isoformat()
+    assert approved.data["updated_at"] != edited.data["updated_at"]
+    assert raw.rows[0]["reason"] == "Updated"
     assert raw.rows[0]["status"] == "approved"
     before = deepcopy(raw.rows)
     assert (await invoke(WRITES[1], {**identity, "reason": "post approval"})).error_code == "RECORD_NOT_FOUND"
