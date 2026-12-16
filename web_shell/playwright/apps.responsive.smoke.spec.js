@@ -1651,6 +1651,7 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
   await expect(main.getByRole('button', { name: 'Create App' })).toHaveCount(0);
   await expect(main.getByRole('button', { name: 'Import App' })).toHaveCount(0);
   await expect(main.getByPlaceholder('Search apps...')).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Overview', exact: true }).first()).toBeVisible();
   await expectNoHorizontalOverflow(page);
 
   const viewport = page.viewportSize();
@@ -1660,7 +1661,6 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
     await expect(page.getByRole('button', { name: 'Open Studio navigation' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Updated' })).toBeHidden();
     await expect(main.getByRole('button', { name: 'Continue Build' }).first()).toBeVisible();
-    await expect(main.getByRole('button', { name: 'Dashboard' }).first()).toBeVisible();
 
     await expect(page.locator('.widget-floating-launcher')).toBeHidden();
     await expect(page.getByRole('navigation', { name: 'Mobile app navigation' })
