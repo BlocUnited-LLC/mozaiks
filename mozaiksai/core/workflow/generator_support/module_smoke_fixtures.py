@@ -16,6 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContract
 from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    EXPECTED_UPDATED_AT,
+    versioned_record_target,
+)
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
 from mozaiksai.core.semantics.closed_contracts import ObjectContract, ScalarContract
@@ -165,12 +169,49 @@ def parse_module_smoke_fixtures(payload: Any) -> ModuleSmokeFixtures:
     return ModuleSmokeFixtures.model_validate(payload)
 
 
-def _schema_at(schema: Mapping[str, Any], path: list[str]) -> Mapping[str, Any]:
+def bind_record_versions(module: str, payload: Any, selectors: Mapping[str, str]) -> dict[str, Any]:
+    """Take the precondition from exactly the response or record that supplied the id."""
+    document = parse_module_smoke_fixtures(payload)
+    for fixture in document.fixtures:
+        earlier: set[str] = set()
+        steps: list[SmokeFixtureSetup | ModuleSmokeFixture] = [*fixture.setup, fixture]
+        for step in steps:
+            key = selectors.get(step.action)
+            if key and (isinstance(step, ModuleSmokeFixture) or step.module == module):
+                params = {param.field: param for param in step.params}
+                identity = params.get(key)
+                field = EXPECTED_UPDATED_AT
+                if (identity and identity.source == "response" and identity.step_id in earlier
+                        and identity.response_path and identity.response_path[-1] == key):
+                    binding = SmokeFixtureParam(
+                        field=field, source="response", step_id=identity.step_id,
+                        response_path=[*identity.response_path[:-1], "updated_at"],
+                    )
+                elif (isinstance(step, SmokeFixtureSetup) and identity
+                      and identity.source == "record" and identity.record_field == key):
+                    binding = SmokeFixtureParam(field=field, source="record", record_field="updated_at")
+                else:
+                    raise ValueError(f"{module}/{step.action}: bind {key} to an earlier record with its updated_at")
+                if field not in params:
+                    step.params.append(binding)
+                elif params[field] != binding:
+                    raise ValueError(f"{module}/{step.action}: bind {field} to the same record as {key}")
+            if isinstance(step, SmokeFixtureSetup):
+                earlier.add(step.id)
+    return document.model_dump(mode="json", exclude_unset=True)
+
+
+def _schema_at(schema: Mapping[str, Any], path: list[str], version_key: str | None = None) -> Mapping[str, Any]:
     current = schema
     for part in path:
         properties = current.get("properties")
         if current.get("type") != "object" or not isinstance(properties, dict) or part not in properties:
             raise ValueError(f"smoke fixture response path {path!r} is not a declared object field")
+        # Canonical item schemas leave dates untyped until BSON normalization.
+        # Project only the managed precondition on this exact row to its wire type.
+        if (version_key and path == ["item", "updated_at"] and part == "updated_at"
+                and properties[part] == {} and {version_key, part} <= set(current.get("required", []))):
+            return {"type": "string"}
         current = properties[part]
         if not isinstance(current, dict):
             raise ValueError("smoke fixture response path has no declared schema")
@@ -192,9 +233,12 @@ def _compatible(source: Mapping[str, Any], destination: Mapping[str, Any]) -> No
         raise ValueError("smoke fixture reference enum does not fit its input field")
 
 
+_Response = tuple[Mapping[str, Any], str | None]
+
+
 def _validate_params(
     params: list[SmokeFixtureParam], schema: Mapping[str, Any],
-    responses: Mapping[str, Mapping[str, Any]], record_fields: Mapping[str, Mapping[str, Any]],
+    responses: Mapping[str, _Response], record_fields: Mapping[str, Mapping[str, Any]],
 ) -> None:
     import_closed_contract_schema(dict(schema))
     if schema.get("type") != "object":
@@ -211,7 +255,8 @@ def _validate_params(
         elif param.source == "response":
             if param.step_id is None or param.step_id not in responses:
                 raise ValueError("smoke fixture response must reference an earlier setup step; forward references and cycles are forbidden")
-            _compatible(_schema_at(responses[param.step_id], param.response_path or []), destination)
+            response, key = responses[param.step_id]
+            _compatible(_schema_at(response, param.response_path or [], key if param.field == EXPECTED_UPDATED_AT else None), destination)
         elif param.source == "record":
             if param.record_field is None or param.record_field not in record_fields:
                 raise ValueError("smoke fixture record source requires a declared field of the canonical get/update/delete target")
@@ -416,10 +461,11 @@ def validate_module_fixture_record_identities(
 def _validate_fixture(
     module: str, fixture: ModuleSmokeFixture, modules: Mapping[str, Mapping[str, Any]],
     grants: Mapping[str, set[str]], scopes: set[str], record_target: _RecordTarget | None,
+    version_keys: Mapping[tuple[str, str], str] | None = None,
 ) -> None:
     target = _action(modules, module, fixture.action)
     _validate_roles(fixture.roles, target, grants, scopes)
-    responses: dict[str, Mapping[str, Any]] = {}
+    responses: dict[str, _Response] = {}
     setup_fields = record_target[0] if record_target and record_target[2] in {"update", "delete"} else {}
     for step in fixture.setup:
         action = _action(modules, step.module, step.action)
@@ -427,7 +473,7 @@ def _validate_fixture(
         _validate_params(step.params, action.get("input_schema", {}), responses, setup_fields)
         output = action.get("output_schema", {})
         Draft7Validator.check_schema(output)
-        responses[step.id] = output
+        responses[step.id] = output, (version_keys or {}).get((step.module, step.action))
     _validate_params(fixture.params, target.get("input_schema", {}), responses, record_target[0] if record_target else {})
     if record_target:
         fixture_record_identity(fixture, collection=record_target[1], operation=record_target[2])
@@ -525,6 +571,17 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         grants = {role.id: set(role.permissions) for role in auth.authorization.roles}
         scopes = set(auth.frontend.default_scopes)
     records = _record_targets(json.loads(files["data/contract.json"])) if "data/contract.json" in files else {}
+    version_keys: dict[tuple[str, str], str] = {}
+    for (module, read), (_, collection, operation) in records.items():
+        if operation != "get" or not collection.get("entity"):
+            continue
+        target = versioned_record_target([collection], [f["name"] for f in collection.get("fields") or []])
+        if target is None:
+            continue
+        _, key = target
+        version_keys[module, read] = key
+        for op in ("create", "update"):
+            version_keys[module, canonical_write_action_id(collection["entity"], op)] = key
     result = {}
     for path in sorted(paths):
         content = files[path]
@@ -535,7 +592,7 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         document = parse_module_smoke_fixtures(yaml.safe_load(content))
         module = path.split("/")[1]
         for fixture in document.fixtures:
-            _validate_fixture(module, fixture, modules, grants, scopes, records.get((module, fixture.action)))
+            _validate_fixture(module, fixture, modules, grants, scopes, records.get((module, fixture.action)), version_keys)
             result[module, fixture.action] = fixture
     if len(result) > 256 or sum(len(fixture.setup) for fixture in result.values()) > 512:
         raise ValueError("app smoke fixtures exceed the total execution bound")

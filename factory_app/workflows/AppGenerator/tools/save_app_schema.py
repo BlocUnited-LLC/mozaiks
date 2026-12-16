@@ -1506,7 +1506,18 @@ def save_app_schema(
         # One rejection carries every defect it can see. Reporting the first one and
         # stopping meant a page with three independent faults needed three turns
         # against a two-turn budget, and the run died one fix short.
-        page_defects: list[str] = []
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import (
+            check_versioned_calls,
+            versioned_actions,
+        )
+
+        page_defects = [
+            f"{issue['error']} {issue['fix_suggestion']}" for issue in check_versioned_calls(
+                {entry.get("path") or "": entry.get("content") or ""
+                 for entry in custom_route_bundle_page_files(custom_route_bundle)},
+                versioned_actions(modules),
+            )
+        ]
         for page in page_list:
             if not isinstance(page, dict):
                 raise ValueError("Each entry in pages must be a dict (AppPageSchema)")

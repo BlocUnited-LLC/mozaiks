@@ -158,15 +158,15 @@ def _parse_public_imports(content: str) -> list[str]:
     return imported
 
 
-def jsx_nodes(source: str, *, tsx: bool = False):
-    """Visit real tags and import declarations, including JSX nested in expressions."""
+def jsx_nodes(source: str, *, tsx: bool = False, kinds=("jsx_self_closing_element", "jsx_opening_element", "import_statement")):
+    """Visit selected syntax nodes, including JSX nested in expressions."""
     parser = _tree_sitter_parser("tsx" if tsx else "javascript")
     if parser is None:
         return
     pending = [parser.parse(source.encode()).root_node]
     while pending:
         node = pending.pop()
-        if node.type in {"jsx_self_closing_element", "jsx_opening_element", "import_statement"}:
+        if node.type in kinds:
             yield node
         pending.extend(node.named_children)
 

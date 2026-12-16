@@ -341,6 +341,11 @@ def _merge_code_files(
         declared_auth_scopes=admitted_scopes,
         access_policy=resolve_authored_module_access_policy(context_variables),
         pack_owned_manifest_paths=pack_manifests,
+        # A page or service edit cannot change the request contract of inherited callers.
+        inherited_manifest_paths=frozenset(
+            path for path, content in (revision_baseline or {}).items()
+            if path.endswith("/module.yaml") and synthesis_files.get(path) == content
+        ),
         result_action_schemas=pinned_result_action_schemas(context_variables),
     ))
     synthesis_files.update(materialize_module_policies(synthesis_files, data_contract))

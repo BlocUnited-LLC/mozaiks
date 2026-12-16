@@ -379,7 +379,23 @@ action identifiers. The saved design stays in the artifact store.
 See the [collection lifecycle example](../app/data-contracts.md#surfaces).
 
 Design surfaces declare `custom_reads` beside `owned_mutations` for actions such
-as dashboard summaries. Code supplies canonical entity list/get reads and, for
+as dashboard summaries. When a public app-owned custom mutation requires the
+named string ID of exactly one collection with a required non-null managed
+`updated_at`, AppGenerator adds the required string `expected_updated_at` to
+the action request. This happens before page generation. Fixture setup and
+target actions use the timestamp from the same response item as the ID.
+The page and assembly checks reject direct calls missing this field. The
+executor also checks dynamic payloads at runtime. See the
+[record precondition](../app/data-contracts.md#reviewed-changes-to-one-record).
+
+This rule does not infer mutations from verbs or extend pack manifests,
+internal workflow receivers, grants, canonical CRUD requests or custom reads.
+An unrelated refinement preserves inherited action contracts. To upgrade a
+saved unversioned app, revise the module manifest, fixtures and its callers
+together. The ordinary generated update of a versioned collection also checks
+and advances the stored timestamp so that an open approval becomes stale.
+
+Code supplies canonical entity list/get reads and, for
 every collection whose `lifecycle.write_mode` is `module_action` and whose
 `lifecycle.module_writes` is absent or null, the canonical
 `create_<entity>`, `update_<entity>` and `delete_<entity>` writes. Their ids

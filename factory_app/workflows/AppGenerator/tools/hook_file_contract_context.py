@@ -50,7 +50,10 @@ from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import fixt
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     module_write_implementation_ownership,
 )
-from mozaiksai.core.workflow.generator_support.page_plan_utils import approved_page_action_ids
+from mozaiksai.core.workflow.generator_support.page_plan_utils import (
+    approved_page_action_ids,
+    module_action_index_from_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +261,16 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
     ]
 
     foundation = _foundation_task(agent)
+    if agent_name == "AppSchemaAgent":
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import versioned_actions
+
+        context = getattr(agent, "context_variables", None)
+        if context is not None:
+            guarded = versioned_actions(module_action_index_from_context(context))
+            lines.extend(_format_list_block(
+                "These actions require expected_updated_at from the reviewed row, frozen with its ID for the edit:",
+                sorted(f"{module}.{name}" for module, name in guarded),
+            ))
     if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
