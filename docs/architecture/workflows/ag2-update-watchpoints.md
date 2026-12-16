@@ -115,6 +115,7 @@ intent below remain authoritative for maintainers.
 | `AG2-WP-018` | Gemini SDK retry options | AG2 1.4.1's `GeminiConfig` has no field for google-genai's `HttpRetryOptions`, so a Gemini call had only `RetryMiddleware`'s back-to-back re-sends; live batch run 92 (mozaiks#1198) failed when all three landed inside one "high demand" 503 spike. `RetryingGeminiConfig` in `gemini_retry.py` adds the field and passes google-genai's own policy (exponential backoff with jitter on 408 and 5xx; 429 excluded so a spent quota reaches the refusal classifier at once) through the per-request config AG2 spreads into `GenerateContentConfig`. `max_retries` sets its re-sends: two when omitted, the budget AG2 gives OpenAI and Anthropic, because the SDK also re-sends a timed-out request. Depends on `AG2-PRI-004`. AG2's media-acceptance table (`ag2.config.input_acceptance`) matches configs by exact type and has no entry for the subclass, so a Gemini agent must not be served over AG-UI, A2UI or as an A2A server while it exists. | When AG2's Gemini configs accept retry options, pass the policy through them and delete `RetryingGeminiConfig` and `AG2-PRI-004`. | `ACTIVE` | 1.4.1 | `test_workflow_provider_retry.py` |
 | `AG2-WP-019` | Immediate, unrecorded `RetryMiddleware` re-sends | `RetryMiddleware` re-sends at once, reads neither `Retry-After` nor `google.rpc.RetryInfo`, and logs or emits nothing per attempt, while `TelemetryMiddleware` wraps every attempt in one span. `ProviderRefusalMiddleware` therefore logs each failed send that is not a refusal as `MODEL_PROVIDER_CALL_FAILED`, with the HTTP status and error class only; google-genai logs its own backed-off re-sends. | When `RetryMiddleware` waits between attempts or records each one, delete the log line and reconsider the SDK-only backoff. | `ACTIVE` | 1.4.1 | `test_provider_refusal.py` |
 | `AG2-WP-016` | Close decided by an accepted packet | `_accepted_packet_closes_channel` calls the channel adapter's `on_accepted` a second time, outside the hub's accept, for every packet that hands the turn to the user. AG2 dispatches a packet before it applies the close its accept decided. | Delete the second call when AG2 reports that close before dispatch, or settles it some other public way. | `ACTIVE` | 1.4.1 | `test_ag2_on_accepted_recall.py` |
+| `AG2-WP-020` | Cancelling a channel wait on Python 3.11 | `HumanClient.wait_for_channel_event` awaits `asyncio.wait_for(inbox.get(), ...)`. Before Python 3.12, `asyncio.wait_for` drops a cancellation that arrives in the same loop tick as the item it awaits (CPython gh-86296). A failed turn posts its envelope in the tick the runner learns of the failure, so the runner's single `cancel()` was lost and the `gather` after it waited forever: a failed run never ended on Python 3.11, which the package supports and CI and the app preview image (`infra/docker/Dockerfile.preview`) run; the runtime and generated-app images use 3.13. `_cancel_and_settle` cancels again every 0.1 s until each wait ends. A wait still running after 5 s, or when the caller is itself cancelled, is cancelled once more and detached, its outcome consumed when it ends; the 5 s case logs a warning, and the caller's cancellation propagates. | When Mozaiks requires Python 3.12 or later, or AG2's channel waits stop using `asyncio.wait_for` on 3.11, return to one cancel and await. | `ACTIVE` | 1.4.1 | `test_ag2_runner_cancel_settle.py` |
 
 For `AG2-WP-003`, also recheck explicit broadcast audiences for declared
 self-edges. AG2 1.4.1 `Hub._dispatch` excludes the sender when `audience=None`,
@@ -383,6 +384,17 @@ upstream changelog into this document.
 - [ ] Independent review requested before merge.
 
 ## History
+
+### December 16, 2026
+
+- **A failed run that never ended on Python 3.11.** A designer turn that
+  failed structured-output validation left the run waiting forever in CI
+  (one shard ran six hours until GitHub cancelled it). Reproduced in a
+  Python 3.11.2 container: the runner's single `cancel()` of
+  `HumanClient.wait_for_channel_event` was dropped by `asyncio.wait_for`
+  (CPython gh-86296), and the task stayed in the cancelling state. Added
+  `AG2-WP-020` (`_cancel_and_settle` cancels until the wait ends, within a
+  5-second bound). Local runs on Python 3.13 never showed the hang.
 
 ### December 12, 2026
 
@@ -860,3 +872,8 @@ Use these with the AG2 team when planning the next alignment pass:
    provider's `Retry-After` or `google.rpc.RetryInfo`), and log or emit an
    event for each retry? Today it re-sends at once and records nothing
    (`AG2-WP-019`).
+10. Could `HumanClient.wait_for_channel_event` and
+    `AgentClient.wait_for_channel_event` end on the first cancellation on
+    Python 3.11, for example by using `asyncio.timeout` where available or
+    re-raising a cancellation that `asyncio.wait_for` dropped? Mozaiks
+    cancels repeatedly today (`AG2-WP-020`).

@@ -157,6 +157,16 @@ watchpoints:
       - tests/test_ag2_model_call_limits.py
       - tests/test_ag2_descendant_usage_contract.py
 
+  - watchpoint_id: AG2-WP-020
+    ag2_surface: HumanClient.wait_for_channel_event awaits asyncio.wait_for, which drops a same-tick cancellation before Python 3.12
+    mozaiks_surface: mozaiksai/core/adapters/ag2_network_runner.py
+    status: ACTIVE
+    last_verified_version: "1.4.1"
+    trigger: Mozaiks requires Python 3.12 or later, or AG2's channel waits stop using asyncio.wait_for on Python 3.11.
+    replacement_condition: Replace _cancel_and_settle with a single cancel and await.
+    verification_tests:
+      - tests/test_ag2_runner_cancel_settle.py
+
   - watchpoint_id: AG2-WP-019
     ag2_surface: RetryMiddleware re-sends at once and records nothing per attempt
     mozaiks_surface: mozaiksai/core/adapters/provider_refusal.py
