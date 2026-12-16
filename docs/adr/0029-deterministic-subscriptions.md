@@ -244,18 +244,26 @@ time, with the few typed fields code will read. It names no processor.
 - Two kinds of ending are kept apart. An app that stops selling, including a
   suspension for a reason other than safety, cancels customer subscriptions
   at period end (`lifecycle.app_stops_selling`). An app suspended because it
-  is unsafe cuts access at once, cancels every subscription, refunds unused
-  paid time, unused tokens and unfulfilled orders automatically, and charges
-  those refunds to the app's owner, with MozaiksPay paying customers first
-  and bearing the cost when the suspension was its own mistake
+  is unsafe cuts access at once, cancels every subscription, starts refunds
+  of unused paid time, unused pack tokens and unfulfilled orders within one
+  business day with their status visible, never refunds a subscription's
+  included tokens twice, and charges those refunds to the app's owner;
+  MozaiksPay bears the cost when the suspension was its own mistake. What
+  the owner's balance and held payouts cannot cover is recorded as the
+  owner's debt; whether MozaiksPay pays customers before recovering it, the
+  limit per app and who absorbs unrecoverable losses wait for a funding
+  policy the owner approves before live sales
   (`lifecycle.app_suspended_for_safety`,
   `lifecycle.safety_suspension_refunds`,
-  `lifecycle.safety_suspension_costs`). Planned: the runtime and hosted
+  `lifecycle.safety_suspension_costs`,
+  `lifecycle.safety_suspension_shortfall`). Planned: the runtime and hosted
   support for both lands with WP4 and WP6a/WP7.
 - Account deletion asks the customer to confirm a notice first (access ends
   at once, renewals stop, no automatic refund of the current period, 14 days
-  to restore), keeps the account restorable for 14 days with no money moving
-  on restore, and only then cancels what remains and erases billing data
+  to restore), keeps the account restorable for 14 days, and only then
+  cancels what remains and erases billing data. Restoring brings back data,
+  balances and access for the rest of a paid period, but never turns renewal
+  back on without the customer's choice and never undoes a refund
   (`lifecycle.subject_deletion`, `lifecycle.subject_deletion_restore`,
   `lifecycle.subject_deletion_erasure`).
 - The table is protected: see [Trust split](#trust-split).

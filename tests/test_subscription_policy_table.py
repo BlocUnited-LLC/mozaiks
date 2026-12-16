@@ -301,7 +301,11 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
                  "within 14 days", "DELETION_NOTICE_NOT_CONFIRMED"):
         assert fact in deletion["rule"], fact
     restore = _row(table, "lifecycle", "lifecycle.subject_deletion_restore")
-    assert "within 14" in restore["rule"] and "moves no money" in restore["rule"]
+    assert "within 14" in restore["rule"]
+    # Restoring never re-enables renewal or reverses a refund on its own.
+    assert "does not turn renewal back on" in restore["rule"]
+    assert "until the customer chooses to renew it" in restore["rule"]
+    assert "a refunded order stays refunded" in restore["rule"]
     erasure = _row(table, "lifecycle", "lifecycle.subject_deletion_erasure")
     assert "SUBJECT_DELETED" in erasure["rule"] and "After 14 days" in erasure["rule"]
     stops = _row(table, "lifecycle", "lifecycle.app_stops_selling")
@@ -321,9 +325,17 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
     assert "lose" in safety["rule"] and "immediately" in safety["rule"] and "APP_SUSPENDED" in safety["rule"]
     refunds = _row(table, "lifecycle", "lifecycle.safety_suspension_refunds")
     assert "unused days" in refunds["rule"] and "not yet used" in refunds["rule"]
+    # Tokens a subscription included are covered by the time refund only.
+    assert "never refunded a second time" in refunds["rule"]
+    assert "min(sum of tokens bought in packs, balance)" in refunds["formula"]
     costs = _row(table, "lifecycle", "lifecycle.safety_suspension_costs")
-    assert "owner" in costs["rule"] and "MozaiksPay pays customers first" in costs["rule"]
+    assert "within one business day" in costs["rule"] and "actual status" in costs["rule"]
+    assert "nothing promises receipt by a set time" in costs["rule"]
+    assert "pays customers first" not in costs["rule"]
     assert "mistake" in costs["rule"]
+    shortfall = _row(table, "lifecycle", "lifecycle.safety_suspension_shortfall")
+    assert "nothing promises that MozaiksPay" in shortfall["rule"]
+    assert "funding policy" in shortfall["owner_decision"]
 
 
 def test_restore_window_matches_the_limit(table: dict[str, Any]) -> None:
@@ -366,6 +378,7 @@ def test_owner_decision_rows(table: dict[str, Any]) -> None:
         "lifecycle.subject_deletion_restore",
         "lifecycle.safety_suspension_refunds",
         "lifecycle.safety_suspension_costs",
+        "lifecycle.safety_suspension_shortfall",
         "owner_share.subscriptions",
         "owner_share.token_purchases",
         "owner_share.one_time_sales",

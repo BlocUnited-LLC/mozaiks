@@ -388,15 +388,17 @@ lifecycle:
     flows: [subscriptions, token_purchases, one_time_sales]
     rule: >-
       A customer who deleted their account by mistake signs in within 14
-      days and restores it. Everything comes back: their data, their token
-      and credit balances, and every subscription whose paid period has not
-      ended yet, which resumes and renews as before. A subscription whose paid
-      period ended during the 14 days stays ended, and the customer can
-      subscribe again. Orders cancelled at deletion stay cancelled. Restoring
-      moves no money.
+      days and restores it. Their data and their token and credit balances
+      come back, and so does access for the rest of any paid period that has
+      not ended. Restoring does not turn renewal back on: each subscription
+      stays set to end at the close of its paid period until the customer
+      chooses to renew it. Restoring does not undo anything that happened to
+      money: a refunded order stays refunded and cancelled, and no charge is
+      made. A subscription whose paid period ended during the 14 days stays
+      ended, and the customer can subscribe again.
     owner_decision: >-
-      Restore without any money moving is a default the owner confirms
-      before live sales.
+      Restore without renewal or refunds being undone is a default the owner
+      confirms before live sales.
   - id: lifecycle.subject_deletion_erasure
     flows: [subscriptions, token_purchases, one_time_sales]
     rule: >-
@@ -437,34 +439,65 @@ lifecycle:
   - id: lifecycle.safety_suspension_refunds
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
-      Customers of an app suspended for safety are refunded automatically, to
-      the payment method they paid with. Subscriptions: the unused days of the
-      current paid period, in proportion to the amount paid, rounded down to
-      the cent. Token packs: the price paid for tokens not yet used, counting
-      the oldest pack as used first. Orders and marketplace sales not yet
-      fulfilled: in full. Fulfilled orders are not refunded automatically.
+      Customers of an app suspended for safety are refunded to the payment
+      method they paid with. Subscriptions: the unused days of the current
+      paid period, in proportion to the amount paid, rounded down to the cent.
+      This covers the tokens the subscription included; they are never
+      refunded a second time. Token packs bought separately: only pack tokens
+      not yet used. For this count, tokens that came with a plan or as a grant
+      are used before purchased ones, and older packs before newer ones, so
+      the unused pack tokens are the smaller of the tokens bought in packs and
+      the current balance; they are refunded at each pack's own price per
+      token, newest pack first, rounded down to the cent. Orders and
+      marketplace sales not yet fulfilled: in full. Fulfilled orders are not
+      refunded automatically.
+    formula: >-
+      subscription_refund = floor(amount_paid * unused_days / period_days);
+      unused_pack_tokens = min(sum of tokens bought in packs, balance);
+      pack_refund = sum over packs newest first of
+      floor(price_p * taken_p / tokens_p), taking up to tokens_p each until
+      unused_pack_tokens is used up
     owner_decision: >-
-      Automatic refunds of unused paid time, unused tokens and unfulfilled
-      orders are defaults the owner and counsel confirm before live sales.
+      Refunds of unused paid time, unused pack tokens and unfulfilled orders
+      are defaults the owner and counsel confirm before live sales.
   - id: lifecycle.safety_suspension_costs
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
-      The app's owner pays for refunds caused by a safety suspension: each
-      refund is taken from the owner's balance in full, including the card fee
-      and MozaiksPay's fee on the refunded part, neither of which is returned.
+      MozaiksPay starts every refund within one business day of the
+      suspension and shows its actual status to the customer, the owner and
+      Mozaiks operators: started, succeeded or failed. The customer's bank
+      decides when the money arrives; nothing promises receipt by a set time.
+      A failed refund is retried or handled by support, and its status stays
+      visible. The app's owner pays for these refunds: each refund is taken
+      from the owner's balance in full, including the card fee and
+      MozaiksPay's fee on the refunded part, neither of which is returned.
       For a marketplace sale, the seller's share is taken back first
       (owner_share.refund_or_dispute_reverses) and the owner pays the rest.
-      MozaiksPay pays customers first, so every customer is refunded even when
-      the owner's balance cannot cover it: the balance goes below zero, held
-      payouts and later earnings settle it, and payouts stay refused while it
-      is below zero. If Mozaiks lifts the suspension because it was a mistake,
-      MozaiksPay bears those refunds instead and puts back what it took from
-      the owner's balance; customers' cancelled subscriptions stay cancelled,
-      and they can subscribe again.
+      Held payouts and the owner's balance pay for refunds first; what they
+      cannot cover follows lifecycle.safety_suspension_shortfall. If Mozaiks
+      lifts the suspension because it was a mistake, MozaiksPay bears those
+      refunds instead and puts back what it took from the owner's balance;
+      customers' cancelled subscriptions stay cancelled, and they can
+      subscribe again.
     owner_decision: >-
-      The owner paying for safety refunds, with MozaiksPay paying customers
-      first and bearing the cost of its own mistakes, is a default the owner
-      and counsel confirm before live sales.
+      The owner paying for safety refunds, and MozaiksPay bearing the cost of
+      its own mistakes, are defaults the owner and counsel confirm before live
+      sales.
+  - id: lifecycle.safety_suspension_shortfall
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      When the owner's balance and held payouts cannot cover the refunds, the
+      uncovered amount is recorded as the owner's debt, the owner's balance
+      stays below zero and payouts stay refused. Whether and how MozaiksPay
+      pays customers before it recovers that debt, how that exposure is
+      funded, the limit per app, and who absorbs losses that cannot be
+      recovered are set by a funding policy the owner approves before live
+      sales. Until that policy exists, nothing promises that MozaiksPay
+      covers a shortfall, and refunds it cannot fund are shown as pending.
+    owner_decision: >-
+      Required before live sales: the owner approves the shortfall funding
+      policy (how exposure is funded, the limit per app, and who absorbs
+      unrecoverable losses).
 
 orders:
   - id: orders.total_from_server
