@@ -112,7 +112,9 @@ public, text-only schema forms with a unique value and intercepts the submit
 before it writes data. A missing required key or a forbidden extra key must
 match both the observed payload and a defect in that page's submit mapping.
 Only the page's approved task can be selected. Factory gives that worker its
-accepted prerequisites and repeats validation after the response.
+accepted prerequisites and repeats validation after the response. The page
+compiler folds typed modal targets into action payloads before checking
+reachability so a repair preserves existing controls without adding duplicates.
 
 The result lives in `app_validation_result.generated_ui_browser`. Export
 requires matching snapshot and image evidence and repeats the check when
