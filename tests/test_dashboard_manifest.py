@@ -324,6 +324,21 @@ def test_first_party_studio_dashboard_matches_its_route_manifest() -> None:
         assert {portal.id for portal in getattr(default, scope).portals} <= in_file, scope
 
 
+def test_value_engine_is_a_registered_selected_app_panel() -> None:
+    root = Path(__file__).resolve().parents[1] / "factory_app" / "app"
+    manifest = load_dashboard_manifest(root)
+    portal = next(portal for portal in manifest.app.enabled_portals() if portal.id == "value_engine")
+    assert (portal.label, portal.route, portal.order) == ("Value Engine", "/apps/:appId/value-engine", 14)
+    panel, = portal.panels
+    assert (panel.type, panel.component) == ("custom_component", "AppValueEnginePanel")
+    pages = json.loads((root / "ui/route_manifest.json").read_text(encoding="utf-8"))["pages"]
+    route, = [page for page in pages if page.get("id") == "value-engine"]
+    assert route["path"] == portal.route and route["component"] == "DashboardPortalPage"
+    assert route["meta"]["navigation"]["group"] == "app-studio"
+    assert route["order"] == 24
+    assert "registerComponent('AppValueEnginePanel'" in (root / "admin/index.js").read_text(encoding="utf-8")
+
+
 def test_first_party_studio_menu_icons_resolve() -> None:
     """A route's icon hint must be one the Studio menu can draw.
 

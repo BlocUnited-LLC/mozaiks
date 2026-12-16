@@ -27,9 +27,15 @@ test('Project opens exact historical versions, revises or resumes, and preserves
   const bundle = await build({
     stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{BrowserRouter,Routes,Route,useParams}from'react-router-dom';
       import Project from ${JSON.stringify(path.join(pages, 'AppProjectPanel.jsx'))};
+      import ValueEngine from ${JSON.stringify(path.join(pages, 'AppValueEnginePanel.jsx'))};
       import BuildsInProgress from ${JSON.stringify(path.join(pages, 'BuildsInProgress.jsx'))};
       function Selected(){const{appId}=useParams();return <Project appId={appId} buildRegistryId="registry" dataMode="live" app={{build_registry_id:'registry',app_id:'notes',status:'active'}}/>;}
-      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/><Route path="/apps/:appId/building" element={<Selected/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
+      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes>
+        <Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/>
+        <Route path="/apps/:appId/value-engine" element={<ValueEngine appId="selected" buildRegistryId="registry" app={{build_registry_id:"registry",app_id:"notes"}}/>}/>
+        <Route path="/apps/:appId/building" element={<Selected/>}/>
+        <Route path="/chat" element={<h1>Saved workflow session</h1>}/>
+      </Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')], alias: {
@@ -148,6 +154,63 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       await expect(page.getByRole('alert')).toHaveText('This saved document is unavailable to this account.');
       await expect(page.getByRole('button', { name: 'Revise this version', exact: true })).toHaveCount(0);
       assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+  for (const width of [390, 1280]) await t.test('Value Engine reads the owned concept and resumes on click at ' + width + 'px', async () => {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const url = base + '/apps/selected/value-engine';
+    const concept = { id: 'concept-v2', app_id: 'notes', build_family: 'concept', build_key: 'concept',
+      version_number: 2, lifecycle_status: 'current', validation_status: 'skipped',
+      commit_metadata: { metadata: { summary_payload: {
+        app_id: 'notes', value_proposition: 'Find the right volunteer before the next shift.',
+        target_user: 'Shelter coordinators', core_jobs: ['Fill a shift'], approved_scope: ['Invite volunteers'],
+        status: 'approved',
+      } } } };
+    const resume = { chat_id: 'concept-chat', workflow_id: 'ValueEngine', app_id: 'studio-host' };
+    const records = [concept];
+    const requests = [];
+    await page.route('**/api/**', route => {
+      const request = route.request();
+      const path = new URL(request.url());
+      requests.push([request.method(), path.pathname + path.search]);
+      if (path.pathname === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'notes', artifact_versions: records } });
+      if (request.headers().authorization !== 'Bearer fixture-token') return route.fulfill({ status: 403, json: {} });
+      if (path.pathname === '/api/studio/apps/selected/documents/concept-v2') {
+        return route.fulfill({ json: { dashboard_app_id: 'selected', artifact_version: concept,
+          resume: concept.commit_metadata.metadata.summary_payload.status === 'draft' ? resume : null } });
+      }
+      if (path.pathname === '/api/studio/apps/selected/documents/concept-v2/resume') return route.fulfill({ json: resume });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    try {
+      await page.goto(url);
+      await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+      await expect(page.getByText('Shelter coordinators')).toBeVisible();
+      await expect(page.getByText('Find the right volunteer before the next shift.')).toBeVisible();
+      await expect(page.getByText('Invite volunteers')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Open concept in Project' })).toHaveAttribute('href', '/apps/selected/building?document=concept-v2');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+      assert.deepEqual(requests, [
+        ['GET', '/api/studio/build/history?build_registry_id=registry&build_family=concept&build_key=concept&limit=25'],
+        ['GET', '/api/studio/apps/selected/documents/concept-v2'],
+      ]);
+      await page.evaluate(() => window.switchDocumentActor());
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(page.getByText('Shelter coordinators')).toHaveCount(0);
+      records.length = 0;
+      await page.goto(url);
+      await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/selected/building');
+      records.push(concept);
+      concept.commit_metadata.metadata.summary_payload.status = 'draft';
+      await page.goto(url);
+      await expect(page.getByText('Awaiting review')).toBeVisible();
+      await expect(page.getByText('Invite volunteers')).toHaveCount(0);
+      assert.ok(requests.every(([method]) => method === 'GET'));
+      await page.getByRole('button', { name: 'Resume workflow' }).click();
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=concept-chat&app_id=studio-host/);
+      assert.deepEqual(requests.filter(([method]) => method === 'POST'), [
+        ['POST', '/api/studio/apps/selected/documents/concept-v2/resume'],
+      ]);
     } finally { await page.close(); }
   });
   await t.test('My Apps starts its registered draft only after an explicit model choice', async () => {

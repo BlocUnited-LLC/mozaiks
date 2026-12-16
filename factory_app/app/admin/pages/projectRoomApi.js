@@ -4,7 +4,9 @@ import {
   FAMILY_PAGE_LIMIT,
   HISTORY_PAGE_LIMIT,
   PROJECT_DOCUMENT_FAMILIES,
+  documentContent,
   familiesToFollowUp,
+  latestDocuments,
 } from './projectRoomModel.js'
 
 function historyUrl(buildRegistryId, params) {
@@ -12,10 +14,13 @@ function historyUrl(buildRegistryId, params) {
   return `/api/studio/build/history?${query.toString()}`
 }
 
-async function readVersions(buildRegistryId, params, signal) {
+async function readVersions(buildRegistryId, params, signal, targetAppId = null) {
   const response = await studioFetch(historyUrl(buildRegistryId, params), { signal })
   if (!response?.ok) throw new Error(`Saved documents unavailable: ${response?.status ?? 'no response'}`)
   const body = await response.json()
+  if (targetAppId && (body?.app_id !== targetAppId || !Array.isArray(body.artifact_versions))) {
+    throw new Error('The document history does not match the selected app.')
+  }
   return Array.isArray(body?.artifact_versions) ? body.artifact_versions : []
 }
 
@@ -81,4 +86,22 @@ export async function fetchProjectDocument(appId, artifactVersionId, { signal } 
     throw new Error('The saved document response does not match the selected version.')
   }
   return body
+}
+
+/** Use the same current-version selection as Project. Only display the exact
+ * document reauthorized for the dashboard route, never an unbound history row. */
+export async function fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal }) {
+  const versions = await readVersions(buildRegistryId, {
+    build_family: 'concept', build_key: 'concept', limit: String(FAMILY_PAGE_LIMIT),
+  }, signal, targetAppId)
+  const matches = row => row?.app_id === targetAppId && row.build_family === 'concept' && row.build_key === 'concept'
+  if (versions.some(row => !matches(row) || !row.id)) throw new Error('Unexpected concept history.')
+  const [selected] = latestDocuments(versions.filter(row => row.lifecycle_status !== 'deleted'))
+  if (!selected) return null
+  const descriptor = await fetchProjectDocument(appId, selected.version.id, { signal })
+  const version = descriptor.artifact_version
+  if (!matches(version) || version.lifecycle_status === 'deleted' || documentContent(version)?.app_id !== targetAppId) {
+    throw new Error('The concept does not match the selected app.')
+  }
+  return descriptor
 }

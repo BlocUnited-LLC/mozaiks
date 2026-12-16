@@ -268,6 +268,20 @@ build conversation, even when an earlier app version passed). An active app
 without a passing app version, such as an imported one, reads "This app is
 live." with a link to its overview.
 
+### Value Engine
+
+Studio declares the `value_engine` portal at `/apps/:appId/value-engine`.
+Its `AppValueEnginePanel` uses the Project document history for the selected
+build and opens the exact concept through the dashboard's owner-authorized
+document endpoint. The panel shows the recorded value proposition, intended
+user, jobs and agreed scope. A current document may still be awaiting review.
+Only the saved concept's review status can identify an approval.
+
+Opening this tab only reads saved records. An unfinished session can be
+resumed through the same server-checked action as Project. When there is
+no saved concept, the owner can open Project and choose whether to start
+or continue a build there.
+
 ### Host Sections
 
 A `custom_component` panel renders the component registered under its

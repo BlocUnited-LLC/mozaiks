@@ -292,6 +292,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "GenesisImportReview",
         # Project page parts (DashboardPortalPage) and My Apps' builds in progress (AppsPage)
         "AppProjectPanel",
+        "AppValueEnginePanel",
         "ProjectDocumentWorkspace",
         "ProjectBuildButton",
         "SavedBuildRecovery",
@@ -342,6 +343,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/GenesisImportReview.jsx",
         # Project page parts and My Apps' builds in progress
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
+        "factory_app/app/admin/pages/AppValueEnginePanel.jsx",
         "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
         "factory_app/app/admin/pages/SavedBuildRecovery.jsx",

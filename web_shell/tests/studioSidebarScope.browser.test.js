@@ -72,6 +72,7 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
           await expect(workspace.getByRole('link', {name:'AI models',exact:true})).toHaveCount(0);
           await expect(workspace.getByRole('link', {name:'Revenue',exact:true})).toHaveAttribute('href','/portfolio/revenue');
           assert.equal(await workspace.getByRole('link', { name: 'Project', exact: true }).count(), 0);
+          assert.equal(await workspace.getByRole('link', { name: 'Value Engine', exact: true }).count(), 0);
           assert.equal(await workspace.getByRole('link', { name: 'Token Usage', exact: true }).count(), role === 'admin' ? 1 : 0);
           await expect(page.getByTestId('sections')).toContainText('/apps/:appId/revenue');
           if (width < 1024) await page.getByRole('button', { name: 'Close Studio navigation' }).last().click();
@@ -83,6 +84,7 @@ test('Studio switches between portfolio and selected-app menus on desktop and mo
             await expect(selected.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
             await expect(selected.getByRole('link', { name: 'Revenue', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/revenue');
             await expect(selected.getByRole('link', { name: 'Project', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/building');
+            await expect(selected.getByRole('link', { name: 'Value Engine', exact: true })).toHaveAttribute('href', '/apps/' + app.toLowerCase() + '/value-engine');
             const allApps = page.getByRole('link', { name: 'All Apps', exact: true });
             await expect(allApps).toHaveCount(1);
             await expect(allApps).toHaveAttribute('href', '/apps');
