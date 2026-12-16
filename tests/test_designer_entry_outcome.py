@@ -9,6 +9,8 @@ that selling builds keep today's path.
 
 from __future__ import annotations
 
+import asyncio
+import faulthandler
 import inspect
 import json
 import sys
@@ -581,6 +583,31 @@ def _designer_agent(reply: str):
     return _DeterministicAgent("ContractDesignerAgent", {"empty_object": "{}", "prose": "Sure! No plans needed."}[reply])
 
 
+_RUN_LIMIT_SECONDS = 120
+
+
+async def _bounded(coro):
+    """Run a designer run, failing fast with every stack if it never finishes.
+
+    These tests drive the real AG2 network phase. A hang must fail in minutes
+    with the blocked frames, not wait for CI's six-hour job limit: an asyncio
+    wait catches a stuck await, and faulthandler dumps every thread's stack if
+    the event loop itself is blocked.
+    """
+    faulthandler.dump_traceback_later(_RUN_LIMIT_SECONDS + 30, exit=False)
+    task = asyncio.ensure_future(coro)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_RUN_LIMIT_SECONDS)
+        if not done:
+            for pending in asyncio.all_tasks():
+                pending.print_stack(file=sys.stderr)
+            task.cancel()
+            raise AssertionError(f"designer run did not finish within {_RUN_LIMIT_SECONDS}s")
+        return task.result()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
 def _designer_run(
     monkeypatch, *, monetization_enabled: bool, concept: dict[str, Any] | None = None,
     builder_options: dict[str, Any] | None = None,
@@ -671,7 +698,7 @@ async def test_non_selling_build_reaches_appgenerator_whatever_the_model_does(mo
 
     designer = _designer_run(monkeypatch, monetization_enabled=False)
     agents = _RecordingAgents(_designer_agent(reply))
-    result = await designer.run(agents)
+    result = await _bounded(designer.run(agents))
 
     assert result["run_completed"] is True and result["failed"] is False
     assert result["entry_outcome"] == "not_monetized"
@@ -734,7 +761,7 @@ async def test_selling_build_still_fails_on_a_malformed_reply(monkeypatch, facto
     network = AsyncMock(wraps=orchestration._run_ag2_network_phase)
     monkeypatch.setattr(orchestration, "_run_ag2_network_phase", network)
     agents = _RecordingAgents(_designer_agent("empty_object"))
-    result = await designer.run(agents)
+    result = await _bounded(designer.run(agents))
 
     assert result["failed"] is True and "entry_outcome" not in result
     assert len(agents.calls) == 1 and len(agents.agent.ask_calls) >= 1
