@@ -974,16 +974,18 @@ Public OSS may contain:
 * entitlement/fulfillment contract;
 * default/recommended selection.
 
-OSS should not require:
+OSS does not contain:
 
-* the hosted MozaiksPay payment-processor implementation;
+* the payment-processor integration inside hosted MozaiksPay;
 * wallet implementation;
 * payouts;
 * settlement;
 * proprietary billing persistence;
 * hosted marketplace economics.
 
-The generated app targets a provider contract.
+The generated app targets a provider contract. An app that takes money
+depends on the hosted MozaiksPay service that implements it (see the ADR 0001
+amendment); an app that takes no money does not.
 
 App Zero may be the default provider implementation for hosted users.
 

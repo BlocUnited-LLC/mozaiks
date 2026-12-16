@@ -516,8 +516,9 @@ payouts:
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
       In live mode an app cannot sell until its owner has finished payout
-      setup (PAYOUT_ONBOARDING_REQUIRED_TO_SELL). Test mode allows selling
-      first.
+      setup (PAYOUT_ONBOARDING_REQUIRED_TO_SELL). This is the hosted
+      MozaiksPay setting payout_onboarding_before_sale, which defaults to on
+      in live mode. Test mode allows selling first.
     owner_decision: Recommended default; the owner and counsel confirm it before live sales.
 
 codes:

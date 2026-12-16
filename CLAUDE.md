@@ -456,8 +456,10 @@ without hosting their app on the mozaiks-app platform.
    `/api/mozaikspay/v1/` endpoints for subscription status, billing portal,
    checkout sessions, and token top-up.
 
-The rule (ADR 0029): apps and their users deal only with MozaiksPay, and the
-payment processor it uses is an internal detail of the hosted service.
+The rule (ADR 0029): apps integrate only with MozaiksPay, and product copy and
+chat name only MozaiksPay. The payment processor it uses is an internal detail
+of the hosted service, named only on the legal surfaces ADR 0029 lists; never
+deny that it exists when asked.
 Processor-specific code paths that remain in this repository, such as a
 fulfillment source (removed by WP4) and factory prompt examples (removed by
 WP3C), are removed by that ADR's retirement work; do not add new ones.
