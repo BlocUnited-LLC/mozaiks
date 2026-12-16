@@ -360,8 +360,9 @@ When working in or generating app services:
   data alias, and runtime enforcement is handled by the OSS
   `ConfiguredEntitlementAdapter`. Assignment records must change only through
   MozaiksPay fulfillment commands (ADR 0029). The self-managed
-  `entitlement_dispatch` pack and non-MozaiksPay fulfillment sources still exist
-  until that ADR's retirement work lands; do not extend them.
+  `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources
+  other than `mozaikspay` and `test` (removed by WP4) still exist until then;
+  do not extend them.
 
 ## Generated Secret Contract
 

@@ -54,6 +54,24 @@ def _load_script() -> ModuleType:
 trust_split = _load_script()
 
 
+def test_check_imports_only_the_standard_library() -> None:
+    # CI runs main's copy of this check with `python -I` before any dependency is
+    # installed. A third-party import would pass on a pull request (judged by the
+    # old copy) and then turn every later pull request red, including the one
+    # that removes it, so the script must stay standard-library only.
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imported.add(node.module.split(".")[0])
+    outside = sorted(name for name in imported if name not in sys.stdlib_module_names)
+    assert not outside, f"non-standard-library imports in {SCRIPT_RELATIVE}: {outside}"
+
+
 @pytest.mark.parametrize(
     ("paths", "protected", "runtime"),
     [

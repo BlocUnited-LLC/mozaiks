@@ -233,9 +233,12 @@ time, with the few typed fields code will read. It names no processor.
   Rows (and the `money` bounds) marked `owner_decision` are defaults the owner
   confirms explicitly before live sales, with counsel where the row says so.
   Rows that set a new default beyond the agreed design carry
-  `owner_decision`, and so do the four `owner_share.<flow>` rows, whose
-  net-of-processing-fee basis extends the basis the hosted service decided for
-  its own subscription payments to every app and flow. Rows that restate
+  `owner_decision`, and so do the four `owner_share.<flow>` rows. The hosted
+  service decided on 2026-09-12 that the owner share of subscription payments
+  taken by hosted apps is computed net of the processing fee; today that code
+  falls back to the gross amount because it does not read the fee. The rows
+  extend that basis to self-hosted apps, token packs, orders and marketplace
+  sales, and require the fee to be read on every payment. Rows that restate
   existing pack behaviour, such as `orders.stock_reduced_once` (the `commerce`
   pack's inventory rule), do not.
 - Proposed, not in the table: cancelling customer subscriptions at once, with
@@ -255,7 +258,9 @@ request as the code they judge. Current from this ADR's pull request:
 change that touches both groups. The step runs the base commit's copy of the
 check (`git show HEAD^1:scripts/check_subscription_trust_split.py`) with
 `python -I`, so a pull request that edits the check is judged by the copy
-already on `main`. The head copy runs only while the base has none, which is
+already on `main`. The check must therefore stay standard-library only (a test
+enforces it): a broken copy on `main` could only be replaced through
+`ci.yml`. The head copy runs only while the base has none, which is
 this ADR's pull request and the push run of its merge to `main`. The step runs
 directly after checkout and Python setup, before any step that runs code from
 the repository (installing the package, the source hygiene scan and the
@@ -396,7 +401,7 @@ authority cutover is untouched.
 | 7. Derived plans | The compiler is pure and its only input is the decision. |
 | 8. Edits and drift | Compiled paths are recompiled and compared at scan; a hand-edited plan file fails to load. |
 | 9. Refinement | Typed patches through a classifier-free route; free-text requests produce a proposal the owner confirms. |
-| 10. What changes | `MONETIZATION_ENABLED`, the designer's output schema, the self-managed path and the non-MozaiksPay sources (see Implementation order). |
+| 10. What changes | `MONETIZATION_ENABLED`, the designer's output schema, the self-managed `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources other than `mozaikspay` and `test` (removed by WP4); see Implementation order. |
 | 11. Proof and cutover | The work packages below, each with its own tests; deletions land in the same pull request as their replacement. |
 | 12. Decided vs deferred | Decided here: the rules and mechanisms. Deferred: the ledger, other domains, and the exact schemas, which land with their work packages. |
 
@@ -512,8 +517,12 @@ them needs a migration and communication, not a rewrite of published history.
 
 From `ARCHITECTURAL_INVARIANTS.md`:
 
-- **1. Public Framework Contracts Stay Provider-Neutral.** Strengthened: no
-  processor mechanics or names in OSS contracts or generated apps.
+- **1. Public Framework Contracts Stay Provider-Neutral.** Strengthened for
+  processor neutrality: no processor mechanics in OSS contracts or generated
+  apps, and no processor names outside the legal surfaces listed under Legal
+  and disclosure limits. Narrowed for apps that take money: portability now
+  means replacing the processor inside hosted MozaiksPay, and such apps depend
+  on that service (see the ADR 0001 amendment).
 - **2. Generated Artifacts Must Not Contain Raw Secrets.** Unchanged in kind;
   the fence keeps MozaiksPay credentials away from model-written code.
 - **3. Agents Produce Candidates; Deterministic Code Validates and Promotes.**

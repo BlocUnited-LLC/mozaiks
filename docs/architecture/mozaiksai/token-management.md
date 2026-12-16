@@ -3,8 +3,9 @@
 > Superseded in part by
 > [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
 > [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
-> MozaiksPay is the only payment provider for apps that take money, and only
-> MozaiksPay submits fulfillment commands. App-owned payment adapters and any
+> MozaiksPay is the only payment provider for apps that take money, and from
+> ADR 0029's WP4 only MozaiksPay submits fulfillment commands (today any
+> trusted adapter may; see below). App-owned payment adapters and any
 > other provider choice described here are retired by ADR 0029's WP3C and WP4;
 > until then, do not extend them.
 

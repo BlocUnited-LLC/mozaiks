@@ -143,7 +143,7 @@ Deterministic app behavior belongs in generated app/module contracts hosted by `
 | Secret manager provider support | OSS `mozaiksai.core.secrets`; app workspaces declare names in `app/security/secrets.yaml` |
 | Secret management contract, names only | `app/security/secrets.yaml` in an app workspace |
 | SaaS plan/tier catalog (subscriptions) | `app/config/subscriptions.yaml` in an app workspace |
-| SaaS entitlement enforcement | OSS `ConfiguredEntitlementAdapter` wired from `app/config/subscriptions.yaml`; assignment records must change only through MozaiksPay fulfillment commands (ADR 0029). The self-managed `entitlement_dispatch` pack and non-MozaiksPay fulfillment sources still exist until that ADR's retirement work lands; do not extend them. |
+| SaaS entitlement enforcement | OSS `ConfiguredEntitlementAdapter` wired from `app/config/subscriptions.yaml`; assignment records must change only through MozaiksPay fulfillment commands (ADR 0029). The self-managed `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources other than `mozaikspay` and `test` (removed by WP4) still exist until then; do not extend them. |
 | Data contract and migrations | `app/data/contract.json`, `app/data/migrations/` in an app workspace |
 | External database adapter | `app/services/adapters/database/{provider}.py` in an app workspace |
 | Multi-module page | `app/ui/pages/{name}.yaml` in an app workspace |

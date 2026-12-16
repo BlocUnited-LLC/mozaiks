@@ -97,8 +97,8 @@ still exist, and contributors must not extend them (see the
   MozaiksPay service. The MozaiksPay client, facade and provider API contract
   stay public OSS; BlocUnited payment internals stay out of OSS.
 - A self-hoster may own a different payment integration only outside the
-  generated billing contract, and Mozaiks hosting refuses apps that carry one
-  (ADR 0029, Consequences).
+  generated billing contract, and Mozaiks hosting will refuse apps that carry
+  one (Planned: G15, hosted work; ADR 0029, Consequences).
 - An app that takes money depends on the hosted MozaiksPay service. Apps that
   take no money do not, and the rest of this ADR stands: other managed
   capabilities keep public replaceable contracts.

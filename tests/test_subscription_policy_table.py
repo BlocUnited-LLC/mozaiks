@@ -133,19 +133,31 @@ def _access_inputs(table: dict[str, Any]) -> list[tuple[str | None, str | None, 
     inputs: list[tuple[str | None, str | None, bool, bool]] = [
         (None, None, backstop, days) for backstop, days in times
     ]
-    for status in table["statuses"]["canonical"]:
+    # 'pending' stands for any stored status outside statuses.canonical (earlier
+    # code wrote it for past-due, incomplete and paused subscriptions).
+    for status in [*table["statuses"]["canonical"], _NON_CANONICAL_STATUS]:
         for plan in ("in_catalog", "not_in_catalog"):
             inputs.extend((status, plan, backstop, days) for backstop, days in times)
     return inputs
 
 
+_NON_CANONICAL_STATUS = "pending"
+
+
 def _row_matches(
-    row: dict[str, Any], status: str | None, plan: str | None, backstop: bool, days: bool
+    row: dict[str, Any],
+    status: str | None,
+    plan: str | None,
+    backstop: bool,
+    days: bool,
+    canonical: frozenset[str] = frozenset(),
 ) -> bool:
     if row["status"] == "none":
         status_ok = status is None
     elif row["status"] == "any":
         status_ok = status is not None
+    elif row["status"] == "not_canonical":
+        status_ok = status is not None and status not in canonical
     else:
         status_ok = row["status"] == status
     plan_ok = row["plan"] == "any" or row["plan"] == plan
@@ -155,8 +167,9 @@ def _row_matches(
 def _first_match(
     table: dict[str, Any], status: str | None, plan: str | None, backstop: bool, days: bool
 ) -> dict[str, Any] | None:
+    canonical = frozenset(table["statuses"]["canonical"])
     for row in table["access"]:
-        if _row_matches(row, status, plan, backstop, days):
+        if _row_matches(row, status, plan, backstop, days, canonical):
             return row
     return None
 
@@ -172,7 +185,8 @@ def test_access_rows_are_consistent(table: dict[str, Any]) -> None:
     assert set(table["plan_conditions"]) == {"any", "in_catalog", "not_in_catalog"}
 
     for row in table["access"]:
-        assert row["status"] in canonical | {"none", "any"}, row["id"]
+        assert row["status"] in canonical | {"none", "any", "not_canonical"}, row["id"]
+        assert _NON_CANONICAL_STATUS not in canonical
         assert row["plan"] in table["plan_conditions"], row["id"]
         assert row["window"] in table["windows"], row["id"]
         assert row["access"] in {"record_plan", "default_plan"}, row["id"]
@@ -209,6 +223,8 @@ def test_access_rows_are_total_and_every_row_is_reachable(table: dict[str, Any])
         ("past_due", "in_catalog", False, True, "access.past_due_beyond_limit"),
         ("past_due", "in_catalog", True, False, "access.past_due_beyond_limit"),
         ("cancelled", "in_catalog", False, False, "access.cancelled"),
+        ("pending", "in_catalog", False, False, "access.unknown_status"),
+        ("pending", "not_in_catalog", False, False, "access.unknown_plan"),
     ],
 )
 def test_access_first_match_examples(

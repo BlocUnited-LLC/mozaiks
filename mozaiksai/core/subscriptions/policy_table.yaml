@@ -98,7 +98,8 @@ plan_conditions:
   not_in_catalog: The record names a plan the app's catalog does not contain.
 
 # Each access row matches on three typed fields: status (a canonical status,
-# none for no record, or any for any record), plan (a plan_conditions name)
+# none for no record, any for any record, or not_canonical for a record whose
+# status is not in statuses.canonical), plan (a plan_conditions name)
 # and window (a windows name). Rows are checked from the top; the first row
 # whose three fields all match decides.
 access_evaluation: first_match
@@ -119,6 +120,16 @@ access:
     rule: >-
       A record naming a plan the catalog does not contain gives Free, whatever
       its status, and the app logs an error.
+  - id: access.unknown_status
+    flows: [subscriptions]
+    status: not_canonical
+    plan: any
+    window: any
+    access: default_plan
+    rule: >-
+      A record whose status is not one of the canonical statuses (for example
+      'pending', which earlier code wrote) gives Free, and the app logs an
+      error.
   - id: access.active
     flows: [subscriptions]
     status: active
@@ -414,10 +425,12 @@ owner_share:
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided for
-      its own subscription payments on 2026-09-12. Extending it to every app
-      and every flow, with the fee read on each payment, is a default the
-      owner confirms before live sales.
+      Net of the processing fee is the basis the hosted service decided on
+      2026-09-12 for the owner share of subscription payments that hosted
+      apps take; today that code falls back to the gross amount because it
+      does not read the fee. Extending the basis to self-hosted apps, token
+      packs, orders and marketplace sales, and reading the fee on every
+      payment, is a default the owner confirms before live sales.
   - id: owner_share.token_purchases
     flows: [token_purchases]
     basis: net_of_processing_fee
@@ -427,10 +440,12 @@ owner_share:
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided for
-      its own subscription payments on 2026-09-12. Extending it to every app
-      and every flow, with the fee read on each payment, is a default the
-      owner confirms before live sales.
+      Net of the processing fee is the basis the hosted service decided on
+      2026-09-12 for the owner share of subscription payments that hosted
+      apps take; today that code falls back to the gross amount because it
+      does not read the fee. Extending the basis to self-hosted apps, token
+      packs, orders and marketplace sales, and reading the fee on every
+      payment, is a default the owner confirms before live sales.
   - id: owner_share.one_time_sales
     flows: [one_time_sales]
     basis: net_of_processing_fee
@@ -440,10 +455,12 @@ owner_share:
       net = amount - min(processing_fee, amount);
       platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided for
-      its own subscription payments on 2026-09-12. Extending it to every app
-      and every flow, with the fee read on each payment, is a default the
-      owner confirms before live sales.
+      Net of the processing fee is the basis the hosted service decided on
+      2026-09-12 for the owner share of subscription payments that hosted
+      apps take; today that code falls back to the gross amount because it
+      does not read the fee. Extending the basis to self-hosted apps, token
+      packs, orders and marketplace sales, and reading the fee on every
+      payment, is a default the owner confirms before live sales.
   - id: owner_share.marketplace_payouts
     flows: [marketplace_payouts]
     basis: net_of_processing_fee
@@ -458,10 +475,12 @@ owner_share:
       commission = floor(net * commission_bps / 10000);
       seller_share = net - platform_fee - commission
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided for
-      its own subscription payments on 2026-09-12. Extending it to every app
-      and every flow, with the fee read on each payment, is a default the
-      owner confirms before live sales.
+      Net of the processing fee is the basis the hosted service decided on
+      2026-09-12 for the owner share of subscription payments that hosted
+      apps take; today that code falls back to the gross amount because it
+      does not read the fee. Extending the basis to self-hosted apps, token
+      packs, orders and marketplace sales, and reading the fee on every
+      payment, is a default the owner confirms before live sales.
   - id: owner_share.recorded_on_each_payment
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
