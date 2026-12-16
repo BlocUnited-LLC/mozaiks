@@ -53,7 +53,7 @@ def test_pinned_commerce_recipe_reaches_real_design_prompt_without_implementatio
     identity, = detach(commerce_context.get("pack_selection"))
     verified = verify_pack_integrity(PACK, "commerce")
     assert identity == {key: verified[key] for key in ("pack_id", "version", "digest")}
-    assert identity["version"] == "0.1.18"
+    assert identity["version"] == "0.1.19"
     assert prompt.count(HEADER) == 1
     contract = yaml.safe_load((PACK / "contract.yaml").read_text())
     for boundary in contract["runtime_boundaries"]:
@@ -189,7 +189,7 @@ def test_saved_design_keeps_requested_workflows_and_same_common_commerce_data(
         {"ListingReview", "PaidOrderReview", "Fulfillment"} if workflows else set()
     )
     assert summary["access_policy_review"]["pack_identities"] == detach(commerce_context.get("pack_selection"))
-    assert any("Selected pack commerce version 0.1.18" in item for item in cards[0]["checkpoints"])
+    assert any("Selected pack commerce version 0.1.19" in item for item in cards[0]["checkpoints"])
     writes = persistence[0].upsert_design_doc.await_args_list
     backend = next(call.kwargs for call in writes if call.kwargs["kind"] == "backend")
     assert backend["content"].startswith(bundle["backend_markdown"])
