@@ -25,7 +25,7 @@ async def validate_studio_build(
     return await finish_studio_validation(result, context_variables)
 
 
-def _matches_snapshot(context: Any, digest: str) -> bool:
+def _matches_snapshot(context: Any, digest: str | None) -> bool:
     try:
         return bool(digest) and artifact_snapshot_digest(context, gate._context_get(context, "generated_files")) == digest
     except (TypeError, ValueError):
@@ -46,7 +46,7 @@ async def verified_bundle_assets(context: Any, files: dict[str, str]) -> dict[st
     return assets
 
 
-async def _observe_ui(context: Any, files: dict[str, str], image: str, digest: str) -> dict[str, Any]:
+async def _observe_ui(context: Any, files: dict[str, str], image: str | None, digest: str | None) -> dict[str, Any]:
     if image and _matches_snapshot(context, digest):
         try:
             from factory_app.workflows.AppGenerator.tools.browser_validation import (

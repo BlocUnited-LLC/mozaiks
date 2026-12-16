@@ -15,7 +15,7 @@ def _python_location(output: str) -> tuple[str, str] | None:
         if len(locations) == 1 and locations[0][0] == paths[0] and re.search(
             r"^(?:Syntax|Indentation|Tab)Error:", output, re.M
         ):
-            return locations[0]
+            return locations[0][0], locations[0][1]
         return None
     # compileall shortens some indentation errors to a single 'Sorry:' line.
     match = re.search(

@@ -197,7 +197,7 @@ async def check_generated_ui(
         try:
             if (state.status != "running" or state.provider != "docker" or state.preview_url is not None
                     or state.sealed_archive_sha256 != digest or state.sealed_image_id != image_id
-                    or not re.fullmatch("[a-f0-9]{64}", state.session_id or "")):
+                    or not state.session_id or not re.fullmatch("[a-f0-9]{64}", state.session_id)):
                 raise ValueError("Unverified candidate preview")
             async with asyncio.timeout(90):
                 result = await _observe(state.session_id, forms)
