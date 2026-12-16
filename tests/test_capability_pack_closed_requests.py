@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -324,6 +325,39 @@ async def test_commerce_raw_event_type_still_recorded() -> None:
     )
     assert result["success"] is True
     assert updates_seen["payment_event"]["event_type"] == "checkout.session.expired"
+
+
+async def test_commerce_checkout_result_from_another_provider_is_refused() -> None:
+    modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
+    updates_seen: list[dict[str, Any]] = []
+
+    class _FakeOrders:
+        async def find_by_provider_reference(self, ctx, *, provider_reference):
+            return None
+
+        async def get(self, ctx, *, order_id):
+            return {"order_id": order_id, "status": "checkout_pending", "payment": {"provider": "mozaikspay"}}
+
+        async def update(self, ctx, *, order_id, updates):
+            updates_seen.append(dict(updates))
+            return updates
+
+    service = modules["service"].CommerceService(
+        products=object(), carts=object(), orders=_FakeOrders(), checkout_requests=object()
+    )
+    result = await service.record_checkout_result(
+        _ctx(), order_id="ord_1", status="paid", provider="other_processor", provider_reference="ref_1"
+    )
+    assert result == {"success": False, "error": "unsupported checkout provider", "order": None}
+    assert updates_seen == []
+
+
+def test_commerce_checkout_takes_no_buyer_chosen_provider() -> None:
+    modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
+    service_module = modules["service"]
+    assert service_module.CHECKOUT_PROVIDER == "mozaikspay"
+    parameters = inspect.signature(service_module.CommerceService.start_checkout).parameters
+    assert "payment_provider" not in parameters
 
 
 async def test_user_posts_body_length_bound_is_preserved() -> None:

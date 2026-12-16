@@ -173,6 +173,10 @@ agents:
         explicit layout, navigation, primitive sections, and one primary
         surface_map owner. Use concept_blueprint.monetization_intent's
         money_flow_summary and likely_revenue_models to describe the intent.
+      - Any app that takes money (paid plans, token packs, store checkout) is
+        paid through MozaiksPay, the only payment provider Mozaiks apps use.
+        Do not propose, name or design another payment provider or an
+        app-owned payment adapter.
       - Plan names, prices, and quotas are designed downstream, not invented here.
         The app-owned billing_portal facade owns no provider records,
         subscription assignment storage, or token ledger. The managed provider
