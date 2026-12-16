@@ -48,7 +48,7 @@ def _forms(files: dict[str, str | bytes]):
             continue
         page = AppPageSchema.model_validate(yaml.safe_load(files[path]))
         if (page.name != match[1] or page.roles or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", page.route)
-                or (page.meta and (page.meta.requiresAuth or page.meta.requiresRole or page.meta.routeAuth))):
+                or not page.meta or page.meta.requiresAuth is not False or page.meta.requiresRole or page.meta.routeAuth):
             continue
         for section in page.sections:
             if section.primitive != "Form" or section.roles or not _NAME.fullmatch(section.id):

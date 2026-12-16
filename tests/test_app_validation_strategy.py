@@ -1414,6 +1414,25 @@ async def test_studio_requires_matching_browser_receipt_after_export_scaffolding
 
 
 @pytest.mark.asyncio
+async def test_studio_stages_only_verified_revision_bytes(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools import studio_validation
+
+    assets = {"brand/logo.png": b"opaque"}
+    evidence = {"source_artifact_version_id": "source", "opaque_assets": []}
+    context = _Context({"revision_asset_evidence": evidence})
+
+    async def retained(context, files):
+        return dict(assets), evidence
+
+    monkeypatch.setattr(studio_validation.gate, "revision_baseline_required", lambda _: True)
+    monkeypatch.setattr(studio_validation.gate, "revision_asset_evidence", retained)
+    assert await studio_validation.verified_bundle_assets(context, {}) == assets
+    context.set("revision_asset_evidence", {"source_artifact_version_id": "different"})
+    with pytest.raises(ValueError, match="source assets differ"):
+        await studio_validation.verified_bundle_assets(context, {})
+
+
+@pytest.mark.asyncio
 async def test_studio_routes_compiler_evidence_without_opening_browser(monkeypatch):
     from factory_app.workflows.AppGenerator.tools import studio_validation
 

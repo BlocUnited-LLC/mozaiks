@@ -33,7 +33,7 @@ def _files(payload):
         "app.json": '{"authRequired":false}',
         PAGE: yaml.safe_dump({
             "schema_version": "mozaiks.app_page.v1", "name": "items", "route": "/list", "title": "Items",
-            "page_type": "record_list", "layout": "full-width", "sections": [section],
+            "page_type": "record_list", "layout": "full-width", "sections": [section], "meta": {"requiresAuth": False},
         }),
         "modules/items/module.yaml": yaml.safe_dump({
             "module": {"id": "items"}, "actions": [{"id": "add", "input_schema": schema}],
@@ -156,5 +156,8 @@ def test_binding_uses_normalized_action_and_ignores_role_gated_forms():
     action["payload"] = [{"key": k, "value": v} for k, v in action["payload"].items()]
     form, = check._forms({**files, PAGE: yaml.safe_dump(document)})
     assert form.payload == {"title": "{form.title}", "state": "open"}
+    document.pop("meta")
+    assert not list(check._forms({**files, PAGE: yaml.safe_dump(document)}))
+    document["meta"] = {"requiresAuth": False}
     section["roles"] = ["admin"]
     assert not list(check._forms({**files, PAGE: yaml.safe_dump(document)}))

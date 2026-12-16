@@ -32,6 +32,20 @@ def _matches_snapshot(context: Any, digest: str) -> bool:
         return False
 
 
+async def verified_bundle_assets(context: Any, files: dict[str, str]) -> dict[str, bytes]:
+    """Stage the same retained and captured bytes for browser checks and export."""
+    assets: dict[str, bytes] = {}
+    if gate.revision_baseline_required(context):
+        assets, evidence = await gate.revision_asset_evidence(context, files)
+        if evidence != gate._context_get(context, "revision_asset_evidence"):
+            raise ValueError("revision source assets differ from accepted evidence")
+    for path, data in (await read_theme_background_assets(context, files)).items():
+        if (path in assets and assets[path] != data) or path in files:
+            raise ValueError("The approved background conflicts with a source asset")
+        assets[path] = data
+    return assets
+
+
 async def _observe_ui(context: Any, files: dict[str, str], image: str, digest: str) -> dict[str, Any]:
     if image and _matches_snapshot(context, digest):
         try:
@@ -39,7 +53,7 @@ async def _observe_ui(context: Any, files: dict[str, str], image: str, digest: s
                 check_generated_ui,
             )
 
-            assets = await read_theme_background_assets(context, files)
+            assets = await verified_bundle_assets(context, files)
             observation = await check_generated_ui(files={**files, **assets}, image_id=image, context_variables=context)
             if _matches_snapshot(context, digest):
                 return {**observation, "snapshot_digest": digest, "image_id": image}
