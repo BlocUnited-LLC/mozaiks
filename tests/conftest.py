@@ -198,7 +198,7 @@ def _hermetic_runtime_revision(monkeypatch, request):
         lambda: source_revision.RuntimeRevision("f" * 40, "git_checkout"),
     )
 
-    async def on_main(url, *, transport=None):
+    async def on_main(commit, *, transport=None):
         return 200, "behind"
 
     monkeypatch.setattr(source_revision, "_mainline_status", on_main)

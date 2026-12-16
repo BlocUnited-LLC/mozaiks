@@ -78,6 +78,14 @@ with (state / "calls.jsonl").open("a", encoding="utf-8") as calls:
 if args[:1] == ["info"]:
     sys.exit(int(os.environ["FAKE_DOCKER_INFO_EXIT"]))
 if args[:1] == ["build"]:
+    if args[-1] == "-":
+        # A context sent on standard input: record the files it holds.
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read())) as tar:
+            context = {member.name: tar.extractfile(member).read().decode("utf-8")
+                       for member in tar.getmembers() if member.isfile()}
+        (state / "context.json").write_text(json.dumps(context), encoding="utf-8")
     # Build output that must never leak into the resolved image ID.
     print("#1 building")
     print("sha256:" + "e" * 64)
@@ -104,6 +112,8 @@ def _clean_checkout(repo: Path) -> str:
     for relative in ("mozaiksai/__init__.py", "mozaiksai/version.py", "mozaiksai/source_revision.py"):
         (repo / relative).parent.mkdir(parents=True, exist_ok=True)
         (repo / relative).write_bytes((REPO_ROOT / relative).read_bytes())
+    (repo / "infra/docker").mkdir(parents=True)
+    (repo / "infra/docker/Dockerfile.preview").write_text("FROM committed\n", encoding="utf-8", newline="")
     (repo / ".gitignore").write_text("__pycache__/\n.env\n", encoding="utf-8")
 
     def git(*args: str) -> str:
@@ -120,7 +130,7 @@ def _clean_checkout(repo: Path) -> str:
 
 def _resolve_validator_image(
     tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing="", python_command=None,
-    extra_env=None, checkout=False,
+    extra_env=None, checkout=False, working_files=None,
 ):
     """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output).
 
@@ -143,6 +153,9 @@ def _resolve_validator_image(
         shim.chmod(0o755)
     if checkout:
         _clean_checkout(repo)
+    for relative, text in (working_files or {}).items():
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_text(text, encoding="utf-8")
     if dotenv is not None:
         (repo / ".env").write_text(dotenv, encoding="utf-8", newline="")
     env = {key: value for key, value in os.environ.items() if key != "MOZAIKS_APP_RUNTIME_IMAGE_ID"}
@@ -192,7 +205,26 @@ def test_validator_image_records_a_clean_checkout_commit_and_nothing_else(tmp_pa
     head = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
                           check=True, capture_output=True, text=True).stdout.strip()
     assert build[build.index("--build-arg") + 1] == f"MOZAIKS_SOURCE_REVISION={head}"
-    assert Path(build[-1]) == tmp_path / "repo"
+    # Built from the commit's files, sent on standard input, with the commit's own recipe.
+    assert build[-1] == "-"
+    assert build[build.index("--file") + 1] == "infra/docker/Dockerfile.preview"
+
+
+def test_validator_image_holds_exactly_the_files_of_the_commit_it_records(tmp_path) -> None:
+    # Edits outside the packaged paths keep the checkout clean for pinning, but
+    # neither a changed recipe nor an untracked file may reach the labelled image.
+    result, calls, _ = _resolve_validator_image(tmp_path, checkout=True, working_files={
+        "infra/docker/Dockerfile.preview": "FROM working-tree\nRUN patch mozaiksai\n",
+        "notes.local": "not committed\n",
+    })
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    assert build[-1] == "-" and "--build-arg" in build
+    context = json.loads((tmp_path / "state" / "context.json").read_text(encoding="utf-8"))
+    assert context["infra/docker/Dockerfile.preview"] == "FROM committed\n"
+    assert "notes.local" not in context
+    assert context["mozaiksai/source_revision.py"] == (REPO_ROOT / "mozaiksai/source_revision.py").read_text(
+        encoding="utf-8").replace("\r\n", "\n")
 
 
 def test_validator_image_from_a_changed_or_unversioned_checkout_records_no_commit(tmp_path) -> None:

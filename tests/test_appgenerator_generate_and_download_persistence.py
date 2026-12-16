@@ -790,14 +790,18 @@ def test_runtime_the_app_test_image_did_not_run_is_never_pinned(monkeypatch, tmp
     written, registered = _pinned_download(monkeypatch, tmp_path, {
         "app.json": '{"app_id":"app"}', "modules/notes/backend/service.py": "import httpx\n",
     })
+    # With no app test image nothing was checked in one, and the refusal says so.
+    reason = "no_test_image" if image == "not_configured" else None
     assert seen == [None if image == "not_configured" else configured]
-    assert written["requirements.txt"].splitlines() == [
-        source_revision.unpinned_runtime_comment(source_revision.RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH")),
-        "httpx",
-    ]
+    refusal = source_revision.RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", reason=reason)
+    assert written["requirements.txt"].splitlines() == [source_revision.unpinned_runtime_comment(refusal), "httpx"]
     assert "provenance.yaml" not in written  # a refused pin creates no runtime record
     assert registered["runtime_revision"]["status"] == "refused"
     assert registered["runtime_revision"]["code"] == "RUNTIME_REVISION_MISMATCH"
+    assert registered["runtime_revision"].get("reason") == reason
+    notice = generate_and_download_module.runtime_revision_notice(registered["runtime_revision"])
+    assert notice is not None and notice["message"] == refusal.message
+    assert ("checked in an app test image" in notice["message"]) is False
 
 
 def test_pin_record_names_the_app_test_image_whose_label_matched(monkeypatch, tmp_path):

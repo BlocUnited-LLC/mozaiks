@@ -17,6 +17,7 @@ import sys
 from mozaiksai.source_revision import (
     UNPINNED_RUNTIME_PREFIX,
     RuntimeRevisionRefused,
+    is_runtime_package_requirement_line,
     is_runtime_requirement_line,
     runtime_requirement_extras,
     unpinned_runtime_comment,
@@ -36,9 +37,11 @@ except AttributeError:
         "unittest", "urllib", "uuid", "warnings", "weakref", "zipfile",
     })
 
-# Packages installed by the mozaiks framework itself — no need to re-declare.
+# Packages installed by the mozaiks framework itself — no need to re-declare,
+# and never a package index name (a requirement of that name could replace
+# Mozaiks files).
 _FRAMEWORK_ROOTS: frozenset[str] = frozenset({
-    "mozaiksai", "ag2", "factory_app", "workflows",
+    "mozaiksai", "mozaiks_cli", "factory_app", "mozaiks_chat_ui", "web_shell", "logs", "ag2", "workflows",
 })
 
 # Import name → PyPI package name when they differ.
@@ -166,8 +169,9 @@ def render_requirements(
     """Return the bundle's requirements.txt with exactly the code-owned runtime line.
 
     An existing requirements.txt (from a compilation plan or an agent) keeps its
-    lines except any that install the Mozaiks runtime; otherwise the generated
-    imports are scanned. ``runtime_requirement`` is prepended when given, with
+    lines except any that install the Mozaiks runtime or name a package that is
+    part of Mozaiks itself, such as ``mozaiksai`` (the runtime line installs
+    those); otherwise the generated imports are scanned. ``runtime_requirement`` is prepended when given, with
     any extras (such as ``[azure]``) the replaced runtime lines asked for. When
     the runtime was refused, ``unpinned`` is recorded as the first line, a
     comment that names the refusal for anyone who opens the folder.
@@ -176,7 +180,10 @@ def render_requirements(
     if isinstance(existing, str):
         lines = [line for line in existing.splitlines() if not line.strip().startswith(UNPINNED_RUNTIME_PREFIX.strip())]
         extras = sorted({extra for line in lines for extra in runtime_requirement_extras(line)})
-        kept = [line for line in lines if not is_runtime_requirement_line(line)]
+        kept = [
+            line for line in lines
+            if not is_runtime_requirement_line(line) and not is_runtime_package_requirement_line(line)
+        ]
         while kept and not kept[-1].strip():
             kept.pop()
         if runtime_requirement:

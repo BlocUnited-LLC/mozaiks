@@ -165,6 +165,21 @@ class TestRenderRequirements:
         )
         assert render_requirements(files, runtime_requirement=None) == "# runtime support\nhttpx>=0.27\nPyYAML\n"
 
+    def test_lines_naming_a_mozaiks_package_are_dropped(self):
+        # The runtime line installs these; an agent line naming one would be
+        # installed from the package index over Mozaiks files.
+        files = {"requirements.txt": "mozaiksai\nhttpx\nmozaiks_cli==1.0\nlogs\nlogs-helper\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\nlogs-helper\n"
+
+    def test_imports_of_mozaiks_packages_are_not_dependencies(self):
+        files = {"modules/notes/backend/service.py": (
+            "import mozaiksai.core\nfrom logs.logging_config import get_logger\nimport mozaiks_cli\n"
+            "import web_shell\nimport mozaiks_chat_ui\nimport factory_app\nimport httpx\n"
+        )}
+
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\n"
+
     def test_missing_requirements_are_scanned(self):
         files = {"main.py": "import requests\n"}
 

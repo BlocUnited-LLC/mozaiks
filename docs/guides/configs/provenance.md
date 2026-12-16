@@ -57,9 +57,11 @@ the recorded runtime is the one those checks ran against:
 
 `requirements.txt` must install exactly the recorded runtime, optionally with
 extras such as `[azure]`, and every other line must install a package by name
-from the Python Package Index. A link, a local path, an editable install or an
-option line such as `--index-url` is refused at export, because it could
-install Mozaiks code from elsewhere. When Studio cannot establish the commit
+from the Python Package Index. A link, a local path or archive, an editable
+install or an option line such as `--index-url` is refused at export, and so
+is a line naming a package that is part of Mozaiks itself, such as
+`mozaiksai`. The rule limits where packages come from; it does not stop a
+package from the index, or the app's own code, from changing Mozaiks files. When Studio cannot establish the commit
 (no recorded version, uncommitted Mozaiks changes, a checkout that moved after
 Studio started, or an app test image that records another commit), the build
 still completes but writes no `runtime` and no Mozaiks line;

@@ -184,7 +184,7 @@ async def test_github_export_requires_a_published_runtime_pin_before_any_externa
     context = await _accepted_context()
     files = dict(context.get("generated_files"))
     if defect == "unpublished":
-        async def missing(url, *, transport=None):
+        async def missing(commit, *, transport=None):
             return 404, None
 
         monkeypatch.setattr(source_revision, "_mainline_status", missing)

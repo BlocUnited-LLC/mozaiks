@@ -16,6 +16,7 @@ from mozaiksai.source_revision import (
     RUNTIME_EXTRAS_PATTERN,
     RuntimeRevisionRefused,
     is_index_requirement_line,
+    is_runtime_package_requirement_line,
     is_runtime_requirement_line,
     pinned_runtime_extras,
     recorded_runtime_refusal,
@@ -410,8 +411,11 @@ def read_bundle_runtime(files: Mapping[str, str | bytes]) -> AppProvenanceRuntim
     ``runtime`` in provenance.yaml, and requirements.txt must install exactly
     that runtime: the archive line of a pinned revision, or the one shipped
     wheel of a vendored one, either with optional extras such as ``[azure]``.
-    Every other line must install a package by name from the package index,
-    so nothing else can install Mozaiks code. A build that could not pin a
+    Every other line must install a package by name from the package index
+    and must not name a package that is part of Mozaiks itself, such as
+    ``mozaiksai``. This limits where the app's packages come from; it does not
+    stop an index package from writing into Mozaiks files, or the app's own
+    code from changing Mozaiks once imported. A build that could not pin a
     runtime is refused with the reason it recorded in requirements.txt.
     """
 
@@ -442,6 +446,12 @@ def read_bundle_runtime(files: Mapping[str, str | bytes]) -> AppProvenanceRuntim
         raise RuntimeRevisionRefused(
             "RUNTIME_REVISION_UNKNOWN", f"requirements.txt installs from outside the package index: {outside[0]}",
             reason="requirement_outside_index",
+        )
+    shadowing = [line.strip() for line in requirements.splitlines() if is_runtime_package_requirement_line(line)]
+    if shadowing:
+        raise RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", f"requirements.txt names a Mozaiks package: {shadowing[0]}",
+            reason="requirement_names_runtime_package",
         )
     lines = [line.strip() for line in requirements.splitlines() if is_runtime_requirement_line(line)]
     if runtime.source == "pinned":

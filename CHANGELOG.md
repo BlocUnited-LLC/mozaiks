@@ -40,7 +40,12 @@ This project follows a practical pre-1.0 changelog format:
   pinned only when the app test image it is checked in
   (`MOZAIKS_APP_RUNTIME_IMAGE_ID`) records that same commit in its
   `org.mozaiks.source-revision` label; `scripts/run-studio.ps1` writes the
-  label when it builds the image from a clean checkout.
+  label when it builds the image from a clean checkout, and then builds it
+  from that commit's files (`git archive`), not from the working files, so
+  uncommitted edits to the image recipe or `.dockerignore` cannot reach a
+  labelled image. A distribution built with `setup.py` records its commit
+  only after the same check Studio applies, so a packaged file hidden from
+  `git status` or an ignored file under a packaged path refuses the build.
   [Generated app deployment](docs/architecture/deployment/oss-infra-and-generated-app-deployment.md#the-runtime-a-generated-app-installs).
 - A build whose Mozaiks commit cannot be established still completes, and the
   App Workbench says at once that it cannot be downloaded yet and why. Its
@@ -49,13 +54,18 @@ This project follows a practical pre-1.0 changelog format:
   `mozaiks export` refuse its bundle and say why in plain words, with a code:
   `RUNTIME_REVISION_UNKNOWN` (with its cause, such as a build made before this
   change, an image without a recorded version, Factory files loaded from
-  outside the running Mozaiks, or a `requirements.txt` line that installs from
-  a link, a local path or another package index), `RUNTIME_REVISION_DIRTY`
-  (also when the checkout changed after Studio started; restart Studio),
-  `RUNTIME_REVISION_MISMATCH` (the app test image records another commit),
+  outside the running Mozaiks, a `requirements.txt` line that installs from
+  a link, a local path, a local archive or another package index, or a line
+  naming a package that is part of Mozaiks itself, such as `mozaiksai`),
+  `RUNTIME_REVISION_DIRTY` (also when the checkout changed after Studio
+  started; restart Studio), `RUNTIME_REVISION_MISMATCH` (the app test image
+  records another commit or none, or no app test image was set up),
   `RUNTIME_REVISION_UNPUBLISHED` (the commit is not on the main branch of the
-  Mozaiks repository on GitHub; a commit only on another branch or in a fork is
-  refused even though GitHub serves its archive) or
+  Mozaiks repository on GitHub, read as that branch's head commit so a tag
+  named `main` cannot stand in for it; a commit only on another branch or in a
+  fork is refused even though GitHub serves its archive, and a merge creates a
+  new commit, so build again from a Studio on `main` or export with
+  `--vendor-runtime`) or
   `RUNTIME_REVISION_UNVERIFIED` (GitHub could not be reached, or answered with
   an error such as a rate limit). Studio asks GitHub once per commit while it
   runs, and repeats a refusal for a minute instead of asking again. Builds
@@ -77,9 +87,14 @@ This project follows a practical pre-1.0 changelog format:
   rebuild. The development compose file runs unrecorded live source and
   refuses app downloads by design. `.dockerignore` now leaves local env files,
   build trees, caches and logs out at any depth.
-- `mozaiks export` leaves out what running an app adds beside it, such as
-  `.env` files with real keys, `logs/`, virtual environments and caches, and
-  lists what it left out. When `--vendor-runtime` cannot build the wheel, it
+- `mozaiks export` leaves out what running an app adds beside it: `.env` files
+  with real keys, `logs/`, the files people stored through the served app
+  (chat uploads in `uploads/`, generated media in `generated_media/`, stored
+  artifact bundles in `generated_artifacts/`, and the folders
+  `UPLOAD_STORAGE_DIR` and `MOZAIKS_MEDIA_STORAGE_DIR` name inside the app),
+  virtual environments and caches, and lists what it left out. Generated apps
+  no longer list Mozaiks's own packages, such as `mozaiksai` or `logs`, as
+  dependencies to install from the package index. When `--vendor-runtime` cannot build the wheel, it
   names the build requirements of that Mozaiks commit and the command that
   installs them.
 - A validator image pinned through `MOZAIKS_APP_RUNTIME_IMAGE_ID` that was built
@@ -627,7 +642,8 @@ This project follows a practical pre-1.0 changelog format:
   bundle.
   [Workflow Authoring Contracts](docs/architecture/workflows/workflow-authoring-contracts.md).
 - `mozaiks export <bundle> --output <dir>` copies a generated app after
-  checking that GitHub serves the Mozaiks commit it pins. With
+  checking that the Mozaiks commit it pins is on the main branch of the
+  Mozaiks repository on GitHub. With
   `--vendor-runtime` it builds that commit (not the working files) into a wheel
   from the local Mozaiks checkout, ships it as `vendor/mozaiks-*.whl`, points
   `requirements.txt` and the generated `Dockerfile` at it, and records

@@ -560,16 +560,28 @@ Launch page holds the same files in one top-level folder.
 Without `--vendor-runtime`, the command checks that the pinned commit is on
 the `main` branch of the Mozaiks repository on GitHub, then copies the app's
 files unchanged. It leaves out what running or developing the app adds beside
-it, never part of a build: `.env` files (a `.env.example` is kept), `logs/`,
-virtual environments, `node_modules`, `.git` and caches. It lists what it left
-out on standard error and under `skipped` in its JSON result. It refuses,
-naming the reason, when the app records no runtime (for example a build made
-from uncommitted Mozaiks changes; the build's `requirements.txt` then starts
-with a `# Mozaiks runtime not pinned` comment naming the code), when
-`requirements.txt` installs anything from a link, a local path or another
-package index, when the commit is not on `main` (a commit only on another
-branch or in a fork is refused even though GitHub serves its archive), or
-when GitHub cannot be reached or answers with an error.
+it, never part of a build: `.env` files (a `.env.example` is kept), virtual
+environments, `node_modules`, `.git` and caches, and what a served app stores
+in the folder it runs from, which can hold other people's files: `logs/`,
+chat uploads (`uploads/`), generated media (`generated_media/`) and stored
+artifact bundles (`generated_artifacts/`) at the top of the app folder, and
+any folder inside the app that `UPLOAD_STORAGE_DIR` or
+`MOZAIKS_MEDIA_STORAGE_DIR` names. It reads those two settings as
+`mozaiks serve` does, from the shell first and then from the app's `.env`,
+and takes a relative value as relative to the app folder; it refuses when one
+names the app folder itself. Only those names are left out: anything else in
+the folder is copied, so review the output before you publish it. It lists
+what it left out on standard error and under `skipped` in its JSON result. It
+refuses, naming the reason, when the app records no runtime (for example a
+build made from uncommitted Mozaiks changes; the build's `requirements.txt`
+then starts with a `# Mozaiks runtime not pinned` comment naming the code),
+when `requirements.txt` installs anything from a link, a local path, a local
+archive or another package index, or names a package that is part of Mozaiks
+itself such as `mozaiksai`, when the commit is not on `main` (a commit only on
+another branch or in a fork is refused even though GitHub serves its archive),
+or when GitHub cannot be reached or answers with an error. It reads the head
+commit of the `main` branch from GitHub and compares the pinned commit with
+it, two anonymous requests to the GitHub API.
 
 With `--vendor-runtime`, run the command from a Mozaiks Git checkout that
 contains the pinned commit. It builds a wheel from that commit (not from your

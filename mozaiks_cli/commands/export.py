@@ -25,10 +25,17 @@ from pathlib import Path
 
 _TEXT_FILES = ("provenance.yaml", "requirements.txt")
 # What running or developing an app leaves beside it, never part of a build:
-# `mozaiks serve` creates .env with real keys, the host writes logs, Python and
-# Node write caches and environments. Studio's ZIP never contains them.
+# `mozaiks serve` creates .env with real keys, Python and Node write caches and
+# environments. Studio's ZIP never contains them.
 _LOCAL_DIRS = frozenset({"__pycache__", "node_modules", ".venv", "venv", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-_LOCAL_TOP_DIRS = frozenset({"logs"})
+# What a served app stores in its working directory (the bundle, when it is
+# served from there as documented): logs, chat uploads (UPLOAD_STORAGE_DIR),
+# generated media (MOZAIKS_MEDIA_STORAGE_DIR) and locally stored artifact
+# bundles. These hold other people's files.
+_LOCAL_TOP_DIRS = frozenset({"logs", "uploads", "generated_media", "generated_artifacts"})
+# Settings that move a served app's stored files elsewhere; a folder they name
+# inside the bundle is left out too.
+_DATA_DIR_SETTINGS = ("UPLOAD_STORAGE_DIR", "MOZAIKS_MEDIA_STORAGE_DIR")
 
 
 class ExportError(Exception):
@@ -47,10 +54,46 @@ def _is_local_file(name: str) -> bool:
     return secret or name.endswith((".pyc", ".pyo"))
 
 
+def _key(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _configured_data_dirs(bundle: Path) -> set[str]:
+    """Data folders that a served app's settings place inside ``bundle``.
+
+    Each setting is read as ``mozaiks serve`` sees it: this process's
+    environment first, then the bundle's own ``.env``. A relative value is
+    taken relative to the bundle, where the app is served from.
+    """
+    values = {name: os.environ.get(name, "") for name in _DATA_DIR_SETTINGS}
+    env_file = bundle / ".env"
+    disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").strip().lower() in {"1", "true", "yes"}
+    if not disabled and env_file.is_file() and not all(value.strip() for value in values.values()):
+        from dotenv import dotenv_values
+
+        stored = dotenv_values(env_file)
+        values = {name: value or str(stored.get(name) or "") for name, value in values.items()}
+    found: set[str] = set()
+    for name, value in values.items():
+        if not value.strip():
+            continue
+        candidate = Path(value.strip()).expanduser()
+        resolved = (candidate if candidate.is_absolute() else bundle / candidate).resolve()
+        if _key(resolved) == _key(bundle):
+            raise ExportError(
+                f"{name} names the app folder itself, so the files people stored cannot be told apart "
+                "from the app's own files. Point it at another folder, then export again."
+            )
+        if resolved.is_relative_to(bundle):
+            found.add(_key(resolved))
+    return found
+
+
 def _bundle_files(bundle: Path) -> tuple[list[str], list[str]]:
     """The app's files, and the local files and folders left out (folders end with ``/``)."""
     if not (bundle / "app.json").is_file():
         raise ExportError(f"{bundle} is not an app bundle root: it has no app.json")
+    data_dirs = _configured_data_dirs(bundle)
     files: list[str] = []
     skipped: list[str] = []
     for directory, folders, names in os.walk(bundle):
@@ -58,6 +101,7 @@ def _bundle_files(bundle: Path) -> tuple[list[str], list[str]]:
         local = {
             name for name in folders
             if name in _LOCAL_DIRS or (name in _LOCAL_TOP_DIRS and relative == Path("."))
+            or _key(Path(directory) / name) in data_dirs
         }
         skipped.extend(f"{(relative / name).as_posix()}/" for name in sorted(local))
         folders[:] = [name for name in folders if name not in local]

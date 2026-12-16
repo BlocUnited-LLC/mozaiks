@@ -120,15 +120,15 @@ def _generated_provenance_text() -> str:
 
 
 def test_runtime_round_trips_and_absent_runtime_keeps_existing_bytes(tmp_path) -> None:
-    legacy = _generated_provenance_text()
-    assert "runtime" not in yaml.safe_load(legacy)
-    assert set_app_provenance_runtime(legacy, None) == legacy  # unchanged bytes, not re-serialized
+    unpinned_text = _generated_provenance_text()
+    assert "runtime" not in yaml.safe_load(unpinned_text)
+    assert set_app_provenance_runtime(unpinned_text, None) == unpinned_text  # unchanged bytes, not re-serialized
 
-    pinned = set_app_provenance_runtime(legacy, AppProvenanceRuntime(revision="a" * 40, source="pinned"))
+    pinned = set_app_provenance_runtime(unpinned_text, AppProvenanceRuntime(revision="a" * 40, source="pinned"))
     assert yaml.safe_load(pinned)["runtime"] == {"revision": "a" * 40, "source": "pinned"}
     (tmp_path / "provenance.yaml").write_text(pinned, encoding="utf-8")
     assert load_app_provenance(tmp_path).runtime == AppProvenanceRuntime(revision="a" * 40, source="pinned")
-    assert set_app_provenance_runtime(pinned, None) == legacy
+    assert set_app_provenance_runtime(pinned, None) == unpinned_text
 
 
 @pytest.mark.parametrize("runtime", [
@@ -190,6 +190,22 @@ def test_bundle_runtime_refuses_any_line_that_could_install_mozaiks_from_elsewhe
         read_bundle_runtime({"provenance.yaml": pinned, "requirements.txt": requirements + line + "\n"})
     assert (refused.value.code, refused.value.reason) == ("RUNTIME_REVISION_UNKNOWN", "requirement_outside_index")
     assert "Python Package Index" in refused.value.message
+
+
+@pytest.mark.parametrize("line", ["mozaiksai", "MozaiksAI==0.2.0", "mozaiks-cli", "factory_app>=1", "logs"])
+def test_bundle_runtime_refuses_an_index_package_named_like_part_of_mozaiks(line) -> None:
+    # pip lets one distribution overwrite another's files, so a package of a
+    # Mozaiks package's name could replace the runtime even from the index.
+    pinned = set_app_provenance_runtime(
+        _generated_provenance_text(), AppProvenanceRuntime(revision="a" * 40, source="pinned"),
+    )
+    requirements = f"{runtime_requirement('a' * 40)}\nhttpx\n{line}\n"
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        read_bundle_runtime({"provenance.yaml": pinned, "requirements.txt": requirements})
+    assert (refused.value.code, refused.value.reason) == (
+        "RUNTIME_REVISION_UNKNOWN", "requirement_names_runtime_package",
+    )
+    assert "part of Mozaiks itself" in refused.value.message
 
 
 @pytest.mark.parametrize("provenance", [True, False])

@@ -38,6 +38,21 @@ from mozaiksai.source_revision import (
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
 OTHER = "b" * 40
+MAIN_HEAD = "c" * 40
+BRANCH_PATH = "/repos/BlocUnited-LLC/mozaiks/branches/main"
+
+
+def _github(compare: httpx.Response, requests: list[httpx.Request] | None = None):
+    """GitHub answering the main branch's head, then ``compare`` for the comparison."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        if request.url.path == BRANCH_PATH:
+            return httpx.Response(200, json={"name": "main", "commit": {"sha": MAIN_HEAD}})
+        return compare
+
+    return respond
 
 
 def _env(**extra: str) -> dict[str, str]:
@@ -265,19 +280,45 @@ async def test_commit_on_main_pins_and_the_check_is_cached(checkout, comparison)
     revision = _resolve(checkout)
     assert revision.evidence == "git_checkout" and revision.commit == _git(checkout, "rev-parse", "HEAD")
     requests: list[httpx.Request] = []
-
-    def github(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json={"status": comparison, "behind_by": 3, "commits": []})
-
-    transport = httpx.MockTransport(github)
+    compared = httpx.Response(200, json={"status": comparison, "behind_by": 3, "commits": []})
+    transport = httpx.MockTransport(_github(compared, requests))
     await verify_runtime_published(revision.commit, transport=transport)
+    # The branch is named by the branches endpoint and compared by its exact
+    # head commit, so a tag called main can never stand in for it.
     assert [(request.method, request.url.host, request.url.path) for request in requests] == [
-        ("GET", "api.github.com", f"/repos/BlocUnited-LLC/mozaiks/compare/main...{revision.commit}"),
+        ("GET", "api.github.com", BRANCH_PATH),
+        ("GET", "api.github.com", f"/repos/BlocUnited-LLC/mozaiks/compare/{MAIN_HEAD}...{revision.commit}"),
     ]
-    assert requests[0].headers["accept"] == "application/vnd.github+json"
+    assert all(request.headers["accept"] == "application/vnd.github+json" for request in requests)
     await verify_runtime_published(revision.commit, transport=transport)
-    assert len(requests) == 1
+    assert len(requests) == 2
+
+
+def test_mainline_urls_name_the_branch_and_compare_exact_commits():
+    assert source_revision.MAINLINE_BRANCH_URL.endswith("/repos/BlocUnited-LLC/mozaiks/branches/main")
+    assert source_revision.MAINLINE_COMPARE_URL.endswith("/compare/{main}...{commit}")
+    assert "compare/main" not in source_revision.MAINLINE_COMPARE_URL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", [
+    httpx.Response(404, json={"message": "Branch not found"}),
+    httpx.Response(403, json={"message": "API rate limit exceeded"}),
+    httpx.Response(200, json={"name": "main", "commit": {"sha": "not-a-commit"}}),
+    httpx.Response(200, json={"name": "release", "commit": {"sha": MAIN_HEAD}}),
+    httpx.Response(200, content=b"not json"),
+])
+async def test_unreadable_main_branch_is_unverified_and_never_compared(branch):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return branch
+
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+    assert refused.value.code == "RUNTIME_REVISION_UNVERIFIED" and refused.value.reason == "github_error"
+    assert [request.url.path for request in requests] == [BRANCH_PATH]
 
 
 @pytest.mark.asyncio
@@ -293,19 +334,15 @@ async def test_commit_not_on_main_is_unpublished_and_rechecked_after_a_minute(re
     now = [1000.0]
     monkeypatch.setattr(source_revision, "_clock", lambda: now[0])
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return response
-
     for elapsed in (0.0, 59.0, 61.0):
         now[0] = 1000.0 + elapsed
         with pytest.raises(RuntimeRevisionRefused) as refused:
-            await verify_runtime_published(COMMIT, transport=httpx.MockTransport(respond))
+            await verify_runtime_published(COMMIT, transport=httpx.MockTransport(_github(response, requests)))
         assert refused.value.code == "RUNTIME_REVISION_UNPUBLISHED"
         assert refused.value.retryable is True
-        assert "main" in refused.value.message
+        assert "main" in refused.value.message and "--vendor-runtime" in refused.value.message
     # The repeat within a minute is answered from memory; the check after it asks again.
-    assert len(requests) == 2
+    assert len([request for request in requests if request.url.path != BRANCH_PATH]) == 2
 
 
 @pytest.mark.asyncio
@@ -317,6 +354,8 @@ async def test_rate_limited_check_is_not_repeated_by_every_poll(monkeypatch):
                httpx.Response(200, json={"status": "behind"})]
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == BRANCH_PATH:
+            return httpx.Response(200, json={"name": "main", "commit": {"sha": MAIN_HEAD}})
         requests.append(request)
         return answers[len(requests) - 1]
 
@@ -353,7 +392,7 @@ async def test_unreachable_github_is_unverified_and_says_to_check_the_connection
 ])
 async def test_github_error_is_unverified_without_blaming_the_connection(response):
     with pytest.raises(RuntimeRevisionRefused) as refused:
-        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(lambda request: response))
+        await verify_runtime_published(COMMIT, transport=httpx.MockTransport(_github(response)))
     assert refused.value.code == "RUNTIME_REVISION_UNVERIFIED" and refused.value.retryable is True
     assert refused.value.reason == "github_error"
     assert "connection" not in refused.value.message and "GitHub answered" in refused.value.message
@@ -507,6 +546,31 @@ def test_clean_head_command_prints_only_a_clean_commit(checkout):
     assert "RUNTIME_REVISION_DIRTY" in dirty.stderr
 
 
+@pytest.mark.parametrize("hiding", ["--assume-unchanged", "--skip-worktree"])
+def test_setup_py_records_no_revision_for_a_checkout_studio_would_refuse(checkout, hiding):
+    # setup.py writes the revision record an installed Studio trusts first, so it
+    # applies the same check: a packaged change hidden from git status refuses.
+    (checkout / "setup.py").write_bytes((ROOT / "setup.py").read_bytes())
+    (checkout / "mozaiksai/source_revision.py").write_bytes((ROOT / "mozaiksai/source_revision.py").read_bytes())
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "--quiet", "-m", "setup")
+    # setup.py's own functions, without running setup().
+    program = (
+        "import runpy, setuptools; from pathlib import Path; setuptools.setup = lambda **kwargs: None; "
+        "module = runpy.run_path('setup.py', run_name='mozaiks_setup'); "
+        "print(module['_source_commit'](Path('.').resolve()))"
+    )
+    clean = subprocess.run([sys.executable, "-I", "-c", program], cwd=checkout, capture_output=True, text=True, check=False)
+    assert (clean.returncode, clean.stdout.strip().splitlines()[-1]) == (0, _git(checkout, "rev-parse", "HEAD")), clean.stderr
+    assert not (checkout / "mozaiksai/__pycache__").exists()
+    _git(checkout, "update-index", hiding, "mozaiksai/version.py")
+    (checkout / "mozaiksai/version.py").write_text('__version__ = "9.9.9"\n', encoding="utf-8")
+    assert _git(checkout, "status", "--porcelain", "--untracked-files=no") == ""
+    hidden = subprocess.run([sys.executable, "-I", "-c", program], cwd=checkout, capture_output=True, text=True, check=False)
+    assert hidden.returncode != 0
+    assert "RUNTIME_REVISION_DIRTY" in hidden.stderr and "mozaiksai/version.py" in hidden.stderr
+
+
 def test_editable_install_with_unrelated_dirty_files_still_pins(tmp_path, checkout):
     # The owner's local Studio: an editable install, an edited AGENTS.md and local
     # tooling. None of that is runtime code.
@@ -658,8 +722,29 @@ def test_pin_requires_the_app_test_image_to_record_the_same_commit(monkeypatch, 
     with pytest.raises(RuntimeRevisionRefused) as refused:
         require_validator_runtime(COMMIT, "sha256:" + "c" * 64)
     assert refused.value.code == "RUNTIME_REVISION_MISMATCH" and refused.value.retryable is False
+    assert refused.value.reason is None
+    # The advice names what a manual image build must pass.
+    assert "MOZAIKS_SOURCE_REVISION build argument" in refused.value.message
     monkeypatch.setattr(source_revision, "image_runtime_revision", lambda image_id: COMMIT)
     require_validator_runtime(COMMIT, "sha256:" + "c" * 64)
+
+
+@pytest.mark.parametrize("image_id", [None, ""])
+def test_without_an_app_test_image_the_refusal_says_so(monkeypatch, image_id):
+    # Docker stopped, -SkipValidatorImage or a failed image build: the app was
+    # not checked in any image, so the message must not say it was.
+    def no_docker(*args, **kwargs):
+        raise AssertionError("no image to inspect")
+
+    monkeypatch.setattr(source_revision.subprocess, "run", no_docker)
+    assert image_runtime_revision(image_id) is None
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        require_validator_runtime(COMMIT, image_id)
+    assert refused.value.code == "RUNTIME_REVISION_MISMATCH" and refused.value.reason == "no_test_image"
+    assert refused.value.message.startswith("Studio had no app test image set up")
+    assert "checked in an app test image" not in refused.value.message
+    stored = RuntimeRevisionRefused.from_record(refused.value.record())
+    assert stored.reason == "no_test_image" and stored.message == refused.value.message
 
 
 def test_app_test_image_records_the_revision_from_its_build_argument():
@@ -670,7 +755,9 @@ def test_app_test_image_records_the_revision_from_its_build_argument():
     assert "grep -Eqx '[0-9a-f]{40}'" in dockerfile
     assert f'LABEL {source_revision.VALIDATOR_IMAGE_REVISION_LABEL}="${{MOZAIKS_SOURCE_REVISION}}"' in dockerfile
     launcher = (ROOT / "scripts/validator-image.ps1").read_text(encoding="utf-8")
-    assert "MOZAIKS_SOURCE_REVISION=$revision" in launcher
+    # The launcher labels only an image built from that commit's own files.
+    assert "'--build-arg', 'MOZAIKS_SOURCE_REVISION=' + revision, '-'" in launcher
+    assert "'archive', '--format=tar', revision" in launcher
     assert f'.Config.Labels "{source_revision.VALIDATOR_IMAGE_REVISION_LABEL}"' in launcher
 
 
@@ -733,9 +820,38 @@ def test_runtime_requirement_extras_are_read_from_every_runtime_line_form():
     ("--index-url https://example.invalid/simple", False), ("--extra-index-url https://example.invalid", False),
     ("--find-links ./wheels", False), ("helper @ https://example.invalid/helper.zip", False),
     ("helper.whl", False), ("helper-1.0.tar.gz", False),
+    ("helpers.tlz", False), ("helpers.tar.lz", False), ("helpers.tar.lzma", False), ("HELPERS.TLZ", False),
 ])
 def test_index_requirement_lines(line, expected):
     assert source_revision.is_index_requirement_line(line) is expected
+
+
+def test_every_local_archive_pip_installs_is_not_an_index_line():
+    filetypes = pytest.importorskip("pip._internal.utils.filetypes")
+    for suffix in filetypes.ARCHIVE_EXTENSIONS:
+        assert source_revision.is_index_requirement_line(f"helpers{suffix}") is False, suffix
+        assert source_revision.is_index_requirement_line(f"helpers{suffix.upper()}") is False, suffix
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("mozaiksai", True), ("MozaiksAI==0.2.0", True), ("mozaiks_cli>=1", True), ("mozaiks.cli", True),
+    ("factory-app", True), ("mozaiks-chat-ui", True), ("web_shell", True), ("logs==0.1 # helper", True),
+    ("mozaiks", False),  # the runtime line itself
+    ("logs-helper", False), ("httpx", False), ("# mozaiksai", False), ("-r mozaiksai.txt", False), ("", False),
+])
+def test_lines_naming_a_mozaiks_package_are_recognized(line, expected):
+    assert source_revision.is_runtime_package_requirement_line(line) is expected
+
+
+def test_runtime_package_names_are_every_package_a_mozaiks_install_provides():
+    tree = ast.parse((ROOT / "setup.py").read_text(encoding="utf-8"))
+    includes = next(
+        node.value for node in tree.body
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "PACKAGE_INCLUDES" for t in node.targets)
+    )
+    roots = {ast.literal_eval(item).split(".", 1)[0] for item in includes.elts} | {"mozaiks_chat_ui"}
+    normalized = {root.replace("_", "-") for root in roots} - {source_revision.RUNTIME_DISTRIBUTION}
+    assert normalized == set(source_revision.RUNTIME_PACKAGE_NAMES)
 
 
 @pytest.mark.parametrize("refusal", [

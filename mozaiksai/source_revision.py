@@ -51,9 +51,12 @@ REVISION_SCHEMA = "mozaiks.source_revision.v1"
 PUBLIC_ARCHIVE_URL = "https://github.com/BlocUnited-LLC/mozaiks/archive/{commit}.zip"
 # GitHub serves any commit of the fork network through the upstream archive
 # URL, so fetchability alone does not make a commit Mozaiks code. A commit is
-# published when it is reachable from the main branch: the comparison of main
-# with it is "identical" or "behind".
-MAINLINE_COMPARE_URL = "https://api.github.com/repos/BlocUnited-LLC/mozaiks/compare/main...{commit}"
+# published when it is reachable from the main branch: the comparison of the
+# branch's head commit with it is "identical" or "behind". The head is read
+# from the branches endpoint, which names only a branch; a short ref such as
+# ``main`` in a comparison could also name a tag.
+MAINLINE_BRANCH_URL = "https://api.github.com/repos/BlocUnited-LLC/mozaiks/branches/main"
+MAINLINE_COMPARE_URL = "https://api.github.com/repos/BlocUnited-LLC/mozaiks/compare/{main}...{commit}"
 RUNTIME_DISTRIBUTION = "mozaiks"
 # The app test image (infra/docker/Dockerfile.preview) records the commit it was
 # built from under this label.
@@ -116,18 +119,22 @@ RUNTIME_REFUSAL_MESSAGES: dict[str, str] = {
         "after Studio started. Commit or undo those changes, restart Studio, and build the app again."
     ),
     "RUNTIME_REVISION_UNPUBLISHED": (
-        "The exact Mozaiks version this app needs is not part of the main Mozaiks code on GitHub "
-        "yet. Once that commit is merged into the main branch there, try again in a minute."
+        "The exact Mozaiks version this app needs is not part of the main Mozaiks code on GitHub. "
+        "Merging a change there creates a new version instead of adding this one. Build the app "
+        "again from a Studio that runs a version already on the main branch, or export it with the "
+        "Mozaiks runtime included (mozaiks export with --vendor-runtime, from a Mozaiks checkout "
+        "that has this version)."
     ),
     "RUNTIME_REVISION_UNVERIFIED": (
         "Mozaiks could not reach GitHub to confirm that the Mozaiks version this app needs is "
         "available. Check the connection, then try again in a minute."
     ),
     "RUNTIME_REVISION_MISMATCH": (
-        "This app was checked in an app test image built from a different version of Mozaiks than "
-        "the one Studio runs, so a download would install code its checks never ran on. Restart "
-        "Studio with the run-studio script so it rebuilds the test image from this checkout, or "
-        "rebuild the test image you configured from this checkout, then build the app again."
+        "The app test image Studio checks apps in does not record the version of Mozaiks Studio "
+        "runs, so a download could install code the app's checks never ran on. Restart Studio with "
+        "the run-studio script so it rebuilds the test image from this checkout, or rebuild the "
+        "test image you configured with the MOZAIKS_SOURCE_REVISION build argument, as the app "
+        "validation guide shows, then build the app again."
     ),
 }
 # A refusal whose cause is known more precisely says so; its code is unchanged.
@@ -156,6 +163,20 @@ RUNTIME_REFUSAL_REASONS: dict[str, tuple[str, str]] = {
         "This app's requirements.txt installs a package from a link, a local path or another package "
         "index, so Mozaiks cannot confirm that the app installs only the Mozaiks version it was checked "
         "on. Change the app to use packages by name from the Python Package Index, then build it again.",
+    ),
+    "requirement_names_runtime_package": (
+        "RUNTIME_REVISION_UNKNOWN",
+        "This app's requirements.txt names a package that is part of Mozaiks itself, such as mozaiksai. "
+        "Installing a package of that name from the Python Package Index could replace Mozaiks files, "
+        "so Mozaiks cannot confirm that the app runs the version it was checked on. Remove that line, "
+        "then build the app again.",
+    ),
+    "no_test_image": (
+        "RUNTIME_REVISION_MISMATCH",
+        "Studio had no app test image set up, so it cannot confirm that this app's checks ran on the "
+        "version of Mozaiks a download would install, and the app cannot be downloaded. Start Docker, "
+        "restart Studio with the run-studio script so it builds the test image (or give Studio a test "
+        "image built as the app validation guide shows), and build the app again.",
     ),
     "github_error": (
         "RUNTIME_REVISION_UNVERIFIED",
@@ -188,7 +209,16 @@ _WHEEL_NAME = re.compile(r"mozaiks-[^-/\\\s]+-[^/\\\s]+\.whl", re.IGNORECASE)
 # Optional extras such as ``[azure]``: they add dependencies, not other runtime code.
 RUNTIME_EXTRAS_PATTERN = r"\[\s*[A-Za-z0-9][A-Za-z0-9._-]*(?:\s*,\s*[A-Za-z0-9][A-Za-z0-9._-]*)*\s*\]"
 _EXTRA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_ARCHIVE_SUFFIXES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz")
+# Every local archive pip installs from a bare name (pip's ARCHIVE_EXTENSIONS).
+_ARCHIVE_SUFFIXES = (
+    ".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma",
+)
+# The import packages a Mozaiks installation provides besides the ``mozaiks``
+# distribution's own name (setup.py PACKAGE_INCLUDES and the chat-ui
+# package_dir), as normalized distribution names. pip lets one distribution
+# overwrite another's files, so a requirement of one of these names could
+# replace Mozaiks code even when it comes from the package index.
+RUNTIME_PACKAGE_NAMES = frozenset({"mozaiksai", "mozaiks-cli", "factory-app", "mozaiks-chat-ui", "web-shell", "logs"})
 _LINE_HASHES = re.compile(r"(?:\s+--hash[=\s]\S+)+$")
 # A bundle whose build could not pin a runtime says so in requirements.txt, so
 # whoever opens the folder, and every export path, reads the same refusal.
@@ -293,6 +323,18 @@ def is_index_requirement_line(line: str) -> bool:
         return False
     rest = match.group(3).strip()
     return not rest or (rest.startswith(_SPECIFIER_START) and not rest.startswith("@"))
+
+
+def is_runtime_package_requirement_line(line: str) -> bool:
+    """Whether a requirements.txt line names a package that is part of Mozaiks itself, such as ``mozaiksai``.
+
+    The ``mozaiks`` distribution is the runtime line (:func:`is_runtime_requirement_line`).
+    """
+    text = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
+    if not text or text.startswith(("#", "-")):
+        return False
+    match = _NAME.fullmatch(text)
+    return match is not None and re.sub(r"[-_.]+", "-", match.group(1)).lower() in RUNTIME_PACKAGE_NAMES
 
 
 def unpinned_runtime_comment(refusal: RuntimeRevisionRefused) -> str:
@@ -677,8 +719,30 @@ def current_runtime_revision() -> RuntimeRevision:
     return current
 
 
-async def _mainline_status(url: str, *, transport: Any | None = None) -> tuple[int, str | None]:
-    """GitHub's HTTP status for comparing main with a commit, and the comparison status."""
+class _MainBranchUnreadable(Exception):
+    """GitHub did not name the head commit of the main branch."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+def _json_object(response: Any) -> dict[str, Any] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def _mainline_status(commit: str, *, transport: Any | None = None) -> tuple[int, str | None]:
+    """GitHub's HTTP status for comparing the main branch's head with ``commit``, and the comparison status.
+
+    Two requests: the branches endpoint names the head commit of the branch
+    ``main`` (never a tag of that name), and the comparison is between two
+    exact commits. Raises :class:`_MainBranchUnreadable` when the first
+    request does not name that head.
+    """
     import httpx
 
     async with httpx.AsyncClient(
@@ -689,14 +753,16 @@ async def _mainline_status(url: str, *, transport: Any | None = None) -> tuple[i
             "X-GitHub-Api-Version": "2022-11-28",
         },
     ) as client:
-        response = await client.get(url, params={"per_page": "1"})
+        branch = await client.get(MAINLINE_BRANCH_URL)
+        body = _json_object(branch) if branch.status_code == 200 else None
+        head = body.get("commit") if body is not None and body.get("name") == "main" else None
+        main = head.get("sha") if isinstance(head, dict) else None
+        if not isinstance(main, str) or not _COMMIT.fullmatch(main):
+            raise _MainBranchUnreadable(branch.status_code)
+        response = await client.get(MAINLINE_COMPARE_URL.format(main=main, commit=commit), params={"per_page": "1"})
     comparison: str | None = None
     if response.status_code == 200:
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        value = body.get("status") if isinstance(body, dict) else None
+        value = (_json_object(response) or {}).get("status")
         comparison = value if isinstance(value, str) else None
     return response.status_code, comparison
 
@@ -704,7 +770,7 @@ async def _mainline_status(url: str, *, transport: Any | None = None) -> tuple[i
 async def verify_runtime_published(commit: str, *, transport: Any | None = None) -> None:
     """Confirm ``commit`` is on the main branch of the public repository; read-only, cached when it is.
 
-    An anonymous GitHub API request (the anonymous limit is 60 an hour): a
+    Two anonymous GitHub API requests (the anonymous limit is 60 an hour): a
     commit on main is remembered for the life of the process, and a refusal
     for a minute, so repeated checks do not keep calling GitHub. A commit on
     main is always served by its public archive URL; a commit only in a fork,
@@ -729,7 +795,12 @@ async def verify_runtime_published(commit: str, *, transport: Any | None = None)
 async def _mainline_refusal(commit: str, *, transport: Any | None) -> RuntimeRevisionRefused | None:
     """Why ``commit`` is not confirmed to be on main, or ``None`` when it is."""
     try:
-        status, comparison = await _mainline_status(MAINLINE_COMPARE_URL.format(commit=commit), transport=transport)
+        status, comparison = await _mainline_status(commit, transport=transport)
+    except _MainBranchUnreadable as exc:
+        return RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNVERIFIED", f"GitHub did not name the head of the main branch (HTTP {exc.status})",
+            reason="github_error",
+        )
     except Exception as exc:  # any transport failure leaves publication unconfirmed
         refusal = RuntimeRevisionRefused("RUNTIME_REVISION_UNVERIFIED", f"GitHub check failed: {type(exc).__name__}")
         refusal.__cause__ = exc
@@ -773,12 +844,27 @@ def require_validator_runtime(commit: str, image_id: str | None) -> None:
     Generated apps are checked only inside that image, so this binds the pin
     to the runtime the checks ran on.
     """
-    recorded = image_runtime_revision(image_id)
-    if recorded != commit:
-        found = "no app test image is configured" if not image_id else (
-            f"the app test image records {recorded}" if recorded else "the app test image records no Mozaiks commit"
+    recorded = image_runtime_revision(image_id)  # None when no image is configured
+    if recorded == commit:
+        return
+    if not image_id:
+        raise RuntimeRevisionRefused(
+            "RUNTIME_REVISION_MISMATCH", f"no app test image is configured; Studio runs {commit}", reason="no_test_image",
         )
-        raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", f"{found}; Studio runs {commit}")
+    found = f"the app test image records {recorded}" if recorded else "the app test image records no Mozaiks commit"
+    raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", f"{found}; Studio runs {commit}")
+
+
+def clean_checkout_commit(root: Path, env: Mapping[str, str] | None = None) -> str:
+    """The ``HEAD`` of the Git checkout at ``root``, refused unless its packaged paths are clean.
+
+    The check Studio applies before it pins an app: no packaged file has an
+    uncommitted change, a change hidden from git status or an ignored file
+    that is not a known output, and Git runs without replacement objects or
+    the ``GIT_*`` variables of ``env``. setup.py uses it before it records a
+    distribution's revision, and ``--clean-head`` before an image is labelled.
+    """
+    return _git_revision(root, os.environ if env is None else env).commit
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -792,20 +878,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="the Mozaiks checkout (default: the one this module is imported from)")
     arguments = parser.parse_args(argv)
     try:
-        revision = _git_revision(arguments.root.resolve(), os.environ)
+        commit = clean_checkout_commit(arguments.root.resolve())
     except RuntimeRevisionRefused as refusal:
         print(f"{refusal.code}: {refusal.detail}", file=sys.stderr)
         return 1
-    print(revision.commit)
+    print(commit)
     return 0
 
 
 __all__ = [
+    "MAINLINE_BRANCH_URL",
     "MAINLINE_COMPARE_URL",
     "PUBLIC_ARCHIVE_URL",
     "REVISION_FILE",
     "REVISION_SCHEMA",
     "RUNTIME_EXTRAS_PATTERN",
+    "RUNTIME_PACKAGE_NAMES",
     "RUNTIME_REFUSAL_MESSAGES",
     "RUNTIME_REFUSAL_REASONS",
     "RUNTIME_SOURCE_EXCLUDES",
@@ -816,9 +904,11 @@ __all__ = [
     "RuntimeRevisionCode",
     "RuntimeRevisionRefused",
     "capture_process_runtime_revision",
+    "clean_checkout_commit",
     "current_runtime_revision",
     "image_runtime_revision",
     "is_index_requirement_line",
+    "is_runtime_package_requirement_line",
     "is_runtime_requirement_line",
     "pinned_runtime_extras",
     "read_installed_revision_file",

@@ -124,6 +124,60 @@ def test_local_secrets_logs_and_caches_of_a_served_bundle_are_left_out(tmp_path,
     assert "Left out local files" in captured.err
 
 
+def test_what_people_stored_in_a_served_bundle_is_left_out(tmp_path, monkeypatch, capsys):
+    # `mozaiks serve .` run in the extracted bundle keeps chat uploads, generated
+    # media and stored artifacts in its working directory: other people's files.
+    for name in ("UPLOAD_STORAGE_DIR", "MOZAIKS_MEDIA_STORAGE_DIR", "PYTHON_DOTENV_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    bundle = _write_bundle(tmp_path / "bundle", revision="f" * 40)
+    canonical = _tree(bundle)
+    for relative, text in {
+        "uploads/chat-123/customer-contract.pdf": "private\n",
+        "generated_media/portrait.png": "private\n",
+        "generated_artifacts/notes/build-1/artifact.zip": "private\n",
+        "modules/notes/uploads/README.md": "a module folder named uploads is app content\n",
+    }.items():
+        (bundle / relative).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / relative).write_text(text, encoding="utf-8")
+    output = tmp_path / "out"
+    assert export_command.run(_args(bundle, output)) == 0
+    exported = _tree(output)
+    assert set(exported) == set(canonical) | {"modules/notes/uploads/README.md"}
+    assert json.loads(capsys.readouterr().out)["skipped"] == ["generated_artifacts/", "generated_media/", "uploads/"]
+
+
+@pytest.mark.parametrize("where", ["shell", "dotenv"])
+def test_data_folders_moved_by_settings_inside_the_bundle_are_left_out(tmp_path, monkeypatch, capsys, where):
+    for name in ("UPLOAD_STORAGE_DIR", "MOZAIKS_MEDIA_STORAGE_DIR", "PYTHON_DOTENV_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    bundle = _write_bundle(tmp_path / "bundle", revision="f" * 40)
+    canonical = _tree(bundle)
+    settings = {"UPLOAD_STORAGE_DIR": "data/chat_files", "MOZAIKS_MEDIA_STORAGE_DIR": str(bundle / "media_store")}
+    if where == "shell":
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+    else:
+        # As `mozaiks serve` reads them: from the bundle's own .env.
+        (bundle / ".env").write_text("".join(f"{name}={value}\n" for name, value in settings.items()), encoding="utf-8")
+    for relative in ("data/chat_files/chat-1/a.pdf", "media_store/b.png"):
+        (bundle / relative).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / relative).write_text("private\n", encoding="utf-8")
+    (bundle / "data/contract.json").write_text("{}\n", encoding="utf-8")
+    output = tmp_path / "out"
+    assert export_command.run(_args(bundle, output)) == 0
+    assert set(_tree(output)) == set(canonical) | {"data/contract.json"}
+    skipped = json.loads(capsys.readouterr().out)["skipped"]
+    assert {"data/chat_files/", "media_store/"} <= set(skipped)
+
+
+def test_a_data_folder_that_is_the_bundle_itself_is_refused(tmp_path, monkeypatch, capsys):
+    bundle = _write_bundle(tmp_path / "bundle", revision="f" * 40)
+    monkeypatch.setenv("UPLOAD_STORAGE_DIR", str(bundle))
+    assert export_command.run(_args(bundle, tmp_path / "out")) == 1
+    assert "UPLOAD_STORAGE_DIR names the app folder itself" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
 def test_runtime_line_with_extras_is_exported_and_vendored_with_them(tmp_path, monkeypatch, runtime_checkout, capsys):
     repo, commit = runtime_checkout
     monkeypatch.setattr(export_command, "_runtime_checkout", lambda: repo)
@@ -149,7 +203,7 @@ def test_bundle_without_a_recorded_runtime_is_refused(tmp_path, capsys):
 
 
 def test_unpublished_runtime_is_refused_with_the_vendoring_hint(tmp_path, monkeypatch, capsys):
-    async def fork_only(url, *, transport=None):
+    async def fork_only(commit, *, transport=None):
         return 200, "ahead"
 
     monkeypatch.setattr(source_revision, "_mainline_status", fork_only)

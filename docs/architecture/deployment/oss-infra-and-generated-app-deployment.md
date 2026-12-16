@@ -110,8 +110,14 @@ the app and that its checks ran on:
 owned: any Mozaiks line an agent or a compilation plan wrote is replaced, and
 extras that line asked for, such as `[azure]`, stay on the pin. Every other
 line must install a package by name from the Python Package Index; a link, a
-local path, an editable install or an index option is refused at export, so
-nothing else can install Mozaiks code.
+local path or archive, an editable install or an index option is refused at
+export. A line naming a package that is part of Mozaiks itself, such as
+`mozaiksai`, `mozaiks-cli` or `logs`, is dropped when the build writes the
+file and refused at export, because pip lets one package overwrite another's
+files. This rule limits where the app's packages come from; it does not
+guarantee that nothing else touches Mozaiks files: a package from the index
+can still write into them, and the app's own code can change Mozaiks once it
+is imported.
 
 Studio takes the commit from the running Mozaiks, in this order:
 
@@ -135,10 +141,15 @@ The app's checks run only in the app test image named by
 `MOZAIKS_APP_RUNTIME_IMAGE_ID`. That image records the commit it was built from
 in its `org.mozaiks.source-revision` label, and a build is pinned only when the
 label equals Studio's commit; otherwise it is refused as
-`RUNTIME_REVISION_MISMATCH`. `scripts/run-studio.ps1` writes the label when the
-checkout is clean, after the same check Studio applies
-(`python -m mozaiksai.source_revision --clean-head`), and builds the image
-unlabelled otherwise. The pin record names the image ID whose label matched.
+`RUNTIME_REVISION_MISMATCH` (with its own message when no app test image was
+set up at all). `scripts/run-studio.ps1` writes the label when the checkout is
+clean, after the same check Studio applies
+(`python -m mozaiksai.source_revision --clean-head`), and then builds the
+image from that commit's files (`git archive`), so the label describes exactly
+what the image holds; it builds the working files unlabelled otherwise. A
+manual build passes the commit as the `MOZAIKS_SOURCE_REVISION` build argument,
+as [Local Docker setup](../builder/app-validation-sandboxes.md#local-docker-setup)
+shows. The pin record names the image ID whose label matched.
 
 Studio records the commit when it starts. A build still completes when no
 commit can be established, but its bundle carries no Mozaiks line and its
@@ -151,10 +162,15 @@ time, `RUNTIME_REVISION_UNPUBLISHED` when the commit is not on the `main`
 branch of the Mozaiks repository on GitHub, or `RUNTIME_REVISION_UNVERIFIED`
 when GitHub cannot be reached or answers with an error. GitHub serves any
 commit of the repository's fork network through the archive URL, so that
-check asks GitHub's comparison API whether the commit is `main` or behind it;
-a commit only on another branch or in a fork is refused. The check is one
-read-only, unauthenticated request per commit while Studio runs; a refusal is
-repeated for a minute without asking again. A build itself makes no such
+check reads the head commit of the `main` branch from GitHub's branches API
+(which names only a branch, never a tag called `main`) and asks the comparison
+API whether the pinned commit is that head or behind it; a commit only on
+another branch or in a fork is refused. The repository merges with squash
+commits, so a refused commit does not reach `main` by merging: build the app
+again from a Studio on `main`, or vendor the runtime. The check is two
+read-only, unauthenticated requests per commit while Studio runs; a commit on
+`main` is remembered, and a refusal is repeated for a minute without asking
+again. A build itself makes no such
 request.
 
 `mozaiks export --vendor-runtime` is the one alternative: it builds the recorded

@@ -249,9 +249,9 @@ async def test_unpublished_pin_can_be_checked_again(selected_app, monkeypatch):
     asked: list[str] = []
     now = [0.0]
 
-    async def mainline_status(url, *, transport=None):
-        assert url == f"https://api.github.com/repos/BlocUnited-LLC/mozaiks/compare/main...{PINNED}"
-        asked.append(url)
+    async def mainline_status(commit, *, transport=None):
+        assert commit == PINNED
+        asked.append(commit)
         return status["code"], status["comparison"]
 
     monkeypatch.setattr(source_revision, "_mainline_status", mainline_status)

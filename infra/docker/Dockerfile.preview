@@ -49,7 +49,8 @@ RUN pip install --no-cache-dir . --break-system-packages \
 # The exact Mozaiks commit these sources were copied from, as a label. Studio
 # pins a generated app to its own commit only when the image the app was
 # checked in records that same commit. scripts/validator-image.ps1 passes the
-# HEAD of a clean checkout (python -m mozaiksai.source_revision --clean-head).
+# HEAD of a clean checkout (python -m mozaiksai.source_revision --clean-head)
+# and builds from that commit's files (git archive), so the label is true.
 # Left empty, apps checked in this image cannot be downloaded
 # (RUNTIME_REVISION_MISMATCH). Declared last so a new commit reuses the layers.
 ARG MOZAIKS_SOURCE_REVISION=

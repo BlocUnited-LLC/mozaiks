@@ -87,6 +87,8 @@ def test_distribution_revision_covers_every_packaged_ui_source(
     )
     (root / "MANIFEST.in").write_text("recursive-include chat-ui/src *\n", encoding="utf-8")
     (root / "mozaiksai/__init__.py").write_text("", encoding="utf-8")
+    # setup.py checks the checkout with the source tree's own revision resolver.
+    (root / "mozaiksai/source_revision.py").write_bytes((ROOT / "mozaiksai/source_revision.py").read_bytes())
     (root / "chat-ui/src/tracked.js").write_text("export const tracked = true;\n", encoding="utf-8")
     if source_state == "ignored":
         (root / ".gitignore").write_text("chat-ui/src/extra.js\n", encoding="utf-8")
@@ -117,10 +119,10 @@ def test_distribution_revision_covers_every_packaged_ui_source(
     result = subprocess.run(command, cwd=root, capture_output=True, text=True)
     archives = list((root / "dist").glob("*")) if (root / "dist").exists() else []
     if source_state != "tracked":
+        # Refused before packaging, by the same check Studio applies to its checkout.
         assert result.returncode != 0
-        assert "Package input is not part of the exact Git commit: chat-ui/src/extra.js" in (
-            result.stdout + result.stderr
-        )
+        expected = "ignored files under packaged paths" if source_state == "ignored" else "uncommitted packaged changes"
+        assert f"RUNTIME_REVISION_DIRTY: {expected}: chat-ui/src/extra.js" in result.stdout + result.stderr
         assert not archives
         return
 
