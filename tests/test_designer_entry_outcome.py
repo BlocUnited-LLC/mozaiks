@@ -591,10 +591,11 @@ async def _bounded(coro):
 
     These tests drive the real AG2 network phase. A hang must fail in minutes
     with the blocked frames, not wait for CI's six-hour job limit: an asyncio
-    wait catches a stuck await, and faulthandler dumps every thread's stack if
-    the event loop itself is blocked.
+    wait catches a stuck await, and if the event loop itself is blocked (so that
+    wait can never fire) faulthandler dumps every thread's stack and ends the
+    test process with a failure.
     """
-    faulthandler.dump_traceback_later(_RUN_LIMIT_SECONDS + 30, exit=False)
+    faulthandler.dump_traceback_later(_RUN_LIMIT_SECONDS + 30, exit=True)
     task = asyncio.ensure_future(coro)
     try:
         done, _ = await asyncio.wait({task}, timeout=_RUN_LIMIT_SECONDS)
