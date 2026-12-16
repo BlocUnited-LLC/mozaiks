@@ -230,6 +230,10 @@ def prepare_bundle_repair(
             f"Repair approved task {task['task_id']} only, preserving its identities and public contracts.",
             "Read generated_files and the accepted prerequisite contracts. Emit only the allowed paths; preserve unrelated files.",
             "Allowed paths: " + ", ".join(chosen["allowed_paths"]),
+            *([
+                "Include the complete existing manifest in AppSchemaOutput even for a page-only correction. "
+                "save_app_schema requires it. Keep the manifest unchanged unless it is itself an approved repair target.",
+            ] if task["initial_agent"] == "AppSchemaAgent" else []),
             *[f"- {error}" for error in target_errors],
             *([
                 "Your previous output for this task was rejected and nothing was saved. Correct this as well:",

@@ -170,6 +170,8 @@ source and installed dependencies against the candidate's framework pin and
 provenance before claiming exact candidate behavior. Source is staged once,
 read-only to the app UID. Docker has no network or published ports, and the
 per-app Vite dependency cache uses a bounded disposable `.vite-apps` tmpfs.
+The sealed container reserves up to 512 MiB of temporary space for MongoDB
+journal files and diagnostics within its existing 2 GiB memory limit.
 The manager returns health and identity without a preview URL. This does not
 provide a browser preview or authorize promotion. It boots the framework
 platform host; authenticated apps need a future preview-scoped OIDC setup, and

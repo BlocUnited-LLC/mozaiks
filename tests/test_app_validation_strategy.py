@@ -1372,6 +1372,7 @@ async def test_studio_only_dispatches_witnessed_owned_browser_defects(monkeypatc
     if observation == "defect":
         assert context.get("bundle_repair_target") == "AppSchemaAgent"
         assert context.get("current_build_task_id") == "front"
+        assert "complete existing manifest" in context.get("bundle_repair_request")
         assert set(context.get("dependency_task_outputs")) == {"back"}
         assert failure["bundle_repair"]["active"]["allowed_paths"] == ["ui/pages/focus.yaml"]
         assert not context.get("app_validation_ends_run")
@@ -1445,6 +1446,7 @@ async def test_studio_routes_compiler_evidence_without_opening_browser(monkeypat
     ])
     failure = await studio_validation.finish_studio_validation(result, context)
     assert failure["bundle_repair"]["active"]["task_id"] == "back"
+    assert "manifest" not in context.get("bundle_repair_request")
     assert "generated_ui_browser" not in failure["app_validation_result"]
     assert context.get("bundle_repair_target") == "ServiceAgent"
     assert not context.get("app_validation_ends_run")
