@@ -51,6 +51,7 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     pin_workspace_pack_selections,
 )
 from factory_app.workflows.AppGenerator.tools.schema_migration import inject_migration_into_bundle
+from factory_app.workflows.AppGenerator.tools.studio_validation import verify_export_snapshot
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.app_context.store import register_greenfield_app_context_version
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
@@ -997,6 +998,7 @@ async def generate_and_download(
             "bundle_errors": acceptance_result.get("bundle_scan", {}).get("errors") or [],
         }
 
+    await verify_export_snapshot(context_variables, files_map, acceptance_result)
     export_gate = resolve_export_gate(context_variables, files=files_map)
     if not export_gate["allow_export"]:
         return {

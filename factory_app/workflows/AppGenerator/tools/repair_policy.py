@@ -146,9 +146,11 @@ def prepare_bundle_repair(
         inventory = {}
     # A selected proposal which reaches validation without a settled save has
     # uncertain execution. Do not silently dispatch it again after interruption.
-    if select_repairs and active and active.get("status") == "selected":
-        active = {**active, "status": "interrupted"}
-    if select_repairs and active:
+    # A passing intermediate gate clears the active proposal too. Archive it
+    # before the compiler or browser can select the very same failure again.
+    if active:
+        if active.get("status") == "selected":
+            active = {**active, "status": "interrupted"}
         history.append(active)
     chosen = None
     no_progress = False

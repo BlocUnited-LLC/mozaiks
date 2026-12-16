@@ -95,6 +95,33 @@ commands cannot replace these checks. The same checks run for Docker and E2B.
 Compilation does not bind or invent app identity before export. Static acceptance
 still checks schemas, references, module implementation, and runtime loading.
 Interactive runtime/browser acceptance is a separate step, not implied by a build.
+
+Studio runs AppGenerator's validation tool after each candidate and sends
+verified failures back through the approved task inventory. The compiler
+fallback accepts a single source location from the failed canonical Python or
+Vite command after sandbox teardown. A successful static scan preserves the
+last repair outcome. If a worker saves a response and the same diagnostic
+recurs, Factory stops selecting that task for the unchanged failure.
+
+For local Docker validation with a pinned preview image, install Python
+Playwright and its Chromium browser in the Studio environment and set
+`MOZAIKS_APP_BROWSER_CHECKS=1` before starting Studio. This optional check
+runs automatically after a passing build, including saved draft revalidation.
+It boots an offline candidate under the build owner. Chromium fills supported
+public, text-only schema forms with a unique value and intercepts the submit
+before it writes data. A missing required key or a forbidden extra key must
+match both the observed payload and a defect in that page's submit mapping.
+Only the page's approved task can be selected. Factory gives that worker its
+accepted prerequisites and repeats validation after the response.
+
+The result lives in `app_validation_result.generated_ui_browser`. Export
+requires matching snapshot and image evidence and repeats the check when
+export scaffolding changes the snapshot. Unsupported apps, including apps
+requiring sign-in, get `not_applicable` with zero checks. A missing runner,
+stale snapshot, timeout or failed cleanup blocks export without dispatching
+a worker. This check covers request construction. A separate journey must
+still verify writes, reloads, authorization and other user-visible behavior.
+
 AppGenerator's runtime smoke seeds subscription assignments in its disposable
 database from the configured assignment store and the declared data-contract
 fields and unique indexes. This gives each synthetic user a distinct valid

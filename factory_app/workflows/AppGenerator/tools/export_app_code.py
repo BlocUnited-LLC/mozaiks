@@ -13,6 +13,7 @@ from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context impor
     revision_baseline_required,
     revision_source_artifact_id,
 )
+from factory_app.workflows.AppGenerator.tools.studio_validation import browser_checks_enabled
 from factory_app.workflows.AppGenerator.tools.task_integrity import (
     artifact_snapshot_digest,
     planned_artifact_diagnostics,
@@ -104,6 +105,16 @@ def resolve_export_gate(context_variables: Any | None, *, files: dict[str, str] 
             digest = None
         if not digest or accepted.get("snapshot_digest") != digest:
             reasons.append("The final artifact snapshot does not have matching acceptance evidence.")
+        if browser_checks_enabled():
+            validation = _read_ctx(context_variables, "app_validation_result") or {}
+            browser = validation.get("generated_ui_browser") or {}
+            if (
+                browser.get("status") not in {"passed", "not_applicable"}
+                or browser.get("snapshot_digest") != digest
+                or not browser.get("image_id")
+                or browser["image_id"] != validation.get("sandbox_image_id")
+            ):
+                reasons.append("The final artifact snapshot lacks matching browser validation evidence.")
 
     return {
         "allow_export": len(reasons) == 0,
