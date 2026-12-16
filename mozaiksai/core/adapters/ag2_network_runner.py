@@ -1670,30 +1670,36 @@ async def _cancel_and_settle(*tasks: asyncio.Task[Any] | None) -> None:
     failure and posts its envelope to the initiator's inbox in that same tick,
     so awaiting a single cancellation could hang a failed run indefinitely.
     Cancelling again until the task ends settles it; the bound keeps a run from
-    ever waiting on a wait that will not stop, and a task still running at the
-    bound is detached with its outcome consumed.
+    ever waiting on a wait that will not stop.
+
+    A task still running when this returns, at the bound or because the caller
+    was itself cancelled, is cancelled once more and detached with its outcome
+    consumed when it ends. The caller's cancellation always propagates.
     """
     live = [task for task in tasks if task is not None]
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CANCEL_SETTLE_SECONDS
-    while True:
-        pending = [task for task in live if not task.done()]
-        if not pending:
-            break
-        if loop.time() >= deadline:
-            logger.warning(
-                "AG2 channel wait did not stop after cancellation; detaching %d task(s)",
-                len(pending),
-            )
+    try:
+        while True:
+            pending = [task for task in live if not task.done()]
+            if not pending:
+                break
+            if loop.time() >= deadline:
+                logger.warning(
+                    "AG2 channel wait did not stop after cancellation; detaching %d task(s)",
+                    len(pending),
+                )
+                break
             for task in pending:
+                task.cancel()
+            await asyncio.wait(pending, timeout=_CANCEL_SETTLE_INTERVAL_SECONDS)
+    finally:
+        for task in live:
+            if task.done():
+                _discard_task_outcome(task)
+            else:
+                task.cancel()
                 task.add_done_callback(_discard_task_outcome)
-            break
-        for task in pending:
-            task.cancel()
-        await asyncio.wait(pending, timeout=_CANCEL_SETTLE_INTERVAL_SECONDS)
-    for task in live:
-        if task.done():
-            _discard_task_outcome(task)
 
 
 class _TurnFailureListener:

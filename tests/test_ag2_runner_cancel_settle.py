@@ -12,6 +12,7 @@ Python version.
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 
 import pytest
@@ -76,6 +77,63 @@ async def test_a_wait_that_never_stops_is_detached_at_the_bound(monkeypatch, cap
     assert "did not stop after cancellation" in caplog.text
     gate.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_propagates_and_leaves_no_unobserved_wait() -> None:
+    # The run is cancelled while it is settling a wait that dropped a cancellation.
+    loop = asyncio.get_running_loop()
+    reported: list[str] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(str(context.get("message"))))
+    gate = asyncio.Event()
+
+    async def ignores_cancellation_then_fails() -> None:
+        while not gate.is_set():
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                continue
+        raise RuntimeError("late failure")
+
+    try:
+        child = asyncio.create_task(ignores_cancellation_then_fails())
+        await asyncio.sleep(0)
+        settle = asyncio.create_task(runner._cancel_and_settle(child))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not settle.done() and not child.done()
+
+        settle.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await settle
+
+        gate.set()
+        await asyncio.wait({child}, timeout=1)
+        assert child.done() and not child.cancelled()
+        del child
+        gc.collect()
+        assert not [message for message in reported if "never retrieved" in message]
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_cancels_the_wait_again() -> None:
+    gate = asyncio.Event()
+    child = asyncio.create_task(_drops_first_cancel(gate))
+    await asyncio.sleep(0)
+    settle = asyncio.create_task(runner._cancel_and_settle(child))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert not child.done()
+
+    settle.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await settle
+
+    await asyncio.wait({child}, timeout=1)
+    assert child.cancelled()
 
 
 @pytest.mark.asyncio

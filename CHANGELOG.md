@@ -51,11 +51,13 @@ This project follows a practical pre-1.0 changelog format:
 ### Fixed
 
 - A workflow run whose agent turn fails now ends on Python 3.11 instead of
-  waiting forever. On Python 3.11, which CI and the app images use, the runner's
-  one request to stop waiting for the next message could be lost when the
-  failure and that message arrived together. The runner now repeats the
+  waiting forever. Mozaiks supports Python 3.11, and CI and the app preview
+  image (`infra/docker/Dockerfile.preview`) run it; the runtime and
+  generated-app images use Python 3.13 and were not affected. On 3.11 the
+  runner's one request to stop waiting for the next message could be lost when
+  the failure and that message arrived together. The runner now repeats the
   request until the wait ends, and after five seconds stops waiting for it and
-  logs a warning. Python 3.12 and later were not affected.
+  logs a warning.
   [AG2 watchpoint `AG2-WP-020`](docs/architecture/workflows/ag2-update-watchpoints.md#active-watchpoint-ledger).
 
 - A build no longer fails the moment Gemini reports that it is busy ("503
