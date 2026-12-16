@@ -463,41 +463,45 @@ lifecycle:
   - id: lifecycle.safety_suspension_costs
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
-      MozaiksPay starts every refund within one business day of the
-      suspension and shows its actual status to the customer, the owner and
-      Mozaiks operators: started, succeeded or failed. The customer's bank
-      decides when the money arrives; nothing promises receipt by a set time.
-      A failed refund is retried or handled by support, and its status stays
-      visible. The app's owner pays for these refunds: each refund is taken
-      from the owner's balance in full, including the card fee and
-      MozaiksPay's fee on the refunded part, neither of which is returned.
-      For a marketplace sale, the seller's share is taken back first
-      (owner_share.refund_or_dispute_reverses) and the owner pays the rest.
-      Held payouts and the owner's balance pay for refunds first; what they
-      cannot cover follows lifecycle.safety_suspension_shortfall. If Mozaiks
-      lifts the suspension because it was a mistake, MozaiksPay bears those
-      refunds instead and puts back what it took from the owner's balance;
-      customers' cancelled subscriptions stay cancelled, and they can
-      subscribe again.
+      Within one business day of the suspension, MozaiksPay opens a refund
+      for every affected payment and shows its status to the customer, the
+      owner and Mozaiks operators: processing, pending funding, succeeded or
+      failed. Opening a refund does not mean the money has been sent: the
+      money is sent when funding is available, and the customer's bank
+      decides when it arrives, so nothing promises receipt by a set time.
+      When the money for a refund is not available, the customer sees
+      "pending funding" and the refund goes to support. A failed refund is
+      retried or handled by support, and its status stays visible. The app's
+      owner pays for these refunds: each refund is taken from the owner's
+      balance in full, including the card fee and MozaiksPay's fee on the
+      refunded part, neither of which is returned. For a marketplace sale, the
+      seller's share is taken back first (owner_share.refund_or_dispute_reverses)
+      and the owner pays the rest. Held payouts and the owner's balance pay
+      for refunds first; what they cannot cover follows
+      lifecycle.safety_suspension_shortfall.
     owner_decision: >-
-      The owner paying for safety refunds, and MozaiksPay bearing the cost of
-      its own mistakes, are defaults the owner and counsel confirm before live
-      sales.
+      The owner paying for safety refunds is a default the owner and counsel
+      confirm before live sales.
   - id: lifecycle.safety_suspension_shortfall
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
       When the owner's balance and held payouts cannot cover the refunds, the
       uncovered amount is recorded as the owner's debt, the owner's balance
-      stays below zero and payouts stay refused. Whether and how MozaiksPay
-      pays customers before it recovers that debt, how that exposure is
-      funded, the limit per app, and who absorbs losses that cannot be
-      recovered are set by a funding policy the owner approves before live
-      sales. Until that policy exists, nothing promises that MozaiksPay
-      covers a shortfall, and refunds it cannot fund are shown as pending.
+      stays below zero, payouts stay refused, and the unfunded refunds stay
+      "pending funding" with support. A funding policy decides the rest:
+      whether and how MozaiksPay pays customers before it recovers that debt,
+      how that exposure is funded, the limit per app, who absorbs losses that
+      cannot be recovered, and who pays the refunds and puts back the owner's
+      balance when Mozaiks suspended an app by mistake. Live sales stay
+      disabled until the owner explicitly approves that policy
+      (SHORTFALL_POLICY_NOT_APPROVED). Only a recorded, explicit approval
+      counts; silence, a lapse of time or approval of this table does not.
+      Until then nothing promises that MozaiksPay covers a shortfall or the
+      cost of a mistaken suspension.
     owner_decision: >-
-      Required before live sales: the owner approves the shortfall funding
-      policy (how exposure is funded, the limit per app, and who absorbs
-      unrecoverable losses).
+      Not decided by this table. The owner must explicitly approve the
+      shortfall funding policy (funding, limit per app, unrecoverable losses,
+      and who pays after a mistaken suspension) before any live sale.
 
 orders:
   - id: orders.total_from_server
@@ -633,6 +637,7 @@ codes:
   - {code: SUBJECT_DELETED, meaning: A message arrived for a customer whose account was deleted, and was dropped.}
   - {code: DELETION_NOTICE_NOT_CONFIRMED, meaning: The customer has not confirmed the deletion notice, so the account is not deleted.}
   - {code: APP_SUSPENDED, meaning: The app was suspended for safety, so checkout is refused.}
+  - {code: SHORTFALL_POLICY_NOT_APPROVED, meaning: The owner has not explicitly approved the shortfall funding policy, so live sales are refused.}
   - {code: ORDER_TOTAL_MISMATCH, meaning: The amount paid does not match the order, so the order stays pending.}
   - {code: PAYOUT_ONBOARDING_REQUIRED, meaning: Payout setup is not finished, so the payout is refused.}
   - {code: PAYOUT_ONBOARDING_REQUIRED_TO_SELL, meaning: The owner has not finished payout setup, so live sales are refused.}

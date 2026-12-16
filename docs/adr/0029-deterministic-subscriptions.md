@@ -244,15 +244,17 @@ time, with the few typed fields code will read. It names no processor.
 - Two kinds of ending are kept apart. An app that stops selling, including a
   suspension for a reason other than safety, cancels customer subscriptions
   at period end (`lifecycle.app_stops_selling`). An app suspended because it
-  is unsafe cuts access at once, cancels every subscription, starts refunds
+  is unsafe cuts access at once, cancels every subscription, opens refunds
   of unused paid time, unused pack tokens and unfulfilled orders within one
-  business day with their status visible, never refunds a subscription's
-  included tokens twice, and charges those refunds to the app's owner;
-  MozaiksPay bears the cost when the suspension was its own mistake. What
-  the owner's balance and held payouts cannot cover is recorded as the
-  owner's debt; whether MozaiksPay pays customers before recovering it, the
-  limit per app and who absorbs unrecoverable losses wait for a funding
-  policy the owner approves before live sales
+  business day with their status visible (money is sent when funding is
+  available; unfunded refunds show "pending funding" and go to support),
+  never refunds a subscription's included tokens twice, and charges those
+  refunds to the app's owner. What the owner's balance and held payouts
+  cannot cover is recorded as the owner's debt. Whether MozaiksPay pays
+  customers before recovering it, the limit per app, who absorbs
+  unrecoverable losses and who pays after a mistaken suspension are set by a
+  funding policy the owner must explicitly approve; live sales stay disabled
+  until then
   (`lifecycle.app_suspended_for_safety`,
   `lifecycle.safety_suspension_refunds`,
   `lifecycle.safety_suspension_costs`,

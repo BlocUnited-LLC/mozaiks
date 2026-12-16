@@ -329,13 +329,22 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
     assert "never refunded a second time" in refunds["rule"]
     assert "min(sum of tokens bought in packs, balance)" in refunds["formula"]
     costs = _row(table, "lifecycle", "lifecycle.safety_suspension_costs")
-    assert "within one business day" in costs["rule"] and "actual status" in costs["rule"]
+    # The one-business-day commitment is to open the refund, not to send money.
+    assert "Within one business day of the suspension, MozaiksPay opens a refund" in costs["rule"]
+    assert "does not mean the money has been sent" in costs["rule"]
     assert "nothing promises receipt by a set time" in costs["rule"]
+    assert '"pending funding" and the refund goes to support' in costs["rule"]
     assert "pays customers first" not in costs["rule"]
-    assert "mistake" in costs["rule"]
+    # Who pays after a mistaken suspension is not decided by this table.
+    assert "mistake" not in costs["rule"] and "mistake" not in costs["owner_decision"]
     shortfall = _row(table, "lifecycle", "lifecycle.safety_suspension_shortfall")
     assert "nothing promises that MozaiksPay" in shortfall["rule"]
-    assert "funding policy" in shortfall["owner_decision"]
+    assert "Live sales stay disabled until the owner explicitly approves" in shortfall["rule"]
+    assert "SHORTFALL_POLICY_NOT_APPROVED" in shortfall["rule"]
+    assert "silence" in shortfall["rule"] and "mistake" in shortfall["rule"]
+    assert shortfall["owner_decision"].startswith("Not decided by this table.")
+    codes = {entry["code"] for entry in table["codes"]}
+    assert {"SHORTFALL_POLICY_NOT_APPROVED", "APP_SUSPENDED", "DELETION_NOTICE_NOT_CONFIRMED"} <= codes
 
 
 def test_restore_window_matches_the_limit(table: dict[str, Any]) -> None:
