@@ -240,7 +240,11 @@ def test_access_first_match_examples(
 
 
 def test_signed_limits(table: dict[str, Any]) -> None:
-    assert table["limits"] == {"max_past_due_days": 30, "renewal_backstop_hours": 72}
+    assert table["limits"] == {
+        "max_past_due_days": 30,
+        "renewal_backstop_hours": 72,
+        "deletion_restore_days": 14,
+    }
 
 
 def test_tier_ladder(table: dict[str, Any]) -> None:
@@ -292,11 +296,16 @@ def test_plan_changes(
 
 def test_lifecycle_rows(table: dict[str, Any]) -> None:
     deletion = _row(table, "lifecycle", "lifecycle.subject_deletion")
-    assert "SUBJECT_DELETED" in deletion["rule"]
+    # The notice the customer confirms names every consequence of deleting.
+    for fact in ("ends their access immediately", "stops every future", "does not automatically refund",
+                 "within 14 days", "DELETION_NOTICE_NOT_CONFIRMED"):
+        assert fact in deletion["rule"], fact
+    restore = _row(table, "lifecycle", "lifecycle.subject_deletion_restore")
+    assert "within 14" in restore["rule"] and "moves no money" in restore["rule"]
+    erasure = _row(table, "lifecycle", "lifecycle.subject_deletion_erasure")
+    assert "SUBJECT_DELETED" in erasure["rule"] and "After 14 days" in erasure["rule"]
     stops = _row(table, "lifecycle", "lifecycle.app_stops_selling")
     assert "APP_NOT_SELLING" in stops["rule"]
-    # Suspension cancels at period end, like every other way an app stops
-    # selling, until the owner and counsel confirm another rule.
     assert set(stops["triggers"]) == {
         "owner_stops_selling",
         "app_deleted",
@@ -305,6 +314,23 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
         "credential_revoked",
         "required_plan_lapsed",
     }
+    # A safety suspension is not "stopping sales": access ends at once and
+    # customers are refunded, at the owner's cost.
+    safety = _row(table, "lifecycle", "lifecycle.app_suspended_for_safety")
+    assert safety["triggers"] == ["app_suspended_for_safety"]
+    assert "lose" in safety["rule"] and "immediately" in safety["rule"] and "APP_SUSPENDED" in safety["rule"]
+    refunds = _row(table, "lifecycle", "lifecycle.safety_suspension_refunds")
+    assert "unused days" in refunds["rule"] and "not yet used" in refunds["rule"]
+    costs = _row(table, "lifecycle", "lifecycle.safety_suspension_costs")
+    assert "owner" in costs["rule"] and "MozaiksPay pays customers first" in costs["rule"]
+    assert "mistake" in costs["rule"]
+
+
+def test_restore_window_matches_the_limit(table: dict[str, Any]) -> None:
+    days = table["limits"]["deletion_restore_days"]
+    for row_id in ("lifecycle.subject_deletion", "lifecycle.subject_deletion_restore",
+                   "lifecycle.subject_deletion_erasure"):
+        assert f"{days} days" in _row(table, "lifecycle", row_id)["rule"], row_id
 
 
 def test_each_stop_trigger_has_exactly_one_row(table: dict[str, Any]) -> None:
@@ -316,15 +342,15 @@ def test_each_stop_trigger_has_exactly_one_row(table: dict[str, Any]) -> None:
 
 
 def test_every_flow_stops_selling(table: dict[str, Any]) -> None:
-    # Every flow takes a payment at checkout, so when an app stops selling no
-    # flow may keep taking money.
-    for flow in table["flow_names"]:
-        rows = [
-            row["id"]
-            for row in table["lifecycle"]
-            if row.get("triggers") and flow in row["flows"]
-        ]
-        assert rows == ["lifecycle.app_stops_selling"], (flow, rows)
+    # Every flow takes a payment at checkout, so however an app stops selling
+    # (at period end, or at once for safety) no flow may keep taking money.
+    stop_rows = [row for row in table["lifecycle"] if row.get("triggers")]
+    assert [row["id"] for row in stop_rows] == [
+        "lifecycle.app_stops_selling",
+        "lifecycle.app_suspended_for_safety",
+    ]
+    for row in stop_rows:
+        assert set(row["flows"]) == set(table["flow_names"]), row["id"]
 
 
 def test_owner_decision_rows(table: dict[str, Any]) -> None:
@@ -337,6 +363,9 @@ def test_owner_decision_rows(table: dict[str, Any]) -> None:
     assert marked == {
         "plan_change.same_rank",
         "lifecycle.subject_deletion",
+        "lifecycle.subject_deletion_restore",
+        "lifecycle.safety_suspension_refunds",
+        "lifecycle.safety_suspension_costs",
         "owner_share.subscriptions",
         "owner_share.token_purchases",
         "owner_share.one_time_sales",

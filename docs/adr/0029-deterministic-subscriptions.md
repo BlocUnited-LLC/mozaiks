@@ -241,12 +241,23 @@ time, with the few typed fields code will read. It names no processor.
   sales, and require the fee to be read on every payment. Rows that restate
   existing pack behaviour, such as `orders.stock_reduced_once` (the `commerce`
   pack's inventory rule), do not.
-- Proposed, not in the table: cancelling customer subscriptions at once, with
-  no automatic refund, when Mozaiks suspends an app for abuse. Until the owner
-  and counsel confirm it, suspension follows `lifecycle.app_stops_selling`
-  (cancel at period end). Confirming it adds its own row in a protected pull
-  request, after the runtime pull request that supports it (see
-  [Trust split](#trust-split)).
+- Two kinds of ending are kept apart. An app that stops selling, including a
+  suspension for a reason other than safety, cancels customer subscriptions
+  at period end (`lifecycle.app_stops_selling`). An app suspended because it
+  is unsafe cuts access at once, cancels every subscription, refunds unused
+  paid time, unused tokens and unfulfilled orders automatically, and charges
+  those refunds to the app's owner, with MozaiksPay paying customers first
+  and bearing the cost when the suspension was its own mistake
+  (`lifecycle.app_suspended_for_safety`,
+  `lifecycle.safety_suspension_refunds`,
+  `lifecycle.safety_suspension_costs`). Planned: the runtime and hosted
+  support for both lands with WP4 and WP6a/WP7.
+- Account deletion asks the customer to confirm a notice first (access ends
+  at once, renewals stop, no automatic refund of the current period, 14 days
+  to restore), keeps the account restorable for 14 days with no money moving
+  on restore, and only then cancels what remains and erases billing data
+  (`lifecycle.subject_deletion`, `lifecycle.subject_deletion_restore`,
+  `lifecycle.subject_deletion_erasure`).
 - The table is protected: see [Trust split](#trust-split).
 
 ## Trust split

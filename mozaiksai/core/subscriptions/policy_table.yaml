@@ -79,6 +79,7 @@ statuses:
 limits:
   max_past_due_days: 30
   renewal_backstop_hours: 72
+  deletion_restore_days: 14
 
 # Time windows the access rows refer to. expires_at is the current period's
 # end date; status_since is when the record entered its current status.
@@ -247,7 +248,7 @@ writes:
       other billing writes: the debit for each metered AI use
       (grants.metered_use_debited_once), the Free plan's monthly token grant
       (grants.default_plan_monthly), and the deletion of a customer's billing
-      data (lifecycle.subject_deletion).
+      data (lifecycle.subject_deletion_erasure).
   - id: writes.state_by_revision
     flows: [subscriptions]
     rule: >-
@@ -368,16 +369,43 @@ lifecycle:
   - id: lifecycle.subject_deletion
     flows: [subscriptions, token_purchases, one_time_sales]
     rule: >-
-      When a customer deletes their account, MozaiksPay cancels their
-      subscriptions at once, with no refund of the current period. The app
-      asks MozaiksPay to cancel first and keeps the deletion pending, retrying,
-      until MozaiksPay confirms. Only then does it erase the customer's billing
-      records and balances where the law allows and keep a marker, so that any
-      later message about that customer is dropped (SUBJECT_DELETED). Invoices
-      the law requires are kept.
+      Before a customer confirms deleting their account, the app tells them
+      that deletion ends their access immediately, stops every future
+      renewal, does not automatically refund the current period, and loses
+      their unused AI tokens and credits unless they restore the account
+      within 14 days by signing in. Deletion is refused until the customer
+      confirms that notice (DELETION_NOTICE_NOT_CONFIRMED). On confirmation
+      their access ends at once and the account can only be signed into to
+      restore it; MozaiksPay sets every subscription to end at the close of
+      its current paid period, so none renews, and voids any unpaid invoice;
+      nothing is refunded. Paid orders not yet fulfilled are cancelled and
+      refunded in full, because nothing was delivered.
     owner_decision: >-
-      No refund of the current period is the default; the owner and counsel
-      confirm it before live sales.
+      No automatic refund of the current period, a 14-day restore window and
+      full refunds of unfulfilled orders are defaults the owner and counsel
+      confirm before live sales.
+  - id: lifecycle.subject_deletion_restore
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      A customer who deleted their account by mistake signs in within 14
+      days and restores it. Everything comes back: their data, their token
+      and credit balances, and every subscription whose paid period has not
+      ended yet, which resumes and renews as before. A subscription whose paid
+      period ended during the 14 days stays ended, and the customer can
+      subscribe again. Orders cancelled at deletion stay cancelled. Restoring
+      moves no money.
+    owner_decision: >-
+      Restore without any money moving is a default the owner confirms
+      before live sales.
+  - id: lifecycle.subject_deletion_erasure
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      After 14 days without a restore, MozaiksPay cancels any subscription
+      still open, with no refund. The app keeps the erasure pending, retrying,
+      until MozaiksPay confirms. Only then does it erase the customer's
+      billing records and balances where the law allows and keep a marker, so
+      that any later message about that customer is dropped
+      (SUBJECT_DELETED). Invoices the law requires are kept.
   - id: lifecycle.app_stops_selling
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     triggers:
@@ -388,11 +416,55 @@ lifecycle:
       - credential_revoked
       - required_plan_lapsed
     rule: >-
-      When an app stops selling, including when Mozaiks suspends it, every
-      customer subscription is set to cancel at the end of its current period,
-      customers get a notice, and every new checkout is refused
-      (APP_NOT_SELLING): subscriptions, token packs, orders and marketplace
-      sales alike.
+      When an app stops selling, including when Mozaiks suspends it for a
+      reason other than safety (lifecycle.app_suspended_for_safety covers
+      that), every customer subscription is set to cancel at the end of its
+      current period, customers get a notice and keep access until then, and
+      every new checkout is refused (APP_NOT_SELLING): subscriptions, token
+      packs, orders and marketplace sales alike.
+  - id: lifecycle.app_suspended_for_safety
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    triggers:
+      - app_suspended_for_safety
+    rule: >-
+      When Mozaiks suspends an app because it is unsafe, its customers lose
+      access immediately. A hosted app is taken offline; a self-hosted app's
+      MozaiksPay access is revoked, so it can no longer charge anyone or grant
+      paid access. MozaiksPay cancels every customer subscription at once,
+      refuses every new checkout (APP_SUSPENDED), refunds customers as
+      lifecycle.safety_suspension_refunds says, and holds every payout to the
+      app's owner from that moment.
+  - id: lifecycle.safety_suspension_refunds
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      Customers of an app suspended for safety are refunded automatically, to
+      the payment method they paid with. Subscriptions: the unused days of the
+      current paid period, in proportion to the amount paid, rounded down to
+      the cent. Token packs: the price paid for tokens not yet used, counting
+      the oldest pack as used first. Orders and marketplace sales not yet
+      fulfilled: in full. Fulfilled orders are not refunded automatically.
+    owner_decision: >-
+      Automatic refunds of unused paid time, unused tokens and unfulfilled
+      orders are defaults the owner and counsel confirm before live sales.
+  - id: lifecycle.safety_suspension_costs
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      The app's owner pays for refunds caused by a safety suspension: each
+      refund is taken from the owner's balance in full, including the card fee
+      and MozaiksPay's fee on the refunded part, neither of which is returned.
+      For a marketplace sale, the seller's share is taken back first
+      (owner_share.refund_or_dispute_reverses) and the owner pays the rest.
+      MozaiksPay pays customers first, so every customer is refunded even when
+      the owner's balance cannot cover it: the balance goes below zero, held
+      payouts and later earnings settle it, and payouts stay refused while it
+      is below zero. If Mozaiks lifts the suspension because it was a mistake,
+      MozaiksPay bears those refunds instead and puts back what it took from
+      the owner's balance; customers' cancelled subscriptions stay cancelled,
+      and they can subscribe again.
+    owner_decision: >-
+      The owner paying for safety refunds, with MozaiksPay paying customers
+      first and bearing the cost of its own mistakes, is a default the owner
+      and counsel confirm before live sales.
 
 orders:
   - id: orders.total_from_server
@@ -526,6 +598,8 @@ codes:
   - {code: ENTITLEMENT_UNAVAILABLE, http_status: 503, meaning: Subscription records could not be read.}
   - {code: APP_NOT_SELLING, meaning: The app no longer sells, so checkout is refused.}
   - {code: SUBJECT_DELETED, meaning: A message arrived for a customer whose account was deleted, and was dropped.}
+  - {code: DELETION_NOTICE_NOT_CONFIRMED, meaning: The customer has not confirmed the deletion notice, so the account is not deleted.}
+  - {code: APP_SUSPENDED, meaning: The app was suspended for safety, so checkout is refused.}
   - {code: ORDER_TOTAL_MISMATCH, meaning: The amount paid does not match the order, so the order stays pending.}
   - {code: PAYOUT_ONBOARDING_REQUIRED, meaning: Payout setup is not finished, so the payout is refused.}
   - {code: PAYOUT_ONBOARDING_REQUIRED_TO_SELL, meaning: The owner has not finished payout setup, so live sales are refused.}
