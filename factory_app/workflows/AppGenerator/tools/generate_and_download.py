@@ -25,7 +25,6 @@ from factory_app.app.modules.app_registry.backend.service import AppRegistryServ
 from factory_app.workflows._shared.pack_selection import record_reviewed_pack_rows
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows._shared.platform.current_build import resolve_current_build_artifact
-from factory_app.workflows._shared.theme_background import read_theme_background_assets
 from factory_app.workflows.AppGenerator.tools.app_validation import run_app_bundle_acceptance_gate
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     admitted_app_file_map,
@@ -42,8 +41,6 @@ from factory_app.workflows.AppGenerator.tools.export_app_code import (
     resolve_export_gate,
 )
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
-    revision_asset_evidence,
-    revision_baseline_required,
     revision_source_artifact_id,
 )
 from factory_app.workflows.AppGenerator.tools.requirements_scanner import scan_requirements
@@ -51,6 +48,10 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     pin_workspace_pack_selections,
 )
 from factory_app.workflows.AppGenerator.tools.schema_migration import inject_migration_into_bundle
+from factory_app.workflows.AppGenerator.tools.studio_validation import (
+    verified_bundle_assets,
+    verify_export_snapshot,
+)
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.app_context.store import register_greenfield_app_context_version
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
@@ -997,6 +998,7 @@ async def generate_and_download(
             "bundle_errors": acceptance_result.get("bundle_scan", {}).get("errors") or [],
         }
 
+    await verify_export_snapshot(context_variables, files_map, acceptance_result)
     export_gate = resolve_export_gate(context_variables, files=files_map)
     if not export_gate["allow_export"]:
         return {
@@ -1006,16 +1008,8 @@ async def generate_and_download(
             "export_gate": export_gate,
         }
 
-    binary_assets: dict[str, bytes] = {}
     try:
-        if revision_baseline_required(context_variables):
-            binary_assets, source_evidence = await revision_asset_evidence(context_variables, files_map)
-            if source_evidence != _context_get(context_variables, "revision_asset_evidence"):
-                raise ValueError("revision source assets differ from accepted evidence")
-        for path, data in (await read_theme_background_assets(context_variables, files_map)).items():
-            if path in binary_assets and binary_assets[path] != data:
-                raise ValueError("The approved background conflicts with a source asset")
-            binary_assets[path] = data
+        binary_assets = await verified_bundle_assets(context_variables, files_map)
     except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
         return {
             "status": "error", "outcome": "blocked",
