@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from mozaiksai.core.runtime.app.page_schema import AppPageSchema
 from mozaiksai.core.runtime.app.paths import app_bundle_workspace_path
 from mozaiksai.core.sandbox.journey_browser import chromium_options
 from mozaiksai.core.sandbox.journey_preview import PreviewChannel
@@ -45,15 +46,14 @@ def _forms(files: dict[str, str | bytes]):
         match = re.fullmatch(r"ui/pages/([A-Za-z0-9_-]+)\.ya?ml", path)
         if not match:
             continue
-        page = yaml.safe_load(files[path])
-        route = page["route"]
-        if (page["name"] != match[1] or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", route)
-                or (page.get("meta") or {}).get("requiresAuth")):
+        page = AppPageSchema.model_validate(yaml.safe_load(files[path]))
+        if (page.name != match[1] or page.roles or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", page.route)
+                or (page.meta and (page.meta.requiresAuth or page.meta.requiresRole or page.meta.routeAuth))):
             continue
-        for section in page["sections"]:
-            if section.get("primitive") != "Form" or not _NAME.fullmatch(section["id"]):
+        for section in page.sections:
+            if section.primitive != "Form" or section.roles or not _NAME.fullmatch(section.id):
                 continue
-            config = section["config"]
+            config = section.config
             action = config.get("submit_action") or {}
             target = re.fullmatch(r"/api/modules/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)", action.get("href") or "")
             payload = action.get("payload")
@@ -77,7 +77,7 @@ def _forms(files: dict[str, str | bytes]):
             if schema.get("additionalProperties") is False and not schema.get("patternProperties"):
                 allowed = frozenset(schema.get("properties") or {})
             if required or allowed is not None:
-                yield _Form(path, page["name"], route, section["id"], action["href"], fields, payload, tuple(required), allowed)
+                yield _Form(path, page.name, page.route, section.id, action["href"], fields, payload, tuple(required), allowed)
 
 
 def _defect(form: _Form, body: dict[str, Any]) -> str | None:
@@ -90,7 +90,7 @@ def _defect(form: _Form, body: dict[str, Any]) -> str | None:
             return f"Form submit payload omits required action input '{key}'."
         raise ValueError("Missing key has no proven page defect")
     if form.allowed is not None:
-        for key in body.keys() - form.allowed:
+        for key in sorted(body.keys() - form.allowed):
             if key not in form.payload or not _NAME.fullmatch(key):
                 raise ValueError("Unexpected input has no proven page defect")
             return f"Form submit payload includes undeclared action input '{key}'."

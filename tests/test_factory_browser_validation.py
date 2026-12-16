@@ -24,12 +24,17 @@ CONTEXT = {
 
 
 def _files(payload):
-    action = {"action_type": "submit", "href": "/api/modules/items/add", "payload": {"title": "{form.title}", **payload}}
-    section = {"id": "entry", "primitive": "Form", "config": {"fields": [{"name": "title"}], "submit_action": action}}
+    action = {"label": "Add", "action_type": "submit", "href": "/api/modules/items/add",
+              "payload": {"title": "{form.title}", **payload}}
+    field = {"name": "title", "type": "text", "label": "Title"}
+    section = {"id": "entry", "primitive": "Form", "config": {"fields": [field], "submit_action": action}}
     schema = {"properties": {"title": {}, "state": {}}, "required": ["title", "state"], "additionalProperties": False}
     return {
         "app.json": '{"authRequired":false}',
-        PAGE: yaml.safe_dump({"name": "items", "route": "/list", "sections": [section]}),
+        PAGE: yaml.safe_dump({
+            "schema_version": "mozaiks.app_page.v1", "name": "items", "route": "/list", "title": "Items",
+            "page_type": "record_list", "layout": "full-width", "sections": [section],
+        }),
         "modules/items/module.yaml": yaml.safe_dump({
             "module": {"id": "items"}, "actions": [{"id": "add", "input_schema": schema}],
         }),
@@ -141,3 +146,15 @@ def test_inconsistent_browser_and_page_never_blame_task():
     form, = check._forms(_files({"state": "open"}))
     with pytest.raises(ValueError, match="no proven page defect"):
         check._defect(form, {"title": "x"})
+
+
+def test_binding_uses_normalized_action_and_ignores_role_gated_forms():
+    files = _files({"state": "open"})
+    document = yaml.safe_load(files[PAGE])
+    section = document["sections"][0]
+    action = section["config"]["submit_action"]
+    action["payload"] = [{"key": k, "value": v} for k, v in action["payload"].items()]
+    form, = check._forms({**files, PAGE: yaml.safe_dump(document)})
+    assert form.payload == {"title": "{form.title}", "state": "open"}
+    section["roles"] = ["admin"]
+    assert not list(check._forms({**files, PAGE: yaml.safe_dump(document)}))
