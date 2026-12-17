@@ -78,7 +78,7 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
       </div>
 
       <div className="mt-5 flex items-end gap-1">
-        <span className="text-4xl font-bold text-foreground">{formatPrice(plan)}</span>
+        <span className="break-words text-2xl font-bold text-foreground">{formatPrice(plan)}</span>
         {formatInterval(plan) ? (
           <span className="pb-1 text-sm text-muted-foreground">{formatInterval(plan)}</span>
         ) : null}
@@ -103,9 +103,9 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
 
       {onAction ? (
         <Button
-          className="mt-auto w-full"
+          className="mt-auto h-auto w-full whitespace-normal"
           variant={isHighlighted ? 'primary' : 'secondary'}
-          disabled={isCurrent}
+          disabled={isCurrent || plan.disabled === true}
           onClick={() => onAction(plan)}
         >
           {label}
@@ -226,7 +226,7 @@ export function PricingCatalog({
       ) : null}
 
       {visiblePlans.length > 0 ? (
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
           {visiblePlans.map((plan) => (
             <PlanCard
               key={plan.plan_id}

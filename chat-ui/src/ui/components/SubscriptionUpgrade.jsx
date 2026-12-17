@@ -1,0 +1,247 @@
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Modal } from '../primitives/Modal.jsx';
+import { PricingCatalog } from '../primitives/PricingCatalog.jsx';
+import { Button } from '../primitives/Button.jsx';
+import {
+  billingPortalUpgrade, currentOffers, forgetCheckout, handleCheckoutReturn, hasAccess,
+  readCheckout, returnUrls, routeDigest, saveCheckout, validAttempt,
+} from '../lib/subscriptionUpgrade.js';
+
+let adapter = billingPortalUpgrade;
+let installed = false;
+
+export function installSubscriptionUpgrade(billing) {
+  if (typeof document === 'undefined') return;
+  if (billing) adapter = billing;
+  if (installed) return;
+  installed = true;
+  if (handleCheckoutReturn()) return;
+  const container = document.createElement('div');
+  container.dataset.mozaiksOverlay = 'upgrade-prompt';
+  document.body.appendChild(container);
+  createRoot(container).render(<SubscriptionUpgrade />);
+}
+
+function current(attempt) {
+  return attempt.href === window.location.href && !attempt.controller.signal.aborted;
+}
+
+function restorePosition(attempt) {
+  if (attempt.href !== window.location.href) return;
+  const trigger = attempt.trigger || (attempt.focus && document.getElementById(attempt.focus));
+  trigger?.focus({ preventScroll: true });
+  if (attempt.scroll) window.scrollTo(...attempt.scroll);
+}
+
+export function SubscriptionUpgrade() {
+  const [view, setView] = useState(null);
+  const active = useRef(null);
+
+  function dismiss({ forget = false } = {}) {
+    const attempt = active.current;
+    if (!attempt) return;
+    attempt.controller.abort();
+    if (forget) forgetCheckout(attempt.id);
+    active.current = null;
+    setView(null);
+    requestAnimationFrame(() => restorePosition(attempt));
+  }
+
+  function resume(attempt) {
+    // Only an attached view for the exact conversation/idea can opt into
+    // resumption. Never replay the denied request, including after a reload.
+    if (attempt.resumeKey) {
+      const event = new CustomEvent('mozaiks:upgrade-resume', {
+        cancelable: true, detail: { resumeKey: attempt.resumeKey },
+      });
+      window.dispatchEvent(event);
+      if (!event.defaultPrevented) {
+        setView({ waiting: true, message: 'Access confirmed. Return to your original task to continue.' });
+        return;
+      }
+    } else {
+      attempt.onGranted?.();
+    }
+    dismiss({ forget: true });
+    window.dispatchEvent(new Event('mozaiks:subscription-updated'));
+  }
+
+  async function refresh(attempt) {
+    if (!attempt || attempt.busy || !current(attempt)) return;
+    if (attempt.id && (attempt.expires <= Date.now() || readCheckout()?.id !== attempt.id)) {
+      dismiss();
+      return;
+    }
+    attempt.busy = true;
+    const { signal } = attempt.controller;
+    try {
+      const granted = await hasAccess(attempt, signal);
+      if (!current(attempt)) return;
+      if (granted) {
+        resume(attempt);
+      } else if (attempt.id) {
+        setView({ waiting: true, message: 'Waiting for subscription access. You can continue working while it updates.' });
+      } else {
+        const plans = await currentOffers(attempt, adapter, signal);
+        if (current(attempt)) {
+          setView(prev => ({
+            plans,
+            review: plans.find(plan => plan.quote === prev?.review?.quote),
+            message: !plans.length ? adapter.unavailable || 'No eligible plan is available right now.' : null,
+          }));
+        }
+      }
+    } catch {
+      if (current(attempt)) setView({ waiting: true,
+        message: 'Could not verify this account or its plans. Check your billing workspace and try again.' });
+    } finally {
+      attempt.busy = false;
+    }
+  }
+
+  useEffect(() => {
+    const begin = detail => {
+      if (!validAttempt(detail) || detail.href !== window.location.href) return;
+      if (active.current) {
+        if (current(active.current)) return;
+        dismiss();
+      }
+      const attempt = { ...detail, controller: new AbortController() };
+      const pending = readCheckout();
+      if (pending?.scopeKey === attempt.scopeKey) {
+        // A second click must not create another Checkout session, even on
+        // another surface of the same app in this tab.
+        attempt.id = pending.id;
+        attempt.expires = pending.expires;
+      }
+      active.current = attempt;
+      void refresh(attempt);
+    };
+    const start = event => begin(event.detail);
+    const check = () => {
+      const attempt = active.current;
+      if (!attempt) return;
+      if (!current(attempt)) dismiss();
+      else if (!document.hidden) void refresh(attempt);
+    };
+    const ready = event => {
+      if (event.detail?.resumeKey === active.current?.resumeKey) check();
+    };
+    const pending = readCheckout();
+    let stopped = false;
+    if (pending) {
+      const href = window.location.href;
+      routeDigest(href).then(digest => {
+        if (!stopped && digest === pending.digest && readCheckout()?.id === pending.id) begin({ ...pending, href });
+      });
+    }
+    const poll = setInterval(check, 10000);
+    window.addEventListener('mozaiks:entitlement-required', start);
+    window.addEventListener('mozaiks:upgrade-ready', ready);
+    window.addEventListener('mozaiks:subscription-updated', check);
+    window.addEventListener('focus', check);
+    window.addEventListener('popstate', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      stopped = true;
+      clearInterval(poll);
+      active.current?.controller.abort();
+      window.removeEventListener('mozaiks:entitlement-required', start);
+      window.removeEventListener('mozaiks:upgrade-ready', ready);
+      window.removeEventListener('mozaiks:subscription-updated', check);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('popstate', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
+
+  const id = active.current?.id;
+  useEffect(() => {
+    if (!id || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('mozaiks:checkout:' + id);
+    channel.onmessage = event => {
+      if (active.current?.id !== id || readCheckout()?.id !== id) return;
+      channel.postMessage('received');
+      if (event.data === 'cancelled') dismiss({ forget: true });
+      if (event.data === 'returned') void refresh(active.current);
+    };
+    return () => channel.close();
+  }, [id]);
+
+  async function checkout(plan) {
+    const attempt = active.current;
+    if (!attempt || !current(attempt) || attempt.busy || attempt.id || plan.disabled) return;
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) {
+      setView({ review: plan, message: 'Allow a new checkout tab, then try again.' });
+      return;
+    }
+    tab.opener = null;
+    attempt.busy = true;
+    setView({ message: 'Checking the price and your access…' });
+    const { signal } = attempt.controller;
+    try {
+      const digest = await routeDigest(attempt.href);
+      const plans = await currentOffers(attempt, adapter, signal);
+      const granted = await hasAccess(attempt, signal);
+      if (!current(attempt) || tab.closed) throw new Error();
+      if (granted) {
+        tab.close();
+        resume(attempt);
+        return;
+      }
+      if (!plans.some(option => option.quote === plan.quote && !option.disabled)) {
+        tab.close();
+        setView({ plans, message: 'These options changed. Review the current plans before continuing.' });
+        return;
+      }
+      const pending = saveCheckout(attempt, digest);
+      Object.assign(attempt, pending);
+      setView({ waiting: true, message: 'Complete checkout in the new tab. Your work stays here.' });
+      const result = await adapter.checkout(attempt, plan, returnUrls(pending.id));
+      if (!current(attempt) || result?.success === false || !result?.checkout_url) throw new Error();
+      const url = new URL(result.checkout_url);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
+      tab.location.replace(url.href);
+    } catch {
+      tab.close();
+      if (current(attempt)) setView({ waiting: true, message: attempt.id
+        ? 'Checkout could not be verified. Check access before trying another payment.'
+        : 'Could not open checkout. Verify your account and try again.' });
+    } finally {
+      attempt.busy = false;
+    }
+  }
+
+  if (!view) return null;
+  const plan = view.review;
+  return (
+    <Modal open title="Upgrade to unlock this feature" size="large"
+      description="Your work stays here. Checkout opens in a separate tab."
+      onClose={() => dismiss()} className="z-[9999] overflow-x-hidden">
+      {view.message && <p role="status" className="mb-4 text-sm text-muted-foreground">{view.message}</p>}
+      {plan ? (
+        <div className="space-y-4">
+          <p>Subscribe to <strong>{plan.label}</strong> for <strong>{plan.price_display}</strong> recurring.</p>
+          <Button onClick={() => checkout(plan)}>Continue to checkout</Button>
+          <Button variant="ghost" onClick={() => {
+            setView({ message: 'Refreshing plans…' });
+            void refresh(active.current);
+          }}>Review other plans</Button>
+        </div>
+      ) : (
+        <PricingCatalog plans={view.plans || []} onPlanAction={selected => {
+          if (selected.managePath) window.open(selected.managePath, '_blank', 'noopener,noreferrer');
+          else setView({ review: selected });
+        }} />
+      )}
+      {!view.waiting && !plan && !view.plans?.length && adapter.contactPath &&
+        <a className="text-primary underline" href={adapter.contactPath} target="_blank" rel="noopener noreferrer">Contact sales</a>}
+      <div className="mt-4 flex flex-wrap gap-3">
+        {view.waiting && <Button onClick={() => refresh(active.current)}>Check access</Button>}
+        <Button variant="secondary" onClick={() => dismiss()}>Continue without upgrading</Button>
+      </div>
+    </Modal>
+  );
+}

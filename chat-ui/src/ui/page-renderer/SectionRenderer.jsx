@@ -424,8 +424,22 @@ export function SectionRenderer({
           request.body = JSON.stringify(body);
         }
 
+        const href = window.location.href;
+        const trigger = document.activeElement;
         const response = await authFetch(target, request);
         if (!response.ok) {
+          if (response.status === 402 && href === window.location.href) {
+            const body = await response.json().catch(() => null);
+            const denial = body?.detail ?? body;
+            if (denial?.error_code === 'ENTITLEMENT_REQUIRED' && denial.capability_id && denial.scope_key &&
+                target === '/api/modules/' + denial.module + '/' + denial.action) {
+              window.dispatchEvent(new CustomEvent('mozaiks:entitlement-required', {
+                detail: { href, trigger, moduleName: denial.module, actionName: denial.action,
+                  capabilityId: denial.capability_id, scopeKey: denial.scope_key, scope: {} },
+              }));
+              return null;
+            }
+          }
           throw new Error(`${response.status} ${response.statusText}`);
         }
 
