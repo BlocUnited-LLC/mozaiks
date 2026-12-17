@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_sources
 
 from .context_graph import is_route_manifest
 from .health import ContextGraphHealthReport
@@ -280,6 +280,42 @@ def _journey_routes(graph: AppContextGraph) -> dict[str, tuple[str, ...]]:
     return {path: tuple(sorted(ids)) for path, ids in routes.items()}
 
 
+def journey_page_bindings(index: AppContextIndex) -> dict[str, str]:
+    """Resolve exact routes to a single indexed schema page, including manifest aliases."""
+    graph = index.app_context_graph
+    if _index_warnings(index, index.app_id):
+        return {}
+    nodes = {node.node_id: node for node in graph.nodes}
+    pages = {
+        node.node_id for node in graph.nodes
+        if node.node_type == GraphNodeType.PAGE and node.metadata.get("route_path")
+    }
+    renders: dict[str, set[str]] = {}
+    sources: dict[str, set[str]] = {}
+    for edge in graph.edges:
+        if edge.edge_type == GraphEdgeType.RENDERS:
+            renders.setdefault(edge.source_node_id, set()).add(edge.target_node_id)
+        if edge.edge_type == GraphEdgeType.GENERATED_FROM and edge.source_node_id in pages:
+            sources.setdefault(edge.source_node_id, set()).add(edge.target_node_id)
+
+    bindings: dict[str, str] = {}
+    for path, ids in _journey_routes(graph).items():
+        targets = pages.intersection(ids)
+        for node_id in ids:
+            if nodes[node_id].node_type == GraphNodeType.ROUTE:
+                # A manifest workflow or transition can shadow the physical route.
+                rendered = renders.get(node_id, set())
+                if len(rendered) != 1 or not rendered.issubset(pages):
+                    targets.clear()
+                    break
+                targets.update(rendered)
+        if len(targets) == 1:
+            page = next(iter(targets))
+            if len(sources.get(page, ())) == 1:
+                bindings[path] = page
+    return bindings
+
+
 def _source_links(index: AppContextIndex) -> set[tuple[str, GraphEdgeType, str]]:
     # The artifact wrapper changes on every revision, even for identical source.
     wrapper = f"artifact:{index.artifact_version_id}"
@@ -305,6 +341,9 @@ def _index_warnings(index: AppContextIndex, app_id: str) -> list[str]:
         warnings.append("stale_graph")
     if any(node.node_type == GraphNodeType.ROUTE and node.metadata.get("unresolved_schema") for node in graph.nodes):
         warnings.append("unresolved_page_schema")
+    schemas = page_schema_sources(path.removeprefix("app/") for path in index.scan_result.file_map)
+    if any(len(paths) > 1 for paths in schemas.values()):
+        warnings.append("ambiguous_page_source")
     health = ContextGraphHealthReport.model_validate(index.health_report)
     if health.status != "healthy":
         warnings.extend(health.blockers + health.warnings or ["unhealthy_index"])
