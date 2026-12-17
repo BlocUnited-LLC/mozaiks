@@ -1573,34 +1573,35 @@ defers that check until assembly instead of inventing an action schema.
 
 ### 2b. AdminRegistryAgent
 
-`AdminRegistryAgent` runs after `AppUIQualityAgent` passes and before `AssemblyAgent`.
+`AdminRegistryAgent` runs before assembly. For a new app its normal
+`AdminRegistryOutput` contains only the registry version and an empty page list.
 
-It returns `AdminRegistryOutput` with the typed `admin_registry` page list
-(ids, labels, paths, icons, scope, order). The save tool validates the registry
-and serializes `admin/admin_registry.yaml` into the admitted bundle.
+```json
+{"admin_registry":{"schema_version":"mozaiks.admin.registry.v1","pages":[]},"agent_message":null}
+```
 
-Rules:
+The save tool validates explicit page choices. Assembly resolves defaults
+after the selected templates and admitted app modules are available.
 
-- Always emits `overview` and `settings` app-scope pages
-- Includes additional **standard** pages (`access`, `billing`, `usage`, `activity`, `operations`, `integrations`, `support`) based on `app_build_plan.capability_packs` entity domains and `auth_strategy`
-- Standard pages are modular, not a "full app" bundle preset. A generated app
-  should only receive pages whose source capability, entity domain, integration
-  need, or access model creates a real operator task for that page.
-- Includes **operator-only** pages (e.g. `hosting`) only when `capability_packs` is non-empty and explicitly targets hosted/operator app management — never in plain OSS contexts without workspace build context
-- Uses `scope: app` for all generated app pages; workspace-scope pages only for hosted operator contexts
-- Hosted global operator registries belong to hosted product workspaces and must not be emitted into standard generated app bundles
-- Page ids must cover every entity domain that `ConfigMiddlewareAgent` assigns module admin panels to
-- The module contract quality gate validates at generation time that every `admin.yaml` panel `page` field resolves to a declared page id
+- The standard catalog supplies labels, icons, paths and order. Every new
+  app gets overview, usage, operations and settings. Sign-in adds access.
+- Module and pack panels contribute their `page` values. An admitted split
+  backend contributes its typed panel sections. The Factory never imports
+  generated Python to discover them.
+- A verified pack may contribute a new page such as `/admin/commerce`.
+  For a new app-owned page, declare its id, label, path and display settings.
+  An explicit definition replaces a default by id. A panel needs an enabled
+  app page under `/admin` visible on the platform. Duplicate ids, conflicting
+  routes and unresolved destinations fail assembly.
+- Keep `show_in_navigation` and `surfaces` when customizing an existing page.
+  Workspace and operator pages require an explicit operator design. Selecting
+  a payment provider or exporting deployment files does not grant access.
+  Module permissions and runtime access checks still govern individual panels.
 
-**Operator-only pages:**
-
-| Page id | Inclusion condition | Path |
-|---|---|---|
-| `hosting` | `capability_packs` explicitly targets hosted/operator app management such as `hosting` or hosted deployment records; portable deployment artifacts alone do not qualify | `/apps/:appId/hosting` |
-
-Add new operator-only pages here when a managed capability context introduces a new operator surface. Do not add them to the standard inclusion rules.
-
-The assembly tool must include `admin/admin_registry.yaml` in the final bundle output.
+On a scoped revision, an empty list preserves the existing file byte for byte.
+For an intentional registry edit or repair supply the complete corrected list.
+Only the registry owner may repair `admin/admin_registry.yaml`. Full-page
+React routes remain in the UI route manifest and component registry.
 
 ### 3. save_app_schema
 

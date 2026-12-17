@@ -2518,6 +2518,12 @@ models:
         - 'null'
         description: Optional input schema for workflow/hosted/page capability invocation.
 
+  AdminPageSurface:
+    type: literal
+    values:
+    - platform
+    - studio
+
   AdminRegistryPage:
     type: model
     fields:
@@ -2542,6 +2548,14 @@ models:
       enabled:
         type: bool
         description: Whether this page appears in the nav. Defaults to true.
+      show_in_navigation:
+        type: bool
+        default: true
+        description: Keep false for a page accessible by route but hidden from the admin menu.
+      surfaces:
+        type: optional_list
+        items: AdminPageSurface
+        description: Preserve explicit platform or studio visibility. Null leaves the page unrestricted by host.
       scope:
         type: literal
         values:
@@ -2558,7 +2572,7 @@ models:
       pages:
         type: list
         items: AdminRegistryPage
-        description: All admin pages for this app's admin portal, ordered by scope then order field.
+        description: Explicit new-app page overrides only (usually empty). For registry edits and repairs supply the complete page list.
 
   ModuleAdminPanel:
     type: model
@@ -6827,7 +6841,7 @@ models:
     fields:
       admin_registry:
         type: AdminRegistry
-        description: The admin portal page registry for this generated app. Serialized to admin/admin_registry.yaml.
+        description: New-app page choices or a complete registry edit. Assembly writes admin/admin_registry.yaml.
       agent_message:
         type: union
         variants:
