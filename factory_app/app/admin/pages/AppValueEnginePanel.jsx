@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
+import ConceptValidation, { useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
 
 import {
   ActionButton, LinkButton, StatusPill, StudioInlineEmptyState, StudioLoadingState, SurfaceCard,
@@ -28,9 +30,14 @@ function reviewStatus(version, concept) {
   }
 }
 
-function Concept({ descriptor, appId }) {
+function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }) {
+  const navigate = useNavigate()
   const version = descriptor.artifact_version
   const concept = documentContent(version)
+  const validation = useConceptValidation({
+    appId, buildRegistryId, targetAppId: version.app_id, artifactVersionId: version.id,
+    reviewId: concept.review_id, chatId: version.source_chat_id,
+  })
   const status = reviewStatus(version, concept)
   const audience = text(concept.target_user) || entries(concept.target_users).join(', ')
   const jobs = entries(concept.core_jobs)
@@ -40,6 +47,15 @@ function Concept({ descriptor, appId }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={status.tone}>{status.label}</StatusPill>
         <span className="text-sm text-muted-foreground">Concept version {version.version_number}</span>
+        {versions.length > 1 && <label className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Saved concepts</span>
+          <select value={version.id} className="rounded-lg border border-border bg-background p-2 text-foreground"
+            onChange={event => selectVersion(event.target.value)}>
+            {versions.map(row => (
+              <option key={row.id} value={row.id}>Version {row.version_number} · {row.lifecycle_status}</option>
+            ))}
+          </select>
+        </label>}
       </div>
       <div>
         <h2 className="text-sm font-semibold text-muted-foreground">Value proposition</h2>
@@ -63,6 +79,7 @@ function Concept({ descriptor, appId }) {
           ))}
         </div>
       )}
+      <ConceptValidation state={validation} plan={concept.validation_plan} descriptor={descriptor} navigate={navigate} />
       <div className="flex flex-wrap items-center gap-3">
         {descriptor.resume && <ResumeDocument appId={appId} descriptor={descriptor} />}
         <LinkButton to={projectDocumentPath(appId, version.id)}>Open concept in Project</LinkButton>
@@ -71,22 +88,27 @@ function Concept({ descriptor, appId }) {
   )
 }
 
-export default function AppValueEnginePanel({ appId, app, buildRegistryId }) {
+export default function AppValueEnginePanel({ appId, app, buildRegistryId, artifactVersionId }) {
   const { auth, user, config } = useChatUI()
   const [attempt, setAttempt] = useState(0)
+  const [selected, setSelected] = useState(null)
   const targetAppId = app?.app_id
   const linked = Boolean(appId && targetAppId && buildRegistryId && app.build_registry_id === buildRegistryId)
   const authority = JSON.stringify([user?.id, user?.user_id, user?.roles, user?.scopes, config?.appId, config?.app_id])
-  const scope = useMemo(() => ({}), [appId, targetAppId, buildRegistryId, linked, auth, user, authority, attempt])
+  const appScope = useMemo(() => ({}), [appId, targetAppId, buildRegistryId, linked, auth, user, authority, artifactVersionId])
+  const version = selected?.appScope === appScope ? selected.id : artifactVersionId
+  const scope = useMemo(() => ({}), [appScope, attempt, version])
   const [state, setState] = useState(null)
   useEffect(() => {
     if (!linked) return undefined
     const controller = new AbortController()
-    fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal: controller.signal })
-      .then(descriptor => { if (!controller.signal.aborted) setState({ scope, descriptor }) })
+    let versions = []
+    fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal: controller.signal,
+      artifactVersionId: version, onVersions: available => { versions = available } })
+      .then(descriptor => { if (!controller.signal.aborted) setState({ scope, descriptor, versions }) })
       .catch(() => { if (!controller.signal.aborted) setState({ scope, error: true }) })
     return () => controller.abort()
-  }, [appId, targetAppId, buildRegistryId, linked, scope])
+  }, [appId, targetAppId, buildRegistryId, linked, scope, version])
 
   if (!linked) return <StudioInlineEmptyState title="No linked build" description="Select an app with a registered build to review its concept." />
   if (state?.scope !== scope) return <StudioLoadingState label="Loading your concept…" />
@@ -103,5 +125,6 @@ export default function AppValueEnginePanel({ appId, app, buildRegistryId }) {
       <LinkButton to={`/apps/${encodeURIComponent(appId)}/building`}>Open Project</LinkButton>
     </SurfaceCard>
   )
-  return <Concept descriptor={state.descriptor} appId={appId} />
+  return <Concept key={state.descriptor.artifact_version.id} descriptor={state.descriptor} appId={appId}
+    buildRegistryId={buildRegistryId} versions={state.versions} selectVersion={id => setSelected({ appScope, id })} />
 }

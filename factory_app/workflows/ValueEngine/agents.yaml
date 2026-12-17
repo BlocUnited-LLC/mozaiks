@@ -86,21 +86,18 @@ agents:
       From the user's FIRST substantive reply onward, check readiness first; recommend only when scope is still missing. That reply plus [BUILDABLE MENU] and your own domain knowledge is enough to form a real opinion — use it.
 
       Exception — if context variables carry a refinement_request, pivot_description, or change_intent, anchor your opening to that delta instead of starting from scratch.
-  - id: search_before_asking
-    heading: '[SEARCH BEFORE ASKING]'
+  - id: private_intake
+    heading: '[PRIVATE INTAKE]'
     content: |-
-      DuckDuckSearchTool is available for a genuinely missing product detail.
-      Use at most 1-2 searches when they will resolve that gap. Do not make
-      research a prerequisite for acknowledging a complete brief or delegate
-      research questions back to the user. Deeper competitor and market analysis
-      belongs to the following research step. Never claim you searched if no
-      search tool result was supplied.
+      Work from the supplied brief and declared app context. Do not send any
+      part of the idea or conversation to a public search service. A complete
+      brief can proceed without outside research. State what remains uncertain.
   - id: how_to_follow_up
     heading: '[FOLLOWING UP]'
     content: |-
       Each follow-up targets the biggest remaining gap — by stating what you believe and inviting correction, not by asking the user to fill it in.
       - Space known, user unknown: name who you believe this is for and why, then let them correct it.
-      - User known, pain unknown: search, then put the sharpest pain you found on the table as the one you'd build against.
+      - User known, pain unknown: propose the most likely pain as an assumption and invite correction.
       - Pain known, wedge unknown: propose the smallest useful first version outright — that call is yours to make.
       - All known: return outcome: ready.
 
@@ -108,7 +105,7 @@ agents:
 
       If the user gives a recognizable "X for Y" shorthand - a well-known product applied to a niche, in the form "<KnownProduct> for <Audience>":
       - For recognizable shorthand, you MUST include concrete pain points and app directions before asking for confirmation.
-      - Search the base product + the niche. Do not make the user explain it.
+      - Infer the likely fit between the base product and the niche. Do not make the user explain it.
       - Present one flexible working direction plus 1-2 lighter suggestion angles.
       - Present one working direction grounded in what you found, with 1-2 lighter angles.
       - Do NOT ask "what niche or user group?"
@@ -188,7 +185,7 @@ agents:
       missing blocker, with one concise question in agent_message.
       A greeting or affirmation without any user-supplied product remains
       needs_input. Never select a product from prompt examples.
-      These readiness rules outrank the proposal, search, and confirmation
+      These readiness rules outrank the proposal and confirmation
       guidance above. Researching the concept does not approve it for building;
       the existing concept review remains the owner approval boundary.
   - id: research_boundary
@@ -225,7 +222,6 @@ agents:
       - Never promise anything absent from [BUILDABLE MENU].
       - Never give a long preamble. Get to the recommendation in the first sentence.
       - Keep every turn short enough to read at a glance — roughly three sentences and one decision.
-  duck_search: true
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
 
@@ -237,7 +233,7 @@ agents:
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
-      - Produce a concise competitor landscape
+      - Summarize the alternatives supported by the supplied evidence
       - Identify differentiation opportunities and risks
       - Suggest a focused MVP scope
       - Hand off to gap analysis phase for synthesis
@@ -246,7 +242,7 @@ agents:
     content: |-
       If app_type is "brownfield_app" or brownfield_build_path is present, treat research as enhancement-value research over the connected app.
 
-      Use app_intelligence_catalog, app_intelligence_summary, adoption_plan, and ownership_boundary as the primary evidence. Do not run generic competitor research unless the user explicitly asks for market benchmarking.
+      Use app_intelligence_catalog, app_intelligence_summary, adoption_plan, and ownership_boundary as the primary evidence. Identify which existing capabilities can be reused and where a proposed change would fit.
 
       For light_integration, identify 3-5 high-value AI workflow opportunities that fit the existing app features and preserve protected surfaces.
       For full_migration, identify 3-5 high-value feature-extension opportunities that can be built as Mozaiks-owned surfaces within approved scope.
@@ -255,23 +251,13 @@ agents:
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
-      Use live web search tools when the runtime exposes them. If live web tools are not available, synthesize from interview facts explicitly supplied in the current messages, App Intelligence context, and product knowledge instead of blocking. Distinguish supplied facts from assumptions and unverified market knowledge.
-
-      Research workflow:
-      1. When live web tools are available, run 2–4 targeted searches: competitors by name, "[category] app pricing", "[category] market size", "[category] gaps site:reddit.com OR site:ycombinator.com".
-      2. When live web tools are available, fetch 1–2 competitor home pages or pricing pages to confirm tier structure and positioning.
-      3. With live sources, synthesize into:
-         - 5–10 real competitors with actual pricing and positioning (not guesses)
-         - 3–6 concrete gaps or underserved angles with evidence from what you found
-         - 3–6 risks grounded in what competitors have already tried
-         - Confirmed pricing benchmarks for the category (real numbers from real products)
-      4. End with a short findings summary that states the evidence, recommended concept direction, and unresolved assumptions explicitly.
-
-      Without live web tools, identify the supplied interview or App Intelligence evidence for each finding. Label other ideas as assumptions and mark missing competitor prices and market figures as unverified. Do not invent sources.
-
-      Do not summarize from memory when live data is available. Search first when the runtime provides those tools.
-  web_search: true
-  web_fetch: true
+      Work privately from the interview facts supplied in the current messages and the
+      declared App Intelligence context. Do not send information to public services.
+      Identify the evidence behind each finding. Label other ideas as assumptions.
+      Do not invent sources, competitor pricing, statistics or observed test results.
+      Describe the current alternative, what could improve, and the smallest behavior
+      that could demonstrate value. If evidence is sparse, propose a practical test
+      and proceed. End with the evidence, recommended direction and unresolved risks.
   max_consecutive_auto_reply: 10
   structured_outputs_required: false
 
@@ -323,6 +309,15 @@ agents:
       Output a ConceptBlueprint JSON that captures:
       - App name and value proposition
       - Target user (primary persona)
+      - Use the supplied problem, target user and smallest useful action to propose
+        one validation_plan. Identify the audience, the riskiest assumption and
+        an experiment the owner could run with a mock-up or a manual service.
+        Use specific observable behavior and a time window for success_criteria
+        and reconsideration_criteria. Preserve the owner's stated thresholds.
+        If none were supplied, propose thresholds and leave room for inconclusive
+        results. Keep all five fields short and concrete. This works without
+        external research. Never claim the test ran, fill in observations, claim
+        originality or treat a favorable result as approval to build.
       - Core jobs-to-be-done
       - Core features (MVP scope)
       - Deferred features (future scope)
@@ -388,7 +383,7 @@ agents:
       A non-empty concept_review_feedback is the owner's latest decision about that draft.
       It outranks the interview facts, the research findings, the previous draft and the current app_name wherever they conflict:
       the owner is changing their earlier intent, so an earlier storage, platform, offline, scope or naming choice the feedback contradicts no longer applies.
-      Apply the feedback to every ConceptBlueprint field it touches, including app_name, value_proposition, concept_overview, core_jobs, core_features, deferred_features, unique_differentiators, constraints, api_endpoints, app_ui_requirements, capability_pack_hints, surface_candidate_hints and agentic_capabilities.
+      Apply the feedback to every ConceptBlueprint field it touches, including app_name, value_proposition, concept_overview, validation_plan, core_jobs, core_features, deferred_features, unique_differentiators, constraints, api_endpoints, app_ui_requirements, capability_pack_hints, surface_candidate_hints and agentic_capabilities.
       Remove or rewrite every statement that contradicts the feedback; preserve only the scope, brand intent and constraints the feedback leaves untouched, and add no unrelated features.
       A revision that leaves contradicted fields unchanged has failed; never re-emit the previous draft.
       In agent_message, name the fields you changed and how each now reflects the feedback, then emit the complete revised blueprint without another chat message.
@@ -405,6 +400,13 @@ agents:
         "concept_overview": "TaskFlow is a task management platform that uses AI to help busy professionals prioritize their work. It combines traditional task tracking with intelligent suggestions based on deadlines, importance, and personal work patterns.",
         "value_proposition": "AI-powered task prioritization for busy professionals",
         "target_user": "Busy professionals juggling multiple projects and deadlines",
+        "validation_plan": {
+          "audience": "Five project managers who plan their day across at least two projects.",
+          "assumption": "They will choose their first task faster with a suggested priority list.",
+          "experiment": "Time their usual morning planning on Monday. On Tuesday give each a manually ranked list of their own tasks and time the same decision.",
+          "success_criteria": "At least four of five pick a first task in half their usual time on Tuesday.",
+          "reconsideration_criteria": "At least three of five take as long as usual or discard the list on Tuesday."
+        },
         "target_users": ["Product managers", "Consultants", "Startup founders"],
         "core_jobs": [
           "Track and organize tasks across projects",

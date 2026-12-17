@@ -90,18 +90,51 @@ export async function fetchProjectDocument(appId, artifactVersionId, { signal } 
 
 /** Use the same current-version selection as Project. Only display the exact
  * document reauthorized for the dashboard route, never an unbound history row. */
-export async function fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal }) {
+export async function fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal, artifactVersionId, onVersions }) {
   const versions = await readVersions(buildRegistryId, {
     build_family: 'concept', build_key: 'concept', limit: String(FAMILY_PAGE_LIMIT),
   }, signal, targetAppId)
   const matches = row => row?.app_id === targetAppId && row.build_family === 'concept' && row.build_key === 'concept'
   if (versions.some(row => !matches(row) || !row.id)) throw new Error('Unexpected concept history.')
-  const [selected] = latestDocuments(versions.filter(row => row.lifecycle_status !== 'deleted'))
-  if (!selected) return null
-  const descriptor = await fetchProjectDocument(appId, selected.version.id, { signal })
+  const available = versions.filter(row => row.lifecycle_status !== 'deleted')
+  const [selected] = latestDocuments(available)
+  const versionId = artifactVersionId || selected?.version.id
+  if (!versionId) return null
+  const descriptor = await fetchProjectDocument(appId, versionId, { signal })
   const version = descriptor.artifact_version
   if (!matches(version) || version.lifecycle_status === 'deleted' || documentContent(version)?.app_id !== targetAppId) {
     throw new Error('The concept does not match the selected app.')
   }
+  onVersions?.(available.some(row => row.id === version.id) ? available : [version, ...available])
   return descriptor
+}
+
+/** Look up the dashboard from this chat's verified build binding, never from the last active app. */
+export async function fetchConceptEvidence({ appId, targetAppId, buildRegistryId, chatId, artifactVersionId, reviewId }, signal, entry) {
+  let dashboard = appId
+  if (!dashboard) {
+    const link = await studioFetch('/api/studio/build/dashboard-link?' + new URLSearchParams({ chat_id: chatId }), { signal })
+    const path = link.ok && (await link.json())?.path
+    dashboard = typeof path === 'string' && path.match(/^\/apps\/([a-zA-Z0-9_-]+)(?:[/?]|$)/)?.[1]
+  }
+  if (!dashboard) throw new Error('No verified app for this conversation.')
+  const path = `/api/studio/apps/${encodeURIComponent(dashboard)}/documents/${encodeURIComponent(artifactVersionId)}/observations`
+  const response = await studioFetch(path, {
+    signal, cache: 'no-store',
+    ...(entry ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: entry.id, observation: entry.observation, review_id: reviewId, chat_id: chatId,
+        build_registry_id: buildRegistryId, target_app_id: targetAppId,
+      }),
+    } : {}),
+  })
+  if (!response.ok) throw new Error('This concept is unavailable or changed.')
+  const body = await response.json()
+  if (body?.dashboard_app_id !== dashboard || body.target_app_id !== targetAppId
+      || body.chat_id !== chatId || body.review_id !== reviewId || body.artifact_version_id !== artifactVersionId
+      || body.build_registry_id !== buildRegistryId || body.concept?.app_id !== targetAppId
+      || body.concept.review_id !== reviewId || !body.owner_user_id || !body.host_app_id || !body.build_id
+      || !Array.isArray(body.observations)) throw new Error('The selected concept changed.')
+  return body
 }

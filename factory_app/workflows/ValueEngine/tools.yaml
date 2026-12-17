@@ -48,6 +48,10 @@ tools:
       required: [review_id, blueprint]
       properties:
         review_id: {type: string}
+        chat_id: {type: string}
+        app_id: {type: string}
+        artifact_version_id: {type: string}
+        build_registry_id: {type: string}
         blueprint: {type: object}
       additionalProperties: true
     actions_schema:

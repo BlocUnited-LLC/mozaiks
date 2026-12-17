@@ -166,6 +166,26 @@ models:
         type: str
         description: Short reasoning from the concept and research context.
 
+  ValidationPlan:
+    type: model
+    description: One proposed owner-run test of the main uncertainty. Observations are recorded separately.
+    fields:
+      audience:
+        type: str
+        description: Which intended users to involve and how to identify them.
+      assumption:
+        type: str
+        description: A specific belief about their behavior that could be wrong.
+      experiment:
+        type: str
+        description: A small, practical test with a task, sample and time frame.
+      success_criteria:
+        type: str
+        description: Observable result that would support the assumption.
+      reconsideration_criteria:
+        type: str
+        description: Different observable result that would call the assumption into question.
+
   ConceptBlueprint:
     type: model
     description: Structured output for the ConceptBlueprint UI artifact
@@ -185,6 +205,9 @@ models:
       target_user:
         type: str
         description: Primary target user persona (single sentence).
+      validation_plan:
+        type: ValidationPlan
+        description: Proposed test of the problem and the value this concept offers the target user.
       target_users:
         type: optional_list
         items: str

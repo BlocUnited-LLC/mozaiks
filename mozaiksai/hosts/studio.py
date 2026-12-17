@@ -238,6 +238,11 @@ from mozaiksai.hosts.studio_model_policy import (
     select_studio_model,
     studio_model_options,
 )
+from mozaiksai.hosts.studio_value_engine import (
+    RecordObservation,
+    ValueEngineConcept,
+    authorized_concept,
+)
 
 app = platform_app.app
 register_repo_host_bootstrap(app, "studio")
@@ -2500,6 +2505,39 @@ async def get_project_document(
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
     version = await _project_document_version(record, artifact_version_id)
     return await _project_document_descriptor(record, version, dashboard_app_id=dashboard_app_id)
+
+
+async def resolve_value_engine_concept(
+    principal: UserPrincipal, dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+) -> ValueEngineConcept:
+    """Shared authority for an exact saved proposal and its original conversation."""
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    version = await _project_document_version(record, artifact_version_id)
+    source = await _get_app_registry_service().repo.get_owned_document_session(
+        app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=version.source_chat_id,
+    ) if version.source_chat_id else None
+    return await authorized_concept(
+        record=record, version=version, dashboard_app_id=dashboard_app_id,
+        source=source, binding=_document_session_binding(source, record),
+    )
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations")
+async def get_concept_observations(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ValueEngineConcept:
+    return await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations")
+async def record_concept_observation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: RecordObservation,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ValueEngineConcept:
+    scope = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    await scope.record(request)
+    return scope
 
 
 @app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/resume", response_model=ProjectDocumentResume)

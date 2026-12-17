@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from factory_app.app.modules.app_registry.backend.policy import is_generic_app_name
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows.ValueEngine.validation import validate_plan
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.workflow.context.frozen import detach
@@ -93,6 +94,7 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "app_id": str(app_id),
         "app_name": app_name,
         "concept_overview": concept_overview,
+        "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
         "surface_candidate_hints": list(doc.get("surface_candidate_hints") or blueprint.get("surface_candidate_hints") or []),
@@ -142,6 +144,12 @@ async def save_value_manifest(
             "error": "ConceptBlueprint.app_name must be a specific product name before the app registry can be named.",
         }
     value_proposition = structured_output.get("value_proposition", "")
+    validation_plan = structured_output.get("validation_plan")
+    if "validation_plan" in structured_output:
+        try:
+            validate_plan(validation_plan)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "The concept test plan is incomplete"}
     concept_overview = structured_output.get("concept_overview", "")
     target_user = structured_output.get("target_user", "")
     target_users = structured_output.get("target_users", [])
@@ -164,9 +172,12 @@ async def save_value_manifest(
     # Build manifest for persistence
     manifest = {
         "manifest_id": manifest_id,
+        "build_id": binding.build_id,
+        "build_registry_id": binding.build_registry_id,
         "app_id": str(app_id),
         "app_name": app_name,
         "value_proposition": value_proposition,
+        "validation_plan": validation_plan,
         "concept_overview": concept_overview,
         "target_user": target_user,
         "target_users": target_users,
@@ -202,7 +213,7 @@ async def save_value_manifest(
     store = BuilderArtifactStore()
     try:
         await store.save_concept(app_id=str(app_id), concept_record=concept_record, created_at=now.isoformat())
-        await persist_summary_artifact(
+        draft = await persist_summary_artifact(
             app_id=str(app_id),
             artifact_kind="concept",
             artifact_key="concept",
@@ -220,11 +231,16 @@ async def save_value_manifest(
     ui_payload = {
         "title": f"Concept Blueprint: {app_name}",
         "app_id": str(app_id),
+        "build_registry_id": binding.build_registry_id,
+        "chat_id": str(chat_id),
+        "artifact_version_id": draft.id,
         "review_id": review_id,
         "concept_overview": concept_overview,
         "blueprint": {
             "app_name": app_name,
             "value_proposition": value_proposition,
+            "validation_plan": validation_plan,
+            "core_jobs": core_jobs,
             "target_user": target_user,
             "target_users": target_users,
             "mvp_scope": {

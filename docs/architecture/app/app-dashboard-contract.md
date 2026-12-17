@@ -277,6 +277,25 @@ document endpoint. The panel shows the recorded value proposition, intended
 user, jobs and agreed scope. A current document may still be awaiting review.
 Only the saved concept's review status can identify an approval.
 
+The owner can select another saved version, inspect its proposed test, and
+reopen their observations. Each observation is recorded separately for the
+verified proposal. Reviewing the same proposal carries its observations into
+the decision snapshot. Requesting a different draft starts a fresh test
+history. Superseded versions remain readable. Existing concepts without a
+plan still display their saved contents.
+
+The panel and the workflow artifact share the same validation controls. An
+optional host component registered as `ValueEngineExtension` renders inside
+those controls after Studio verifies the exact source chat and document.
+The panel supplies `openChat()` to recheck the source and open that chat.
+An extension can display additional evidence without submitting a workflow
+response. It receives the server-verified `scope`, plan, observations, draft
+text and current review state. Hosts must independently authorize their own
+actions and obtain consent before sharing any text with a public service.
+Draft feedback and unsaved observations stay in the current browser tab for
+up to an hour after editing, scoped to the verified owner, app, build, chat
+and review. If browser storage is disabled, drafts stay in memory.
+
 Opening this tab only reads saved records. An unfinished session can be
 resumed through the same server-checked action as Project. When there is
 no saved concept, the owner can open Project and choose whether to start
