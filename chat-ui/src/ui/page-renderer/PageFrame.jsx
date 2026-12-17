@@ -7,10 +7,12 @@
  *   - title treatment
  *   - transparent background so the shell owns the scene
  *
- * Agents do not configure this directly. They only choose layout + sections.
+ * Custom routes may supply their own heading in place of the frame title.
  */
 
+import { Fragment, isValidElement } from 'react';
 import { cn } from '../lib/cn.js';
+import { PageHeader } from '../primitives/PageHeader.jsx';
 import { PageTitle } from '../primitives/PageTitle.jsx';
 import { ErrorState } from '../primitives/Surface.jsx';
 
@@ -20,6 +22,23 @@ const FRAME_WIDTH_VARS = {
   'full-width': 'var(--shell-page-max-width-full-width, 1200px)',
   'split': 'var(--shell-page-max-width-split, 1280px)',
 };
+
+// Only inspect page-level markup. A heading in a widget, dialog or article
+// belongs to that surface and must not remove the page's own heading.
+function suppliesPageTitle(node, title) {
+  if (Array.isArray(node)) return node.some(child => suppliesPageTitle(child, title));
+  if (!isValidElement(node)) return false;
+  const { type, props } = node;
+  if (props.hidden || props['aria-hidden'] === true || props['aria-hidden'] === 'true') return false;
+  if (type === 'h1' || type === PageHeader) {
+    const label = type === 'h1' ? props.children : props.title;
+    return typeof label === 'string' && label.trim() === title;
+  }
+  if (type === Fragment || type === 'main' || type === 'header' || (type === 'div' && !props.role)) {
+    return suppliesPageTitle(props.children, title);
+  }
+  return false;
+}
 
 export function PageFrame({
   name = null,
@@ -33,6 +52,7 @@ export function PageFrame({
     return <ErrorState title="Invalid page layout" message={`Unsupported layout: ${String(layout)}`} />;
   }
   const widthValue = FRAME_WIDTH_VARS[layout];
+  const customTitle = typeof title === 'string' && suppliesPageTitle(children, title.trim());
   const frameStyle = {
     maxWidth: widthValue,
     gap: 'var(--shell-page-section-gap, 2rem)',
@@ -52,7 +72,7 @@ export function PageFrame({
       data-page={name || undefined}
     >
       <div className="mx-auto flex w-full flex-col" style={frameStyle}>
-        {title && (
+        {title && !customTitle && (
           <header style={headerStyle}>
             <PageTitle>{title}</PageTitle>
           </header>

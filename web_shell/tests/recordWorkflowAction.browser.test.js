@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
+import tailwindcss from '@tailwindcss/postcss';
 import { build } from 'esbuild';
+import postcss from 'postcss';
 import { reactAlias } from './artifactPreviewFixture.js';
 
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -14,7 +17,8 @@ const ui = path.resolve(shell, '../chat-ui/src');
 async function renderBundle() {
   const host = {
     '../../context/ChatUIContext': `
-      export const useChatUI = () => ({user:{id:'viewer'},config:{chat:{defaultAppId:'example'}}});
+      export const useChatUI = () => ({user:{id:'viewer'},config:{chat:{defaultAppId:'example'}},
+        uiToolRenderer: event => event.payload?.title});
       export const useOptionalChatUI = useChatUI;`,
     '../../pages/hooks': `export {useChatWebSocket} from ${JSON.stringify(path.join(ui, 'pages/hooks/useChatWebSocket.js'))}`,
     '../../styles/useTheme': `
@@ -35,6 +39,7 @@ async function renderBundle() {
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import {RecordWorkflowAction} from ${JSON.stringify(path.join(ui, 'components/chat/RecordWorkflowAction.jsx'))};
+      import ${JSON.stringify(path.join(ui, 'styles/chatShell.css'))};
       function Example() {
         const [selection, select] = useState(null);
         window.selectRecord = select;
@@ -52,11 +57,18 @@ async function renderBundle() {
       builder.onLoad({filter:/.*/,namespace:'host'}, args => ({contents:host[args.path],resolveDir:shell,loader:'jsx'}));
     }}],
   });
-  return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
+  const from = path.join(shell, 'styles.css');
+  const sources = ['components/chat', 'ui/base', 'ui/primitives']
+    .map(dir => '@source "' + path.join(ui, dir).replaceAll('\\','/') + '";').join('\n');
+  const styles = await postcss([tailwindcss()]).process(await fs.readFile(from, 'utf8') + '\n' + sources, {from});
+  return {
+    script: bundle.outputFiles.find(file => file.path.endsWith('.js')).text,
+    css: styles.css + bundle.outputFiles.find(file => file.path.endsWith('.css')).text,
+  };
 }
 
-test('a record action opens one fresh conversation per click with only selected values', async t => {
-  const script = await renderBundle();
+async function startRecordFixture(t) {
+  const {script,css} = await renderBundle();
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -67,7 +79,8 @@ test('a record action opens one fresh conversation per click with only selected 
     const url = new URL(request.url());
     if (url.origin !== 'http://fixture.test') return route.abort();
     if (url.pathname === '/') return route.fulfill({contentType:'text/html',
-      body:'<!doctype html><div id="root"></div><script type="module" src="/fixture.js"></script>'});
+      body:'<!doctype html><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'});
+    if (url.pathname === '/fixture.css') return route.fulfill({contentType:'text/css',body:css});
     if (url.pathname === '/fixture.js') return route.fulfill({contentType:'text/javascript',body:script});
     if (url.pathname === '/api/chats/example/Summarize/start' && request.method() === 'POST') {
       starts.push(request.postDataJSON());
@@ -80,7 +93,7 @@ test('a record action opens one fresh conversation per click with only selected 
     return route.fulfill({status:404});
   });
   await page.routeWebSocket(/.*/, ws => {
-    sockets.push(ws.url());
+    sockets.push(ws);
     ws.onMessage(message => sent.push(JSON.parse(message).type));
     ws.onClose(() => closed.push(ws.url()));
     const room = sockets.length;
@@ -89,8 +102,15 @@ test('a record action opens one fresh conversation per click with only selected 
   });
   await page.goto('http://fixture.test/');
   const button = page.getByRole('button',{name:'Summarize record'});
+  await expect(button).toBeVisible();
   const dialog = page.getByRole('dialog');
   const select = row => page.evaluate(value => window.selectRecord(value), row);
+  const emit = (type,data) => sockets.at(-1).send(JSON.stringify({type,chat_id:'room-' + sockets.length,data}));
+  return {page,button,dialog,select,starts,sockets,closed,errors,sent,emit};
+}
+
+test('a record action opens one fresh conversation per click with only selected values', async t => {
+  const {page,button,dialog,select,starts,sockets,closed,errors,sent} = await startRecordFixture(t);
   await expect(button).toBeDisabled();
   await select({entry_id:'a',title:'Missing fields',closed:null});
   await expect(button).toHaveAccessibleDescription(/count, closed/);
@@ -111,7 +131,7 @@ test('a record action opens one fresh conversation per click with only selected 
     assert.deepEqual(starts[i].context_variables,fields);
     assert.equal(starts[i].force_new,true);
     assert.equal(starts[i].user_id,'viewer');
-    assert.equal(new URL(sockets[i]).pathname,'/ws/Summarize/example/room-' + (i+1) + '/viewer');
+    assert.equal(new URL(sockets[i].url()).pathname,'/ws/Summarize/example/room-' + (i+1) + '/viewer');
     if (i === 0) await dialog.getByRole('button',{name:'Close'}).click();
     else {
       await select({...fields,entry_id:'private',notes:'updated'});
@@ -125,12 +145,75 @@ test('a record action opens one fresh conversation per click with only selected 
   await expect(dialog.getByText('Summary for Evening')).toBeVisible();
   assert.deepEqual(starts[2].context_variables,starts[1].context_variables);
   assert.ok(!JSON.stringify(starts).includes('private'));
-  assert.equal(new URL(sockets[2]).pathname,'/ws/Summarize/example/room-3/viewer');
+  assert.equal(new URL(sockets[2].url()).pathname,'/ws/Summarize/example/room-3/viewer');
   await select({entry_id:'another-private',title:'Revised',count:1,closed:true});
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => closed.length).toBe(3);
   assert.equal(sockets.length,3);
   assert.equal(starts.length,3);
   assert.ok(!sent.includes('user.input.submit'));
+  assert.deepEqual(errors,[]);
+});
+
+test('a completed record report opens at its first finding without hiding the last one', async t => {
+  const {page,button,dialog,select,emit,errors} = await startRecordFixture(t);
+  await select({entry_id:'a',title:'Review',count:1,closed:false});
+  const transcript = dialog.getByRole('region',{name:'Summarize record'});
+  const toggle = dialog.getByRole('button',{name:'View workflow output'});
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:844});
+    await button.click();
+    await expect(transcript).toContainText('Summary for Review');
+    const content = '**First finding**\n\n' + 'This claim needs supporting evidence.\n\n'.repeat(32) + '**Last finding**';
+    const report = {agent:'Reviewer',stream_id:'reply',content};
+    emit('chat.stream_chunk',{...report,chunk_seq:0});
+    const first = transcript.getByText('First finding',{exact:true});
+    const last = transcript.getByText('Last finding',{exact:true});
+    await expect(last).toBeInViewport();
+    await expect(first).not.toBeInViewport();
+    emit('chat.stream_end',report);
+    emit('chat.run_complete',{status:'completed',run_completed:true});
+    await expect(dialog.getByText('Conversation ended.')).toBeVisible();
+    await expect(dialog.getByRole('textbox')).toHaveCount(0);
+    await expect(first).toBeInViewport({ratio:1});
+    await expect(toggle).toHaveCount(0);
+    await transcript.press('End');
+    await expect(last).toBeInViewport({ratio:1});
+    await dialog.getByRole('button',{name:'Close'}).click();
+  }
+  assert.deepEqual(errors,[]);
+});
+
+test('a record dialog retains real artifacts and respects a reader who scrolled back', async t => {
+  const {page,button,dialog,select,emit,errors} = await startRecordFixture(t);
+  await page.setViewportSize({width:390,height:844});
+  await select({entry_id:'b',title:'Draft',count:1,closed:false});
+  await button.click();
+  const transcript = dialog.getByRole('region',{name:'Summarize record'});
+  const toggle = dialog.getByRole('button',{name:'View workflow output'});
+  await expect(transcript).toContainText('Summary for Draft');
+  await expect(toggle).toHaveCount(0);
+  emit('chat.tool_call',{tool_call_id:'report-1',tool_name:'Report',display:'artifact',payload:{title:'Evidence table'}});
+  const artifact = dialog.getByRole('region',{name:'Artifact output stream'});
+  await expect(artifact).toContainText('Evidence table');
+  await dialog.getByRole('button',{name:'Collapse artifact workspace'}).click();
+  await toggle.click();
+  await expect(artifact).toContainText('Evidence table');
+  emit('chat.ui.dismiss',{tool_call_id:'report-1'});
+  await expect(toggle).toHaveCount(0);
+  await expect(artifact).toHaveCount(0);
+  emit('chat.run_complete',{run_completed:false,awaiting_user_input:true});
+  await expect(dialog.getByRole('textbox')).toBeEnabled();
+  await dialog.getByRole('textbox').fill('Keep this unsent note');
+  const report = {agent:'Reviewer',stream_id:'reply',content:'A claim to review.\n\n'.repeat(45)};
+  emit('chat.stream_chunk',{...report,chunk_seq:0});
+  await expect.poll(() => transcript.evaluate(log => log.scrollTop)).toBeGreaterThan(100);
+  await transcript.evaluate(log => { log.scrollTop = 0; });
+  await expect(dialog.getByRole('button',{name:'View latest reply'})).toBeVisible();
+  emit('chat.stream_end',report);
+  emit('chat.run_complete',{status:'completed',run_completed:true});
+  await expect(dialog.getByText('Conversation ended.')).toBeVisible();
+  await expect(transcript.getByText('Summary for Draft')).toBeInViewport();
+  await expect(dialog.getByRole('textbox')).toHaveValue('Keep this unsent note');
   assert.deepEqual(errors,[]);
 });

@@ -83,6 +83,14 @@ Shared foundations:
 Use the same primitives where possible.
 Do not collapse the producers that use them.
 
+### Custom page headings
+
+Give a custom route one page heading. Supply `PageFrame.title` for a standard
+heading or omit it when the page renders its own `PageHeader` or `h1`.
+The frame suppresses its fallback for a matching plain-text heading in
+page-level JSX. A nested component that renders its own heading must make
+that choice explicitly. Keep the route title in navigation metadata.
+
 ### Persistent page clearance
 
 `PageFrame` owns outer page padding, including bottom clearance for the visible

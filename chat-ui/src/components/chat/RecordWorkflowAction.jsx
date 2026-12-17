@@ -46,6 +46,7 @@ function RecordConversation({ appId, userId, workflow, values, label, disabled, 
         <Modal title={label} size="large" open onClose={() => setOpen(false)}>
           <div style={{ height: 'min(64dvh, 36rem)' }}>
             <WorkflowChat
+              presentation="record"
               freshSession
               workflow={workflow}
               appId={appId}

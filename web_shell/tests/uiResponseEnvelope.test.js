@@ -73,6 +73,11 @@ test('previous socket metadata cannot revert a synchronously adopted review succ
   });
   handler.onMessage({type:'chat_meta',chat_id:'previous-review'});
   assert.equal(seen.length,0,'The old socket is still wsRef.current until React effect cleanup');
+  const nextStep = {type:'chat.context_switched',data:{from_chat_id:'next-review',to_chat_id:'step-3', workflow_name:'Build'}};
+  handler.onMessage({...nextStep,data:{...nextStep.data,from_chat_id:'previous-review'}});
+  assert.equal(seen.length,0,'An old switch cannot rewind the next chat');
+  handler.onMessage(nextStep);
+  assert.equal(seen.pop(),nextStep,'A second automatic transition can arrive before socket replacement');
   connection.chatId='next-review';
   handler.onMessage({type:'chat_meta',chat_id:'next-review'});
   assert.equal(seen.length,1);

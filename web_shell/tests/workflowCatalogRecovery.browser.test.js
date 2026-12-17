@@ -9,13 +9,14 @@ import { reactAlias } from './artifactPreviewFixture.js';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = file => JSON.stringify(path.resolve(shell, '../chat-ui/src', file));
 
-test('a saved workflow opens after catalog discovery recovers', async t => {
+async function chatBundle() {
   const bundle = await build({
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import { BrowserRouter } from 'react-router-dom';
       import ChatPage from ${src('pages/ChatPage.js')};
+      import ApprovalCard from ${src('core/ui/ApprovalCard.js')};
       import { ChatUIProvider } from ${src('context/ChatUIContext.jsx')};
       import NavigationProvider from ${src('providers/NavigationProvider.jsx')};
       import { WebSocketApiAdapter } from ${src('adapters/api.js')};
@@ -27,7 +28,8 @@ test('a saved workflow opens after catalog discovery recovers', async t => {
       const api = new WebSocketApiAdapter({baseUrl:location.origin, wsUrl:'ws://catalog.test', auth});
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
-          <ChatUIProvider authAdapter={auth} apiAdapter={api} uiConfig={{chat:{defaultAppId:'sample'}}}>
+          <ChatUIProvider authAdapter={auth} apiAdapter={api} uiConfig={{chat:{defaultAppId:'sample'}}}
+            uiToolRenderer={(event, onResponse) => <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
             <ChatPage/>
           </ChatUIProvider>
         </NavigationProvider></BrowserRouter>);
@@ -42,6 +44,11 @@ test('a saved workflow opens after catalog discovery recovers', async t => {
       builder.onLoad({filter:/.*/,namespace:'fixture'}, () => ({contents:'export default {}; export const transitionComponents={};'}));
     } }],
   });
+  return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
+}
+
+test('a saved workflow opens after catalog discovery recovers', async t => {
+  const script = await chatBundle();
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const recovery of ['Reconnect', 'background discovery']) {
@@ -86,7 +93,7 @@ test('a saved workflow opens after catalog discovery recovers', async t => {
         socket.send(JSON.stringify({type:'chat_meta', data:{chat_id:'saved-study', workflow_name:'Study', chat_exists:true}}));
       });
       await page.goto('http://catalog.test/chat?workflow=Study&chat_id=saved-study&mode=workflow');
-      await page.addScriptTag({type:'module',content:bundle.outputFiles.find(file => file.path.endsWith('.js')).text});
+      await page.addScriptTag({type:'module',content:script});
       await expect.poll(() => errors[0] || discoveryFailed).toBe(true);
       assert.deepEqual(sockets, []);
       // The failure log precedes fetch cleanup; recover after the failed discovery has settled.
@@ -145,3 +152,122 @@ test('a saved workflow opens after catalog discovery recovers', async t => {
     });
   }
 });
+
+test('a fast automatic step after approval reaches the next interview in the open build', t =>
+  verifyOpenBuild(t, '/chat?workflow=DesignDocs', '/chat'));
+
+test('a direct workflow link advances its path with the open build', t =>
+  verifyOpenBuild(t, '/chat/sample/DesignDocs', '/chat/sample/AgentGenerator'));
+
+async function verifyOpenBuild(t, entry, expectedPath) {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [], approvals = [], sockets = [], submissions = [], starts = [], resumes = [];
+  const navigations = [];
+  const workflows = { design:'DesignDocs', automatic:'SubscriptionContractDesigner', interview:'AgentGenerator' };
+  const question = 'May the selected text go to the AI service?';
+  const emit = (socket, type, data) => socket.send(JSON.stringify({type, data}));
+  const advance = (socket, from, to) => emit(socket, 'chat.context_switched', {
+    from_chat_id:from, to_chat_id:to, workflow_name:workflows[to], app_id:'sample', journey_id:'build',
+  });
+  let design;
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const [, workflow, chat] = pathname.split('/').slice(-3);
+    if (request.isNavigationRequest()) {
+      navigations.push(request.url());
+      return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+    }
+    if (pathname === '/api/workflows') return route.fulfill({json:{
+      workflows:Object.values(workflows).map(name => ({name, startup_mode:'AgentDriven'})),
+    }});
+    if (pathname.includes('/api/chats/exists/')) return route.fulfill({json:{exists:workflows[chat] === workflow}});
+    if (pathname.includes('/api/chats/meta/')) return route.fulfill({json:{chat_id:chat, workflow_name:workflows[chat], status:0}});
+    if (pathname === '/api/tool-call/respond') {
+      approvals.push(request.postDataJSON());
+      return route.fulfill({json:{status:'success'}});
+    }
+    if (pathname.endsWith('/start') && request.method() === 'POST') starts.push(pathname);
+    return route.fulfill({json:{}});
+  });
+  await page.routeWebSocket('**/ws/**', socket => {
+    const [workflow, , chat] = new URL(socket.url()).pathname.split('/').slice(-4);
+    sockets.push([workflow,chat]);
+    socket.onMessage(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type === 'chat.switch_workflow') resumes.push(frame.chat_id);
+      if (frame.type === 'user.input.submit') {
+        submissions.push([chat,frame.text]);
+        emit(socket,'chat.text',{agent:'Planner',content:'Workflow plan ready for review.'});
+      }
+      if (frame.type === 'chat.switch_workflow' && chat === 'design') {
+        design = socket;
+        emit(socket,'chat.context_switched',{from_chat_id:chat, to_chat_id:chat, workflow_name:workflow});
+        emit(socket,'chat.text',{agent:'Designer', content:'Review these permissions.'});
+        emit(socket,'chat.tool_call',{component_type:'ApprovalCard',tool_name:'save_design_docs_bundle',
+          workflow_name:workflow,tool_call_id:'permissions',display:'artifact',response_available:false,
+          payload:{title:'Permissions breakdown',review_id:'permissions'}});
+        emit(socket,'chat.tool_call',{component_type:'ApprovalCard',tool_name:'save_design_docs_bundle',
+          workflow_name:workflow,tool_call_id:'design-review',display:'inline',awaiting_response:true,
+          payload:{title:'Review permissions',review_id:'design-review'}});
+      }
+    });
+    emit(socket, 'chat_meta', {chat_id:chat, workflow_name:workflow, chat_exists:true});
+    if (chat === 'automatic') {
+      // The no-sales step can finish before the client has finished resuming it.
+      advance(socket,'automatic','interview');
+    }
+    if (chat === 'interview') {
+      emit(socket,'chat.text',{agent:'Interviewer',content:question});
+      emit(socket,'chat.awaiting_reply',{chat_id:chat,source_agent:'Interviewer'});
+    }
+  });
+  const url = new URL(entry, 'http://catalog.test');
+  url.searchParams.set('chat_id', 'design');
+  url.searchParams.set('mode', 'workflow');
+  url.searchParams.set('appId', 'sample');
+  await page.goto(url.href);
+  await page.addScriptTag({type:'module',content:script});
+  await expect(page.getByText('This saved review is not active.',{exact:false})).toBeVisible();
+  const approve = page.getByRole('log').getByTestId('approval-action-approve');
+  await expect(approve).toBeVisible();
+  await approve.click();
+  await expect.poll(() => approvals.length).toBe(1);
+  const designArtifact = await page.evaluate(() => localStorage.getItem('mozaiks.current_artifact.design'));
+  assert.equal(JSON.parse(designArtifact)?.content.title, 'Permissions breakdown');
+  assert.equal(JSON.parse(designArtifact).toolCall.response_available, false);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('mozaiks.last_artifact.design')).response_available), false);
+  advance(design,'design','automatic');
+  await expect.poll(() => errors[0] || sockets).toEqual(Object.entries(workflows).map(([id,name]) => [name,id]));
+  await expect(page.getByText(question,{exact:true})).toBeVisible();
+  await expect(page.getByText('Review these permissions.',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Review permissions',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('This saved review is not active.',{exact:false})).toHaveCount(0);
+  await page.getByRole('textbox').last().fill('Only the selected pair.');
+  await page.getByRole('button',{name:'Send message'}).last().click();
+  await expect(page.getByText('Workflow plan ready for review.',{exact:true})).toBeVisible();
+  const params = new URL(page.url()).searchParams;
+  assert.equal(new URL(page.url()).pathname, expectedPath);
+  assert.deepEqual(navigations, [url.href]);
+  assert.equal(params.get('chat_id'),'interview');
+  assert.equal(params.get('workflow'),'AgentGenerator');
+  assert.equal(params.get('appId'),'sample');
+  assert.deepEqual(approvals.map(a => [a.event_id,a.response_data.action]),[['design-review','approve']]);
+  assert.deepEqual(submissions,[['interview','Only the selected pair.']]);
+  assert.deepEqual(resumes,['design']);
+  assert.equal(sockets.length,3);
+  const history = await page.evaluate(() => ['design','automatic','interview'].map(id =>
+    ['current_artifact','workflow_transcript_snapshot'].map(key => localStorage.getItem('mozaiks.' + key + '.' + id))));
+  const saved = JSON.parse(history[0][0]).toolCall;
+  assert.equal(saved.tool_call_id, 'permissions');
+  assert.equal(saved.payload.title, 'Permissions breakdown');
+  assert.equal(saved.response_available, false);
+  assert.match(history[2][1], /Workflow plan ready for review/);
+  assert.doesNotMatch(JSON.stringify(history.slice(1)), /design-review|Permissions breakdown|Review these permissions/);
+  assert.deepEqual(starts,[]);
+  assert.deepEqual(errors,[]);
+}

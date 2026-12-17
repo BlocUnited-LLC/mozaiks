@@ -21,6 +21,7 @@ import {
 } from '../session/workflowChatResolution';
 
 export function useChatStartupEffects({
+  currentChatIdRef,
   api,
   currentAppId,
   currentUserId,
@@ -195,6 +196,7 @@ export function useChatStartupEffects({
 
       if (snapshot?.messages?.length > 0 || snapshot?.isOpen) {
         setTimeout(() => {
+          if (currentChatIdRef?.current && currentChatIdRef.current !== restoreChatId) return;
           if (snapshot?.messages?.length > 0) {
             setCurrentArtifactMessages(snapshot.messages);
             if (artifactCacheValidRef) {
@@ -268,6 +270,7 @@ export function useChatStartupEffects({
     conversationBootstrapRef,
     conversationMode,
     currentChatId,
+    currentChatIdRef,
     currentWorkflowName,
     generalMessagesCacheRef,
     navigationLoading,
@@ -381,7 +384,7 @@ export function useChatStartupEffects({
   ]);
 
   useEffect(() => {
-    if (!queryChatId) {
+    if (!queryChatId || queryChatId !== currentChatId) {
       return;
     }
     if (queryMode === 'ask') {
@@ -401,6 +404,7 @@ export function useChatStartupEffects({
     }
 
     let cancelled = false;
+    const superseded = () => cancelled || (currentChatIdRef && currentChatIdRef.current !== queryChatId);
 
     const attemptRouteResume = async () => {
       const storedWorkflow = workflowConfig.resolveKnownWorkflowName(getStoredActiveWorkflowName());
@@ -435,7 +439,7 @@ export function useChatStartupEffects({
             chatId: queryChatId,
             workflowCandidates,
           });
-          if (cancelled) {
+          if (superseded()) {
             return;
           }
           resolvedWorkflowForChat = resolution.workflowName;
@@ -472,6 +476,7 @@ export function useChatStartupEffects({
         }
       }
 
+      if (superseded()) return;
       if (isInWidgetMode) {
         setIsInWidgetMode(false);
       }
@@ -497,6 +502,8 @@ export function useChatStartupEffects({
     connectionStatus,
     consumeNavigationQueryParams,
     currentAppId,
+    currentChatId,
+    currentChatIdRef,
     currentWorkflowName,
     currentUserId,
     isInWidgetMode,

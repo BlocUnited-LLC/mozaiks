@@ -849,6 +849,10 @@ const ChatPage = () => {
         }
       }
       const cachedPayload = cached?.payload || cachedToolCall.payload || {};
+      // A cached decision cannot prove a live waiter. Even passive surfaces
+      // must retain an explicit server denial across a delayed restore.
+      const passive = cachedPayload.interaction_type === 'ui_surface'
+        && cached.response_available !== false && cachedToolCall.response_available !== false;
       const cachedDisplay = cached?.display || cachedToolCall.display || cachedPayload.display || cachedPayload.mode || 'artifact';
 
       // Never restore an inline component into the artifact panel.
@@ -880,7 +884,7 @@ const ChatPage = () => {
             },
             display: cachedDisplay,
             component_type: cached.component_type || cachedToolCall.component_type || cachedPayload.component_type || cachedToolName,
-            response_available: cachedPayload.interaction_type === 'ui_surface' ? undefined : false,
+            response_available: passive ? undefined : false,
             restored: true,
           },
         };
@@ -980,6 +984,7 @@ const ChatPage = () => {
       writeStoredLastArtifact(currentChatId, {
         tool_name: toolCall.tool_name || 'core.state',
         tool_call_id: toolCall.tool_call_id || null,
+        response_available: toolCall.response_available,
         workflow_name: toolCall.workflow_name || currentWorkflowName,
         payload: artifactPayload,
         display: displayMode || 'artifact',
@@ -1022,7 +1027,9 @@ const ChatPage = () => {
   const queryResumeHandledRef = useRef(null);
   const validatedChatIdRef = useRef(null);
   const navigationChatIdRef = useRef(queryChatId);
-  const chatNavigationPending = Boolean(queryChatId && queryChatId !== navigationChatIdRef.current);
+  const chatNavigationPending = Boolean(
+    queryChatId && queryChatId !== currentChatId && queryChatId !== navigationChatIdRef.current
+  );
   const validatingChatIdRef = useRef(false);
 
   useEffect(() => {
@@ -2402,6 +2409,44 @@ const ChatPage = () => {
 
   const handleIncomingRef = useRef(null);
 
+  // A journey advances on the server. Its new socket replays the run on
+  // connect, so resuming the route again would race the next automatic step.
+  const adoptJourneyChat = useCallback((chatId, workflow) => {
+    const params = new URLSearchParams(location.search);
+    params.set('chat_id', chatId);
+    params.set('workflow', workflow);
+    params.set('mode', 'workflow');
+    queryResumeHandledRef.current = `${chatId}:${workflow}`;
+    setConnectionStatus('disconnected');
+    rememberWorkflowChatSession(chatId, workflow);
+    // /chat/:app/:workflow and /app/:app/:workflow take precedence over the query.
+    const path = location.pathname.split('/');
+    if (pathWorkflowName) path[3] = encodeURIComponent(workflow);
+    navigate({ pathname: path.join('/'), search: params.toString(), hash: location.hash }, { replace: true });
+
+    // Leave the previous chat's saved history intact. Its in-memory review
+    // and pending input must never be persisted under the next chat's ID.
+    workflowConnectReplayPolicyRef.current = null;
+    workflowReplayPendingRef.current = false;
+    workflowMessagesCacheRef.current = [];
+    workflowMessagesSharedRef.current = [];
+    messagesRef.current = [];
+    setWorkflowMessages([]);
+    setMessagesWithLogging([]);
+    setPendingWorkflowReply(null);
+    setPendingHarnessDecision(null);
+    setPendingHarnessDecisionError(null);
+    viewArtifactSnapshotRef.current = null;
+    artifactWorkspaceSnapshotRef.current = { isOpen: false, messages: [], layoutMode: 'split' };
+    currentArtifactMessagesRef.current = [];
+    setCurrentArtifactMessages([]);
+    lastArtifactEventRef.current = null;
+    artifactRestoredOnceRef.current = false;
+    artifactCacheValidRef.current = false;
+    dispatchSurfaceAction?.({ type: 'ARTIFACT_CLEARED' });
+  }, [dispatchSurfaceAction, location.hash, location.pathname, location.search, pathWorkflowName, navigate, rememberWorkflowChatSession,
+    setMessagesWithLogging, setWorkflowMessages]);
+
   // Simplified incoming handler (namespaced chat.* only)
   const handleIncoming = useCallback((data) => {
     if (!data?.type) return;
@@ -2704,6 +2749,10 @@ const ChatPage = () => {
       case 'context_switched': {
         const payload = data.data || {};
         const targetChatId = payload.to_chat_id || payload.chat_id;
+        if (targetChatId && targetChatId !== currentChatIdRef.current && payload.workflow_name) {
+          if (payload.from_chat_id && payload.from_chat_id !== currentChatIdRef.current) return;
+          adoptJourneyChat(targetChatId, payload.workflow_name);
+        }
         if (targetChatId) {
           setCurrentChatId(targetChatId);
           setActiveChatId(targetChatId);
@@ -4032,7 +4081,7 @@ const ChatPage = () => {
       default:
         return;
     }
-  }, [confirmWorkflowMessage, handleAdmission, settleFailure, adoptInlineRefinement, findRevisionArtifact, activeChatId, activeWorkflowName, appId, auth, config, user, currentChatId, currentWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, sanitizeVisibleWorkflowMessages, setMessagesWithLogging, setWorkflowMessages, persistWorkflowTranscriptSnapshot, cacheWorkflowTranscriptMessage, extractAgentName, isSidePanelOpen, showInitSpinner, setLayoutMode, isMobileView, mobileDrawerState, setConversationMode, setActiveGeneralChatId, setGeneralChatSummary, hydrateGeneralTranscript, refreshGeneralSessions, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, applyArtifactUpdateForAction, updateArtifactPayload, applySessionStatePendingHarnessDecision, applySessionStatePendingTransition, buildPendingHarnessDecision, cacheServerLastArtifact, handleMissingBackendArtifact, urlWorkflowName, observeSessionMeta, hydrateServerArtifactForChat]);
+  }, [confirmWorkflowMessage, handleAdmission, settleFailure, adoptJourneyChat, adoptInlineRefinement, findRevisionArtifact, activeChatId, activeWorkflowName, appId, auth, config, user, currentChatId, currentWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, sanitizeVisibleWorkflowMessages, setMessagesWithLogging, setWorkflowMessages, persistWorkflowTranscriptSnapshot, cacheWorkflowTranscriptMessage, extractAgentName, isSidePanelOpen, showInitSpinner, setLayoutMode, isMobileView, mobileDrawerState, setConversationMode, setActiveGeneralChatId, setGeneralChatSummary, hydrateGeneralTranscript, refreshGeneralSessions, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, applyArtifactUpdateForAction, updateArtifactPayload, applySessionStatePendingHarnessDecision, applySessionStatePendingTransition, buildPendingHarnessDecision, cacheServerLastArtifact, handleMissingBackendArtifact, urlWorkflowName, observeSessionMeta, hydrateServerArtifactForChat]);
   useEffect(() => {
     handleIncomingRef.current = handleIncoming;
   }, [handleIncoming]);
@@ -4076,7 +4125,7 @@ const ChatPage = () => {
     void workflowConfig.fetchWorkflowConfigs();
     // Keep the routed session active across catalog recovery. Clearing a matching
     // ID would tear down its live socket as the saved transcript starts to replay.
-    if (queryChatId || queryFreshStart) {
+    if (queryFreshStart || (queryChatId && !currentChatId)) {
       setActiveChatId(active => !queryFreshStart && active === queryChatId ? active : null);
     }
 
@@ -4433,6 +4482,7 @@ const ChatPage = () => {
           workflowCandidates,
         });
 
+        if (currentChatIdRef.current !== currentChatId) return;
         if (resolution.validationIncomplete) {
           validatedChatIdRef.current = currentChatId;
           return;
@@ -4481,6 +4531,7 @@ const ChatPage = () => {
 
         validatedChatIdRef.current = currentChatId;
       } catch (err) {
+        if (currentChatIdRef.current !== currentChatId) return;
         console.warn('⚠️ [CHAT_GUARD] Chat existence validation failed, keeping current chat id:', err);
         validatedChatIdRef.current = currentChatId;
       } finally {
@@ -4695,9 +4746,14 @@ const ChatPage = () => {
           },
           onMessage: (data) => {
             // Ignore callbacks from stale sockets that are no longer active.
-            if (!connection || wsRef.current !== connection || connection.chatId !== currentChatIdRef.current) {
-              return;
-            }
+            if (!connection || wsRef.current !== connection) return;
+            // Two automatic steps can share the first socket until React
+            // reconnects. Only accept a switch chained from the current chat.
+            if (connection.chatId !== currentChatIdRef.current && !(
+              data?.type === 'chat.context_switched' && currentChatIdRef.current
+              && data.data?.from_chat_id === currentChatIdRef.current
+              && data.data?.to_chat_id && data.data?.workflow_name
+            )) return;
             if (handleIncomingRef.current) {
               handleIncomingRef.current(data);
             }
@@ -5234,6 +5290,7 @@ const ChatPage = () => {
                 const cache = {
                   tool_name: toolName,
                   tool_call_id: toolCallId || null,
+                  response_available: update.response_available,
                   component_type: componentType || toolName || null,
                   workflow_name,
                   payload: artifactPayload || payload,
@@ -5732,6 +5789,7 @@ const ChatPage = () => {
     handleSelectWorkflowSession,
     handleConversationModeChange,
   } = useConversationModeController({
+    currentChatIdRef,
     activeGeneralChatId,
     conversationMode,
     refreshGeneralSessions,
@@ -5804,6 +5862,7 @@ const ChatPage = () => {
 
   useChatStartupEffects({
     api,
+    currentChatIdRef,
     currentAppId,
     currentUserId,
     refreshGeneralSessions,

@@ -217,6 +217,7 @@ const ModernChatInterface = ({
   rejectedDraft,
   onComposerChange,
   transcriptLabel,
+  readFinalAnswer = false,
 }) => {
   const [localMessage, setLocalMessage] = useState('');
   const message = composerValue ?? localMessage;
@@ -227,6 +228,7 @@ const ModernChatInterface = ({
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const chatContainerRef = useRef(null);
+  const finalAnswerRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
   const [buttonText, setButtonText] = useState('SEND');
@@ -455,6 +457,16 @@ const ModernChatInterface = ({
   }, [messages, loading]);
 
   useEffect(() => {
+    if (readFinalAnswer) {
+      // Follow live chunks, then show the final answer from the start. Respect a
+      // reader who already scrolled back and never move the surrounding page.
+      const log = chatContainerRef.current;
+      const answer = finalAnswerRef.current;
+      if (followingRef.current && log && answer) {
+        log.scrollTop += answer.getBoundingClientRect().top - log.getBoundingClientRect().top;
+      }
+      return;
+    }
     if (transcriptLabel) {
       if (followingRef.current) scrollToBottom('auto');
       return;
@@ -466,7 +478,7 @@ const ModernChatInterface = ({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [messages, scrollToBottom, transcriptLabel]);
+  }, [messages, scrollToBottom, transcriptLabel, readFinalAnswer]);
 
   useEffect(() => {
     const chatContainer = chatContainerRef.current;
@@ -582,7 +594,7 @@ const ModernChatInterface = ({
       } catch {}
 
       return (
-        <div key={index}>
+        <div key={index} ref={readFinalAnswer && index === lastContentIndex && chat.sender === 'assistant' ? finalAnswerRef : null}>
           <ChatMessage
             message={chat.content}
             message_from={chat.sender}
@@ -832,6 +844,7 @@ const ModernChatInterface = ({
           ref={chatContainerRef}
           role={transcriptLabel ? 'region' : undefined}
           aria-label={transcriptLabel}
+          tabIndex={readFinalAnswer ? 0 : undefined}
           className={`absolute inset-0 overflow-y-auto my-scroll1 z-10 ${isOnChatPage ? '' : 'px-2 py-2 md:p-6'}`}
         >
           {isOnChatPage ? (
@@ -848,11 +861,13 @@ const ModernChatInterface = ({
         </div>
 
         {/* Scroll gradient fades */}
-        <div className="chat-scroll-fade-top" aria-hidden="true" />
-        <div className="chat-scroll-fade-bottom" aria-hidden="true" />
+        {!readFinalAnswer && <>
+          <div className="chat-scroll-fade-top" aria-hidden="true" />
+          <div className="chat-scroll-fade-bottom" aria-hidden="true" />
+        </>}
 
         {/* Jump to Present Button - Positioned over the messages area */}
-        {isScrolledUp && (
+        {isScrolledUp && !readFinalAnswer && (
       <div className="absolute bottom-6 left-1/2 transform -translate-x-1/2 z-20">
             <button
               onClick={scrollToBottom}
@@ -868,7 +883,8 @@ const ModernChatInterface = ({
       <ChatStatusBar chatStatus={chatStatus} connectionStatus={connectionStatus} onRetry={onRetry} />
 
   {/* Fixed Transmission Input Area - Never moves */}
-            <div className={`flex-shrink-0 p-3 sm:p-4 border-t border-[rgba(var(--color-primary-light-rgb),0.2)] bg-gradient-to-r from-[rgba(var(--color-primary-rgb),0.05)] to-[rgba(var(--color-secondary-rgb),0.05)] backdrop-blur-xl shadow-lg transition-all duration-500 transmission-input-tight rounded-b-[inherit]`}>
+      <div hidden={readFinalAnswer && !message && !modelPicker}
+        className={`flex-shrink-0 p-3 sm:p-4 border-t border-[rgba(var(--color-primary-light-rgb),0.2)] bg-gradient-to-r from-[rgba(var(--color-primary-rgb),0.05)] to-[rgba(var(--color-secondary-rgb),0.05)] backdrop-blur-xl shadow-lg transition-all duration-500 transmission-input-tight rounded-b-[inherit]`}>
         {false && showComposerBanner && (
           <div className="mb-2 rounded-xl border border-[rgba(var(--color-primary-light-rgb),0.3)] bg-[rgba(var(--color-primary-rgb),0.08)] px-3 py-2 backdrop-blur-sm">
             <div className="flex items-start justify-between gap-3">

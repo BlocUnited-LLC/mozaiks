@@ -70,6 +70,7 @@ export function useConversationModeController({
   setIsSidePanelOpen,
   setCurrentArtifactMessages,
   currentChatId,
+  currentChatIdRef,
   setCurrentChatId,
   activeChatId,
   sanitizeVisibleWorkflowMessages,
@@ -581,6 +582,7 @@ export function useConversationModeController({
       }
       if (typeof restoreStoredArtifactForChat === 'function') {
         setTimeout(() => {
+          if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
           if (!restored && typeof hydrateServerArtifactForChat === 'function') {
             Promise.resolve(hydrateServerArtifactForChat({
@@ -613,6 +615,7 @@ export function useConversationModeController({
     setMessagesWithLogging,
     rememberWorkflowChat,
     selectBestWorkflowTranscriptMessages,
+    currentChatIdRef,
     restoreStoredArtifactForChat,
     readStoredWorkflowTranscriptSnapshot,
     hydrateServerArtifactForChat,
