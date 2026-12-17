@@ -26,6 +26,7 @@ from mozaiksai.core.runtime.app.page_schema import (
     iter_page_module_endpoints,
     validate_page_schema,
 )
+from mozaiksai.core.runtime.app.paths import page_schema_name
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from ._source_syntax import (
@@ -773,9 +774,11 @@ def _add_structural_nodes(
 
     if contract_path.startswith("ui/pages/"):
         page_id = str(file_context.structured_metadata.get("page_id") or PurePosixPath(path).stem)
-        node_id = owner_node_by_key.setdefault(f"page:{path}", f"page:{_stable_token(path)}")
         route_path = file_context.structured_metadata.get("route_path")
         schema = file_context.structured_metadata.get("schema_name")
+        # A validated schema is the same page in an export and in a workspace
+        # rooted above app/. Its file node still identifies the exact scan path.
+        node_id = owner_node_by_key.setdefault(f"page:{path}", _stable_id("page", contract_path if schema else path))
         if schema:
             # Multiple source files for one schema cannot prove which file is served.
             key = f"schema:{schema}"
@@ -1373,11 +1376,9 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         metadata["module_ids"] = _extract_module_refs(data)
         metadata["action_refs"] = _extract_action_refs(data)
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
-        flat = len(parts) == 3 and path.lower().endswith((".yaml", ".yml"))
-        nested = len(parts) == 4 and parts[-1] in {"page.yaml", "page.yml"}
-        if flat or nested:
+        schema_name = page_schema_name(contract_path)
+        if schema_name:
             try:
-                schema_name = PurePosixPath(parts[2]).stem if flat else parts[2]
                 page = validate_page_schema(data, expected_name=schema_name)
             except PageSchemaValidationError:
                 pass  # Generic graph inspection can also encounter incomplete page documents.

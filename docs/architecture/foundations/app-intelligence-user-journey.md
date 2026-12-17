@@ -157,6 +157,31 @@ runner after staged files are ready. The proposed files are overlaid into the
 isolated validation workspace so review is based on the edited source, not only
 the pre-edit index.
 
+### Bind generated journeys to the graph
+
+AppGenerator assembles `config/journeys.json` after page compilation. For each
+new journey without graph IDs it looks up the exact `start_route` in a bounded
+index of the final schema pages and route manifest. It records a page node only
+when one validated page with one source file resolves. An app with one schema
+page and no manifest can also use its declared `app.json` startup landing route
+when the journey omits a route. Factory preserves explicit IDs and leaves
+carried journeys alone. An unresolved journey without IDs stays in every run.
+A declared route must still exist in the manifest or on a valid schema page.
+
+A validated schema page has the same app-relative graph ID in a Factory export
+and a standalone workspace. Its file node retains the exact source path, such
+as `ui/pages/checklist.yaml` or `app/ui/pages/checklist.yaml`. Compare snapshots
+with the same root. Duplicate sources for one schema keep the full catalog.
+All journeys on this page depend on the same page node. A heading change can
+therefore select creation, editing and search together. A second page with no
+dependency on the changed file can stay outside the recommendation.
+
+The source corpus uses a bounded Tree-sitter pass to locate sensitive JavaScript
+and TypeScript literals before graph extraction. This preserves syntax such as
+arrow functions and comparisons. If sensitive code cannot be parsed reliably,
+the corpus withholds the file contents and the index reports incomplete
+coverage. Use the full catalog in that case.
+
 ### Compare journey impact with full validation
 
 Use two complete `AppContextIndex` snapshots from the same app and its
