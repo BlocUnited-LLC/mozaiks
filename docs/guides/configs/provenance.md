@@ -14,6 +14,9 @@ created_with:
   workflow: AppGenerator
   workflow_sequence: full_build
   build_id: build_123
+runtime:
+  revision: 0123456789abcdef0123456789abcdef01234567
+  source: pinned
 contracts:
   app: mozaiks.app.v1
   dashboard: mozaiks.dashboard.v1
@@ -35,10 +38,37 @@ Provenance owns app-bundle lineage:
 - workflow, workflow sequence, build, artifact, and AppContextVersion refs
 - contract schema refs for app-owned declarative files
 - thin overlay pointers such as `dashboard: dashboard/dashboard.yaml`
+- `runtime`: the exact Mozaiks commit the app installs (below)
 
 It does not own runtime behavior. `requirements.txt` remains the installed
 package source, app registry/artifact records remain live hosted state, and
 `app/` contracts remain the source of actual behavior.
+
+## Runtime
+
+A Studio build records the Mozaiks commit it ran on. It records it only when
+the app test image its validation checks ran in records the same commit, so
+the recorded runtime is the one those checks ran against:
+
+| Field | Meaning |
+| --- | --- |
+| `revision` | The full 40-character Git commit. |
+| `source` | `pinned`: `requirements.txt` installs `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<revision>.zip`. `vendored`: `requirements.txt` installs one wheel built from that commit, shipped as `vendor/mozaiks-*.whl` (made by `mozaiks export --vendor-runtime`). |
+
+`requirements.txt` must install exactly the recorded runtime, optionally with
+extras such as `[azure]`, and every other line must install a package by name
+from the Python Package Index. A link, a local path or archive, an editable
+install or an option line such as `--index-url` is refused at export, and so
+is a line naming a package that is part of Mozaiks itself, such as
+`mozaiksai`. The rule limits where packages come from; it does not stop a
+package from the index, or the app's own code, from changing Mozaiks files. When Studio cannot establish the commit
+(no recorded version, uncommitted Mozaiks changes, a checkout that moved after
+Studio started, or an app test image that records another commit), the build
+still completes but writes no `runtime` and no Mozaiks line;
+`requirements.txt` starts with a `# Mozaiks runtime not pinned: <code>`
+comment, and Studio refuses to hand the bundle out, naming the reason.
+`runtime` is omitted when it is not set, so provenance files without it keep
+their bytes.
 
 ## Overlay Semantics
 
@@ -65,6 +95,8 @@ The runtime exposes these stable entrypoints:
 - `mozaiksai.core.runtime.app.build_default_app_provenance`
 - `mozaiksai.core.runtime.app.load_app_provenance`
 - `mozaiksai.core.runtime.app.write_app_provenance`
+- `mozaiksai.core.runtime.app.set_app_provenance_runtime`
+- `mozaiksai.core.runtime.app.read_bundle_runtime`
 - `mozaiksai.core.runtime.app.AppLoader.load`
 
 `AppLoader.load()` accepts apps that do not declare provenance yet, but rejects

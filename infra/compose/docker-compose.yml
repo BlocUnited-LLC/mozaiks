@@ -93,6 +93,11 @@ services:
     # it shadows the image's frozen site-packages copies of the first-party
     # packages (mozaiksai, mozaiks_cli, factory_app, logs) with the live
     # bind-mounted source.
+    # That live source has no recorded commit and the image has no git, so
+    # this Studio refuses app downloads by name (RUNTIME_REVISION_UNKNOWN).
+    # Use docker-compose.prod.yml with an image built from one commit (see
+    # docs/guides/self-hosting.md), or run Studio from a Git checkout, to
+    # export apps.
     command: ["mozaiks", "serve", ".", "--host", "studio", "--listen", "0.0.0.0", "--reload"]
     env_file:
       - ../../.env

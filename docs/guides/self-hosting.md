@@ -33,8 +33,10 @@ If you already have MongoDB running — or are using
 start Mozaiks with two commands from the repo root:
 
 ```bash
-# Build the Mozaiks container image
-docker build -t mozaiks -f infra/docker/Dockerfile .
+# Build the Mozaiks container image from one commit, recording that commit
+rev="$(git rev-parse HEAD)"
+git archive "$rev" | docker build -t mozaiks -f infra/docker/Dockerfile \
+  --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
 
 # Run it locally with explicit development access
 docker run -p 127.0.0.1:8000:8000 \
@@ -68,6 +70,19 @@ For authenticated access, configure the issuer, audience, public browser client,
 and callback described in [Factory security](factory-security.md). The audience
 (`AUTH_AUDIENCE`) is required: with JWT authentication enabled, Mozaiks refuses
 to start without it.
+
+**Record the commit you build.** Apps that Studio builds install the exact
+Mozaiks commit Studio runs, downloaded from GitHub. The image has no Git
+history, so `MOZAIKS_SOURCE_REVISION` is how it knows that commit, and Docker
+cannot check the value. The command above makes it true: `git archive` sends
+Docker the files of that commit and nothing else, so uncommitted, untracked
+or ignored files in your checkout never reach the image. Do not pass the
+argument to a build of the working folder (`docker build ... .`), and do not
+keep it in an env file, where it outlives the next `git pull`. For Studio to
+hand out the apps it builds, the commit must also be on the `main` branch of
+the Mozaiks repository on GitHub. Without the build argument the image still
+runs, but Studio refuses to hand out the apps it builds and names the reason
+(`RUNTIME_REVISION_UNKNOWN`).
 
 **What just happened:** Docker built a container image from the `Dockerfile` in
 `infra/docker/`. Think of a container image like a self-contained box that has
@@ -227,11 +242,25 @@ Set `KC_HOSTNAME` to the public Keycloak hostname and configure the browser's
 callbacks, non-HTTPS origins, and a local Keycloak hostname before Keycloak starts.
 
 ```bash
+# Build the runtime image from one commit, as in Option 1
+rev="$(git rev-parse HEAD)"
+git archive "$rev" | docker build -t mozaiks/runtime:latest -f infra/docker/Dockerfile \
+  --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
+
 cd infra/compose
 docker compose --env-file ../../.env -f docker-compose.prod.yml up -d
 ```
 
-The `-d` flag runs everything in the background.
+The `-d` flag runs everything in the background. Start the stack without
+`--build`: the Compose file does not pass `MOZAIKS_SOURCE_REVISION`, so an
+image it builds from the working folder records no commit, and Studio then
+refuses to hand out the apps it builds (`RUNTIME_REVISION_UNKNOWN`). For those
+apps to be handed out, the commit must be on the `main` branch of the Mozaiks
+repository on GitHub. The production Studio runs the Factory and workflows
+built into the image at that commit; it does not mount `factory_app/workflows`
+from the host and ignores `MOZAIKS_WORKFLOWS_PATH` and
+`MOZAIKS_FACTORY_APP_PATH` from the env file, so a workflow change needs an
+image rebuild.
 
 Required environment variables for production (set these in `.env`):
 

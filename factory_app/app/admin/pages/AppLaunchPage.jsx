@@ -71,14 +71,30 @@ function AppLaunch({ appId }) {
   if (!launch) return <LoadingState label="Loading launch details…" />
 
   const needsBuild = launch.status === 'no_build'
+  if (launch.status === 'runtime_unavailable') {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Launch" subtitle="Download this app’s validated build for self-hosting." />
+        <Panel title="Download unavailable" subtitle={launch.filename}>
+          <p className="text-sm">{launch.runtime?.message}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{launch.runtime?.code}</p>
+          {launch.runtime?.retryable && (
+            <Button className="mt-4" variant="outline" onClick={refresh}>Check again</Button>
+          )}
+        </Panel>
+      </div>
+    )
+  }
   return (
     <div className="space-y-6">
       <PageHeader title="Launch" subtitle="Download this app’s validated build for self-hosting." />
       {launch.status === 'ready' ? (
         <Panel title="App bundle" subtitle={launch.filename}>
           <p className="mb-4 text-sm text-muted-foreground">
-            Extract the ZIP. In the folder containing <code>app.json</code> or <code>app/app.json</code>, configure MongoDB and
-            the app’s sign-in provider, then start the platform backend with <code>mozaiks serve . --host platform</code>.
+            Extract the ZIP. In the folder containing <code>app.json</code> or <code>app/app.json</code>, install the exact
+            Mozaiks this app was validated on with <code>pip install -r requirements.txt</code> (a bundle with a
+            Dockerfile installs it the same way when the image is built), configure MongoDB and the app’s sign-in provider, then start the platform backend with{' '}
+            <code>mozaiks serve . --host platform</code>.
           </p>
           <Button onClick={downloadBundle} disabled={busy}>{busy ? 'Downloading…' : 'Download app bundle'}</Button>
           {downloadError && (

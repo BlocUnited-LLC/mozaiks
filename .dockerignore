@@ -43,6 +43,10 @@ web_shell/playwright-report/
 web_shell/playwright-report-visual/
 web_shell/test-results/
 
+# A revision file is written only from the MOZAIKS_SOURCE_REVISION build
+# argument; a stray local copy must never reach an image.
+mozaiksai/_build_revision.json
+
 # Build/output directories not part of the installable package
 build/
 dist/
@@ -59,6 +63,28 @@ logs/agent_outputs/
 .env
 .env.*
 !.env.example
+
+# Local outputs at any depth. Studio pins a commit for a checkout whose
+# packaged paths hold these beside committed files (mozaiksai.source_revision
+# treats them as outputs, not code), so they must never reach an image that
+# records that commit: web_shell/.env.local would change the web shell the app
+# test image builds, a stray dist/ or build/ tree would add files. Keep this
+# list in step with _OUTPUT_PARTS there.
+**/.env
+**/.env.*
+!**/.env.example
+**/dist/
+**/build/
+**/*.egg-info/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/test-results/
+**/playwright-report/
+**/playwright-report-visual/
+**/.mozaiks-tailwind-sources/
+**/live-tail/
+**/*.log
 
 # Docs and tests are not part of the runtime image
 docs/

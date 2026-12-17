@@ -84,16 +84,32 @@ async def test_download_checks_artifact_and_binding(studio, monkeypatch, tmp_pat
     from mozaiksai.core.artifacts.models import BuildRecord
 
     module, _ = studio
+    from mozaiksai.core.runtime.app.provenance import (
+        AppProvenanceRuntime,
+        build_default_app_provenance,
+        dump_app_provenance_yaml,
+        set_app_provenance_runtime,
+    )
+    from mozaiksai.source_revision import runtime_requirement
+
     archive = tmp_path / "bundle.zip"
     with zipfile.ZipFile(archive, "w") as output:
-        output.writestr("tracker/app.json", '{"appId":"tracker"}')
+        output.writestr("bundle/app.json", '{"appId":"tracker"}')
+        output.writestr("bundle/provenance.yaml", set_app_provenance_runtime(
+            dump_app_provenance_yaml(build_default_app_provenance(app_kind="generated", created_mode="factory")),
+            AppProvenanceRuntime(revision="f" * 40, source="pinned"),
+        ))
+        output.writestr("bundle/requirements.txt", runtime_requirement("f" * 40) + "\n")
     binding = RunBuildBinding(build_registry_id="registry_tracker", target_app_id="tracker", build_id="build_one", phase="genesis")
     version = BuildRecord(
         _id="version_one", app_id="tracker", build_family="app_bundle", build_key="app_bundle",
         version_number=1, lineage_root_id="version_one", validation_status="passed", app_validation_status="passed",
         files_manifest=[{"path": "bundle/bundle.zip", "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                          "size_bytes": archive.stat().st_size, "content_type": "application/zip"}],
-        commit_metadata={"metadata": {**binding.model_dump(), "artifact_path": str(archive), "bundle_name": "bundle"}},
+        commit_metadata={"metadata": {
+            **binding.model_dump(), "artifact_path": str(archive), "bundle_name": "bundle",
+            "runtime_revision": {"status": "pinned", "revision": "f" * 40},
+        }},
     )
     store = SimpleNamespace(get_build_record=AsyncMock(return_value=version))
     monkeypatch.setattr(module, "get_artifact_store", lambda: store)

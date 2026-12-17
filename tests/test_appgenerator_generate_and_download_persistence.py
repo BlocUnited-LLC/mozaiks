@@ -231,10 +231,14 @@ def test_register_app_bundle_artifact_version_sets_context_and_parent(monkeypatc
             bundle_name="GeneratedApp",
             zip_path=zip_path,
             context_variables=context,
+            runtime_revision={"status": "pinned", "revision": "f" * 40},
         )
     )
 
     assert artifact_version.id == "av_bundle_1"
+    assert fake_artifact_store.calls[0]["commit_metadata"]["metadata"]["runtime_revision"] == {
+        "status": "pinned", "revision": "f" * 40,
+    }
     assert fake_artifact_store.calls[0]["build_family"] == "app_bundle"
     assert fake_artifact_store.calls[0]["build_key"] == "app_bundle"
     assert fake_artifact_store.calls[0]["parent_build_record_id"] == "av_parent_1"
@@ -673,3 +677,185 @@ async def test_packaging_publishes_registered_review_path_under_real_context_aut
     assert context.consume_authorized_context_updates(
         policy=policy, run_identity=("AppGenerator", "host", "chat"),
     )["set"]["bundle_path"] == staged
+
+
+def _pinned_download(monkeypatch, tmp_path, generated_files, *, workbench=None, **context_values):
+    """Run generate_and_download through registration; return written files and the registration call."""
+    from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+
+    module = generate_and_download_module
+    monkeypatch.setenv("MOZAIKS_GENERATED_ARTIFACTS_PATH", str(tmp_path / "generated"))
+    monkeypatch.setattr(module, "_inject_agent_context_env", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "resolve_current_build_artifact", AsyncMock(return_value=(None, {}, type("Artifact", (), {"id": None})())))
+    registration = AsyncMock(return_value=None)
+    monkeypatch.setattr(module, "_register_app_bundle_artifact_version", registration)
+    monkeypatch.setattr(AppRegistryService, "update_build_status", AsyncMock(return_value={"success": True}))
+    accepted_files: list[dict[str, str]] = []
+
+    async def accept(*, files, context_variables, **_kwargs):
+        from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
+
+        accepted_files.append(dict(files))
+        context_variables.set("app_build_plan", {"build_tasks": []})
+        accepted = {"passed": True, "status": "passed", "snapshot_digest": artifact_snapshot_digest(context_variables, files)}
+        context_variables.set("app_bundle_acceptance_result", accepted)
+        context_variables.set("app_bundle_acceptance_status", "passed")
+        context_variables.set("app_validation_status", "passed")
+        context_variables.set("integration_tests_passed", True)
+        return accepted
+
+    monkeypatch.setattr(module, "run_app_bundle_acceptance_gate", accept)
+    monkeypatch.setattr(module, "use_ui_tool", workbench or AsyncMock(return_value={"status": "cancelled"}))
+    context = _Context({
+        "chat_id": "chat", "app_id": "app", "build_id": "build", "user_id": "owner",
+        "generated_files": generated_files, **context_values,
+    })
+    assert asyncio.run(module.generate_and_download({}, "Bundle ready.", context_variables=context))["status"] == "cancelled"
+    app_dir = tmp_path / "generated" / "apps" / "app" / "build" / "app"
+    written = {path.relative_to(app_dir).as_posix(): path.read_text(encoding="utf-8")
+               for path in app_dir.rglob("*") if path.is_file()}
+    # Acceptance ran on exactly the bytes that were written, pin included.
+    assert accepted_files[-1] == written
+    return written, registration.await_args.kwargs
+
+
+def test_download_pins_the_exact_runtime_before_acceptance(monkeypatch, tmp_path):
+    from mozaiksai.source_revision import runtime_requirement
+
+    # The image check itself is covered below; this test is about the pin.
+    monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+
+    written, registered = _pinned_download(monkeypatch, tmp_path, {
+        "app.json": '{"app_id":"app"}', "modules/notes/backend/service.py": "import httpx\n",
+    }, build_timestamp="2026-12-15T00:00:00Z")
+    assert written["requirements.txt"] == f"{runtime_requirement('f' * 40)}\nhttpx\n"
+    provenance = yaml.safe_load(written["provenance.yaml"])
+    assert provenance["runtime"] == {"revision": "f" * 40, "source": "pinned"}
+    assert provenance["created_with"]["build_id"] == "build"
+    assert provenance["created_with"]["timestamp"] == "2026-12-15T00:00:00+00:00"
+    assert registered["runtime_revision"] == {"status": "pinned", "revision": "f" * 40}
+
+
+def test_refused_runtime_still_builds_without_a_pin(monkeypatch, tmp_path):
+    from mozaiksai import source_revision
+    from mozaiksai.core.runtime.app.provenance import (
+        AppProvenanceRuntime,
+        build_default_app_provenance,
+        dump_app_provenance_yaml,
+        set_app_provenance_runtime,
+    )
+
+    def dirty():
+        raise source_revision.RuntimeRevisionRefused("RUNTIME_REVISION_DIRTY", "uncommitted packaged changes: x.py")
+
+    monkeypatch.setattr(source_revision, "_resolve_process_revision", dirty)
+    # A revision run carries its baseline's provenance, pin included.
+    baseline = set_app_provenance_runtime(
+        dump_app_provenance_yaml(build_default_app_provenance(app_kind="generated", created_mode="factory")),
+        AppProvenanceRuntime(revision="e" * 40, source="pinned"),
+    )
+    written, registered = _pinned_download(monkeypatch, tmp_path, {
+        "app.json": '{"app_id":"app"}', "provenance.yaml": baseline,
+        "requirements.txt": "mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/" + "e" * 40 + ".zip\nhttpx\n",
+    })
+    # Anyone opening the folder reads why it installs no Mozaiks; the detail stays out.
+    assert written["requirements.txt"] == (
+        "# Mozaiks runtime not pinned: RUNTIME_REVISION_DIRTY. This folder installs no Mozaiks runtime and "
+        "cannot run as is; the app's Launch page in Studio says why.\nhttpx\n"
+    )
+    assert "runtime" not in yaml.safe_load(written["provenance.yaml"])
+    assert registered["runtime_revision"] == {
+        "status": "refused", "code": "RUNTIME_REVISION_DIRTY", "detail": "uncommitted packaged changes: x.py",
+    }
+
+
+@pytest.mark.parametrize("image", ["other_commit", "no_label", "not_configured"])
+def test_runtime_the_app_test_image_did_not_run_is_never_pinned(monkeypatch, tmp_path, image):
+    from mozaiksai import source_revision
+
+    # Acceptance checks the app only inside the configured app test image, so
+    # the pin must be the commit that image records.
+    seen: list[str | None] = []
+
+    def image_revision(image_id):
+        seen.append(image_id)
+        return {"other_commit": "e" * 40, "no_label": None, "not_configured": None}[image]
+
+    configured = "sha256:" + "c" * 64
+    if image == "not_configured":
+        monkeypatch.delenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", raising=False)
+    else:
+        monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", configured)
+    monkeypatch.setattr(source_revision, "image_runtime_revision", image_revision)
+    written, registered = _pinned_download(monkeypatch, tmp_path, {
+        "app.json": '{"app_id":"app"}', "modules/notes/backend/service.py": "import httpx\n",
+    })
+    # With no app test image nothing was checked in one, and the refusal says so.
+    reason = "no_test_image" if image == "not_configured" else None
+    assert seen == [None if image == "not_configured" else configured]
+    refusal = source_revision.RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", reason=reason)
+    assert written["requirements.txt"].splitlines() == [source_revision.unpinned_runtime_comment(refusal), "httpx"]
+    assert "provenance.yaml" not in written  # a refused pin creates no runtime record
+    assert registered["runtime_revision"]["status"] == "refused"
+    assert registered["runtime_revision"]["code"] == "RUNTIME_REVISION_MISMATCH"
+    assert registered["runtime_revision"].get("reason") == reason
+    notice = generate_and_download_module.runtime_revision_notice(registered["runtime_revision"])
+    assert notice is not None and notice["message"] == refusal.message
+    assert ("checked in an app test image" in notice["message"]) is False
+
+
+def test_pin_record_names_the_app_test_image_whose_label_matched(monkeypatch, tmp_path):
+    configured = "sha256:" + "c" * 64
+    monkeypatch.setenv("MOZAIKS_APP_RUNTIME_IMAGE_ID", configured)
+    _, registered = _pinned_download(monkeypatch, tmp_path, {"app.json": '{"app_id":"app"}'})
+    assert registered["runtime_revision"] == {
+        "status": "pinned", "revision": "f" * 40, "validator_image_id": configured,
+    }
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_refused_runtime_is_said_in_the_workbench_not_first_at_download(monkeypatch, tmp_path, pinned):
+    from mozaiksai import source_revision
+
+    if not pinned:
+        def unknown():
+            raise source_revision.RuntimeRevisionRefused(
+                "RUNTIME_REVISION_UNKNOWN", "no Git checkout", reason="no_revision_record",
+            )
+
+        monkeypatch.setattr(source_revision, "_resolve_process_revision", unknown)
+    workbench = AsyncMock(return_value={"status": "cancelled"})
+    _pinned_download(monkeypatch, tmp_path, {"app.json": '{"app_id":"app"}'}, workbench=workbench)
+    shown = workbench.await_args.kwargs["payload"]
+    if pinned:
+        assert "runtime_revision" not in shown and shown["agent_message"] == "Bundle ready."
+        return
+    message = source_revision.RUNTIME_REFUSAL_REASONS["no_revision_record"][1]
+    assert shown["runtime_revision"] == {"status": "refused", "code": "RUNTIME_REVISION_UNKNOWN", "message": message}
+    assert shown["agent_message"] == shown["description"] == (
+        f"Your app was built, but it cannot be downloaded yet. {message}"
+    )
+    assert "no Git checkout" not in str(shown["runtime_revision"])
+
+
+def test_rebuild_keeps_the_extras_of_a_runtime_line_and_drops_an_old_refusal(monkeypatch, tmp_path):
+    from mozaiksai.source_revision import runtime_requirement
+
+    written, _ = _pinned_download(monkeypatch, tmp_path, {
+        "app.json": '{"app_id":"app"}',
+        "requirements.txt": (
+            "# Mozaiks runtime not pinned: RUNTIME_REVISION_DIRTY. This folder installs no Mozaiks runtime.\n"
+            "mozaiks[gemini,azure]==0.2.0\nhttpx\n"
+        ),
+    })
+    assert written["requirements.txt"] == f"{runtime_requirement('f' * 40, ['azure', 'gemini'])}\nhttpx\n"
+
+
+@pytest.mark.parametrize("stale", ["mozaiks==0.2.0", "mozaiks @ https://example.invalid/mozaiks.zip"])
+def test_existing_requirements_keep_their_lines_with_the_computed_runtime(monkeypatch, tmp_path, stale):
+    from mozaiksai.source_revision import runtime_requirement
+
+    written, _ = _pinned_download(monkeypatch, tmp_path, {
+        "app.json": '{"app_id":"app"}', "requirements.txt": f"httpx>=0.27\n{stale}\nPyYAML\n",
+    })
+    assert written["requirements.txt"] == f"{runtime_requirement('f' * 40)}\nhttpx>=0.27\nPyYAML\n"

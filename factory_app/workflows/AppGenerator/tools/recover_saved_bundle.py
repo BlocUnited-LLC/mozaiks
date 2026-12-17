@@ -25,6 +25,7 @@ from factory_app.workflows.AppGenerator.tools.export_app_code import resolve_exp
 from factory_app.workflows.AppGenerator.tools.generate_and_download import (
     _register_app_bundle_artifact_version,
     _resolve_app_output_dir,
+    apply_runtime_pin,
     archive_bundle,
     write_bundle_files,
 )
@@ -112,9 +113,12 @@ async def stage_saved_genesis_bundle(
     *, source_session: dict[str, Any], binding: RunBuildBinding, owner_user_id: str, execution_app_id: str,
 ) -> dict[str, str]:
     """Stage a draft under the caller's owner/current-run lease. Never move the registry cursor here."""
-    files = _saved_files(source_session, binding, owner_user_id, execution_app_id)
+    files = dict(_saved_files(source_session, binding, owner_user_id, execution_app_id))
     store = get_artifact_store()
     ctx = await _saved_context(source_session, binding, owner_user_id, store)
+    # A recovered draft carries the same exact runtime pin as a normal build,
+    # written before validation so the gates cover the bytes that are staged.
+    runtime_revision = await apply_runtime_pin(files, context_variables=ctx)
     validation = await validate_materialized_app_bundle(
         files, request={"validation_strategy": "docker", "start_dev_server": False}, context_variables=ctx,
     )
@@ -164,5 +168,6 @@ async def stage_saved_genesis_bundle(
         bundle_name=bundle_name, zip_path=archive, app_dir=app_dir, written_paths=written,
         # Recovery can establish only the historical inputs above. A newer theme may be current today.
         context_variables=ctx, artifact_store=store, include_current_theme=False,
+        runtime_revision=runtime_revision,
     )
     return {"artifact_version_id": draft.id, "bundle_path": str(app_dir.resolve())}
