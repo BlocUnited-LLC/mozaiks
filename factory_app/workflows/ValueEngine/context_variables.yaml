@@ -393,6 +393,25 @@ definitions:
     persisted: true
     description: Runtime-owned bounded count of concept intake attempts.
     source: {type: state, default: 0}
+  opportunity_review:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    description: Private pre-concept comparison. Peer perspectives are simulated hypotheses, never customer evidence or approval.
+    source: {type: state, default: null}
+  opportunity_outcome:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: blocked}
+  opportunity_attempts:
+    type: integer
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: 0}
   concept_presented:
     type: boolean
     description: True once GapAnalysisAgent has persisted and surfaced the ConceptBlueprint artifact.
@@ -541,6 +560,7 @@ agents:
     - concept_presented
   GapAnalysisAgent:
     variables:
+    - opportunity_review
     - saved_idea
     - concept_review_feedback
     - app_type
