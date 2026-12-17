@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -99,10 +101,9 @@ def test_optional_interview_projection_is_scoped_and_replaces_prior_guidance(tmp
     assert other._system_message == "Other"
 
 
-async def test_basic_observations_are_owned_review_bound_and_never_approve(registry_host, monkeypatch):  # noqa: F811
+async def _concept_session(host, monkeypatch):
     from mozaiksai.hosts import studio
 
-    host = registry_host
     db = host.collection.database
     record, binding = await _concept_target(host)
     versions = BuildRecordStore()
@@ -125,6 +126,113 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
             "validation_plan": PLAN,
         },
     }
+    return record, binding, versions, context
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+async def test_peer_invites_are_private_single_use_and_bound_to_the_original_proposal(
+    registry_host, monkeypatch, hosted,  # noqa: F811
+):
+    from mozaiksai.hosts import studio
+
+    host = registry_host
+    db = host.collection.database
+    record, _, versions, context = await _concept_session(host, monkeypatch)
+
+    async def approve(tool, payload, **kwargs):
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr(manifest, "use_ui_tool", approve)
+    assert (await manifest.save_value_manifest(context))["outcome"] == "approved"
+    version = (await versions.list_build_records(app_id=record["app_id"], build_family="concept", limit=1))[0]
+    dashboard = record["app_id"]
+    if hosted:
+        dashboard = "commercial-board"
+
+        async def bindings(*, host_app_id, owner_user_id, dashboard_app_id):
+            if (host_app_id, owner_user_id, dashboard_app_id) != ("factory-host", "alice", dashboard):
+                return []
+            return [{"dashboard_app_id": dashboard, "target_app_id": record["app_id"],
+                     "build_registry_id": record["build_registry_id"]}]
+
+        monkeypatch.setattr(studio.app.state, "list_studio_app_bindings", bindings, raising=False)
+    path = f"/api/studio/apps/{dashboard}/documents/{version.id}"
+    invite = path + "/peer-invites"
+    view = "/api/studio/value-engine/peer-review"
+    submit = "/api/studio/value-engine/peer-reply"
+    question = {"question": "What made it difficult to finish your last session?"}
+    invites = db[BuilderCollections.CONCEPT_PEER_INVITES]
+
+    async def post(url, body, user="alice", expected=200):
+        result = await host.http.post(url, headers=host.headers(user) if user else {}, json=body)
+        assert result.status_code == expected, result.text
+        return result.json()
+
+    async def issue():
+        result = await post(invite, question)
+        assert set(result) == {"token", "expires_at"}
+        assert datetime.now(UTC) < datetime.fromisoformat(result["expires_at"]) <= datetime.now(UTC) + timedelta(days=7)
+        assert len(result["token"]) == 43
+        return {"token": result["token"]}
+
+    await post(invite, question, "bob", 404)
+    for invalid in ({"question": " "}, {"question": "?" * 501}, {**question, "owner": "bob"}):
+        await post(invite, invalid, expected=422)
+    token = await issue()
+    key = hashlib.sha256(token["token"].encode()).hexdigest()
+    row = await invites.find_one({"_id": key})
+    assert row and token["token"] not in str(row)
+    await post(view, token, expected=404)
+    await post(view, token, None, 401)
+    assert await post(view, token, "bob") == question
+    reply = {**token, "reply": "I needed a break."}
+    await post(submit, reply, expected=404)
+    for invalid in ({"reply": " "}, {"reply": "a" * 2001}, {"assessment": "supports"}):
+        await post(submit, {**reply, **invalid}, "bob", 422)
+    results = await asyncio.gather(*(
+        host.http.post(submit, headers=host.headers(user), json=reply) for user in ("bob", "carol")
+    ))
+    assert sorted(result.status_code for result in results) == [200, 404]
+    winner = "bob" if results[0].status_code == 200 else "carol"
+    assert await post(submit, reply, winner) == {"success": True}
+    await post(submit, {**reply, "reply": "Changed"}, winner, 404)
+    await post(view, token, winner, 404)
+    saved = (await host.http.get(path + "/observations", headers=host.headers("alice"))).json()
+    assert saved["next_step"] == "run_test"
+    assert saved["dashboard_app_id"] == dashboard
+    peer, = saved["observations"]
+    assert set(peer) == {"id", "kind", "question", "observation", "recorded_at", "artifact_version_id"}
+    assert peer["kind"] == "peer_reply" and peer["question"] == question["question"]
+    assert peer["observation"] == reply["reply"] and peer["artifact_version_id"] == version.id
+    assert validation_next_step(PLAN, [peer, {"assessment": "supports"}]) == "supported"
+    revoked = await issue()
+    await post(invite + "/revoke", revoked, "bob", 404)
+    assert await post(invite + "/revoke", revoked) == {"success": True}
+    await post(submit, {**reply, **revoked}, "bob", 404)
+    expired = await issue()
+    await invites.update_one({"_id": hashlib.sha256(expired["token"].encode()).hexdigest()},
+                             {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=5)}})
+    await post(view, expired, "bob", 404)
+    await post(submit, {**reply, **expired}, "bob", 404)
+    stale = await issue()
+    with monkeypatch.context() as lost:
+        if hosted:
+            lost.setattr(studio.app.state, "list_studio_app_bindings", AsyncMock(return_value=[]))
+        else:
+            lost.setattr(studio.app.state, "loaded_app_id", "other-host")
+        await post(view, stale, "bob", 404)
+        await post(submit, {**reply, **stale}, "bob", 404)
+    await db["ChatSessions"].update_one({"_id": "review-chat"}, {"$set": {"run_build_binding.build_id": "other"}})
+    await post(view, stale, "bob", 404)
+    await post(submit, {**reply, **stale}, "bob", 404)
+    assert await db[BuilderCollections.CONCEPT_OBSERVATIONS].count_documents({}) == 1
+
+
+async def test_basic_observations_are_owned_review_bound_and_never_approve(registry_host, monkeypatch):  # noqa: F811
+    host = registry_host
+    db = host.collection.database
+    sessions = db["ChatSessions"]
+    record, binding, versions, context = await _concept_session(host, monkeypatch)
     headers = host.headers("alice")
     docs = f"/api/studio/apps/{record['app_id']}/documents"
     calls = []

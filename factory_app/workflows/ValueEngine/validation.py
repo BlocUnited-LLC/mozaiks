@@ -21,9 +21,9 @@ def validation_next_step(plan: Any, observations: Sequence[Mapping[str, Any]]) -
         validate_plan(plan)
     except ValueError:
         return "no_plan"
-    if not observations:
+    assessments = [row.get("assessment") for row in observations if row.get("kind") != "peer_reply"]
+    if not assessments:
         return "run_test"
-    assessments = [row.get("assessment") for row in observations]
     if "supports" in assessments and "reconsider" in assessments:
         return "mixed"
     if "unclear" in assessments:
