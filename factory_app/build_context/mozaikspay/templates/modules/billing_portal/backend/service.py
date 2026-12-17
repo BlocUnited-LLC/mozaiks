@@ -7,7 +7,8 @@ from urllib.parse import urlparse
 from pydantic import ValidationError
 from services.integrations.mozaikspay_client import MozaiksPayClient
 
-from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef
+from mozaiksai.core.runtime.app.live_catalog import live_catalog_snapshot
+from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef, SubscriptionsConfig
 
 from .schemas import SubscriptionStatus, safe_checkout_response, safe_portal_response
 
@@ -70,6 +71,20 @@ def _subscriptions_config() -> dict[str, Any]:
     return {}
 
 
+async def subscription_catalog_source(app_id: str) -> dict[str, Any] | None:
+    return await MozaiksPayClient(app_id=app_id).subscription_catalog()
+
+
+async def _catalog(ctx: Any) -> tuple[dict[str, Any], int]:
+    raw = _subscriptions_config()
+    if ctx is None:
+        return raw, 0
+    catalog, revision = await live_catalog_snapshot(
+        ctx.app_id, SubscriptionsConfig.model_validate(raw), source=subscription_catalog_source,
+    )
+    return catalog.model_dump(mode="json", exclude_none=True), revision
+
+
 def _safe_https_url(value: str) -> bool:
     parsed = urlparse(value)
     return parsed.scheme == "https" and bool(parsed.netloc)
@@ -88,7 +103,7 @@ def _safe_plan(plan: dict[str, Any]) -> dict[str, Any]:
         "label": plan.get("label", ""),
         "description": plan.get("description", ""),
         "capabilities": plan.get("capabilities", []),
-        "usage_limits": plan.get("usage_limits", {}),
+        "usage_limits": plan.get("usage_limits", []),
         "token_allowances": plan.get("token_allowances", []),
     }
     if plan.get("price") is None:
@@ -97,6 +112,7 @@ def _safe_plan(plan: dict[str, Any]) -> dict[str, Any]:
         price = PlanPriceDef.model_validate(plan["price"])
     except ValidationError:
         return public_plan
+    public_plan["price"] = price.model_dump(exclude_none=True)
     if price.display:
         public_plan["price_display"] = price.display
     else:
@@ -195,11 +211,13 @@ class BillingPortalService:
         }
 
     async def list_plans(self, ctx: Any) -> dict[str, Any]:
-        raw = _subscriptions_config()
+        raw, revision = await _catalog(ctx)
         plans = raw.get("plans", [])
         top_up_products = raw.get("top_up_products", [])
         return {
             "success": True,
+            "revision": revision,
+            "default_plan_id": raw.get("default_plan_id") or "",
             "plans": [_safe_plan(plan) for plan in plans if isinstance(plan, dict)],
             "top_up_products": [
                 _safe_top_up_product(product)
@@ -216,6 +234,7 @@ class BillingPortalService:
         plan_id: str,
         success_url: str,
         cancel_url: str,
+        revision: int | None = None,
         customer_email: str | None = None,
         **_: Any,
     ) -> dict[str, Any]:
@@ -227,8 +246,14 @@ class BillingPortalService:
                 "error_code": "INVALID_INPUT",
                 "detail": "success_url and cancel_url must be https URLs",
             }
+        catalog, current = await _catalog(ctx)
+        if (revision is not None and type(revision) is not int) or (revision or 0) != current:
+            return {"success": False, "error_code": "CATALOG_CHANGED", "detail": "Review the current plan prices."}
+        if not any(plan["plan_id"] == plan_id and plan.get("price") for plan in catalog.get("plans", [])):
+            return {"success": False, "error_code": "PLAN_UNAVAILABLE", "detail": "Choose a current paid plan."}
         raw = await self._client(ctx).create_subscription_checkout_session(
             plan_id=plan_id,
+            **({"revision": current} if current else {}),
             success_url=success_url,
             cancel_url=cancel_url,
             customer_email=customer_email,

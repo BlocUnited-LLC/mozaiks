@@ -152,6 +152,18 @@ def _validate_capability_identifier(value: str) -> str:
     return validate_identifier_grammar(SemanticCategory.CAPABILITY, value)
 
 
+def capability_id_for_feature(feature_id: str) -> str:
+    """Name a selected pricing feature once for plans and entitlement gates."""
+    def component(value: str) -> str:
+        snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", value)
+        return re.sub(r"[^a-z0-9_]+", "_", snake.lower()).strip("_")
+
+    parts = [component(part) for part in feature_id.split(".")]
+    if any(not part for part in parts):
+        raise ValueError(f"Feature id {feature_id!r} cannot form a capability id.")
+    return _validate_capability_identifier("feature." + ".".join(parts))
+
+
 # ---------------------------------------------------------------------------
 # Error
 # ---------------------------------------------------------------------------
@@ -1343,5 +1355,6 @@ __all__ = [
     "TokenWalletRecoveryDef",
     "UsageChargePolicyDef",
     "UsageLimitDef",
+    "capability_id_for_feature",
     "load_subscriptions_config",
 ]

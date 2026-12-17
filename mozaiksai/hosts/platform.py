@@ -184,9 +184,12 @@ app.include_router(_workflows_router)
 
 
 
-def _load_entitlement_adapter(config: Any) -> EntitlementPort:
+def _load_entitlement_adapter(config: Any, *, modules: list[Any] | None = None) -> EntitlementPort:
     """Return the configured subscription entitlement adapter."""
-    adapter = ConfiguredEntitlementAdapter(config=config)
+    billing = next((item.handler for item in modules or [] if item.name == "billing_portal"), None)
+    adapter = ConfiguredEntitlementAdapter(
+        config=config, live=True, catalog_source=getattr(billing, "subscription_catalog_source", None),
+    )
     logger.info("ENTITLEMENT_ADAPTER_READY: configured subscriptions adapter wired")
     return adapter  # type: ignore[return-value]
 
@@ -431,6 +434,7 @@ async def _platform_startup() -> None:
             if load_result.subscriptions_config is not None:
                 entitlement_checker = _load_entitlement_adapter(
                     config=load_result.subscriptions_config,
+                    modules=load_result.modules,
                 )
 
             module_executor = ModuleExecutor(

@@ -279,7 +279,7 @@ def test_billing_portal_list_plans_is_public_catalog() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_plans_publishes_only_the_display_label_for_valid_prices(tmp_path, monkeypatch):
+async def test_list_plans_publishes_only_normalized_recurring_prices_and_display_labels(tmp_path, monkeypatch):
     prices = {
         "member": {"amount_cents": 1800, "display": "$18 per month"},
         "annual": {"amount_cents": 12045, "currency": " EUR ", "interval": "year"},
@@ -308,7 +308,8 @@ async def test_list_plans_publishes_only_the_display_label_for_valid_prices(tmp_
         "annual": "EUR 120.45/year",
         "monthly": "USD 18.00/month",
     }
-    assert all("price" not in row for row in rows)
+    assert rows[1]["price"] == {"amount_cents": 12045, "currency": "eur", "interval": "year"}
+    assert all("price" not in row for row in rows[3:])
     assert "private-price" not in str(catalog)
 
 

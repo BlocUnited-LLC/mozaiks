@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from .service import BillingPortalService
+from .service import BillingPortalService, subscription_catalog_source
 
 
 class BillingPortalBaseHandler:
+    subscription_catalog_source = staticmethod(subscription_catalog_source)
+
     def __init__(self, service: BillingPortalService | None = None) -> None:
         self._service = service or BillingPortalService()
 

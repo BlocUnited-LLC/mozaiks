@@ -256,6 +256,7 @@ class MozaiksPayClient:
         self,
         *,
         plan_id: str,
+        revision: int | None = None,
         success_url: str,
         cancel_url: str,
         customer_email: str | None = None,
@@ -271,6 +272,7 @@ class MozaiksPayClient:
             raise MozaiksPayConfigurationError("MozaiksPay provider API base is required.")
         payload = {
             "plan_id": plan_id,
+            **({"revision": revision} if revision is not None else {}),
             "success_url": success_url,
             "cancel_url": cancel_url,
             "customer_email": _clean(customer_email),
@@ -322,7 +324,28 @@ class MozaiksPayClient:
             provider_auth=True,
         )
 
+    async def subscription_catalog(self) -> dict[str, Any] | None:
+        """An absent connector uses local terms. Never downgrade on an error."""
+        settings = await self._resolve_settings()
+        if not any((settings.api_base, settings.api_key, settings.client_id, settings.client_secret)):
+            return None
+        self._require_provider_credentials(settings)
+        if not settings.api_base or not settings.api_base.startswith("https://"):
+            raise MozaiksPayConfigurationError("The managed catalog requires an HTTPS provider.")
+        return await self._request(
+            "POST", f"{settings.api_base.rstrip('/')}{_PROVIDER_API_PREFIX}/subscription/catalog",
+            json={}, settings=settings, provider_auth=True,
+        )
+
     async def _settings(self) -> MozaiksPayConnectorSettings:
+        settings = await self._resolve_settings()
+        if not settings.api_base:
+            raise MozaiksPayConfigurationError(
+                "MozaiksPay is not configured. Add the mozaikspay connector or set MOZAIKSPAY_API_BASE."
+            )
+        return settings
+
+    async def _resolve_settings(self) -> MozaiksPayConnectorSettings:
         if self._settings_cache is not None:
             return self._settings_cache
 
@@ -338,10 +361,6 @@ class MozaiksPayClient:
             runtime_base=self._runtime_base or selected.runtime_base,
             source="explicit" if self._api_base or self._api_key or self._client_id or self._client_secret else selected.source,
         )
-        if not settings.api_base:
-            raise MozaiksPayConfigurationError(
-                "MozaiksPay is not configured. Add the mozaikspay connector or set MOZAIKSPAY_API_BASE."
-            )
         self._settings_cache = settings
         return settings
 

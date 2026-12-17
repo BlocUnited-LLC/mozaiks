@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, cast
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.audit.audit_logger import AuditLogger, get_audit_logger
 from mozaiksai.core.ports.entitlement import EntitlementPort, NoOpEntitlementAdapter
+from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
 from mozaiksai.core.runtime.app.module_loader import (
     ModuleReaction,
     SettingDef,
@@ -608,7 +609,8 @@ class ModuleExecutor:
                 error_code="PERMISSION_DENIED",
             )
 
-        # Entitlement check — only when the action declares an entitlement_gate.
+        # An explicit gate takes priority. Generated features that started out
+        # shared can move between plans without rewriting their manifest.
         # Enforce-mode dispatch always runs it; trusted_bypass authorities
         # (closed server-owned kinds only) skip both checks. The plan lookup
         # is keyed only by the verified identity: requested user, tenant and
@@ -616,6 +618,8 @@ class ModuleExecutor:
         # verified identity holds only what the app grants everyone.
         if dispatch_authority.permission_mode == "enforce":
             capability_id = self._action_entitlements.get(request.module, {}).get(request.action)
+            if capability_id is None and isinstance(self._entitlement_checker, ConfiguredEntitlementAdapter):
+                capability_id = self._entitlement_checker.feature_for_action(request.module, request.action)
             if capability_id:
                 identity = request.persistence_principal
                 ent_result = await self._entitlement_checker.check(
@@ -641,6 +645,9 @@ class ModuleExecutor:
                         reason="entitlement required",
                         entitlement_check=entitlement_check,
                     )
+                    if ent_result.reason in {"catalog_unavailable", "error"}:
+                        await self._finalize_dispatch_audit(denied_audit, error="ENTITLEMENT_UNAVAILABLE")
+                        return ModuleResult(success=False, error="Could not verify access.", error_code="ENTITLEMENT_UNAVAILABLE")
                     await self._finalize_dispatch_audit(denied_audit, error="ENTITLEMENT_REQUIRED")
                     return ModuleResult(
                         success=False,
