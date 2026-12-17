@@ -15,6 +15,7 @@ from mozaiksai.core.workflow.generator_support.connector_request import (
 
 async def record_integration_need(
     service: str,
+    category: str,
     display_name: str | None = None,
     kind: str = "api_key",
     provider: str | None = None,
@@ -26,13 +27,13 @@ async def record_integration_need(
     preferred_setup_lane: str | None = None,
     allowed_setup_lanes: list[str] | None = None,
     managed_default: dict[str, Any] | str | None = None,
-    category: str | None = None,
     context_variables: Any = None,
 ) -> dict[str, Any]:
     """Record an integration need discovered by an AppGenerator task agent.
 
-    ``category`` is the declared purpose (AppIntegrationCategory). Use
+    ``category`` is the required declared purpose (AppIntegrationCategory). Use
     ``payments`` for any money movement; its only allowed provider is mozaikspay.
+    A missing or unknown category is refused with INTEGRATION_CATEGORY_REQUIRED.
     """
 
     return await shared_record_integration_need(

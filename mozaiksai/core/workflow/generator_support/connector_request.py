@@ -24,10 +24,15 @@ from mozaiksai.core.workflow.generator_support.connector_service import (
     save_connector_draft,
 )
 from mozaiksai.core.workflow.generator_support.connector_setup import (
+    INTEGRATION_CATEGORIES,
+    INTEGRATION_CATEGORY_REQUIRED,
     SECRET_FIELD_TYPES,
+    IntegrationCategoryError,
+    normalize_integration_category,
     normalize_required_fields,
     normalize_setup_lane,
     normalize_setup_lanes,
+    require_integration_category,
     safe_managed_default,
     setup_lane_ids,
 )
@@ -76,12 +81,6 @@ def _context_set(context_variables: Any, key: str, value: Any) -> None:
         context_variables[key] = value
 
 
-# Declared purposes of an integration (AppGenerator ``AppIntegrationCategory``).
-# ``payments`` is any money movement; MozaiksPay is its only allowed provider.
-INTEGRATION_CATEGORIES: frozenset[str] = frozenset({
-    "payments", "email", "sms", "push", "notifications", "llms", "storage", "database",
-    "cache", "search", "maps", "analytics", "crm", "auth", "source_control", "hosting", "other",
-})
 # ``AppBuildIntegration.kind`` is the plan-level integration category; each value
 # names exactly one declared purpose.
 _PLAN_INTEGRATION_KIND_CATEGORIES: dict[str, str] = {
@@ -95,12 +94,6 @@ _PLAN_INTEGRATION_KIND_CATEGORIES: dict[str, str] = {
     "messaging": "notifications",
     "database": "database",
 }
-
-
-def normalize_integration_category(category: Any) -> str | None:
-    """The declared category, or None when it is absent or not a known category."""
-    value = str(category or "").strip().lower()
-    return value if value in INTEGRATION_CATEGORIES else None
 
 
 def normalize_service(service: Any) -> str:
@@ -151,8 +144,9 @@ def _append_need(
         "required_by": dict(required_by or {}),
         "optional": bool(optional),
     }
-    declared_category = normalize_integration_category(category)
+    declared_category = str(category or "").strip().lower()
     if declared_category:
+        # Kept as declared; materialization rejects a missing or unknown category.
         need["category"] = declared_category
     if preferred_setup_lane is not None:
         need["preferred_setup_lane"] = preferred_setup_lane
@@ -360,8 +354,10 @@ def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, 
             by_service[service] = normalized_need
             continue
         existing["optional"] = bool(existing.get("optional")) and bool(need.get("optional", False))
-        next_category = normalize_integration_category(need.get("category"))
-        if next_category and (not existing.get("category") or next_category == "payments"):
+        next_category = str(need.get("category") or "").strip().lower()
+        if next_category and (
+            normalize_integration_category(existing.get("category")) is None or next_category == "payments"
+        ):
             # A need declared for money movement keeps that purpose when merged.
             existing["category"] = next_category
         if not existing.get("purpose") and need.get("purpose"):
@@ -420,6 +416,7 @@ def collect_integration_needs(context_variables: Any = None) -> list[dict[str, A
 async def record_integration_need(
     *,
     service: str,
+    category: Any = None,
     display_name: str | None = None,
     kind: str = "api_key",
     provider: str | None = None,
@@ -432,11 +429,23 @@ async def record_integration_need(
     allowed_setup_lanes: Any = None,
     setup_lanes: Any = None,
     managed_default: Any = None,
-    category: Any = None,
     context_variables: Any = None,
 ) -> dict[str, Any]:
-    """Record a discovered integration need in context for later readiness checks."""
+    """Record a discovered integration need in context for later readiness checks.
 
+    A missing or unknown ``category`` is refused with ``INTEGRATION_CATEGORY_REQUIRED``
+    and nothing is recorded, so the calling agent can repair the call.
+    """
+
+    try:
+        category = require_integration_category(category, label=normalize_service(service) or service)
+    except IntegrationCategoryError as exc:
+        return {
+            "status": "rejected",
+            "error_code": INTEGRATION_CATEGORY_REQUIRED,
+            "error": str(exc),
+            "allowed_categories": sorted(INTEGRATION_CATEGORIES),
+        }
     existing = _context_get(context_variables, "integration_needs", [])
     needs = list(existing) if isinstance(existing, list) else []
     _append_need(

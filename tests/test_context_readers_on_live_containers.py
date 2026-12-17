@@ -431,12 +431,12 @@ def test_agent_backend_hook_renders_the_websocket_endpoints() -> None:
 
 _PLAN = {
     "app_build_plan": {
-        "external_integrations": [{"service": "stripe", "kind": "api_key", "provider": "stripe"}],
-        "capability_packs": [{"capability_pack_id": "mail", "required_integrations": ["sendgrid"]}],
-        "build_tasks": [{"task_id": "t1", "integration_needs": [{"service": "twilio"}]}],
+        "external_integrations": [{"service": "stripe", "kind": "api_key", "provider": "stripe", "category": "payments"}],
+        "capability_packs": [{"capability_pack_id": "mail", "required_integrations": [{"service": "sendgrid", "category": "email"}]}],
+        "build_tasks": [{"task_id": "t1", "integration_needs": [{"service": "twilio", "category": "sms"}]}],
     },
-    "current_build_task": {"task_id": "t2", "integration_needs": [{"service": "slack"}]},
-    "integration_needs": [{"service": "openai", "kind": "api_key"}],
+    "current_build_task": {"task_id": "t2", "integration_needs": [{"service": "slack", "category": "notifications"}]},
+    "integration_needs": [{"service": "openai", "kind": "api_key", "category": "llms"}],
 }
 
 
@@ -454,7 +454,7 @@ def test_collect_integration_needs_reads_the_live_plan() -> None:
 async def test_record_integration_need_keeps_earlier_needs() -> None:
     from mozaiksai.core.workflow.generator_support.connector_request import record_integration_need
 
-    result = await record_integration_need(service="github", context_variables=_overlay(_PLAN))
+    result = await record_integration_need(service="github", category="source_control", context_variables=_overlay(_PLAN))
 
     assert sorted(need["service"] for need in result["integration_needs"]) == ["github", "openai"]
 

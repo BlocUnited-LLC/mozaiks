@@ -119,7 +119,10 @@ This project follows a practical pre-1.0 changelog format:
   bring-your-own-key. A catalog of other processors' SDK packages, imports, API
   hosts and credential names backs this up. Email, maps and other non-payment
   integrations are unaffected, including ones named after payments (such as
-  payment-reminder email). Limit: hand-written code calling an unlisted payment
+  payment-reminder email) or a processor (a maps connector or module called
+  `square`). An integration with a missing or unknown category is refused when
+  recorded, when assembled and by the bundle check
+  (`INTEGRATION_CATEGORY_REQUIRED`). Limit: hand-written code calling an unlisted payment
   host without declaring it cannot be fully detected statically. `mozaiks init`
   no longer scaffolds a `services/adapters/payments/` folder. MozaiksPay pack
   0.1.14 and Mozaiks Cloud pack 0.1.3 declare their integration categories.

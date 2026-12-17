@@ -83,16 +83,19 @@ field names, and `required_by` references. It must never contain raw API keys, O
 passwords, webhook secrets, or provider SDK state.
 
 MozaiksPay is the only payment provider. The rule is declared and structural:
-a requirement with `category: payments` must name provider `mozaikspay`, and no
-file may live under `services/adapters/payments/`, whatever setup lane the
-requirement uses. The category, never a substring of the integration's name,
-decides what is a payment, so a `payment_reminders` email connector is
-unaffected. As a backstop, the generated bundle scanner also rejects precise
-identifiers of other processors listed in
-`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`:
-integration ids, client and adapter names, Python and npm SDK packages and
-imports, API hosts, credential env prefixes, webhook signature headers and
-routes. Hand-written code that calls an unlisted payment host without declaring it
+every requirement declares a valid `category` (a missing or unknown one is
+`INTEGRATION_CATEGORY_REQUIRED`), a requirement with `category: payments` must
+name provider `mozaikspay`, and no file may live under
+`services/adapters/payments/`, whatever setup lane the requirement uses. The
+category, never the integration's name, decides what is a payment, so a
+`payment_reminders` email connector or a maps connector called `square` is
+unaffected. As a backstop, the generated bundle scanner also rejects strong
+evidence of other processors listed in
+`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml` (Python
+and npm SDK packages and imports, API hosts, credential env prefixes, webhook
+signature headers, SDK calls). Processor names in client or adapter file names
+and webhook routes count only alongside that evidence or a payments-declared
+integration; module directories are never matched by name. Hand-written code that calls an unlisted payment host without declaring it
 cannot be fully detected statically; enforcement is the declared contract, the
 generator prompts and this backstop together.
 

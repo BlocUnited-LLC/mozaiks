@@ -11,7 +11,11 @@ description: >
   distribution or import module, an npm package or scope, an API host, an
   environment-variable prefix, a webhook signature header, or an SDK object
   name. Generic words never appear here, so email, maps and other non-payment
-  integrations cannot match.
+  integrations cannot match. Packages, imports, hosts, env prefixes, signature
+  headers and SDK calls are strong evidence and always rejected. ids are names
+  only: they reject a client or adapter file or webhook route only with strong
+  evidence in that file or a payments-declared integration naming them, never a
+  module directory or a non-payments integration on its own.
   Honest limit: hand-written code that calls an unlisted payment host without
   declaring it cannot be fully detected statically. Enforcement is the declared
   contract plus the generator prompts plus this backstop.
@@ -19,7 +23,7 @@ allowed_payment_provider_ids:
   - mozaikspay
   - mozaiks_pay
 # Field meanings:
-#   ids                integration_id / service / provider / client / adapter names (exact match)
+#   ids                processor names for clients, adapters and routes (weak evidence; exact match)
 #   python_packages    distribution names in requirements*.txt (normalized: lowercase, "-" separators)
 #   python_modules     top-level modules in `import x` / `from x import`
 #   npm_packages       package names in package.json or JS/TS imports

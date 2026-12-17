@@ -98,6 +98,10 @@ from mozaiksai.core.workflow.generator_support.code_files import (
     compile_data_contract,
     data_contract_requires_auth,
 )
+from mozaiksai.core.workflow.generator_support.connector_setup import (
+    integration_category_error_message,
+    normalize_integration_category,
+)
 from mozaiksai.core.workflow.generator_support.design_access_policy import (
     validate_page_role_preservation,
 )
@@ -141,17 +145,22 @@ _RAW_CLOUD_PROVIDER_IMPORT_RE = re.compile(
 # MozaiksPay is the only payment provider a generated app may use.
 #
 # Primary rule, declared and structural: every integration requirement in
-# config/integrations.yaml declares its category (AppIntegrationCategory); a
-# requirement declared for ``payments`` must name provider mozaikspay, and no
-# file may live under services/adapters/payments/. Classification comes from
-# the declared category, never from substrings of names.
+# config/integrations.yaml declares a valid category (AppIntegrationCategory,
+# else INTEGRATION_CATEGORY_REQUIRED); a requirement declared for ``payments``
+# must name provider mozaikspay, and no file may live under
+# services/adapters/payments/. Classification comes from the declared category,
+# never from names: a requirement declared for another purpose is never
+# rejected on its id, service or provider.
 #
 # Backstop, defense in depth: the build-context catalog
 # build_context/AppGenerator/payment_provider_backstop.yaml lists precise
-# identifiers of other processors (integration ids, Python distributions and
-# import modules, npm packages and scopes, API hosts, credential env prefixes,
-# webhook signature headers, SDK object names). The scanner matches only those
-# exact identifiers, so email, maps and other integrations never match.
+# identifiers of other processors. Strong evidence (Python and npm SDK packages
+# and imports, API hosts, credential env prefixes, webhook signature headers,
+# SDK calls) is rejected everywhere. Names are weak evidence: a
+# services/integrations/<processor>_client or services/adapters/**/<processor>
+# file, or a processor webhook route, counts only with strong evidence in that
+# file or when a payments-declared integration names that processor. Module
+# directories are never matched by name (modules/square/ may compute areas).
 #
 # Honest limit: hand-written code that calls an unlisted payment host without
 # declaring it cannot be fully detected statically. Enforcement is the declared
@@ -809,39 +818,70 @@ def _requirement_label(requirement: dict[str, Any]) -> str:
 
 
 def _payment_requirement_errors(requirements: list[dict[str, Any]], backstop: _PaymentBackstop) -> list[str]:
-    """Declared-purpose rule plus the exact-identifier backstop for integration requirements."""
+    """Declared-purpose rule for integration requirements.
+
+    Every requirement must declare a valid category (INTEGRATION_CATEGORY_REQUIRED).
+    A requirement declared for payments must name provider mozaikspay and no
+    other processor. A requirement declared for any other purpose is never
+    rejected on its id, service or provider name: a Mapbox connector called
+    ``square`` is maps. Only strong code evidence (see the scan) rejects it.
+    """
     errors: list[str] = []
     for requirement in requirements:
         label = _requirement_label(requirement)
+        category = normalize_integration_category(requirement.get("category"))
+        if category is None:
+            errors.append(
+                "config/integrations.yaml: "
+                + integration_category_error_message(label, requirement.get("category"))
+            )
+            continue
+        if category != _PAYMENTS_CATEGORY:
+            continue
         identifiers = {
             _normalized_identifier(requirement.get(key)) for key in ("integration_id", "service", "provider")
         } - {""}
-        category = str(requirement.get("category") or "").strip().lower()
         provider = _normalized_identifier(requirement.get("provider") or requirement.get("service"))
-        if category == _PAYMENTS_CATEGORY and (provider not in backstop.allowed_ids or identifiers & backstop.ids):
+        if provider not in backstop.allowed_ids or identifiers & backstop.ids:
             errors.append(
                 f"config/integrations.yaml: requirement {label!r} is declared for payments with a provider "
                 f"other than MozaiksPay. {_MOZAIKSPAY_ONLY}"
             )
-        elif identifiers & backstop.ids:
-            errors.append(
-                f"config/integrations.yaml: requirement {label!r} names another payment provider. {_MOZAIKSPAY_ONLY}"
-            )
     return errors
 
 
-def _payment_provider_path_reason(path: str, backstop: _PaymentBackstop) -> str | None:
-    """Why a services/ or modules/ path is a payment adapter or another provider's code, else None."""
+def _payments_declared_provider_ids(requirements: list[dict[str, Any]], backstop: _PaymentBackstop) -> set[str]:
+    """Processor ids named by requirements declared for payments."""
+    names: set[str] = set()
+    for requirement in requirements:
+        if normalize_integration_category(requirement.get("category")) != _PAYMENTS_CATEGORY:
+            continue
+        names |= {
+            _normalized_identifier(requirement.get(key)) for key in ("integration_id", "service", "provider")
+        } & backstop.ids
+    return names
+
+
+def _is_payments_adapter_path(path: str) -> bool:
     parts = tuple(path.split("/"))
-    if parts[: len(_PAYMENTS_ADAPTER_AREA)] == _PAYMENTS_ADAPTER_AREA and len(parts) > len(_PAYMENTS_ADAPTER_AREA):
-        return "is an app-owned payment adapter (services/adapters/payments/)"
-    if not parts or parts[0] not in {"services", "modules"}:
+    return parts[: len(_PAYMENTS_ADAPTER_AREA)] == _PAYMENTS_ADAPTER_AREA and len(parts) > len(_PAYMENTS_ADAPTER_AREA)
+
+
+def _processor_named_service_file(path: str, backstop: _PaymentBackstop) -> str | None:
+    """The processor id a services/integrations client or services/adapters file is named for, else None.
+
+    Module directories are never matched by name: ``modules/square/`` may hold
+    an area calculation.
+    """
+    parts = path.split("/")
+    stem = _normalized_identifier(parts[-1].split(".", 1)[0])
+    if len(parts) == 3 and parts[:2] == ["services", "integrations"] and stem.endswith("_client"):
+        name = stem.removesuffix("_client")
+    elif len(parts) >= 4 and parts[:2] == ["services", "adapters"]:
+        name = stem
+    else:
         return None
-    for segment in parts[1:]:
-        stem = _normalized_identifier(segment.split(".", 1)[0]).removesuffix("_client")
-        if stem in backstop.ids:
-            return "is another payment provider's client, adapter or module"
-    return None
+    return name if name in backstop.ids else None
 
 
 def _python_requirement_names(content: str) -> set[str]:
@@ -892,42 +932,56 @@ _MOZAIKSPAY_ONLY = (
 )
 
 
+def _payment_code_evidence(path: str, content: str, backstop: _PaymentBackstop) -> list[str]:
+    """Strong, name-independent evidence that a file is another processor's code."""
+    lower_path = path.lower()
+    checks: list[tuple[re.Pattern[str] | None, str]] = [
+        (backstop.env_re, "declares another payment provider's credential handles"),
+        (backstop.header_re, "verifies another payment provider's webhook signature"),
+        (backstop.sdk_re, "calls another payment provider's SDK"),
+        (backstop.host_re, "calls another payment provider's API"),
+    ]
+    if lower_path.endswith(".py"):
+        checks.append((backstop.python_import_re, "imports another payment provider's SDK"))
+    if lower_path.endswith(_JS_SOURCE_SUFFIXES):
+        checks.append((backstop.js_import_re, "imports another payment provider's SDK"))
+    findings = [message for pattern, message in checks if pattern is not None and pattern.search(content)]
+    dependencies = _payment_dependencies(path, content, backstop)
+    if dependencies:
+        findings.append(f"depends on another payment provider's SDK {dependencies}")
+    return findings
+
+
 def _scan_payment_provider_leaks(files_map: dict[str, str]) -> list[str]:
     """Reject non-MozaiksPay payment integrations and code in any generated bundle.
 
-    The declared rule (integration category, services/adapters/payments/) holds
-    whether the connector is managed or bring-your-own-key and whichever packs
-    are selected. The catalog backstop then matches only precise identifiers of
-    other processors. See the pattern notes above for what cannot be detected.
+    Declared rules hold in every bundle, managed or bring-your-own-key: each
+    integration declares a valid category, a payments integration is
+    MozaiksPay, and nothing lives under services/adapters/payments/. Strong
+    catalog evidence (SDK imports and packages, API hosts, credential env
+    prefixes, webhook signature headers, SDK calls) is rejected everywhere.
+    Names alone (a client or adapter file or webhook route named for a
+    processor) count only with strong evidence in that file or when a
+    payments-declared integration names that processor. See the pattern notes
+    above for what cannot be detected.
     """
     backstop = _payment_backstop()
     requirements, errors = _load_integration_requirements(files_map)
     errors.extend(_payment_requirement_errors(requirements, backstop))
+    declared_processors = _payments_declared_provider_ids(requirements, backstop)
     normalized_files = _normalized_files_map(files_map)
     for path, content in sorted(normalized_files.items()):
-        reason = _payment_provider_path_reason(path, backstop)
-        if reason:
-            errors.append(f"{path}: {reason}. {_MOZAIKSPAY_ONLY}")
+        if _is_payments_adapter_path(path):
+            errors.append(f"{path}: is an app-owned payment adapter (services/adapters/payments/). {_MOZAIKSPAY_ONLY}")
         if not isinstance(content, str):
             continue
-        dependencies = _payment_dependencies(path, content, backstop)
-        if dependencies:
-            errors.append(f"{path}: depends on another payment provider's SDK {dependencies}. {_MOZAIKSPAY_ONLY}")
-        lower_path = path.lower()
-        checks: list[tuple[re.Pattern[str] | None, str]] = [
-            (backstop.env_re, "declares another payment provider's credential handles"),
-            (backstop.route_re, "declares another payment provider's webhook or checkout route"),
-            (backstop.header_re, "verifies another payment provider's webhook signature"),
-            (backstop.sdk_re, "calls another payment provider's SDK"),
-            (backstop.host_re, "calls another payment provider's API"),
-        ]
-        if lower_path.endswith(".py"):
-            checks.append((backstop.python_import_re, "imports another payment provider's SDK"))
-        if lower_path.endswith(_JS_SOURCE_SUFFIXES):
-            checks.append((backstop.js_import_re, "imports another payment provider's SDK"))
-        for pattern, message in checks:
-            if pattern is not None and pattern.search(content):
-                errors.append(f"{path}: {message}. {_MOZAIKSPAY_ONLY}")
+        evidence = _payment_code_evidence(path, content, backstop)
+        errors.extend(f"{path}: {finding}. {_MOZAIKSPAY_ONLY}" for finding in evidence)
+        named_for = _processor_named_service_file(path, backstop)
+        if named_for and (evidence or named_for in declared_processors):
+            errors.append(f"{path}: is another payment provider's client or adapter. {_MOZAIKSPAY_ONLY}")
+        if backstop.route_re is not None and backstop.route_re.search(content) and (evidence or declared_processors):
+            errors.append(f"{path}: declares another payment provider's webhook or checkout route. {_MOZAIKSPAY_ONLY}")
     return errors
 
 

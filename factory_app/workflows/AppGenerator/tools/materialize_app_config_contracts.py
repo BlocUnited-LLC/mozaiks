@@ -11,10 +11,10 @@ from mozaiksai.core.runtime.app.subscriptions_loader import SubscriptionsConfig
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.connector_request import (
     collect_integration_needs,
-    normalize_integration_category,
 )
 from mozaiksai.core.workflow.generator_support.connector_setup import (
     normalize_setup_lanes,
+    require_integration_category,
     safe_managed_default,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
@@ -121,10 +121,11 @@ def _materialize_integrations_yaml(*, app_id: str, context_variables: Any) -> st
         safe_default = safe_managed_default(managed_default)
         if safe_default:
             requirement["managed_default"] = _safe_dict(safe_default)
-        category = normalize_integration_category(need.get("category"))
-        if category:
-            # Declared purpose; bundle validation allows only MozaiksPay for payments.
-            requirement["category"] = category
+        # Declared purpose, required (IntegrationCategoryError, INTEGRATION_CATEGORY_REQUIRED);
+        # bundle validation allows only MozaiksPay for payments.
+        requirement["category"] = require_integration_category(
+            need.get("category"), label=requirement["integration_id"]
+        )
         requirements.append(requirement)
 
     payload = {
