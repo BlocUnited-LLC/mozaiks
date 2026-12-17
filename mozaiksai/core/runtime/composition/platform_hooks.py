@@ -800,6 +800,10 @@ class PlatformHookRegistry:
         return bool(self._chat_input_authority_hooks)
 
     @property
+    def has_module_scope_resolver(self) -> bool:
+        return bool(self._module_scope_resolver_hooks)
+
+    @property
     def has_notification_scope_resolver(self) -> bool:
         return bool(self._notification_scope_resolver_hooks)
 

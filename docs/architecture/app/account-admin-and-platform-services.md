@@ -212,6 +212,8 @@ define the canonical subscription model.
 - module contracts use `contracts/notifications.yaml` to declare what should
   happen when named events occur
 - optional Python hooks determine audiences, rendering, or delivery details
+- [Subscriber notices](subscriber-price-notices.md) go to the customer in
+  the generated app and open a separate, authenticated billing review
 
 AI can personalize content on top of a notification system. It should not be
 the thing that makes the notification system exist.

@@ -1913,6 +1913,10 @@ async def _ensure_account_profile(
             },
             "$set": {
                 "email": principal.email,
+                "email_verified": bool(
+                    principal.is_authenticated and principal.email_verified
+                    and principal.user_id == user_id and app_id == (principal.app_id or _resolve_default_app_id())
+                ),
                 "name": principal.name,
                 "username": username,
                 "roles": list(principal.roles or []),
