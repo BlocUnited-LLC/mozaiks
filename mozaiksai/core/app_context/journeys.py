@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Collection
 from pathlib import Path
@@ -18,6 +20,7 @@ from pydantic import (
 
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_sources
 
+from ._form_impact import form_impact
 from .context_graph import is_route_manifest
 from .health import ContextGraphHealthReport
 from .impact_analysis import analyze_impact, build_graph_snapshot_identity
@@ -110,6 +113,12 @@ class AppJourneyCatalog(BaseModel):
         """Apply the same size and schema checks to bundle and filesystem input."""
         _check_catalog_size(content)
         return cls.model_validate_json(content)
+
+    @property
+    def catalog_sha256(self) -> str:
+        """Hash normalized rows, including defaults, independent of file formatting."""
+        encoded = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
 
     def to_document(self) -> str:
         """Produce a portable UTF-8 catalog within the loader's byte budget."""
@@ -233,6 +242,39 @@ def _current(graph: AppContextGraph) -> bool:
         and all(node.stale_status == AppContextStaleStatus.CURRENT for node in graph.nodes)
         and all(edge.stale_status == AppContextStaleStatus.CURRENT for edge in graph.edges)
     )
+
+
+ObservedAction = Annotated[str, StringConstraints(max_length=512, pattern=r"^/api/modules/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")]
+
+
+class JourneyActionCoverage(BaseModel):
+    """Trusted observer input for one baseline, never supplied by the generated app.
+
+    Each journey must run in isolation. Include actions from the whole UI flow,
+    excluding fixture and observer requests. Include every form inspected or
+    used, even without a submission. Never collect bodies, field values or headers.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    artifact_version_id: str
+    graph_digest: str
+    catalog_sha256: str
+    independent: bool = Field(strict=True)
+    passing_journey_ids: tuple[JourneyId, ...] = Field(max_length=512)
+    action_paths_by_journey: dict[JourneyId, Annotated[tuple[ObservedAction, ...], Field(max_length=128)]] = Field(max_length=512)
+    form_section_ids_by_journey: dict[JourneyId, Annotated[tuple[NodeId, ...], Field(max_length=128)]] = Field(max_length=512)
+
+    def matches(self, catalog: AppJourneyCatalog, version: str, digest: str) -> bool:
+        ids = {row.journey_id for row in catalog.journeys}
+        return (
+            self.independent and self.app_id == catalog.app_id
+            and self.artifact_version_id == version and self.graph_digest == digest
+            and self.catalog_sha256 == catalog.catalog_sha256
+            and len(self.passing_journey_ids) == len(ids) and set(self.passing_journey_ids) == ids
+            and self.action_paths_by_journey.keys() == ids == self.form_section_ids_by_journey.keys()
+        )
 
 
 class JourneyImpactMatch(BaseModel):
@@ -394,12 +436,63 @@ def _journey_matches(
     return matches, None
 
 
+def _scope_form_matches(
+    catalog: AppJourneyCatalog, baseline: AppContextIndex, candidate: AppContextIndex, path: str,
+    coverage: JourneyActionCoverage, matches: dict[str, list[JourneyImpactMatch]],
+) -> None:
+    """Refine only direct page matches with complete, independently observed calls."""
+    form = form_impact(baseline, candidate, path)
+    if not form:
+        return
+    actions = coverage.action_paths_by_journey
+    sections = coverage.form_section_ids_by_journey
+    pages = [
+        node.node_id for node in candidate.app_context_graph.nodes
+        if node.node_type == GraphNodeType.PAGE and node.metadata.get("path") == path
+    ]
+    if len(pages) != 1:
+        return
+    page = pages[0]
+    bindings = journey_page_bindings(candidate)
+    eligible = {
+        row.journey_id for row in catalog.journeys
+        if row.journey_id in matches and row.graph_node_ids == (page,)
+        and (not row.start_route or bindings.get(row.start_route) == page)
+    }
+    # A journey may reach this form from another page. Positive evidence
+    # still applies when direct page coverage cannot justify any exclusions.
+    can_exclude = (
+        any(form.endpoint in actions[j] and form.section_id in sections[j] for j in eligible)
+        and all(
+            actions[j] and form.page_actions.issuperset(actions[j]) and form.page_forms.issuperset(sections[j])
+            for j in eligible
+        )
+    )
+    for row in catalog.journeys:
+        key = row.journey_id
+        if not row.graph_node_ids:
+            continue
+        if form.endpoint in actions[key] or form.action_node_id in row.graph_node_ids:
+            matches[key] = [JourneyImpactMatch(
+                changed_path=path, matched_node_id=form.action_node_id,
+                relationships=(GraphEdgeType.GENERATED_FROM, GraphEdgeType.CALLS),
+            )]
+        elif form.section_id in sections[key]:
+            matches.setdefault(key, [JourneyImpactMatch(
+                changed_path=path, matched_node_id=page, relationships=(GraphEdgeType.GENERATED_FROM,),
+            )])
+        elif can_exclude and key in eligible:
+            del matches[key]
+
+
 def report_journey_impact(
     catalog: AppJourneyCatalog, *, candidate: AppContextIndex, baseline: AppContextIndex | None = None,
+    baseline_coverage: JourneyActionCoverage | None = None,
 ) -> AppJourneyImpactReport:
     """Explain a real source diff without mutating the catalog or scheduling checks.
 
     An exact start route adds evidence. It cannot narrow an always-run journey.
+    Only pass baseline_coverage from a trusted, complete independent browser run.
     Use the original scan for comparison, since redaction can hide a change.
     """
     graph = candidate.app_context_graph
@@ -430,6 +523,9 @@ def report_journey_impact(
         matches, warning = _journey_matches(catalog, graph, identity, changes, routes)
         if warning:
             warnings.append(warning)
+        elif (len(changes) == 1 and baseline is not None and baseline_digest and baseline_coverage
+              and baseline_coverage.matches(catalog, baseline.artifact_version_id, baseline_digest)):
+            _scope_form_matches(catalog, baseline, candidate, changes[0], baseline_coverage, matches)
 
     rows: list[JourneyImpact] = []
     for journey in catalog.journeys:

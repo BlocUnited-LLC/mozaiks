@@ -1273,17 +1273,22 @@ def _add_page_module_calls(
             manifests[(root, module)].append(path)
 
     for path, context in files.items():
-        calls: dict[str, set[str]] = defaultdict(set)
-        for module, action in context.structured_metadata.get("page_module_endpoints", []):
+        calls: dict[str, dict[str, list[str]]] = defaultdict(dict)
+        for location, module, action in context.structured_metadata.get("page_module_endpoints", []):
             root = path.removesuffix(_contract_path(path))
             target = f"{root}modules/{module}/module.yaml"
             if manifests[(root, module)] != [target]:
                 continue
             if files[target].structured_metadata.get("declared_action_ids", ()).count(action) == 1:
-                calls[target].add(action)
+                calls[target].setdefault(action, []).append(location)
         for target, actions in calls.items():
-            graph.add_edge(file_nodes[path], file_nodes[target], GraphEdgeType.CALLS,
-                           metadata={"source_path": path, "resolved": True, "action_ids": sorted(actions)})
+            graph.add_edge(
+                file_nodes[path], file_nodes[target], GraphEdgeType.CALLS,
+                metadata={
+                    "source_path": path, "resolved": True, "action_ids": sorted(actions),
+                    "action_locations": actions,
+                },
+            )
 
 
 def _add_workflow_reaction_references(
@@ -1385,7 +1390,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
             else:
                 metadata["schema_name"] = schema_name
                 metadata["route_path"] = page.route
-                metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
+                metadata["page_module_endpoints"] = sorted(iter_page_module_endpoints(page))
     else:
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
     return {key: value for key, value in metadata.items() if value not in (None, "", [])}
