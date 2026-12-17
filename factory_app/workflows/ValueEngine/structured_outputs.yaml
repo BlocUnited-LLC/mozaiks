@@ -166,6 +166,29 @@ models:
         type: str
         description: Short reasoning from the concept and research context.
 
+  Comparison:
+    type: model
+    description: >
+      One fair comparison for the same user's task. Use four distinct statements.
+      A proposed advantage is a hypothesis until a fair test supports it.
+    fields:
+      current_approach:
+        type: str
+        description: The strongest existing way to do the job, including the current app or a manual workaround.
+      limitation:
+        type: str
+        description: Where that approach may fall short for this user, or why there is no demonstrated gap.
+      proposed_difference:
+        type: str
+        description: What the user could do differently, or what to reuse if an existing solution is equivalent.
+      outcome_measure:
+        type: str
+        description: One observable outcome with the same unit and task for both approaches.
+      basis:
+        type: literal
+        values: [hypothesis, owner_report, app_context]
+        description: Source of the baseline and limitation. Use hypothesis for any unverified premise.
+
   ValidationPlan:
     type: model
     description: One proposed owner-run test of the main uncertainty. Observations are recorded separately.
@@ -205,6 +228,9 @@ models:
       target_user:
         type: str
         description: Primary target user persona (single sentence).
+      comparison:
+        type: Comparison
+        description: What this app might let this person do that their strongest current option cannot.
       validation_plan:
         type: ValidationPlan
         description: Proposed test of the problem and the value this concept offers the target user.
@@ -227,7 +253,7 @@ models:
       unique_differentiators:
         type: optional_list
         items: str
-        description: What makes this concept unique vs competitors.
+        description: Supported differences for this task. Use an empty list if no advantage has been established.
       brand_intent:
         type: union
         variants:

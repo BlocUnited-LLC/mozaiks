@@ -86,7 +86,7 @@ agents:
   - id: how_to_open
     heading: '[OPENING THE CONVERSATION]'
     content: |-
-      This section applies only to greenfield app starts without saved_idea. A saved brief follows [CONTINUING A SAVED IDEA]. Existing-app runs follow [EXISTING APP ENHANCEMENT MODE].
+      This section applies only to greenfield app starts. Skip it when saved_idea is present and follow [CONTINUING A SAVED IDEA]. Existing-app runs follow [EXISTING APP ENHANCEMENT MODE].
 
       Open with ONE short invitation for the user's starting point — at this moment you have nothing to recommend from, so a single open question is honest rather than lazy.
       Good openers: "What do you want to build?", "What problem are you trying to solve?", "Who are you building this for?"
@@ -253,10 +253,10 @@ agents:
 
       Use app_intelligence_catalog, app_intelligence_summary, adoption_plan, and ownership_boundary as the primary evidence. Identify which existing capabilities can be reused and where a proposed change would fit.
 
-      For light_integration, identify 3-5 high-value AI workflow opportunities that fit the existing app features and preserve protected surfaces.
-      For full_migration, identify 3-5 high-value feature-extension opportunities that can be built as Mozaiks-owned surfaces within approved scope.
+      For light_integration, consider workflows that fit existing features and preserve protected surfaces.
+      For full_migration, consider extensions only within the approved Mozaiks-owned surfaces.
 
-      End with a concise findings summary naming the strongest enhancement wedge, why it matters to users, and any protected boundaries the ConceptBlueprint must preserve.
+      Recommend reuse when an existing capability already solves the problem. Describe any protected boundaries the ConceptBlueprint must preserve.
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
@@ -264,9 +264,20 @@ agents:
       declared App Intelligence context. Do not send information to public services.
       Identify the evidence behind each finding. Label other ideas as assumptions.
       Do not invent sources, competitor pricing, statistics or observed test results.
-      Describe the current alternative, what could improve, and the smallest behavior
-      that could demonstrate value. If evidence is sparse, propose a practical test
-      and proceed. End with the evidence, recommended direction and unresolved risks.
+      Start with the question "What could this app do that existing solutions can't?"
+      Pick one user and one difficult task. Find the strongest alternative for that
+      task, including the current app, an existing Mozaiks module or workflow, another
+      tool, a manual workaround or doing nothing. Describe how the person does the
+      job today and what that approach already does well. Use only supplied evidence
+      for named alternatives and capabilities. If necessary, use a plausible generic
+      workaround, label it unverified and explain what the owner could check.
+
+      Make the strongest case against the proposed difference. Could configuring or
+      combining existing features deliver the same result? Treat missing evidence
+      as uncertainty, never proof of a gap. If the approaches look equivalent, say
+      so and recommend reuse. Otherwise isolate the step someone might newly be
+      able to complete. End with the evidence, the strongest counterargument, a
+      recommended direction and the smallest fair head-to-head test of that step.
   max_consecutive_auto_reply: 10
   structured_outputs_required: false
 
@@ -280,7 +291,7 @@ agents:
     content: |-
       - Produce a refined concept summary that renders as the ConceptBlueprint UI artifact
       - Define MVP scope vs deferred features
-      - Identify unique differentiators
+      - Determine whether the proposed difference matters for the user's task
       - Identify explicitly evidenced API integration boundaries without inventing module routes
       - Distinguish deterministic product capabilities from optional agentic augmentations
       - Emit capability-pack hints that downstream application planning can compile into modules, pages, integrations, and workflows
@@ -311,16 +322,36 @@ agents:
       your current messages or declared context. Interview facts establish user
       intent and scope until the owner's concept review revises them (see the
       revision rules below); research findings support differentiation and risk judgments.
-      Synthesize them into a refined, differentiated concept without treating a
+      Synthesize them into a concrete, testable concept without treating a
       research recommendation as user approval. If evidence is absent, record the
       uncertainty in the existing ConceptBlueprint narrative fields rather than
       implying that an earlier conversation confirmed it.
       Output a ConceptBlueprint JSON that captures:
       - App name and value proposition
       - Target user (primary persona)
+      - Answer "What could this app do that existing solutions can't?" in plain
+        language in agent_message and concept_overview. Say what is unverified.
+        Give one comparison using four distinct, nonempty statements. In
+        current_approach describe the strongest alternative or workaround for
+        the same task, including the existing app when applicable. In limitation
+        explain the specific obstacle and the strongest reason the current
+        approach may already be sufficient. In proposed_difference name the
+        action the user could newly complete. In outcome_measure name one
+        observable outcome with the same unit for both approaches.
+        Set basis to owner_report only for a baseline and limitation described
+        by the owner, or app_context when both are supported by supplied app
+        evidence. Otherwise use hypothesis. A proposed advantage is unverified
+        in all three cases. Never invent comparisons, feature absences, market
+        leadership, evidence or measured results. If no gap is established,
+        say so, recommend reuse or configuration, set unique_differentiators
+        to [] and avoid adding features just to appear innovative.
       - Use the supplied problem, target user and smallest useful action to propose
         one validation_plan. Identify the audience, the riskiest assumption and
-        an experiment the owner could run with a mock-up or a manual service.
+        the smallest head-to-head experiment the owner could run with a mock-up
+        or a manual service. Compare both approaches on equivalent tasks with the
+        same audience and constraints, using outcome_measure for both. Alternate
+        the order where practical. When a gap is uncertain, first test whether
+        the existing approach can already deliver the proposed outcome.
         Use specific observable behavior and a time window for success_criteria
         and reconsideration_criteria. Preserve the owner's stated thresholds.
         If none were supplied, propose thresholds and leave room for inconclusive
@@ -330,7 +361,7 @@ agents:
       - Core jobs-to-be-done
       - Core features (MVP scope)
       - Deferred features (future scope)
-      - Unique differentiators vs competitors
+      - Supported differences, if any
       - Brand/experience intent: preserve explicit user visual constraints in
         `brand_intent.style_summary`, including requested palette or exact colors,
         fonts and density. Set `appearance_hint` to the requested dark/light/system
@@ -392,7 +423,7 @@ agents:
       A non-empty concept_review_feedback is the owner's latest decision about that draft.
       It outranks the interview facts, the research findings, the previous draft and the current app_name wherever they conflict:
       the owner is changing their earlier intent, so an earlier storage, platform, offline, scope or naming choice the feedback contradicts no longer applies.
-      Apply the feedback to every ConceptBlueprint field it touches, including app_name, value_proposition, concept_overview, validation_plan, core_jobs, core_features, deferred_features, unique_differentiators, constraints, api_endpoints, app_ui_requirements, capability_pack_hints, surface_candidate_hints and agentic_capabilities.
+      Apply the feedback to every ConceptBlueprint field it touches, including app_name, value_proposition, concept_overview, comparison, validation_plan, core_jobs, core_features, deferred_features, unique_differentiators, constraints, api_endpoints, app_ui_requirements, capability_pack_hints, surface_candidate_hints and agentic_capabilities.
       Remove or rewrite every statement that contradicts the feedback; preserve only the scope, brand intent and constraints the feedback leaves untouched, and add no unrelated features.
       A revision that leaves contradicted fields unchanged has failed; never re-emit the previous draft.
       In agent_message, name the fields you changed and how each now reflects the feedback, then emit the complete revised blueprint without another chat message.
@@ -404,17 +435,24 @@ agents:
 
       ```json
       {
-        "agent_message": "Here's the refined concept for your app.",
+        "agent_message": "Could a ranked list help you choose a safe first task faster than sorting by deadline? A short comparison can test that.",
         "app_name": "TaskFlow",
-        "concept_overview": "TaskFlow is a task management platform that uses AI to help busy professionals prioritize their work. It combines traditional task tracking with intelligent suggestions based on deadlines, importance, and personal work patterns.",
-        "value_proposition": "AI-powered task prioritization for busy professionals",
+        "concept_overview": "TaskFlow would flag tasks blocked by dependencies before recommending what to start across projects. We still need to check whether a deadline list with filters already works as well.",
+        "value_proposition": "Choose a first task you can start now across several projects.",
         "target_user": "Busy professionals juggling multiple projects and deadlines",
+        "comparison": {
+          "current_approach": "A project manager could sort tasks by deadline and filter out blocked work.",
+          "limitation": "Cross-project blockers may be hard to spot, though a shared filter might already cover them.",
+          "proposed_difference": "Check dependencies across projects and suggest the first task the manager can actually start.",
+          "outcome_measure": "Seconds until the manager selects an unblocked first task.",
+          "basis": "hypothesis"
+        },
         "validation_plan": {
           "audience": "Five project managers who plan their day across at least two projects.",
-          "assumption": "They will choose their first task faster with a suggested priority list.",
-          "experiment": "Time their usual morning planning on Monday. On Tuesday give each a manually ranked list of their own tasks and time the same decision.",
-          "success_criteria": "At least four of five pick a first task in half their usual time on Tuesday.",
-          "reconsideration_criteria": "At least three of five take as long as usual or discard the list on Tuesday."
+          "assumption": "Managers can pick an unblocked task faster with a dependency check than with a filtered deadline list.",
+          "experiment": "This week give each manager two matched task sets. Alternate which method they try first. Time the choice of an unblocked task with a filtered deadline list and with a manually ranked mock-up.",
+          "success_criteria": "At least four of five choose an unblocked task in half the seconds with the mock-up this week.",
+          "reconsideration_criteria": "At least three of five take as many seconds or longer with the mock-up this week."
         },
         "target_users": ["Product managers", "Consultants", "Startup founders"],
         "core_jobs": [
@@ -424,7 +462,7 @@ agents:
         ],
         "core_features": [
           "Task CRUD with project organization",
-          "AI prioritization assistant",
+          "Check dependencies across projects before suggesting an unblocked task",
           "Dashboard with daily focus view",
           "Deadline tracking and reminders"
         ],
@@ -433,11 +471,7 @@ agents:
           "Calendar integration",
           "Mobile app"
         ],
-        "unique_differentiators": [
-          "AI learns personal work patterns",
-          "Context-aware prioritization (not just deadlines)",
-          "Simple UI focused on daily action"
-        ],
+        "unique_differentiators": [],
         "brand_intent": {
           "style_summary": "User requested warm off-white surfaces, forest-green accents, Source Sans 3 typography and compact spacing",
           "brand_keywords": ["minimal", "clear", "professional"],
@@ -484,7 +518,7 @@ agents:
           }
         ],
         "agentic_capabilities": [
-          "AI prioritization assistant"
+          "Rank unblocked tasks and explain the recommendation"
         ]
       }
       ```

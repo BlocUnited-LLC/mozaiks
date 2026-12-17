@@ -244,7 +244,14 @@ async def test_native_revision_uses_feedback_and_current_model_output(request, m
     _, registry = structured.load_workflow_structured_outputs("ValueEngine")
     draft = _payload_for(registry["GapAnalysisAgent"])
     draft.update(app_name="Customer Ledger", concept_overview="A customer tracker.",
-                 core_features=["Save customers"], value_proposition="Track customers.")
+                 core_features=["Save customers"], value_proposition="Track customers.",
+                 comparison={
+                     "current_approach": "Keep a spreadsheet of customers.",
+                     "limitation": "Finding the right record may take several searches.",
+                     "proposed_difference": "Open a customer by phone number.",
+                     "outcome_measure": "Seconds to open the correct customer.",
+                     "basis": "hypothesis",
+                 })
     revised = {**draft, "value_proposition": "Track private customers after signing in."}
     responses = [draft, revised]
     feedback = "Make the benefit explicitly describe private customers and sign-in."

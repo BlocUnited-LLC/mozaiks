@@ -4,6 +4,7 @@ import logging
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
+from unicodedata import normalize
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, model_validator
@@ -18,6 +19,23 @@ from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.ui_tools import use_ui_tool
+
+
+def validate_comparison(comparison: Any) -> None:
+    """Require a complete comparison without inferring that its claims are true."""
+    statements = ("current_approach", "limitation", "proposed_difference", "outcome_measure")
+    if (not isinstance(comparison, dict) or set(comparison) != {*statements, "basis"}
+            or comparison["basis"] not in ("hypothesis", "owner_report", "app_context")):
+        raise ValueError("A comparison needs four statements and their basis")
+    seen = set()
+    for key in statements:
+        value = comparison[key]
+        if not isinstance(value, str):
+            raise ValueError("Each comparison statement must be text")
+        text = " ".join(normalize("NFKC", value).casefold().split()).rstrip(".!?")
+        if not text or text in seen:
+            raise ValueError("Use four distinct, nonempty comparison statements")
+        seen.add(text)
 
 
 class ConceptReviewResponse(BaseModel):
@@ -94,6 +112,7 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "app_id": str(app_id),
         "app_name": app_name,
         "concept_overview": concept_overview,
+        "comparison": blueprint.get("comparison"),
         "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
@@ -144,6 +163,12 @@ async def save_value_manifest(
             "error": "ConceptBlueprint.app_name must be a specific product name before the app registry can be named.",
         }
     value_proposition = structured_output.get("value_proposition", "")
+    comparison = structured_output.get("comparison")
+    if "comparison" in structured_output:
+        try:
+            validate_comparison(comparison)
+        except ValueError as exc:
+            return {"success": False, "outcome": "blocked", "error": str(exc)}
     validation_plan = structured_output.get("validation_plan")
     if "validation_plan" in structured_output:
         try:
@@ -177,6 +202,7 @@ async def save_value_manifest(
         "app_id": str(app_id),
         "app_name": app_name,
         "value_proposition": value_proposition,
+        "comparison": comparison,
         "validation_plan": validation_plan,
         "concept_overview": concept_overview,
         "target_user": target_user,
@@ -239,6 +265,7 @@ async def save_value_manifest(
         "blueprint": {
             "app_name": app_name,
             "value_proposition": value_proposition,
+            "comparison": comparison,
             "validation_plan": validation_plan,
             "core_jobs": core_jobs,
             "target_user": target_user,
