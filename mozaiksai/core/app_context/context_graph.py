@@ -26,6 +26,7 @@ from mozaiksai.core.runtime.app.page_schema import (
     iter_page_module_endpoints,
     validate_page_schema,
 )
+from mozaiksai.core.runtime.app.paths import page_schema_name
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 from ._source_syntax import (
@@ -773,12 +774,23 @@ def _add_structural_nodes(
 
     if contract_path.startswith("ui/pages/"):
         page_id = str(file_context.structured_metadata.get("page_id") or PurePosixPath(path).stem)
-        node_id = owner_node_by_key.setdefault(f"page:{path}", f"page:{_stable_token(path)}")
+        route_path = file_context.structured_metadata.get("route_path")
+        schema = file_context.structured_metadata.get("schema_name")
+        # A validated schema is the same page in an export and in a workspace
+        # rooted above app/. Its file node still identifies the exact scan path.
+        node_id = owner_node_by_key.setdefault(f"page:{path}", _stable_id("page", contract_path if schema else path))
+        if schema:
+            # Multiple source files for one schema cannot prove which file is served.
+            key = f"schema:{schema}"
+            owner_node_by_key[key] = node_id if key not in owner_node_by_key else ""
         graph.add_node(
             node_id,
             GraphNodeType.PAGE,
             label=page_id,
-            metadata={"page_id": page_id, "path": path, "source_path": path},
+            metadata={
+                "page_id": page_id, "path": path, "source_path": path,
+                "route_path": route_path,
+            },
         )
         graph.add_edge("app", node_id, GraphEdgeType.CONTAINS, metadata={"source_path": path})
         graph.add_edge(node_id, file_node_id, GraphEdgeType.GENERATED_FROM, metadata={"source_path": path})
@@ -855,11 +867,19 @@ def _add_structural_nodes(
             if not route_path:
                 continue
             route_node_id = _stable_id("route", route_path)
+            page_id = str(route.get("page_id") or "").strip()
+            # SchemaPage resolves by schema file name, even at an alternate URL.
+            key = f"schema:{page_id}" if route.get("schema_page") else f"page:{page_id}"
+            page_node_id = owner_node_by_key.get(key)
+            unresolved = route.get("schema_page") and not page_node_id
             graph.add_node(
                 route_node_id,
                 GraphNodeType.ROUTE,
                 label=route_path,
-                metadata={"route_path": route_path, "source_path": path, "authority": "authoritative"},
+                metadata={
+                    "route_path": route_path, "source_path": path, "authority": "authoritative",
+                    "unresolved_schema": True if unresolved else None,
+                },
             )
             graph.add_edge(
                 node_id,
@@ -867,9 +887,8 @@ def _add_structural_nodes(
                 GraphEdgeType.DECLARES,
                 metadata={"source_path": path, "relationship": "route_manifest_declares_route", "authority": "authoritative"},
             )
-            page_id = str(route.get("page_id") or "").strip()
-            if page_id:
-                page_node_id = owner_node_by_key.get(f"page:{page_id}") or _stable_id("page", page_id)
+            if page_id and not unresolved:
+                page_node_id = page_node_id or _stable_id("page", page_id)
                 graph.add_node(
                     page_node_id,
                     GraphNodeType.PAGE,
@@ -1349,7 +1368,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         metadata["tool_names"] = _extract_tool_names(data.get("tools"))
     elif contract_path == ".mozaiks/pack_provenance.json":
         metadata["pack_outputs"] = _extract_pack_outputs(data)
-    elif contract_path == "ui/route_manifest.json":
+    elif is_route_manifest(path):
         metadata["route_entries"] = _extract_route_entries(data)
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
     elif contract_path.startswith("ui/pages/"):
@@ -1357,14 +1376,15 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         metadata["module_ids"] = _extract_module_refs(data)
         metadata["action_refs"] = _extract_action_refs(data)
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
-        flat = len(parts) == 3 and path.lower().endswith((".yaml", ".yml"))
-        nested = len(parts) == 4 and parts[-1] in {"page.yaml", "page.yml"}
-        if flat or nested:
+        schema_name = page_schema_name(contract_path)
+        if schema_name:
             try:
-                page = validate_page_schema(data, expected_name=PurePosixPath(parts[2]).stem if flat else parts[2])
+                page = validate_page_schema(data, expected_name=schema_name)
             except PageSchemaValidationError:
                 pass  # Generic graph inspection can also encounter incomplete page documents.
             else:
+                metadata["schema_name"] = schema_name
+                metadata["route_path"] = page.route
                 metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
     else:
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
@@ -1446,8 +1466,9 @@ def _extract_reactions(data: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _extract_route_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_routes = data.get("routes")
-    if isinstance(raw_routes, dict):
+    # Generated apps declare pages. Imported route maps can also use routes.
+    raw_routes = data.get("pages", data.get("routes"))
+    if isinstance(raw_routes, dict) and "pages" not in data:
         iterable = [{"path": key, **(value if isinstance(value, dict) else {})} for key, value in raw_routes.items()]
     elif isinstance(raw_routes, list):
         iterable = raw_routes
@@ -1460,11 +1481,17 @@ def _extract_route_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
         route_path = _first_text(item, "path", "route", "route_path", "href")
         if not route_path:
             continue
+        schema_page = item.get("component") == "SchemaPage"
         entry: dict[str, Any] = {
             "route_path": route_path,
-            "page_id": _first_text(item, "page", "page_id", "pageId", "component"),
+            "page_id": (
+                _first_text(item, "schema", "page", "name") if schema_page
+                else _first_text(item, "page", "page_id", "pageId", "component")
+            ),
             "action_refs": _extract_action_refs(item),
         }
+        if schema_page:
+            entry["schema_page"] = True
         if entry not in out:
             out.append(entry)
     return out
@@ -1753,6 +1780,10 @@ def _safe_file_map(file_map: dict[str, str]) -> dict[str, str]:
 
 def _contract_path(path: str) -> str:
     return path[4:] if path.startswith("app/") else path
+
+
+def is_route_manifest(path: str) -> bool:
+    return _contract_path(path) == "ui/route_manifest.json"
 
 
 def _language_for_path(path: str) -> str:

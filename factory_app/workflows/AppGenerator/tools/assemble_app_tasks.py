@@ -12,6 +12,7 @@ from factory_app.workflows._shared.pack_selection import (
     reviewed_pack_read_operation,
 )
 from mozaiksai.core.runtime.app.module_loader import is_handler_method_name
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.code_files import (
     discard_pack_owned_outputs,
@@ -50,6 +51,7 @@ from mozaiksai.core.workflow.generator_support.ui_registry_composition import (
     compose_ui_registry,
 )
 
+from .app_journey_catalog import bind_generated_journeys
 from .assembly_phase import assemble_features
 from .code_file_utils import (
     ADMITTED_OVERLAY_OWNER,
@@ -459,6 +461,7 @@ def _apply_app_config_contracts(
     app_build_plan: Any,
     context_variables: Any,
     baseline_files: dict[str, str] | None = None,
+    generated_catalog: str | None = None,
 ) -> list[dict[str, str]]:
     file_map = {str(f["filename"]): str(f["content"]) for f in code_files if f.get("filename")}
     app_manifest = None
@@ -499,6 +502,14 @@ def _apply_app_config_contracts(
         context_variables=context_variables,
     ):
         file_map[str(file["filename"])] = str(file["content"])
+    if generated_catalog is not None and file_map.get(APP_JOURNEY_CATALOG_PATH) == generated_catalog:
+        file_map[APP_JOURNEY_CATALOG_PATH] = bind_generated_journeys(
+            generated_catalog, app_id=app_id, files=file_map,
+            previous=(
+                (baseline_files or {}).get(APP_JOURNEY_CATALOG_PATH)
+                if revision_baseline_required(context_variables) else None
+            ),
+        )
     return [{"filename": path, "content": content} for path, content in sorted(file_map.items())]
 
 
@@ -631,10 +642,17 @@ async def _assemble_app_tasks(
     # The accumulated repair overlay is the newest admitted app layer.
     ui_contributions: list[dict[str, Any]] = []
     task_files: list[tuple[str, dict[str, str]]] = []
+    generated_catalog = None
     overlay_files: dict[str, str] = {}
     superseded = repair_superseded_roots(context_variables) if context_variables is not None else {}
     for output, (owner, baseline) in zip(feature_outputs, ui_source_owners, strict=True):
         files = extract_code_file_entries_from_payload(output, build_timestamp=build_timestamp)
+        if owner == "app:compiled_schema" or (
+            owner.startswith("task:") and output.get("_page_materialization_source") == "app_schema_output"
+        ):
+            for item in files:
+                if item["filename"] == APP_JOURNEY_CATALOG_PATH:
+                    generated_catalog = item["content"]
         if owner.startswith("task:"):
             task_files.append((owner, {item["filename"]: item["content"] for item in files}))
         if owner == _ADMITTED_OVERLAY_OWNER:
@@ -766,6 +784,7 @@ async def _assemble_app_tasks(
         app_build_plan=app_build_plan,
         context_variables=context_variables,
         baseline_files=verified_source,
+        generated_catalog=None if APP_JOURNEY_CATALOG_PATH in kept_paths else generated_catalog,
     )
 
     if revision_paths and verified_source is not None:
@@ -801,10 +820,21 @@ async def _assemble_app_tasks(
                 },
             )
         context_variables.set("assembled_source", "schema_and_task_batch_outputs")
-        context_variables.set(
-            "generated_files",
-            {str(f["filename"]): str(f["content"]) for f in code_files},
-        )
+        assembled = {str(f["filename"]): str(f["content"]) for f in code_files}
+        context_variables.set("generated_files", assembled)
+        # Direct schema saves also stage an identical overlay. Keep that copy
+        # in sync so admission cannot overwrite the compiled bindings.
+        bound = assembled.get(APP_JOURNEY_CATALOG_PATH)
+        if (generated_catalog and bound and bound != generated_catalog
+                and overlay_files.get(APP_JOURNEY_CATALOG_PATH) == generated_catalog):
+            overlay = detach(context_variables.get("code_files"))
+            for i, entry in enumerate(overlay):
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("filename") or entry.get("path")
+                if name and safe_relpath(str(name)) == APP_JOURNEY_CATALOG_PATH:
+                    overlay[i] = {"filename": APP_JOURNEY_CATALOG_PATH, "content": bound}
+            context_variables.set("code_files", overlay)
 
     status_note = result.get("message") or "Assembled app task outputs into one bundle."
     if isinstance(inject_key, str) and inject_key:
