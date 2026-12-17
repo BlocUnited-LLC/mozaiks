@@ -1116,6 +1116,11 @@ def _saas_checks(client: TestClient, _files: dict[str, str], loaded: Any) -> Non
         f"ENTITLEMENT_GATE_INERT: expected 402 before fulfillment, got {denied.status_code}"
     )
     assert denied.json()["detail"]["error_code"] == "ENTITLEMENT_REQUIRED"
+    gate = denied.json()["detail"]
+    assert gate["capability_id"] and len(gate["scope_key"]) == 64
+    access_path = "/api/subscriptions/access/reports/export_report"
+    expected = {"scope_key": gate["scope_key"], "capability_id": gate["capability_id"]}
+    assert client.post(access_path, headers=headers).json() == {**expected, "granted": False}
 
     fulfillment_headers = {"x-internal-api-key": "matrix-internal-key"}
 
@@ -1137,12 +1142,14 @@ def _saas_checks(client: TestClient, _files: dict[str, str], loaded: Any) -> Non
         assert response.json()["status"] == "applied"
 
     _apply("cmd_matrix_saas_activate_1", "subscription_activated")
+    assert client.post(access_path, headers=headers).json() == {**expected, "granted": True}
     granted = client.post("/api/modules/reports/export_report", json={"params": {}}, headers=headers)
     assert granted.status_code == 200, (
         f"ENTITLEMENT_NOT_GRANTED after fulfillment: {granted.status_code} {granted.text[:200]}"
     )
 
     _apply("cmd_matrix_saas_cancel_1", "subscription_cancelled")
+    assert client.post(access_path, headers=headers).json() == {**expected, "granted": False}
     denied_again = client.post("/api/modules/reports/export_report", json={"params": {}}, headers=headers)
     assert denied_again.status_code == 402, (
         f"ENTITLEMENT_NOT_REVOKED after cancellation: {denied_again.status_code}"

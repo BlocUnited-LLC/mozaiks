@@ -198,6 +198,7 @@ class ModuleResult:
     error_code: str | None = None
     rejected_events: tuple[ModuleEventRejection, ...] = ()
     caller_reason: str | None = None
+    capability_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -488,11 +489,17 @@ class ModuleExecutor:
             result = replace(result, rejected_events=tuple(rejected_events))
         return result
 
+    async def check_access(self, request: ModuleRequest) -> ModuleResult:
+        """Check permission and plan gates only. A real dispatch still applies every policy."""
+        return await self._dispatch(request, None, [], access_only=True)
+
     async def _dispatch(
         self,
         request: ModuleRequest,
         context: ModuleContext | None,
         rejected_events: list[ModuleEventRejection],
+        *,
+        access_only: bool = False,
     ) -> ModuleResult:
         # The token guard loads runtime app contracts. Importing it while this
         # module is initialized creates a cycle when a consumer imports the
@@ -639,11 +646,15 @@ class ModuleExecutor:
                         success=False,
                         error=f"Entitlement required for {request.module}.{request.action}: {capability_id}",
                         error_code="ENTITLEMENT_REQUIRED",
+                        capability_id=capability_id,
                     )
             else:
                 entitlement_check = ModuleEntitlementCheck(checked=False, status="not_applicable")
         else:
             entitlement_check = ModuleEntitlementCheck(checked=False, status="skipped")
+
+        if access_only:
+            return ModuleResult(success=True, capability_id=entitlement_check.capability_id)
 
         dispatch_audit = replace(
             dispatch_audit,
