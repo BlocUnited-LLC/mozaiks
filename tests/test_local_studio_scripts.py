@@ -223,8 +223,9 @@ def test_validator_image_holds_exactly_the_files_of_the_commit_it_records(tmp_pa
     context = json.loads((tmp_path / "state" / "context.json").read_text(encoding="utf-8"))
     assert context["infra/docker/Dockerfile.preview"] == "FROM committed\n"
     assert "notes.local" not in context
-    assert context["mozaiksai/source_revision.py"] == (REPO_ROOT / "mozaiksai/source_revision.py").read_text(
-        encoding="utf-8").replace("\r\n", "\n")
+    # git archive writes working-tree line endings (CRLF under core.autocrlf on Windows); compare content.
+    assert context["mozaiksai/source_revision.py"].replace("\r\n", "\n") == (
+        REPO_ROOT / "mozaiksai/source_revision.py").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def test_validator_image_from_a_changed_or_unversioned_checkout_records_no_commit(tmp_path) -> None:
