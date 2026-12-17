@@ -892,6 +892,14 @@ capabilities. Extra paths, missing approved data, another worker, or a real
 capability association cannot use this correction to gain approval. Additive
 migrations remain separate capability-owned `data_migrations` tasks.
 
+On an initial build, the task batch can serialize that one approved file
+locally. Eligibility requires a matching reviewed task and owner-bound
+DesignDocs version, approved data and verified pack choices. The normal
+admission, evidence, checkpoint and recovery rules still apply. Revisions,
+migrations and custom assignments keep their worker path. Local completion
+does not imply a model-free build. Never resume an in-flight batch against
+changed workflow definitions.
+
 An approved `ui_only` surface also retains its realization kind when its ID is
 reused by a proposed capability or task. Naming that surface does not authorize
 backend module work. A task on that surface may own only approved page artifacts
