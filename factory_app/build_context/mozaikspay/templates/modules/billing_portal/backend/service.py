@@ -176,7 +176,7 @@ class BillingPortalService:
 
     async def review_subscription_change(self, ctx: Any, *, review_id: str | None = None) -> dict[str, Any]:
         if not getattr(ctx, "user_id", None) or (
-            review_id is not None and not re.fullmatch("[0-9a-f]{64}", review_id)
+            review_id is not None and (not isinstance(review_id, str) or not re.fullmatch("[0-9a-f]{64}", review_id))
         ):
             return {"success": False, "reviews": []}
         raw = await self._client(ctx).subscription_review(review_id=review_id, **_ctx_scope(ctx))
@@ -187,7 +187,8 @@ class BillingPortalService:
     ) -> dict[str, Any]:
         refused = {"success": False, "reviews": []}
         if (not review_id or type(version) is not int or version < 0
-                or action not in {"consent", "cancel", "switch"}
+                or action not in ("consent", "cancel", "switch")
+                or (plan_id is not None and (not isinstance(plan_id, str) or not plan_id.strip()))
                 or (action == "switch") != (plan_id is not None)):
             return refused
         current = await self.review_subscription_change(ctx, review_id=review_id)
@@ -198,7 +199,7 @@ class BillingPortalService:
             return refused
         decision = {"action": action, "version": version}
         if action == "switch":
-            if not plan_id or not any(plan["plan_id"] == plan_id for plan in review["alternatives"]):
+            if not any(plan["plan_id"] == plan_id for plan in review["alternatives"]):
                 return refused
             decision["plan_id"] = plan_id
         raw = await self._client(ctx).subscription_review(
@@ -276,7 +277,7 @@ class BillingPortalService:
         customer_email: str | None = None,
         **_: Any,
     ) -> dict[str, Any]:
-        if not plan_id:
+        if not isinstance(plan_id, str) or not plan_id.strip():
             return {"success": False, "error_code": "INVALID_INPUT", "detail": "plan_id is required"}
         if not _safe_https_url(success_url) or not _safe_https_url(cancel_url):
             return {
@@ -284,9 +285,12 @@ class BillingPortalService:
                 "error_code": "INVALID_INPUT",
                 "detail": "success_url and cancel_url must be https URLs",
             }
+        stale = {"success": False, "error_code": "CATALOG_CHANGED", "detail": "Review the current plan prices."}
+        if revision is not None and (type(revision) is not int or revision < 0):
+            return stale
         catalog, current = await _catalog(ctx)
-        if (revision is not None and type(revision) is not int) or (revision or 0) != current:
-            return {"success": False, "error_code": "CATALOG_CHANGED", "detail": "Review the current plan prices."}
+        if (revision or 0) != current:
+            return stale
         if not any(plan["plan_id"] == plan_id and plan.get("price") for plan in catalog.get("plans", [])):
             return {"success": False, "error_code": "PLAN_UNAVAILABLE", "detail": "Choose a current paid plan."}
         raw = await self._client(ctx).create_subscription_checkout_session(

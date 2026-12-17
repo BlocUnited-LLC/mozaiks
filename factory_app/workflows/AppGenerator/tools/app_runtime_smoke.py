@@ -2601,6 +2601,18 @@ async def _gated_params(
     return ("POST", prepared[1], prepared[0]) if prepared is not None else None
 
 
+def _entitlement_error_path(
+    run: _SmokeRun, body: Any, item: _PlanStore, plan: Any, module_name: str,
+) -> str:
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict) and detail.get("error_code") == "ENTITLEMENT_UNAVAILABLE":
+        # The gate failed before dispatch. Point repair at its store or catalog,
+        # never at a service that the runtime did not execute.
+        defect = _assignment_store_defect(run, item, plan)
+        return defect[1] if defect else "config/subscriptions.yaml"
+    return run.last_exception_path or f"modules/{module_name}/backend/service.py"
+
+
 async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
     config = run.load.subscriptions_config
     if config is None:
@@ -2632,14 +2644,18 @@ async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
                 prepared = await _gated_params(run, module, action, principal, entities)
                 if prepared is not None:
                     method, params, actor = prepared
-                    status, _body, summary = await run.call(method, module.name, action, actor, params)
+                    status, body, summary = await run.call(method, module.name, action, actor, params)
+                    detail = body.get("detail") if isinstance(body, dict) else None
+                    denied = (status == 402 and isinstance(detail, dict)
+                              and detail.get("error_code") == "ENTITLEMENT_REQUIRED"
+                              and detail.get("capability_id") == capability)
                     run.record(
-                        f"{tag}.default_plan_denied", status == 402,
+                        f"{tag}.default_plan_denied", denied,
                         f"{module.name}.{action} as a default-plan user without {capability!r}: "
-                        + ("denied with 402." if status == 402 else f"expected 402 ENTITLEMENT_REQUIRED, got {summary}."),
-                        path=None if status == 402 else (
+                        + ("denied with 402." if denied else f"expected 402 ENTITLEMENT_REQUIRED, got {summary}."),
+                        path=None if denied else (
                             f"modules/{module.name}/module.yaml" if 200 <= status < 300 or status == 403
-                            else run.last_exception_path or f"modules/{module.name}/backend/service.py"
+                            else _entitlement_error_path(run, body, item, plan, module.name)
                         ),
                     )
             label = f"plan {plan.plan_id}"
@@ -2653,7 +2669,7 @@ async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
             if prepared is None:
                 continue
             method, params, actor = prepared
-            status, _body, summary = await run.call(method, module.name, action, actor, params)
+            status, body, summary = await run.call(method, module.name, action, actor, params)
             allowed = status not in {0, 401, 402, 403} and status < 500
             run.record(
                 f"{tag}.entitled_allowed", allowed,
@@ -2662,7 +2678,7 @@ async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
                 path=None if allowed else (
                     f"modules/{module.name}/module.yaml" if status == 403
                     else "config/subscriptions.yaml" if status == 402
-                    else run.last_exception_path or f"modules/{module.name}/backend/service.py"
+                    else _entitlement_error_path(run, body, item, plan, module.name)
                 ),
             )
 

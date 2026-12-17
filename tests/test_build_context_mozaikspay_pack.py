@@ -319,6 +319,8 @@ async def test_list_plans_publishes_only_normalized_recurring_prices_and_display
 
 @pytest.mark.asyncio
 async def test_renewal_review_rechecks_scope_version_and_options_before_one_decision(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
     from mozaiksai.core.billing.subscriber_authority import verify_subscriber_proof
 
     monkeypatch.setenv("INTERNAL_API_KEY", "fixture-only")
@@ -329,7 +331,10 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     from services.integrations.mozaikspay_client import MozaiksPayClient, MozaiksPayHTTPError
 
     handler = billing.handler
-    handler._service._mozaikspay_client = MozaiksPayClient(api_base="https://billing.invalid", api_key="test", app_id="example")
+    connector = AsyncMock(return_value=None)
+    handler._service._mozaikspay_client = MozaiksPayClient(
+        api_base="https://billing.invalid", api_key="test", app_id="example", connector_settings_loader=connector,
+    )
     ctx = SimpleNamespace(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
     key = "b" * 64
     date = "2027-02-28T16:30:00+00:00"
@@ -367,7 +372,25 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
         return httpx.Response(200, json={"success": True, "reviews": [review]})
 
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    # The closed action schema expresses types. Reject invalid values before resolving a connector.
+    for invalid in ("", "f" * 63, "z" * 64, 1):
+        assert not (await handler.review_subscription_change(ctx, review_id=invalid))["success"]
+    for invalid in (-1, True):
+        assert not (await handler.decide_subscription_change(
+            ctx, review_id=key, version=invalid, action="cancel",
+        ))["success"]
+        checkout = await handler.start_subscription_checkout(
+            ctx, plan_id="starter", revision=invalid,
+            success_url="https://app.invalid/success", cancel_url="https://app.invalid/back",
+        )
+        assert checkout["error_code"] == "CATALOG_CHANGED"
+    for invalid in ("", "  "):
+        assert not (await handler.decide_subscription_change(
+            ctx, review_id=key, version=2, action="switch", plan_id=invalid,
+        ))["success"]
+    connector.assert_not_awaited()
     result = await handler.review_subscription_change(ctx)
+    connector.assert_awaited_once_with("example")
     assert result["success"] and "sensitive" not in str(result)
     assert not (await handler.review_subscription_change(ctx, review_id="a" * 64))["success"]
     assert not (await handler.review_subscription_change(None))["success"]

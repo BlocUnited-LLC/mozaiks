@@ -1705,6 +1705,12 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/resume": "_get_owned_dashboard_app_record",
         "GET /api/studio/apps/{dashboard_app_id}/billing": "_get_owned_dashboard_app_record",
+        "GET,POST /api/studio/apps/{dashboard_app_id}/billing/catalog": "_get_owned_dashboard_app_record",
+        "GET /api/studio/apps/{dashboard_app_id}/value-engine/idea": "_saved_value_idea",
+        "POST /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites": "resolve_value_engine_concept",
+        "POST /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites/revoke": "resolve_value_engine_concept",
+        "GET /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations": "resolve_value_engine_concept",
+        "POST /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations": "resolve_value_engine_concept",
         "GET /api/studio/apps/{dashboard_app_id}/branding": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/refinement/pause": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/refinement/return-to-saved": "_get_owned_dashboard_app_record",
@@ -1741,6 +1747,11 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/settings/ai-models": (studio.require_studio_model_admin, "studio_model_options"),
         "PUT /api/studio/settings/ai-models": (studio.require_studio_model_admin, "save_studio_model_policy"),
     }
+    # Peers are authenticated recipients. Their invitation scopes the owner's document.
+    peer_routes = {
+        "POST /api/studio/value-engine/peer-review",
+        "POST /api/studio/value-engine/peer-reply",
+    }
     routes_without_app_scope = {"GET /api/shell-config"}
 
     direct_route_list = [
@@ -1759,9 +1770,10 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         | owner_scoped_registry_operations.keys()
         | execution_host_routes.keys()
         | workspace_model_policy_routes.keys()
+        | peer_routes
         | routes_without_app_scope
     )
-    assert len(direct_route_list) == len(direct_routes) == 48
+    assert len(direct_route_list) == len(direct_routes) == 56
     assert direct_routes.keys() == classified
     assert len(owned_app_routes) == 8
     for key in owned_app_routes:
@@ -1778,6 +1790,16 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
     for gates in (existing_registry_gates, owner_scoped_registry_operations):
         for key, expected_call in gates.items():
             assert expected_call in named_calls(direct_routes[key].endpoint, awaited_only=True), key
+    for resolver in (studio._saved_value_idea, studio.resolve_value_engine_concept):
+        assert "_get_owned_dashboard_app_record" in named_calls(resolver, awaited_only=True)
+    for key in peer_routes:
+        route = direct_routes[key]
+        assert studio.require_studio_user in {dependency.call for dependency in route.dependant.dependencies}, key
+        assert "respond" in named_calls(route.endpoint, awaited_only=True), key
+        assert "_dashboard_host_scope" in named_calls(route.endpoint, awaited_only=False), key
+    assert {"_dashboard_record_for_owner", "_bound_value_concept"} <= named_calls(
+        studio._invited_concept, awaited_only=True,
+    )
     assert "get_owned_chat_binding" in named_calls(
         direct_routes["GET /api/studio/build/dashboard-link"].endpoint, awaited_only=True,
     )

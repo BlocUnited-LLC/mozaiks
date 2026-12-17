@@ -48,7 +48,7 @@ actions:
       type: object
       additionalProperties: false
       properties:
-        review_id: { type: string, pattern: "^[0-9a-f]{64}$" }
+        review_id: { type: string }
     output_schema:
       type: object
       required: [success, reviews]
@@ -65,10 +65,10 @@ actions:
       additionalProperties: false
       required: [review_id, version, action]
       properties:
-        review_id: { type: string, pattern: "^[0-9a-f]{64}$" }
-        version: { type: integer, minimum: 0 }
+        review_id: { type: string }
+        version: { type: integer }
         action: { type: string, enum: [consent, switch, cancel] }
-        plan_id: { type: string, minLength: 1 }
+        plan_id: { type: string }
     output_schema:
       type: object
       required: [success, reviews]
@@ -183,7 +183,7 @@ actions:
       required: [plan_id, success_url, cancel_url]
       properties:
         plan_id: {type: string}
-        revision: {type: integer, minimum: 0}
+        revision: {type: integer}
         success_url: {type: string}
         cancel_url: {type: string}
         # customer_email — optional; omit when unknown.

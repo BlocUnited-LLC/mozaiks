@@ -232,6 +232,7 @@ def _generated_monetized_saas_files() -> dict[str, str]:
               - plan_id: pro
                 label: Pro
                 description: Generate reports.
+                price: {amount_cents: 1900, currency: usd, interval: month}
                 capabilities: [reports.view, reports.generate]
             """
         ),
@@ -523,6 +524,10 @@ class _FakeMozaiksPayAsyncClient:
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _FakeMozaiksPayResponse:
         self.requests.append({"method": method, "url": url, **kwargs})
+        if url.endswith("/api/mozaikspay/v1/subscription/catalog"):
+            return _FakeMozaiksPayResponse(
+                {"success": True, "app_id": "generated-saas", "revision": 0, "live": None}
+            )
         if url.endswith("/api/mozaikspay/v1/subscription/status"):
             return _FakeMozaiksPayResponse(
                 {
@@ -939,14 +944,11 @@ def test_generated_monetized_saas_bundle_boots_and_serves_mozaikspay_runtime_sur
     from mozaiksai.hosts import platform
 
     _prepare_platform_test_runtime(platform, monkeypatch)
-    empty_assignments = _RuntimeAcceptanceCollection()
+    # Exercise the platform's real billing module wiring with an empty assignment store.
     monkeypatch.setattr(
-        platform,
-        "_load_entitlement_adapter",
-        lambda config: ConfiguredEntitlementAdapter(
-            config=config,
-            collection_resolver=lambda alias: empty_assignments,
-        ),
+        ConfiguredEntitlementAdapter,
+        "_collection",
+        AsyncMock(return_value=_RuntimeAcceptanceCollection()),
     )
 
     with TestClient(platform.app, raise_server_exceptions=False) as client:
@@ -965,6 +967,7 @@ def test_generated_monetized_saas_bundle_boots_and_serves_mozaikspay_runtime_sur
         assert plans_response.status_code == 200, plans_response.text
         plans_payload = plans_response.json()
         assert plans_payload["success"] is True
+        assert plans_payload["revision"] == 0
         assert [plan["plan_id"] for plan in plans_payload["plans"]] == ["free", "pro"]
 
         status_response = client.post("/api/modules/billing_portal/get_subscription_status", json={})
@@ -1030,6 +1033,7 @@ def test_generated_monetized_saas_bundle_boots_and_serves_mozaikspay_runtime_sur
 
     provider_paths = {request["url"].removeprefix("https://mozaikspay-compatible.test") for request in provider_requests}
     assert provider_paths == {
+        "/api/mozaikspay/v1/subscription/catalog",
         "/api/mozaikspay/v1/subscription/status",
         "/api/mozaikspay/v1/subscription/checkout-session",
         "/api/mozaikspay/v1/billing-portal/session",

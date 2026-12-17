@@ -15,7 +15,7 @@ and APP_PERMISSIONS declare this test app's build and authorization inputs
 before assembly. They are not inferred from emitted candidate files. Business
 4xx responses in the action sweep establish HTTP wiring, not successful business
 execution. Missing grants and unobserved role-holder execution remain failures.
-Managed Cloud and Pay facades use explicit loopback HTTP fixtures with synthetic
+Managed Cloud and Pay facades use loopback HTTP and HTTPS fixtures with synthetic
 credentials and a connector-absence IO double. Their receipts prove OSS client
 wiring and role enforcement, not real hosted-provider acceptance.
 Cloud and Pay Factory bundles are reviewed with no custom facade grants. Their
@@ -79,7 +79,7 @@ from tests.content_smoke_fixtures import content_smoke_fixtures
 from tests.factory_context import factory_context
 from tests.pack_proof_action_sweep import _bad_params, run_action_sweep
 from tests.pack_proof_provider_fixture import PACKS as PROVIDER_FIXTURE_PACKS
-from tests.pack_proof_provider_fixture import run_provider_probe
+from tests.pack_proof_provider_fixture import run_provider_probe, subscriber_fixture
 from tests.reviewed_pack_fixture import reviewed_pack_fixture
 from tests.test_app_runtime_smoke import (
     mongo,  # noqa: F401 - real MongoDB and its leaked-database guard
@@ -502,9 +502,6 @@ def _assemble_authored_role_fixture(pack_id):
     authored.update({path: text for path, text in files.items() if path not in authored})
     authored.update(materialize_auth_scaffold(authored))
     assert yaml.safe_load(authored["config/auth.yaml"])["authorization"]["roles"] == _expected_roles(pack_id)
-    diagnostics = validate_authored_app_file_map(authored,
-        inherited_components=registered_ui_components(BUILD_CONTEXT.parents[1] / "chat-ui/src"))
-    assert not [item for item in diagnostics if item.severity == "error"], diagnostics
     return authored, identities
 
 
@@ -526,6 +523,17 @@ def _runtime_fixture(pack_id, factory_files, factory_identities):
         path: authored[path] for path in implementation_paths
     }
     assert authored[".mozaiks/pack_provenance.json"] == factory_files[".mozaiks/pack_provenance.json"]
+    if pack_id == "mozaikspay":
+        # _merge_code_files does not run the Factory's app config materializer.
+        # Exercise the exact compiled plan catalog against the loopback provider.
+        authored["config/subscriptions.yaml"] = factory_files["config/subscriptions.yaml"]
+        # Only the independently authored provider fixture grants PROOF_ROLE.
+        path = "modules/billing_portal/contracts/fixtures.yaml"
+        assert path not in authored
+        authored[path] = subscriber_fixture(PROOF_ROLE)
+    diagnostics = validate_authored_app_file_map(authored,
+        inherited_components=registered_ui_components(BUILD_CONTEXT.parents[1] / "chat-ui/src"))
+    assert not [item for item in diagnostics if item.severity == "error"], diagnostics
     return authored, "authored_provider_role_fixture"
 
 

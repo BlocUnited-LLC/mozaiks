@@ -13,8 +13,8 @@ exact scope-bound pack-contract selection, and every ownership fact is
 derived from digest-verified bytes.  There is no caller-constructible
 authority token anywhere on the public resolution API.
 
-The corpus is discovered independently from the checked-in factory packs and
-pinned: 11 modules, 72 actions, all certifying end to end through
+The corpus is discovered independently from the checked-in factory packs.
+The census pins the module and action counts. Every action certifies through
 ``resolve_module_action_implementation`` with exact verified bytes for the
 manifest, leaf, base, AND pack contract (the blob-read count proves the
 contract bytes are actually read), and the #484 closed request import.
@@ -53,7 +53,7 @@ OTHER_SCOPE = ExecutionAccessScopeRef(tenant_id="tenant", workspace_id="elsewher
 OTHER_TENANT = ExecutionAccessScopeRef(tenant_id="rival", workspace_id="workspace")
 
 EXPECTED_MODULE_COUNT = 11
-EXPECTED_ACTION_COUNT = 73
+EXPECTED_ACTION_COUNT = 75
 
 
 def _discover_split_modules() -> list[tuple[str, str]]:
