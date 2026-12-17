@@ -95,6 +95,35 @@ commands cannot replace these checks. The same checks run for Docker and E2B.
 Compilation does not bind or invent app identity before export. Static acceptance
 still checks schemas, references, module implementation, and runtime loading.
 Interactive runtime/browser acceptance is a separate step, not implied by a build.
+
+Studio runs AppGenerator's validation tool after each candidate and sends
+verified failures back through the approved task inventory. The compiler
+fallback accepts a single source location from the failed canonical Python or
+Vite command after sandbox teardown. A successful static scan preserves the
+last repair outcome. If a worker saves a response and the same diagnostic
+recurs, Factory stops selecting that task for the unchanged failure.
+
+For local Docker validation with a pinned preview image, install Python
+Playwright and its Chromium browser in the Studio environment and set
+`MOZAIKS_APP_BROWSER_CHECKS=1` before starting Studio. This optional check
+runs automatically after a passing build, including saved draft revalidation.
+It boots an offline candidate under the build owner. Chromium fills supported
+public, text-only schema forms with a unique value and intercepts the submit
+before it writes data. A missing required key or a forbidden extra key must
+match both the observed payload and a defect in that page's submit mapping.
+Only the page's approved task can be selected. Factory gives that worker its
+accepted prerequisites and repeats validation after the response. The page
+compiler folds typed modal targets into action payloads before checking
+reachability so a repair preserves existing controls without adding duplicates.
+
+The result lives in `app_validation_result.generated_ui_browser`. Export
+requires matching snapshot and image evidence and repeats the check when
+export scaffolding changes the snapshot. Unsupported apps, including apps
+requiring sign-in, get `not_applicable` with zero checks. A missing runner,
+stale snapshot, timeout or failed cleanup blocks export without dispatching
+a worker. This check covers request construction. A separate journey must
+still verify writes, reloads, authorization and other user-visible behavior.
+
 AppGenerator's runtime smoke seeds subscription assignments in its disposable
 database from the configured assignment store and the declared data-contract
 fields and unique indexes. This gives each synthetic user a distinct valid
@@ -143,6 +172,8 @@ source and installed dependencies against the candidate's framework pin and
 provenance before claiming exact candidate behavior. Source is staged once,
 read-only to the app UID. Docker has no network or published ports, and the
 per-app Vite dependency cache uses a bounded disposable `.vite-apps` tmpfs.
+The sealed container reserves up to 512 MiB of temporary space for MongoDB
+journal files and diagnostics within its existing 2 GiB memory limit.
 The manager returns health and identity without a preview URL. This does not
 provide a browser preview or authorize promotion. It boots the framework
 platform host; authenticated apps need a future preview-scoped OIDC setup, and

@@ -8,3 +8,8 @@ initial_message: >-
   ContractDesignerAgent: read the app concept, design docs, and monetization
   context. Emit one SubscriptionContractOutput.
 initial_agent: ContractDesignerAgent
+entry_outcome:
+  file: save_subscription_contract.py
+  function: subscription_entry_outcome
+  context_key: subscription_contract_entry_outcome
+  terminal_values: [not_monetized]

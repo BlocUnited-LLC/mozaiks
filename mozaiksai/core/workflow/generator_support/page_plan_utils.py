@@ -743,6 +743,9 @@ def compile_page_data_sources(
 
     walk(document, str(document.get("name") or "page") if isinstance(document, dict) else "page")
     contracts = {f"{module_id}/{action_id}": action for module_id, actions in modules.items() for action_id, action in actions.items()}
+    # Repairs can reach this compiler before page normalization. Count their
+    # typed modal openers before constructing any missing entry points.
+    materialized = materialize_modal_targets(document)
     normalized = _materialize_table_response_keys(document, contracts)
     route = document.get("route", "") if isinstance(document, dict) else ""
     constructed = construct_page_bindings(
@@ -761,7 +764,7 @@ def compile_page_data_sources(
         messages.append("Page bindings do not match declared contracts: " + "; ".join(errors))
     if messages:
         raise ValueError("; ".join(messages))
-    return count or normalized or len(constructed)
+    return count or normalized or len(constructed) or materialized
 
 
 def compile_authored_page_files(

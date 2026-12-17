@@ -28,6 +28,7 @@ from factory_app.workflows.AppGenerator.tools.generate_and_download import (
     archive_bundle,
     write_bundle_files,
 )
+from factory_app.workflows.AppGenerator.tools.studio_validation import finish_studio_validation
 from factory_app.workflows.AppGenerator.tools.task_integrity import settled_task_snapshot
 from factory_app.workflows.DesignDocs.tools.save_design_doc import (
     _experience_spec_to_yaml,
@@ -117,6 +118,7 @@ async def stage_saved_genesis_bundle(
     validation = await validate_materialized_app_bundle(
         files, request={"validation_strategy": "docker", "start_dev_server": False}, context_variables=ctx,
     )
+    await finish_studio_validation(validation, ctx)
     gate = resolve_export_gate(ctx, files=files)
     if validation.get("status") != "success" or not gate["allow_export"]:
         reason = (validation.get("app_bundle_acceptance_result") or {}).get("skipped_checks") or []

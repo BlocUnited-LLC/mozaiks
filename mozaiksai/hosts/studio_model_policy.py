@@ -140,7 +140,7 @@ async def select_requested_run_model(
     if not eligible:
         raise HTTPException(status_code=422, detail="This chat cannot select a workflow run model.")
     try:
-        model = TypeAdapter(RefinementModel).validate_python(value)
+        model: RefinementModel = TypeAdapter(RefinementModel).validate_python(value)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="Choose an available workflow run model.") from exc
     return await select_studio_model(principal, model)
