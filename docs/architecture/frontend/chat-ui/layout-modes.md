@@ -31,8 +31,9 @@ The normal `/chat` route provides this screen to Factory, App Zero and generated
 
 When a running journey sends `chat.context_switched` for a different chat,
 Studio updates the chat and workflow in the current URL, including the workflow
-segment of a direct link. The new socket
-replays the run on connection. A late route lookup or delayed artifact restore
+segment of a direct link. Connection checks use the same URL update so a
+previous path cannot override the confirmed workflow. The new socket replays
+the run on connection. A late route lookup or delayed artifact restore
 for the previous chat cannot resume it over the new step. The previous
 transcript and review stay in their original chat. A same-chat acknowledgement
 keeps the open workspace intact. Explicit navigation to a saved chat still

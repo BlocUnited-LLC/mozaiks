@@ -2409,20 +2409,30 @@ const ChatPage = () => {
 
   const handleIncomingRef = useRef(null);
 
-  // A journey advances on the server. Its new socket replays the run on
-  // connect, so resuming the route again would race the next automatic step.
-  const adoptJourneyChat = useCallback((chatId, workflow) => {
+  // Connection checks can finish before Router commits a journey advance.
+  // Always update the path and query together, even from the previous render.
+  const replaceWorkflowRoute = useCallback((chatId, workflow) => {
     const params = new URLSearchParams(location.search);
-    params.set('chat_id', chatId);
+    if (params.get('chat_id') === String(chatId)
+      && params.get('mode') === 'workflow'
+      && params.get('workflow') === workflow
+      && (!pathWorkflowName || pathWorkflowName === encodeURIComponent(workflow))) return false;
+    params.set('chat_id', String(chatId));
     params.set('workflow', workflow);
     params.set('mode', 'workflow');
-    queryResumeHandledRef.current = `${chatId}:${workflow}`;
-    setConnectionStatus('disconnected');
-    rememberWorkflowChatSession(chatId, workflow);
-    // /chat/:app/:workflow and /app/:app/:workflow take precedence over the query.
     const path = location.pathname.split('/');
     if (pathWorkflowName) path[3] = encodeURIComponent(workflow);
     navigate({ pathname: path.join('/'), search: params.toString(), hash: location.hash }, { replace: true });
+    return true;
+  }, [location.hash, location.pathname, location.search, pathWorkflowName, navigate]);
+
+  // A journey advances on the server. Its new socket replays the run on
+  // connect, so resuming the route again would race the next automatic step.
+  const adoptJourneyChat = useCallback((chatId, workflow) => {
+    queryResumeHandledRef.current = `${chatId}:${workflow}`;
+    setConnectionStatus('disconnected');
+    rememberWorkflowChatSession(chatId, workflow);
+    replaceWorkflowRoute(chatId, workflow);
 
     // Leave the previous chat's saved history intact. Its in-memory review
     // and pending input must never be persisted under the next chat's ID.
@@ -2444,7 +2454,7 @@ const ChatPage = () => {
     artifactRestoredOnceRef.current = false;
     artifactCacheValidRef.current = false;
     dispatchSurfaceAction?.({ type: 'ARTIFACT_CLEARED' });
-  }, [dispatchSurfaceAction, location.hash, location.pathname, location.search, pathWorkflowName, navigate, rememberWorkflowChatSession,
+  }, [dispatchSurfaceAction, replaceWorkflowRoute, rememberWorkflowChatSession,
     setMessagesWithLogging, setWorkflowMessages]);
 
   // Simplified incoming handler (namespaced chat.* only)
@@ -4411,34 +4421,14 @@ const ChatPage = () => {
       return;
     }
     rememberWorkflowChatSession(canonicalChatId, workflowForUrl);
-
-    const params = new URLSearchParams(location.search || '');
-    const chatParam = params.get('chat_id');
-    const modeParam = params.get('mode');
-    const workflowParam = params.get('workflow');
-
-    if (
-      chatParam === String(canonicalChatId)
-      && modeParam === 'workflow'
-      && workflowParam === workflowForUrl
-    ) {
-      return;
-    }
-
-    params.set('workflow', workflowForUrl);
-    params.set('chat_id', String(canonicalChatId));
-    params.set('mode', 'workflow');
-    const nextSearch = params.toString();
-    navigate(location.pathname + (nextSearch ? `?${nextSearch}` : ''), { replace: true });
+    replaceWorkflowRoute(canonicalChatId, workflowForUrl);
   }, [
     activeChatId,
     chatNavigationPending,
     conversationMode,
     currentChatId,
     currentWorkflowName,
-    location.pathname,
-    location.search,
-    navigate,
+    replaceWorkflowRoute,
     queryFreshStart,
     rememberWorkflowChatSession,
     resolveKnownWorkflowName,
@@ -4853,29 +4843,6 @@ const ChatPage = () => {
       }
     };
 
-    const canonicalizeConnectionRoute = (workflowName) => {
-      if (!workflowName || conversationModeRef.current !== 'workflow') {
-        return false;
-      }
-      const params = new URLSearchParams(location.search || '');
-      const chatParam = params.get('chat_id');
-      const modeParam = params.get('mode');
-      const workflowParam = params.get('workflow');
-      if (
-        chatParam === String(currentChatId)
-        && modeParam === 'workflow'
-        && workflowParam === workflowName
-      ) {
-        return false;
-      }
-      params.set('workflow', workflowName);
-      params.set('chat_id', String(currentChatId));
-      params.set('mode', 'workflow');
-      const nextSearch = params.toString();
-      navigate(location.pathname + (nextSearch ? `?${nextSearch}` : ''), { replace: true });
-      return true;
-    };
-
     const resolveConnectionWorkflowForChat = async (preferredWorkflowName) => {
       const storedWorkflow = workflowConfig.resolveKnownWorkflowName(getStoredActiveWorkflowName());
       const activeResolvedWorkflow = workflowConfig.resolveKnownWorkflowName(activeWorkflowName);
@@ -4902,7 +4869,7 @@ const ChatPage = () => {
         workflowCandidates,
       });
 
-      if (effectDisposed) {
+      if (effectDisposed || currentChatIdRef.current !== currentChatId) {
         return null;
       }
 
@@ -4913,7 +4880,7 @@ const ChatPage = () => {
         setActiveWorkflowName(resolvedConnectionWorkflow);
         setCurrentWorkflowName(resolvedConnectionWorkflow);
         rememberWorkflowChatSession(currentChatId, resolvedConnectionWorkflow);
-        if (canonicalizeConnectionRoute(resolvedConnectionWorkflow)) {
+        if (conversationModeRef.current === 'workflow' && replaceWorkflowRoute(currentChatId, resolvedConnectionWorkflow)) {
           return null;
         }
         return resolvedConnectionWorkflow;
@@ -5017,7 +4984,7 @@ const ChatPage = () => {
       // Reset the in-progress flag when component unmounts
       connectionInProgressRef.current = false;
     };
-  }, [activeChatId, api, chatNavigationPending, consumeNavigationQueryParams, currentAppId, currentUserId, workflowConfigLoaded, currentChatId, urlWorkflowName, currentWorkflowName, activeWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce, location.pathname, location.search, navigate, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
+  }, [activeChatId, api, chatNavigationPending, consumeNavigationQueryParams, currentAppId, currentUserId, workflowConfigLoaded, currentChatId, urlWorkflowName, currentWorkflowName, activeWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce, location.search, replaceWorkflowRoute, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
 
   // Retry connection function
   const retryConnection = useCallback(() => {

@@ -159,6 +159,9 @@ test('a fast automatic step after approval reaches the next interview in the ope
 test('a direct workflow link advances its path with the open build', t =>
   verifyOpenBuild(t, '/chat/sample/DesignDocs', '/chat/sample/AgentGenerator'));
 
+test('a saved link with a stale workflow path follows its verified chat', t =>
+  verifyOpenBuild(t, '/app/sample/SubscriptionContractDesigner?workflow=DesignDocs', '/app/sample/AgentGenerator'));
+
 async function verifyOpenBuild(t, entry, expectedPath) {
   const script = await chatBundle();
   const browser = await chromium.launch();
@@ -168,6 +171,17 @@ async function verifyOpenBuild(t, entry, expectedPath) {
   const navigations = [];
   const workflows = { design:'DesignDocs', automatic:'SubscriptionContractDesigner', interview:'AgentGenerator' };
   const question = 'May the selected text go to the AI service?';
+  const wrongRoutes = [];
+  page.on('framenavigated', frame => {
+    if (frame !== page.mainFrame()) return;
+    const {pathname, searchParams} = new URL(frame.url());
+    const chat = searchParams.get('chat_id');
+    if (chat !== 'interview' && chat !== 'automatic') return;
+    const step = pathname.split('/')[3];
+    if ((step && step !== workflows[chat]) || searchParams.get('workflow') !== workflows[chat]) {
+      wrongRoutes.push(frame.url());
+    }
+  });
   const emit = (socket, type, data) => socket.send(JSON.stringify({type, data}));
   const advance = (socket, from, to) => emit(socket, 'chat.context_switched', {
     from_chat_id:from, to_chat_id:to, workflow_name:workflows[to], app_id:'sample', journey_id:'build',
@@ -237,6 +251,7 @@ async function verifyOpenBuild(t, entry, expectedPath) {
   await expect(approve).toBeVisible();
   await approve.click();
   await expect.poll(() => approvals.length).toBe(1);
+  assert.equal(new URL(page.url()).pathname, expectedPath.replace('AgentGenerator', 'DesignDocs'));
   const designArtifact = await page.evaluate(() => localStorage.getItem('mozaiks.current_artifact.design'));
   assert.equal(JSON.parse(designArtifact)?.content.title, 'Permissions breakdown');
   assert.equal(JSON.parse(designArtifact).toolCall.response_available, false);
@@ -252,6 +267,7 @@ async function verifyOpenBuild(t, entry, expectedPath) {
   await expect(page.getByText('Workflow plan ready for review.',{exact:true})).toBeVisible();
   const params = new URL(page.url()).searchParams;
   assert.equal(new URL(page.url()).pathname, expectedPath);
+  assert.deepEqual(wrongRoutes, []);
   assert.deepEqual(navigations, [url.href]);
   assert.equal(params.get('chat_id'),'interview');
   assert.equal(params.get('workflow'),'AgentGenerator');
