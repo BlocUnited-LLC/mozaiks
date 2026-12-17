@@ -19,6 +19,8 @@ test('owner edits and subscription chat share the draft, preview and explicit pu
         request={window.request} onChat={async (state, prompt) => {window.chat = {state, prompt}}}
       />)`, resolveDir: shell, loader: 'jsx' },
     bundle: true, write: false, jsx: 'automatic', loader: { '.js': 'jsx' },
+    // CI installs ChatUI separately. Hooks and the renderer must share React.
+    alias: { react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom') },
     nodePaths: [path.join(shell, 'node_modules')], define: { 'process.env.NODE_ENV': '"test"' },
   })
   const browser = await chromium.launch()

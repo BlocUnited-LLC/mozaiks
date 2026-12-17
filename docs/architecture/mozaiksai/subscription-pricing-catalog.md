@@ -227,8 +227,13 @@ The default adapter uses the app's live `billing_portal` catalog, subscription
 status and version-checked checkout. Hosted products can supply their own
 commercial policy via `installSubscriptionUpgrade(adapter)` from
 `@mozaiks/chat-ui/ui`. Each offer must include the requested capability.
-The original tab retains its route and draft during provider checkout. The
-provider receives a return URL with a random nonce only. A 30-minute tab-local
+An optional `Information` component can show billing help for older events
+without a scoped denial. Those events cannot start checkout or resume work.
+The original tab retains its route and draft during provider checkout. By
+default the return URL carries a random nonce. When the server fixes the
+return route, the adapter can instead store that nonce in the checkout tab
+(the fourth argument to `checkout`) and match it on return. Its
+`checkoutReturn()` then supplies `{ id, cancelled }`. A 30-minute tab-local
 bookmark stores identifiers and a route digest. A return signal asks the
 original tab to recheck the same gate. The server resolves the current scope
 and verifies the permission and entitlement through
@@ -242,6 +247,16 @@ normal draft persistence and revision checks across reloads. The callback can
 refresh the same view after a verified grant. It must never submit a mutation
 or treat payment as approval. Existing apps must update their shell, runtime,
 module helper and billing facade together. No offer is created for a free app.
+
+## Managed single-product receipts
+
+For a managed v1 plan, a revision delivered with the deployment credential
+for the loaded app can carry the purchased feature list, including an empty
+list. Only features in the editable inventory may differ from an installed
+plan. The assignment stores those grants so reusing a plan ID for new sales
+preserves a previous customer's terms. A receipt without a list uses the
+installed grants. An ordinary billing administrator cannot assert a managed
+revision by filling in the same fields.
 
 ## Boundary
 

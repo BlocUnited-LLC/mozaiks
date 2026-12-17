@@ -10,12 +10,15 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 
+from mozaiksai.core.billing import fulfillment
 from mozaiksai.core.runtime.app import live_catalog as catalog
 from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
 from mozaiksai.core.runtime.app.live_catalog import CustomerPlans, live_catalog_snapshot
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.app.subscriptions_loader import SubscriptionsConfig
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
+from mozaiksai.hosts.routers import billing
+from tests import test_billing_fulfillment as receipts
 from tests import test_entitlement_verified_identity_http as http
 from tests import test_studio_settings_refinement as studio_settings
 from tests import test_subscription_revision_inputs as revisions
@@ -139,6 +142,79 @@ async def test_same_bundle_module_http_before_and_after_publish_and_rollback(ter
     assert (await _publish(regenerated))["revision"] == 2
     assert direct().status_code == 200
     assert terms["seed"].plans[0].capabilities == [FEATURE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_access", [False, True])
+async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
+    terms, runtime, monkeypatch, initial_access,
+):
+    seed = terms["seed"].model_dump()
+    seed["assignment_store"] = {"data_alias": "billing.subscriptions", "user_id_field": "user_id"}
+    seed["plans"][1]["capabilities"] = [FEATURE] if initial_access else []
+    terms["seed"] = SubscriptionsConfig.model_validate(seed)
+    publisher = SimpleNamespace(
+        preview=AsyncMock(return_value={"affected": 1}), sync=AsyncMock(return_value={"status": "synced"}),
+    )
+    editor = CustomerPlans(**terms, seller_id="seller", adapter=publisher)
+    db = receipts._Database()
+    monkeypatch.setattr(fulfillment, "get_mongo_client", lambda: {fulfillment._default_database_name(): db})
+    monkeypatch.setattr(fulfillment, "collection_name_for_alias", lambda alias: alias)
+    monkeypatch.setattr(billing, "_emit_billing_event", AsyncMock())
+    monkeypatch.setattr(billing, "_audit_fulfillment", AsyncMock())
+    monkeypatch.setenv("INTERNAL_API_KEY", "test")
+    client = runtime.client()
+    client.app.include_router(billing.router)
+    client.app.state.subscriptions_config = terms["seed"]
+    client.app.state.billing_fulfillment_command_store = fulfillment.BillingFulfillmentCommandStore(database=db)
+    checker = ConfiguredEntitlementAdapter(
+        config=terms["seed"], live=True, collection_resolver=lambda alias: db[alias],
+    )
+    executor = ModuleExecutor(entitlement_checker=checker)
+    executor.register("reports", runtime.handler, action_method_map={"export_report": "export_report"})
+    client.app.state.executor_registry.module_executor = executor
+
+    def deliver(user, *, headers=None, **changes):
+        payload = {
+            "command_id": f"purchase-{user}", "app_id": http.APP_ID, "user_id": user, "plan_id": "team",
+            "subject_revision": 1, "event_type": "subscription_activated", "source": "mozaikspay", **changes,
+        }
+        response = client.post("/api/billing/fulfillment/apply", json=payload,
+                               headers=headers or {"x-internal-" + "api-key": "test"})
+        if response.status_code == 409:
+            return "conflict"
+        assert response.status_code == 200, response.text
+        result = response.json()
+        if not result["success"]:
+            assert result["applied"] == 0 and result["effects"][0]["status"] == "rejected"
+            return result["effects"][0]["reason"]
+        return result["status"]
+
+    def access(user):
+        response = http._export(client, runtime.token(user))
+        assert response.status_code == 200 or http._refused(response)
+        return response.status_code == 200
+
+    plans = (await editor.read())["live"]
+    original = plans[1]["capabilities"]
+    assert deliver("prior", granted_capabilities=original) == "applied"
+    plans[1]["capabilities"] = purchased = [] if initial_access else [FEATURE]
+    await _request(editor, "save", plans=plans)
+    assert (await _publish(editor))["revision"] == 1
+    assert deliver("new", granted_capabilities=purchased) == "applied"
+    assert deliver("new", granted_capabilities=purchased) == "replayed"
+    assert access("new") is not initial_access
+    assert access("prior") is initial_access
+    assert deliver("legacy") == "applied"
+    assert deliver("legacy", granted_capabilities=[]) == "conflict"
+    assert access("legacy") is initial_access
+    assert deliver("admin-issued", headers=runtime.token("operator", roles=["admin"]),
+                   granted_capabilities=purchased) == "applied"
+    assert access("admin-issued") is initial_access
+    assert deliver("invalid", granted_capabilities=["feature.module.reports.missing"]) == "invalid_subscription_features"
+    assert deliver("protected", granted_capabilities=["admin.manage"]) == "invalid_subscription_features"
+    assert deliver("other", app_id="other", granted_capabilities=purchased) == "wrong_subscription_app"
+    assert terms["seed"].plans[1].capabilities == original
 
 
 @pytest.mark.asyncio

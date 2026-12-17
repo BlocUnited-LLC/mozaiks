@@ -141,11 +141,12 @@ export function returnUrls(id) {
 
 // A returned tab can only ask the original tab to re-check or dismiss.
 // Even a replayed success URL carries no authority to grant access.
-export function handleCheckoutReturn() {
+export function handleCheckoutReturn(correlation) {
   const url = new URL(window.location.href);
-  const id = url.searchParams.get('upgrade_return');
+  const id = correlation ? correlation.id : url.searchParams.get('upgrade_return');
   if (!TOKEN.test(id || '')) return false;
-  history.replaceState(history.state, '', '/');
+  const cancelled = correlation ? correlation.cancelled === true : url.searchParams.get('cancelled') === '1';
+  if (!correlation) history.replaceState(history.state, '', '/');
   if (typeof BroadcastChannel !== 'undefined') {
     const channel = new BroadcastChannel('mozaiks:checkout:' + id);
     channel.onmessage = event => {
@@ -154,7 +155,7 @@ export function handleCheckoutReturn() {
         window.close();
       }
     };
-    channel.postMessage(url.searchParams.get('cancelled') === '1' ? 'cancelled' : 'returned');
+    channel.postMessage(cancelled ? 'cancelled' : 'returned');
     setTimeout(() => channel.close(), 3000);
   }
   return true;

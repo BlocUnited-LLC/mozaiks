@@ -122,6 +122,9 @@ def _fulfillment_service(request: Request) -> BillingFulfillmentService:
         return cast(BillingFulfillmentService, factory(request))
     return BillingFulfillmentService(
         config=getattr(request.app.state, "subscriptions_config", None),
+        # Only the deployment credential may deliver a managed plan snapshot.
+        # An authenticated billing admin can supply the same source and revision.
+        managed_app_id=getattr(request.app.state, "loaded_app_id", None) if _valid_internal_api_key(request) else None,
         command_store=_command_store(request),
         event_sink=_emit_billing_event,
     )

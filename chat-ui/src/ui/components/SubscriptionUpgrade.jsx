@@ -14,6 +14,10 @@ let installed = false;
 export function installSubscriptionUpgrade(billing) {
   if (typeof document === 'undefined') return;
   if (billing) adapter = billing;
+  // Some hosts fix the pricing return route on the server. A same-tab
+  // correlation can only dismiss or request an access check.
+  const returned = billing?.checkoutReturn?.();
+  if (returned) handleCheckoutReturn(returned);
   if (installed) return;
   installed = true;
   if (handleCheckoutReturn()) return;
@@ -127,10 +131,19 @@ export function SubscriptionUpgrade() {
         dismiss();
       }
       const attempt = { ...detail, controller: new AbortController() };
+      setView(null);
       active.current = attempt;
       void refresh(attempt);
     };
-    const start = event => begin(event.detail);
+    const start = ({ detail }) => {
+      if (validAttempt(detail)) return begin(detail);
+      // Older callers can ask for plan information. They cannot reach
+      // checkout or register an action to resume without a scoped denial.
+      if (!active.current && adapter.Information && !detail?.scopeKey && !detail?.capabilityId &&
+          typeof detail?.moduleName === 'string' && typeof detail.actionName === 'string') {
+        setView({ information: { moduleName: detail.moduleName, actionName: detail.actionName } });
+      }
+    };
     const check = () => {
       const attempt = active.current;
       if (!attempt) return;
@@ -218,7 +231,7 @@ export function SubscriptionUpgrade() {
       Object.assign(attempt, pending);
       setCheckoutId(pending.id);
       setView({ waiting: true, message: 'Complete checkout in the new tab. Your work stays here.' });
-      const result = await adapter.checkout(attempt, plan, returnUrls(pending.id));
+      const result = await adapter.checkout(attempt, plan, returnUrls(pending.id), tab);
       if (!current(attempt) || result?.success === false || !result?.checkout_url) throw new Error();
       const url = new URL(result.checkout_url);
       if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
@@ -242,6 +255,10 @@ export function SubscriptionUpgrade() {
   }
 
   if (!view) return null;
+  if (view.information) {
+    const Information = adapter.Information;
+    return Information ? <Information refused={view.information} dismiss={() => setView(null)} /> : null;
+  }
   const plan = view.review;
   return (
     <Modal open title="Upgrade to unlock this feature" size="large"
