@@ -143,12 +143,31 @@ def test_mutable_scan_cannot_attest_different_source():
     assert "source_snapshot_mismatch" in result.warnings
 
 
-def test_route_manifest_edits_keep_pages_beyond_the_declaring_config():
-    path = "app/ui/route_manifest.json"
-    nav = '{"routes":[{"path":"/books","page":"books","label":"Books"}]}'
+@pytest.mark.parametrize("path", ["app/ui/route_manifest.json", "ui/route_manifest.json"])
+def test_route_manifest_edits_keep_pages_beyond_the_declaring_config(path):
+    nav = """{"pages":[
+        {"path":"/books","component":"SchemaPage","schema":"books","label":"Books"},
+        {"path":"/tasks","component":"SchemaPage","schema":"tasks","label":"Tasks"}
+    ]}"""
     cases = catalog(journey("home", context_graph_file_node_id(path)), BOOK_ROW)
     before = index({**FILES, path: nav}, "before")
     after = index({**FILES, path: nav.replace("Books", "Reading")})
+    result = report_journey_impact(cases, baseline=before, candidate=after)
+    assert result.selection.journey_ids == ("home", "books")
+    assert result.warnings == ("route_manifest_changed",)
+    assert len(result.journeys[1].route_node_ids) == 2  # both the manifest route and the physical page
+    nodes = {node.node_id: node.metadata for node in after.app_context_graph.nodes}
+    assert {
+        nodes[edge.source_node_id]["route_path"]: nodes[edge.target_node_id]["path"]
+        for edge in after.app_context_graph.edges if edge.edge_type == "renders"
+    } == {"/books": BOOKS, "/tasks": TASKS}
+
+
+def test_an_empty_manifest_cannot_narrow_the_suite():
+    path = "app/ui/route_manifest.json"
+    cases = catalog(journey("home", context_graph_file_node_id(path)), BOOK_ROW)
+    before = index({**FILES, path: '{"pages":[]}'}, "before")
+    after = index({**FILES, path: '{"pages": []}'})
     result = report_journey_impact(cases, baseline=before, candidate=after)
     assert result.selection.journey_ids == ("home", "books")
     assert result.warnings == ("route_manifest_changed",)

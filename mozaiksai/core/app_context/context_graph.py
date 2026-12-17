@@ -774,13 +774,16 @@ def _add_structural_nodes(
     if contract_path.startswith("ui/pages/"):
         page_id = str(file_context.structured_metadata.get("page_id") or PurePosixPath(path).stem)
         node_id = owner_node_by_key.setdefault(f"page:{path}", f"page:{_stable_token(path)}")
+        route_path = file_context.structured_metadata.get("route_path")
+        if route_path:
+            owner_node_by_key[f"schema:{page_id}:{route_path}"] = node_id
         graph.add_node(
             node_id,
             GraphNodeType.PAGE,
             label=page_id,
             metadata={
                 "page_id": page_id, "path": path, "source_path": path,
-                "route_path": file_context.structured_metadata.get("route_path"),
+                "route_path": route_path,
             },
         )
         graph.add_edge("app", node_id, GraphEdgeType.CONTAINS, metadata={"source_path": path})
@@ -872,7 +875,9 @@ def _add_structural_nodes(
             )
             page_id = str(route.get("page_id") or "").strip()
             if page_id:
-                page_node_id = owner_node_by_key.get(f"page:{page_id}") or _stable_id("page", page_id)
+                # SchemaPage is a shared renderer. Match its schema and route to the physical page.
+                key = f"schema:{page_id}:{route_path}" if route.get("schema_page") else f"page:{page_id}"
+                page_node_id = owner_node_by_key.get(key) or _stable_id("page", page_id)
                 graph.add_node(
                     page_node_id,
                     GraphNodeType.PAGE,
@@ -1352,7 +1357,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         metadata["tool_names"] = _extract_tool_names(data.get("tools"))
     elif contract_path == ".mozaiks/pack_provenance.json":
         metadata["pack_outputs"] = _extract_pack_outputs(data)
-    elif contract_path == "ui/route_manifest.json":
+    elif is_route_manifest(path):
         metadata["route_entries"] = _extract_route_entries(data)
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
     elif contract_path.startswith("ui/pages/"):
@@ -1368,6 +1373,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
             except PageSchemaValidationError:
                 pass  # Generic graph inspection can also encounter incomplete page documents.
             else:
+                metadata["page_id"] = page.name
                 metadata["route_path"] = page.route
                 metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
     else:
@@ -1450,8 +1456,9 @@ def _extract_reactions(data: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _extract_route_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_routes = data.get("routes")
-    if isinstance(raw_routes, dict):
+    # Generated apps declare pages. Imported route maps can also use routes.
+    raw_routes = data.get("pages", data.get("routes"))
+    if isinstance(raw_routes, dict) and "pages" not in data:
         iterable = [{"path": key, **(value if isinstance(value, dict) else {})} for key, value in raw_routes.items()]
     elif isinstance(raw_routes, list):
         iterable = raw_routes
@@ -1464,11 +1471,17 @@ def _extract_route_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
         route_path = _first_text(item, "path", "route", "route_path", "href")
         if not route_path:
             continue
+        schema_page = item.get("component") == "SchemaPage"
         entry: dict[str, Any] = {
             "route_path": route_path,
-            "page_id": _first_text(item, "page", "page_id", "pageId", "component"),
+            "page_id": (
+                _first_text(item, "schema", "page", "name") if schema_page
+                else _first_text(item, "page", "page_id", "pageId", "component")
+            ),
             "action_refs": _extract_action_refs(item),
         }
+        if schema_page:
+            entry["schema_page"] = True
         if entry not in out:
             out.append(entry)
     return out
@@ -1757,6 +1770,10 @@ def _safe_file_map(file_map: dict[str, str]) -> dict[str, str]:
 
 def _contract_path(path: str) -> str:
     return path[4:] if path.startswith("app/") else path
+
+
+def is_route_manifest(path: str) -> bool:
+    return _contract_path(path) == "ui/route_manifest.json"
 
 
 def _language_for_path(path: str) -> str:

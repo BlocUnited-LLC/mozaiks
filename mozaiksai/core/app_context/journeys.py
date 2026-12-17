@@ -18,6 +18,7 @@ from pydantic import (
 
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 
+from .context_graph import is_route_manifest
 from .health import ContextGraphHealthReport
 from .impact_analysis import analyze_impact, build_graph_snapshot_identity
 from .indexer import AppContextIndex
@@ -325,7 +326,7 @@ def _journey_matches(
         return {}, "change_limit_exceeded"
     # Manifest declarations point out to routes. Inbound traversal alone
     # cannot account for all the pages affected by a navigation edit.
-    if any(n.node_type == GraphNodeType.ROUTE and n.metadata.get("source_path") in changes for n in graph.nodes):
+    if any(is_route_manifest(path) for path in changes):
         return {}, "route_manifest_changed"
     files = {n.metadata.get("path"): n.node_id for n in graph.nodes if n.node_type == GraphNodeType.FILE}
     matches: dict[str, list[JourneyImpactMatch]] = {}
