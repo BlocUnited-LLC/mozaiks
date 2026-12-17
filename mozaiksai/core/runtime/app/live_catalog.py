@@ -219,7 +219,7 @@ class CustomerPlans:
             raise RuntimeError("Customer plans changed. Reload before continuing.")
 
     def _view(self, row: Data) -> Data:
-        return {
+        return deepcopy({
             "app_id": self.app_id, "build_id": self.build_id,
             "version": row["version"], "revision": row["revision"],
             "live": row["live"]["plans"], "draft": row["draft"]["plans"] if row["draft"] else None,
@@ -229,7 +229,7 @@ class CustomerPlans:
             "sync": {k: v for k, v in row["sync"].items() if k in {"status", "message"}},
             "can_transition": self.adapter is not None,
             "history": [{k: item[k] for k in ("revision", "actor_id", "published_at")} for item in row["history"]],
-        }
+        })
 
     async def read(self) -> Data:
         return self._view(await self._get())

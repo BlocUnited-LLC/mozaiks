@@ -1600,8 +1600,13 @@ async def get_dashboard_app_billing(
 
     # V1 has one top-level plan list. V2 groups plans by product.
     groups = catalog.products or [catalog]
+    editor = (not catalog.products and version.lifecycle_status == ArtifactLifecycleStatus.CURRENT
+              and version.commit_metadata.author_user_id == record["owner_user_id"]
+              and version.canonical_inputs_version.get("subscription_contract")
+              and getattr(app.state, "list_studio_app_bindings", None) is None)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
+        **({"customer_plans": True} if editor else {}),
         **await _settings_refinement_projection(record, version, kind="subscription", dashboard_app_id=dashboard_app_id),
         "products": [{
             "product_id": getattr(group, "product_id", None),
@@ -1613,6 +1618,50 @@ async def get_dashboard_app_billing(
             ],
         } for group in groups],
     }
+
+
+@app.api_route("/api/studio/apps/{dashboard_app_id}/billing/catalog", methods=["GET", "POST"])
+async def dashboard_customer_plans(
+    dashboard_app_id: str, request: Request, body: dict[str, Any] | None = None,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, Any]:
+    """Local Studio only. A managed seller must use its own authorized publisher."""
+    from factory_app.workflows._shared.customer_plans_chat import open_subscription_chat
+    from mozaiksai.core.runtime.app.live_catalog import CustomerPlans
+
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    if getattr(app.state, "list_studio_app_bindings", None) is not None:
+        raise HTTPException(status_code=403, detail="Open Customer plans in the selected app's billing portal.")
+    version = await _current_dashboard_app_bundle(record)
+    if not version or version.lifecycle_status != ArtifactLifecycleStatus.CURRENT:
+        raise HTTPException(status_code=409, detail="Accept this app's generated build before editing live plans.")
+    try:
+        _, baseline = await _settings_refinement_inputs(record, version, kind="subscription", dashboard_app_id=dashboard_app_id)
+        if not baseline:
+            raise ValueError("This build needs a reviewed subscription contract.")
+        if await get_connector(scope=ConnectorStore.SCOPE_APP, scope_id=record["app_id"], service="mozaikspay"):
+            raise PermissionError("Use the connected seller's Customer plans editor.")
+        catalog = CustomerPlans(
+            app_id=record["app_id"], owner_user_id=record["owner_user_id"],
+            workspace_id=record.get("workspace_id"), build_id=version.id,
+            seed=SubscriptionsConfig.model_validate(baseline["catalog"]),
+        )
+        if request.method == "GET":
+            return await catalog.read()
+        if not body or body.pop("build_id", None) != version.id:
+            raise RuntimeError("The selected build changed. Reload Customer plans.")
+        if body.get("action") == "chat":
+            return await open_subscription_chat(
+                catalog, chat_app_id=record["chat_app_id"], build_registry_id=record["build_registry_id"],
+                request=body.get("request", ""), expected_version=body.get("version"), artifact_store=get_artifact_store(),
+            )
+        return await catalog.apply(record["owner_user_id"], body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Check the plan IDs, prices and feature assignments.") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/studio/integrations")

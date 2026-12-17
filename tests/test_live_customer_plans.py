@@ -1,0 +1,304 @@
+"""Offline acceptance using the real module router, signed test identity and plan facade."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from shutil import copytree
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+
+from mozaiksai.core.runtime.app import live_catalog as catalog
+from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
+from mozaiksai.core.runtime.app.live_catalog import CustomerPlans, live_catalog_snapshot
+from mozaiksai.core.runtime.app.module_loader import ModuleLoader
+from mozaiksai.core.runtime.app.subscriptions_loader import SubscriptionsConfig
+from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor
+from tests import test_entitlement_verified_identity_http as http
+from tests import test_studio_settings_refinement as studio_settings
+from tests import test_subscription_revision_inputs as revisions
+from tests.test_build_context_mozaikspay_pack import TEMPLATES
+
+runtime = http.runtime
+dashboard_portal = studio_settings.dashboard_portal
+saved_billing_build = studio_settings.saved_billing_build
+settings_build = studio_settings.settings_build
+selected = revisions.selected
+FEATURE = "feature.module.reports.export_report"
+
+
+class _Memory:
+    def __init__(self):
+        self.rows = {}
+
+    async def insert_one(self, row):
+        self.rows[row["_id"]] = deepcopy(row)
+
+    async def find_one(self, query, projection=None):
+        row = self.rows.get(query["_id"])
+        if not row or any(row.get(key) != value for key, value in query.items()):
+            return None
+        return deepcopy({k: v for k, v in row.items() if not projection or projection.get(k)})
+
+    async def replace_one(self, query, row):
+        matches = await self.find_one(query)
+        if matches:
+            await self.insert_one(row)
+        return SimpleNamespace(matched_count=int(bool(matches)))
+
+
+@pytest.fixture
+def terms(monkeypatch):
+    store = _Memory()
+    monkeypatch.setattr(catalog, "_collection", lambda: store)
+    seed = SubscriptionsConfig.model_validate({
+        "schema_version": "mozaiks.subscriptions.v1", "label": "Reports", "default_plan_id": "free",
+        "plans": [
+            {"plan_id": "free", "label": "Free", "capabilities": [FEATURE]},
+            {"plan_id": "team", "label": "Team", "price": {"amount_cents": 900}, "capabilities": [FEATURE]},
+        ],
+    })
+    return dict(app_id=http.APP_ID, owner_user_id="owner", workspace_id="billing", build_id="accepted", seed=seed)
+
+
+async def _request(editor, action, **values):
+    state = await editor.read()
+    return await editor.apply("owner", {"action": action, "version": state["version"], **values})
+
+
+async def _publish(editor):
+    state = await _request(editor, "preview")
+    return await _request(editor, "publish", preview_id=state["preview"]["preview_id"])
+
+
+def test_studio_owner_portal_requires_selected_accepted_build_and_local_authority(terms, settings_build, monkeypatch):
+    from mozaiksai.hosts import studio
+
+    portal = settings_build.portal
+    url = "/api/studio/apps/notes/billing/catalog"
+    assert portal.client.get("/api/studio/apps/hosted-notes/billing/catalog").status_code == 403
+    monkeypatch.setattr(studio.app.state, "list_studio_app_bindings", None)
+    monkeypatch.setattr(studio.app.state, "resolve_studio_dashboard_app_id", None, raising=False)
+    assert portal.client.get(url).status_code == 409
+    settings_build.bundle.lifecycle_status = studio.ArtifactLifecycleStatus.CURRENT
+    monkeypatch.setattr(studio, "_settings_refinement_inputs", AsyncMock(return_value=({}, {"catalog": terms["seed"].model_dump()})))
+    monkeypatch.setattr(studio, "get_connector", AsyncMock(return_value=None))
+    data = portal.client.get(url).json()
+    plans = data["live"]
+    plans[0]["capabilities"] = []
+    body = {"action": "save", "version": data["version"], "plans": plans}
+    assert portal.client.post(url, json={**body, "build_id": "other"}).status_code == 409
+    saved = portal.client.post(url, json={**body, "build_id": data["build_id"]})
+    assert saved.status_code == 200 and saved.json()["revision"] == 0
+    assert portal.client.get(url).json()["draft"] == plans
+    monkeypatch.setattr(studio, "get_connector", AsyncMock(return_value={"service": "mozaikspay"}))
+    assert portal.client.get(url).status_code == 403
+    portal.state["user"] = "bob"
+    assert portal.client.get(url).status_code == 404
+    assert portal.client.post(url, json=body).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_same_bundle_module_http_before_and_after_publish_and_rollback(terms, runtime):
+    editor = CustomerPlans(**terms)
+    checker = ConfiguredEntitlementAdapter(config=terms["seed"], live=True)
+    executor = ModuleExecutor(entitlement_checker=checker)
+    executor.register("reports", runtime.handler, action_method_map={"export_report": "export_report"})
+    client = runtime.client()
+    client.app.state.executor_registry.module_executor = executor
+
+    def direct():
+        return http._export(client, runtime.token("customer"))
+
+    assert direct().status_code == 200
+    plans = (await editor.read())["live"]
+    plans[0]["capabilities"] = []
+    saved = await _request(editor, "save", plans=plans)
+    assert saved["revision"] == 0 and direct().status_code == 200
+    assert (await CustomerPlans(**terms).read())["draft"] == plans
+    with pytest.raises(RuntimeError, match="changed"):
+        await editor.apply("owner", {"action": "discard", "version": 0})
+    with pytest.raises(PermissionError):
+        await editor.apply("other", {"action": "discard", "version": saved["version"]})
+    assert (await _publish(editor))["revision"] == 1
+    denial = direct()
+    assert http._refused(denial)
+    assert denial.json()["detail"]["capability_id"] == FEATURE
+    assert runtime.handler.calls == 2
+    with pytest.raises(PermissionError):
+        await CustomerPlans(**{**terms, "workspace_id": "another"}).read()
+    assert (await CustomerPlans(**{**terms, "app_id": "another"}).read())["revision"] == 0
+    regenerated = CustomerPlans(**{**terms, "build_id": "regenerated"})
+    assert (await regenerated.read())["live"] == plans
+    with pytest.raises(RuntimeError, match="no longer current"):
+        await editor.read()
+    await _request(regenerated, "rollback", revision=0)
+    assert http._refused(direct())
+    assert (await _publish(regenerated))["revision"] == 2
+    assert direct().status_code == 200
+    assert terms["seed"].plans[0].capabilities == [FEATURE]
+
+
+@pytest.mark.asyncio
+async def test_pending_sync_preserves_active_terms_and_references_until_retry(terms):
+    impact = {"affected": 2, "recipients": [{"label": "A"}, {"label": "B"}]}
+    publisher = SimpleNamespace(preview=AsyncMock(return_value=impact), sync=AsyncMock(side_effect=[
+        {"status": "pending", "references": {"item": "provisioned"}},
+        {"status": "synced", "references": {"item": "current"}},
+    ]))
+    editor = CustomerPlans(**terms, seller_id="seller", adapter=publisher)
+    plans = (await editor.read())["live"]
+    plans[1]["price"]["amount_cents"] = 1499
+    await _request(editor, "save", plans=plans)
+    preview = (await _request(editor, "preview", transition=True))["preview"]
+    with pytest.raises(ValueError, match="confirm"):
+        await _request(editor, "publish", preview_id=preview["preview_id"])
+    pending = await _request(editor, "publish", preview_id=preview["preview_id"], confirm_transition=True)
+    assert pending["sync"]["status"] == "pending" and "references" not in pending
+    assert pending["live"][1]["price"]["amount_cents"] == 900
+    row = await catalog.active_catalog_row(http.APP_ID)
+    assert row["references"] == {} and "draft" not in row
+    with pytest.raises(RuntimeError, match="Reconcile"):
+        await _request(editor, "discard")
+    published = await _request(editor, "publish", preview_id=preview["preview_id"], confirm_transition=True)
+    assert published["revision"] == 1 and published["live"] == plans
+    first, retry = publisher.sync.await_args_list
+    assert first.kwargs["idempotency_key"] == retry.kwargs["idempotency_key"]
+    assert retry.kwargs["scope"]["references"] == {"item": "provisioned"}
+    assert (await catalog.active_catalog_row(http.APP_ID))["references"] == {"item": "current"}
+    with pytest.raises(RuntimeError):
+        await editor.apply("owner", {"action": "publish", "version": pending["version"], "preview_id": preview["preview_id"]})
+    assert publisher.sync.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_add_retire_invalid_features_orphan_and_draft_discard(terms):
+    editor = CustomerPlans(**terms)
+    plans = (await editor.read())["live"]
+    with pytest.raises(ValueError, match="default"):
+        await _request(editor, "save", plans=plans[1:])
+    with pytest.raises(ValueError, match="feature"):
+        await _request(editor, "save", plans=[{**plans[0], "capabilities": []}])
+    with pytest.raises(ValueError, match="feature"):
+        await _request(editor, "save", plans=[*plans, {**plans[1], "plan_id": "invented", "capabilities": ["billing.manage"]}])
+    replacement = {**plans[1], "plan_id": "annual", "label": "Annual", "price": {"amount_cents": 6000, "interval": "year"}}
+    await _request(editor, "save", plans=[plans[0], replacement], replacements={"team": "annual"})
+    assert (await _request(editor, "discard"))["live"] == plans
+    await _request(editor, "save", plans=[plans[0], replacement], replacements={"team": "annual"})
+    published = await _publish(editor)
+    assert [item["plan_id"] for item in published["live"]] == ["free", "annual"]
+    with pytest.raises(ValueError, match="Retired"):
+        await _request(editor, "save", plans=plans)
+
+
+@pytest.mark.asyncio
+async def test_generated_billing_portal_runtime_live_pricing_and_checkout_guard(terms, tmp_path, monkeypatch):
+    app = copytree(TEMPLATES, tmp_path / "app")
+    (app / "config").mkdir()
+    (app / "config" / "subscriptions.yaml").write_text(yaml.safe_dump(terms["seed"].model_dump()), encoding="utf-8")
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.syspath_prepend(str(app))
+    billing = ModuleLoader(str(app)).load("billing_portal")
+    service = billing.handler._service
+    client = service._client.__globals__["MozaiksPayClient"]
+    remote = AsyncMock(return_value=None)
+    monkeypatch.setattr(client, "subscription_catalog", remote)
+    checkout = AsyncMock(return_value={"success": True, "checkout_url": "https://test.invalid/pay"})
+    monkeypatch.setattr(client, "create_subscription_checkout_session", checkout)
+    ctx = SimpleNamespace(app_id=http.APP_ID, user_id="member")
+    args = dict(plan_id="team", success_url="https://test.invalid/ok", cancel_url="https://test.invalid/back")
+    assert (await billing.handler.list_plans(ctx))["revision"] == 0
+    editor = CustomerPlans(**terms)
+    plans = (await editor.read())["live"]
+    plans[1]["price"]["amount_cents"] = 1300
+    await _request(editor, "save", plans=plans)
+    await _publish(editor)
+    current = await billing.handler.list_plans(ctx)
+    assert current["revision"] == 1 and current["plans"][1]["price"]["amount_cents"] == 1300
+    for revision in (None, 0, True):
+        assert (await billing.handler.start_subscription_checkout(ctx, revision=revision, **args))["error_code"] == "CATALOG_CHANGED"
+    checkout.assert_not_awaited()
+    await billing.handler.start_subscription_checkout(ctx, revision=1, **args)
+    assert checkout.await_args.kwargs["revision"] == 1
+    remote.return_value = dict(success=True, app_id="wrong", revision=1, live=terms["seed"].model_dump())
+    with pytest.raises(RuntimeError, match="match this app"):
+        await billing.handler.list_plans(ctx)
+    remote.return_value["app_id"] = http.APP_ID
+    remote.return_value["revision"] = 2
+    assert (await billing.handler.list_plans(ctx))["revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_subscription_designer_saves_same_owner_draft_without_build_or_publish(terms, selected, monkeypatch):
+    from factory_app.workflows._shared import customer_plans_chat as chat
+    from factory_app.workflows._shared.subscription_revision import subscription_revision_prompt
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as tool,
+    )
+    from mozaiksai.core.session.build_binding import RunBuildBinding
+
+    selected.bundle.lifecycle_status = chat.ArtifactLifecycleStatus.CURRENT
+    seed = SubscriptionsConfig.model_validate(selected.catalog)
+    editor = CustomerPlans(app_id="notes", owner_user_id="owner", workspace_id=None, build_id=selected.bundle.id, seed=seed)
+    plans = (await editor.read())["live"]
+    plans[1]["label"] = "Team"
+    await _request(editor, "save", plans=plans)
+    registry = AsyncMock()
+    baseline = await revisions.capture(selected)
+    registry.resolve_build_binding.return_value = RunBuildBinding.model_validate(baseline["app_binding"])
+    monkeypatch.setattr(chat, "AppRegistryService", lambda: registry)
+    monkeypatch.setattr(chat, "get_artifact_store", lambda: selected.store)
+    monkeypatch.setattr(chat, "get_platform_hooks", lambda: SimpleNamespace(call_chat_prereqs=AsyncMock(return_value=(True, ""))))
+    launch = AsyncMock()
+    monkeypatch.setattr(chat, "create_routed_chat_session", launch)
+    result = await chat.open_subscription_chat(
+        editor, chat_app_id="factory", build_registry_id="notes-reg", request="Raise Team to $25.", expected_version=1,
+        artifact_store=selected.store,
+    )
+    assert result["workflow_id"] == "SubscriptionContractDesigner" and not launch.await_args.kwargs.get("journey_id")
+    assert result["chat_id"] == (await editor.read())["chat_id"]
+    context = revisions.context_for(baseline)
+    context.set("workflow_sequence", None)
+    context.set("chat_id", result["chat_id"])
+    context.set("run_build_binding", baseline["app_binding"])
+    for key, value in launch.await_args.kwargs["context_variables"].items():
+        context.set(key, value)
+    prompt = subscription_revision_prompt(context)
+    assert '"label": "Team"' in prompt and '"label": "Pro"' in prompt
+    proposal = deepcopy(selected.contract.commit_metadata.metadata["summary_payload"])
+    plans[1]["price"]["amount_cents"] = 2500
+    proposal["subscription_config_file"]["plans"] = plans
+    context.set("structured_output", proposal)
+    monkeypatch.setattr(tool, "normalize_subscription_contract", lambda output, design: deepcopy(output))
+    monkeypatch.setattr(tool, "validate_module_contract_updates", lambda *args: None)
+    review = AsyncMock(return_value={"action": "confirm", "approved": True})
+    monkeypatch.setattr(tool, "use_ui_tool", review)
+    persist = AsyncMock()
+    monkeypatch.setattr(tool, "persist_summary_artifact", persist)
+    response = await tool.save_subscription_contract(context)
+    assert response["success"] is True, response
+    assert review.await_args.args[1]["customer_plans_draft"] is True
+    persist.assert_not_awaited()
+    state = await editor.read()
+    assert state["draft"] == plans and state["live"][1]["label"] == "Pro" and not state["chat_id"]
+    stale = await tool.save_subscription_contract(context)
+    assert not stale["success"] and stale["review_status"] == "blocked"
+    assert (await _publish(editor))["revision"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pinned_empty_snapshot_and_unrelated_app_never_inherit_live_grants(terms):
+    config = terms["seed"].model_dump()
+    config["assignment_store"] = {"data_alias": "billing.subscriptions"}
+    assignments = SimpleNamespace(find_one=AsyncMock(return_value={
+        "status": "active", "plan_id": "team", "plan_snapshot": {"granted_capabilities": []},
+    }))
+    adapter = ConfiguredEntitlementAdapter(
+        config=SubscriptionsConfig.model_validate(config), live=True, collection_resolver=lambda _: assignments,
+    )
+    assert not (await adapter.check(FEATURE, app_id=http.APP_ID, user_id="reader")).granted
+    source = AsyncMock(return_value={"success": True, "app_id": "other", "revision": 0, "live": None})
+    with pytest.raises(RuntimeError):
+        await live_catalog_snapshot(http.APP_ID, terms["seed"], source=source)

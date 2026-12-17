@@ -21,9 +21,49 @@ In generated apps, SubscriptionContractDesigner selects approved
 `plans[].capabilities` written to this runtime file; the designer does not
 author free-text capability IDs. Only approved module actions are selectable;
 workflow features cannot be sold until launch enforces plan grants
-([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)). A feature included in every plan gets no
-action gate. Pricing groups and usage limits are display-only; usage limits do
+([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)). Initially shared actions omit a static
+manifest gate. The configured runtime also checks every compiled module feature
+against the live plans. Pricing groups and usage limits are display-only. Usage limits do
 not currently enforce quotas ([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)).
+
+## Customer plans
+
+For an accepted single-product app, open Customer plans at
+`/apps/:appId/billing` in Studio. The matrix and the standalone
+`SubscriptionContractDesigner` chat edit the same versioned draft. Saving a
+chat review never runs a generator or publishes terms. Preview shows subscriber
+impact before the owner confirms publication. Restoring an earlier revision
+also produces a draft. Stale requests require a reload. Use app refinement for
+new features, usage limits, protected grants, and multi-product contracts.
+
+The accepted configuration seeds `CustomerPlanCatalogs` in the app data database.
+A single compare-and-swap update makes the approved revision visible to pricing,
+checkout and module authorization. Owner, workspace, accepted build, and seller
+come from the host. Regenerating with the same implemented feature inventory
+preserves live terms. A changed inventory needs explicit contract review.
+Keep Studio and a self-hosted app on the same app data database. An app with
+an authorized billing connector instead reads its provider's active catalog
+over the authenticated `POST /api/mozaikspay/v1/subscription/catalog` contract.
+The provider returns only the app ID, active revision and provider-neutral
+catalog. A provider outage blocks affected actions and checkout.
+
+The public billing facade projects the recurring amount, currency and interval.
+Checkout must present the revision shown during review. A stale selection
+requires a new quote. Managed publishers implement `CatalogPublisher` and
+must verify subscriber scope, retain previous terms and reconcile partial
+provider writes under the same idempotency key before reporting sync success.
+Only a managed publisher can offer transitions at renewal. Existing active
+subscriptions keep their pinned grants, limits and allowances, even if the
+plan retires. Pin older assignments before publishing. A cancellation ends
+that entitlement at its paid-through date. A new subscription uses the
+then-current offer. Trials, discounts and seat changes require provider
+support and separate review before a transition.
+
+Older apps need one upgrade to the runtime and generated billing facade,
+including the matching API client, action schemas and pricing UI. Verify the
+accepted bundle retains its reviewed contract and the plan capability list
+includes initially shared features. Regenerate once when those inputs are
+missing. Subsequent eligible plan edits require no new bundle.
 
 ## Contract Shape
 

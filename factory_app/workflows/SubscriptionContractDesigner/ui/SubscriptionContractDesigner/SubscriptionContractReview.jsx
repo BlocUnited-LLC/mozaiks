@@ -426,9 +426,9 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
               data-testid="confirm-subscription-contract-checkbox"
             />
             <span>
-              Yes, this subscription plan contract matches what the user wants.
-              I understand this only approves provider-neutral generated app settings;
-              it does not charge anyone, assign customers, or credit tokens.
+              {payload.customer_plans_draft
+                ? 'Save these changes as my draft. I will review the impact in Customer plans before publishing.'
+                : 'This subscription plan contract matches what the user wants. Confirmation does not charge anyone, assign customers, or credit tokens.'}
             </span>
           </label>
 
@@ -441,7 +441,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
           >
             {submitted === 'confirmed'
               ? 'Confirmed'
-              : 'Confirm Subscription Plan Contract'}
+              : payload.review_boundary?.confirmation_label || 'Confirm Subscription Plan Contract'}
           </Button>
 
           {changeRequestFields}
