@@ -168,6 +168,8 @@ required_outputs:
     owner: templates
   - path: modules/billing_portal/contracts/reactions.yaml
     owner: templates
+  - path: modules/billing_portal/contracts/notifications.yaml
+    owner: templates
   - path: modules/billing_portal/contracts/profile.yaml
     owner: templates
   - path: modules/billing_portal/contracts/admin.yaml
@@ -242,6 +244,8 @@ facades:
           - subscription
         primary_actions:
           - get_subscription_status
+          - review_subscription_change
+          - decide_subscription_change
           - list_plans
           - start_subscription_checkout
           - open_billing_portal

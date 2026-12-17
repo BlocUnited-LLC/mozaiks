@@ -1,0 +1,12 @@
+schema_version: mozaiks.notifications.v1
+notifications:
+  - id: subscriber_notice
+    event_type: hosted.billing.subscription.notice
+    source_event: reference
+    channels: [in_app]
+    audience:
+      user_id_field: user_id
+    template:
+      title: "{{subject}}"
+      body: "{{body}}"
+    context_fields: [stage, revision, review_id]
