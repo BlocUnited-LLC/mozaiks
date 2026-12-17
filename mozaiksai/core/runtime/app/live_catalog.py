@@ -83,9 +83,10 @@ async def active_catalog_row(app_id: str) -> Data | None:
     """Host-only projection for billing adapters. Never expose references to clients."""
     if not isinstance(app_id, str) or not app_id:
         raise ValueError("Customer plans require an app ID.")
-    return await _collection().find_one(
+    row: Data | None = await _collection().find_one(
         {"_id": app_id}, {"_id": 0, "scope": 1, "live": 1, "revision": 1, "references": 1},
     )
+    return row
 
 
 async def live_catalog_snapshot(
@@ -186,7 +187,7 @@ class CustomerPlans:
         self.collection = _collection() if collection is None else collection
 
     async def _get(self) -> Data:
-        row = await self.collection.find_one({"_id": self.app_id})
+        row: Data | None = await self.collection.find_one({"_id": self.app_id})
         if row is None:
             row = dict(_id=self.app_id, scope=self.scope, version=0, revision=0, live=self.seed,
                        draft=None, replacements={}, preview=None, history=[], chat_id=None,

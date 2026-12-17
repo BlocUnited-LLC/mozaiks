@@ -90,7 +90,7 @@ async def respond(
     if isinstance(request, Reply):
         content = json.dumps([principal.user_id, request.reply]).encode()
         receipt = hmac.digest(request.token.encode(), content, "sha256").hex()
-    query = {
+    query: dict[str, object] = {
         "_id": request.key, "scope.host_app_id": host_app_id, "scope.owner_user_id": {"$ne": principal.user_id},
         "receipt": {"$in": [None, receipt]} if receipt else None,
     }
