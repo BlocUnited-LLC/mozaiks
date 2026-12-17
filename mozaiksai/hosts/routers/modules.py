@@ -306,6 +306,11 @@ async def _execute_module_action(
     if lane == "public" and _is_internal_module_action(request, module_name, action_name):
         raise HTTPException(status_code=404, detail="Action not found")
 
+    # A review link can never constitute consent, a switch or a cancellation,
+    # even if a signed-in billing manager follows it with every field present.
+    if (module_name, action_name) == ("billing_portal", "decide_subscription_change") and request.method != "POST":
+        raise HTTPException(status_code=405, detail="Subscription decisions require POST.", headers={"Allow": "POST"})
+
     # Reconcile reserved execution-context words (app_id, user_id, tenant_id,
     # workspace_id, correlation_id, auth_token) that also appear in params
     # against the target action's declared input schema. This must run before

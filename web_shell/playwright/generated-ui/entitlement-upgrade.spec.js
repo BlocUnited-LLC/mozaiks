@@ -195,6 +195,74 @@ test('checkout opens once, carries only a nonce and waits for actual access', as
   expect(state.checkouts).toHaveLength(1)
 })
 
+const bookmark = page => page.evaluate(() => sessionStorage.getItem('mozaiks:subscription-checkout'))
+
+async function cancelCheckout(page, checkout) {
+  const id = new URL(checkout.cancel_url).searchParams.get('upgrade_return')
+  await page.evaluate(key => {
+    const channel = new BroadcastChannel('mozaiks:checkout:' + key)
+    channel.postMessage('cancelled')
+    channel.close()
+  }, id)
+}
+
+test('a refused quote permits a fresh review but never starts a replacement checkout automatically', async ({ page }) => {
+  const state = await fixture(page)
+  await page.route('**/api/modules/billing_portal/start_subscription_checkout', route => {
+    state.checkouts.push(route.request().postDataJSON())
+    state.revision++
+    state.plans = [plan('Plus', 3400)]
+    return route.fulfill({ json: { success: false, error_code: 'CATALOG_CHANGED' } })
+  }, { times: 1 })
+  await page.getByLabel('Notes').fill('private draft')
+  await generate(page).click()
+  await dialog(page).getByText('Review Pro').click()
+  await dialog(page).getByText('Continue to checkout').click()
+  await expect(dialog(page).getByText(/Checkout did not start/)).toBeVisible()
+  expect(await bookmark(page)).toBeNull()
+  await dialog(page).getByRole('button', { name: 'Review current plans' }).click()
+  await expect(dialog(page).getByText('USD 34.00/month')).toBeVisible()
+  await dialog(page).getByText('Review Plus').click()
+  expect(state.checkouts).toHaveLength(1)
+  const popup = page.waitForEvent('popup')
+  await dialog(page).getByText('Continue to checkout').click()
+  const tab = await popup
+  await tab.waitForURL('https://checkout.example.test/pay')
+  expect(state.checkouts.map(item => [item.plan_id, item.revision])).toEqual([['Pro', 1], ['Plus', 2]])
+  expect(state.checkouts[0].success_url).not.toBe(state.checkouts[1].success_url)
+  await dialog(page).getByText('Continue without upgrading').click()
+  await expect(page.getByLabel('Notes')).toHaveValue('private draft')
+  await cancelCheckout(page, state.checkouts[1])
+  await expect.poll(() => bookmark(page)).toBeNull()
+  await expect(dialog(page)).toHaveCount(0)
+  await tab.close()
+  expect(state.calls).toBe(1)
+})
+
+test('lost checkout response stays pending through reload until the original scope has access', async ({ page }) => {
+  const state = await fixture(page)
+  await page.route('**/api/modules/billing_portal/start_subscription_checkout', route => {
+    state.checkouts.push(route.request().postDataJSON())
+    return route.abort('connectionreset')
+  })
+  await generate(page).click()
+  await dialog(page).getByText('Review Pro').click()
+  await dialog(page).getByText('Continue to checkout').click()
+  await expect(dialog(page).getByText(/could not be verified/)).toBeVisible()
+  const saved = await bookmark(page)
+  expect(saved).not.toBeNull()
+  await page.reload()
+  await expect(dialog(page).getByText(/Waiting for subscription/)).toBeVisible()
+  await expect(dialog(page).getByText('Review Pro')).toHaveCount(0)
+  expect(await bookmark(page)).toBe(saved)
+  state.grants = true
+  await dialog(page).getByText('Check access').click()
+  await expect(dialog(page)).toHaveCount(0)
+  expect(await bookmark(page)).toBeNull()
+  expect(state.checkouts).toHaveLength(1)
+  expect(state.calls).toBe(1)
+})
+
 test('another route cannot take a pending checkout and cancellation clears the bookmark', async ({ page }) => {
   const state = await fixture(page)
   const original = page.url()
@@ -211,12 +279,7 @@ test('another route cannot take a pending checkout and cancellation clears the b
   await expect(dialog(page).getByText('Review Pro')).toHaveCount(0)
   await page.goto(original)
   await expect(dialog(page).getByText(/Waiting for subscription/)).toBeVisible()
-  const id = new URL(state.checkouts[0].cancel_url).searchParams.get('upgrade_return')
-  await page.evaluate(key => {
-    const channel = new BroadcastChannel('mozaiks:checkout:' + key)
-    channel.postMessage('cancelled')
-    channel.close()
-  }, id)
+  await cancelCheckout(page, state.checkouts[0])
   await expect(dialog(page)).toHaveCount(0)
   await tab.close()
   expect(state.checkouts).toHaveLength(1)

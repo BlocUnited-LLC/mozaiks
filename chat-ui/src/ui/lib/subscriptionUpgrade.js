@@ -1,8 +1,11 @@
 import { authFetch } from '../../adapters/api.js';
 
 const BOOKMARK = 'mozaiks:subscription-checkout';
+const CHECKOUT = '/api/modules/billing_portal/start_subscription_checkout';
 const TOKEN = /^[a-f0-9-]{36}$/;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+export class CheckoutNotStarted extends Error {}
 
 function scopedPath(path, scope) {
   const query = new URLSearchParams();
@@ -23,6 +26,12 @@ async function post(path, scope, payload, signal) {
   });
   if (!response.ok) throw new Error('Subscription details unavailable');
   const result = await response.json();
+  // Only these local validations run before the generated billing facade
+  // contacts the provider. Network failures and provider errors are ambiguous.
+  if (path === CHECKOUT && result?.success === false && !result.checkout_url &&
+      ['CATALOG_CHANGED', 'PLAN_UNAVAILABLE', 'INVALID_INPUT'].includes(result.error_code)) {
+    throw new CheckoutNotStarted();
+  }
   if (result?.success === false) throw new Error('Billing unavailable');
   return result;
 }
@@ -45,7 +54,7 @@ export const billingPortalUpgrade = {
     }));
   },
   checkout({ scope }, plan, urls) {
-    return post('/api/modules/billing_portal/start_subscription_checkout', scope, {
+    return post(CHECKOUT, scope, {
       plan_id: plan.plan_id, revision: plan.revision, ...urls,
     });
   },

@@ -4,7 +4,7 @@ import { Modal } from '../primitives/Modal.jsx';
 import { PricingCatalog } from '../primitives/PricingCatalog.jsx';
 import { Button } from '../primitives/Button.jsx';
 import {
-  billingPortalUpgrade, currentOffers, forgetCheckout, handleCheckoutReturn, hasAccess,
+  billingPortalUpgrade, CheckoutNotStarted, currentOffers, forgetCheckout, handleCheckoutReturn, hasAccess,
   readCheckout, returnUrls, routeDigest, saveCheckout, validAttempt,
 } from '../lib/subscriptionUpgrade.js';
 
@@ -36,13 +36,19 @@ function restorePosition(attempt) {
 
 export function SubscriptionUpgrade() {
   const [view, setView] = useState(null);
+  const [checkoutId, setCheckoutId] = useState(() => readCheckout()?.id);
   const active = useRef(null);
+
+  function clearBookmark(id) {
+    forgetCheckout(id);
+    setCheckoutId(saved => saved === id ? undefined : saved);
+  }
 
   function dismiss({ forget = false } = {}) {
     const attempt = active.current;
     if (!attempt) return;
     attempt.controller.abort();
-    if (forget) forgetCheckout(attempt.id);
+    if (forget) clearBookmark(attempt.id);
     active.current = null;
     setView(null);
     requestAnimationFrame(() => restorePosition(attempt));
@@ -164,18 +170,22 @@ export function SubscriptionUpgrade() {
     };
   }, []);
 
-  const id = active.current?.id;
   useEffect(() => {
+    // The provider can return after the owner dismissed the overlay.
+    const id = checkoutId;
     if (!id || typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel('mozaiks:checkout:' + id);
     channel.onmessage = event => {
-      if (active.current?.id !== id || readCheckout()?.id !== id) return;
+      if (!['cancelled', 'returned'].includes(event.data) || readCheckout()?.id !== id) return;
       channel.postMessage('received');
-      if (event.data === 'cancelled') dismiss({ forget: true });
-      if (event.data === 'returned') void refresh(active.current);
+      if (event.data === 'cancelled') {
+        clearBookmark(id);
+        if (active.current?.id === id) dismiss();
+      }
+      if (event.data === 'returned' && active.current?.id === id) void refresh(active.current);
     };
     return () => channel.close();
-  }, [id]);
+  }, [checkoutId]);
 
   async function checkout(plan) {
     const attempt = active.current;
@@ -206,14 +216,23 @@ export function SubscriptionUpgrade() {
       }
       const pending = saveCheckout(attempt, digest);
       Object.assign(attempt, pending);
+      setCheckoutId(pending.id);
       setView({ waiting: true, message: 'Complete checkout in the new tab. Your work stays here.' });
       const result = await adapter.checkout(attempt, plan, returnUrls(pending.id));
       if (!current(attempt) || result?.success === false || !result?.checkout_url) throw new Error();
       const url = new URL(result.checkout_url);
       if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
       tab.location.replace(url.href);
-    } catch {
+    } catch (error) {
       tab.close();
+      if (error instanceof CheckoutNotStarted && attempt.id) {
+        clearBookmark(attempt.id);
+        delete attempt.id;
+        delete attempt.expires;
+        if (current(attempt)) setView({ waiting: true, requote: true,
+          message: 'Checkout did not start. Review the current plans before trying again.' });
+        return;
+      }
       if (current(attempt)) setView({ waiting: true, message: attempt.id
         ? 'Checkout could not be verified. Check access before trying another payment.'
         : 'Could not open checkout. Verify your account and try again.' });
@@ -247,7 +266,9 @@ export function SubscriptionUpgrade() {
       {!view.waiting && !plan && !view.plans?.length && adapter.contactPath &&
         <a className="text-primary underline" href={adapter.contactPath} target="_blank" rel="noopener noreferrer">Contact sales</a>}
       <div className="mt-4 flex flex-wrap gap-3">
-        {view.waiting && <Button onClick={() => refresh(active.current)}>Check access</Button>}
+        {view.waiting && <Button onClick={() => refresh(active.current)}>
+          {view.requote ? 'Review current plans' : 'Check access'}
+        </Button>}
         <Button variant="secondary" onClick={() => dismiss()}>Continue without upgrading</Button>
       </div>
     </Modal>

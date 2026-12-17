@@ -252,6 +252,37 @@ async def test_add_retire_invalid_features_orphan_and_draft_discard(terms):
         await _request(editor, "save", plans=plans)
 
 
+def test_signed_billing_decisions_require_post_even_with_complete_query(runtime, tmp_path, monkeypatch):
+    app = copytree(TEMPLATES, tmp_path / "app")
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.syspath_prepend(str(app))
+    billing = ModuleLoader(str(app)).load("billing_portal")
+    decision = AsyncMock(return_value={"success": True, "reviews": []})
+    monkeypatch.setattr(billing.handler._service, "decide_subscription_change", decision)
+    runtime.hooks.register_bundle({
+        "module_scope_resolver": lambda **_: {"permissions": ["billing_portal.manage"]},
+    }, source="test")
+    client = runtime.client()
+    client.app.state.module_action_surfaces[billing.name] = billing.action_api_surface_map
+    client.app.state.executor_registry.module_executor.register(
+        billing.name, billing.handler, action_method_map=billing.action_method_map,
+        action_permissions=billing.action_permissions_map, action_schemas=billing.action_schemas_map,
+    )
+    headers = runtime.token("subscriber")
+    url = "/api/modules/billing_portal/decide_subscription_change"
+    for action in ("consent", "switch", "cancel"):
+        payload = {"review_id": "a" * 64, "version": 2, "action": action}
+        if action == "switch":
+            payload["plan_id"] = "team"
+        blocked = client.get(url, params=payload, headers=headers)
+        assert blocked.status_code == 405 and blocked.headers["allow"] == "POST"
+        decision.assert_not_awaited()
+        assert client.post(url, json=payload, headers=headers).status_code == 200
+        decision.assert_awaited_once()
+        assert decision.await_args.kwargs == payload
+        decision.reset_mock()
+
+
 @pytest.mark.asyncio
 async def test_generated_billing_portal_runtime_live_pricing_and_checkout_guard(terms, tmp_path, monkeypatch):
     app = copytree(TEMPLATES, tmp_path / "app")
