@@ -18,13 +18,18 @@ from pydantic import (
 
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 
+from .context_graph import is_route_manifest
 from .health import ContextGraphHealthReport
 from .impact_analysis import analyze_impact, build_graph_snapshot_identity
+from .indexer import AppContextIndex
 from .models import (
     AppContextGraph,
     AppContextStaleStatus,
     GraphEdgeType,
+    GraphNodeType,
+    GraphSnapshotIdentity,
     ImpactDirection,
+    ImpactEvidence,
     ImpactQuery,
 )
 
@@ -170,16 +175,33 @@ def select_affected_journeys(
     )
     if graph_health is not None and graph_health.status != "healthy":
         return baseline
-    if any(node.stale_status != AppContextStaleStatus.CURRENT for node in graph.nodes):
+    evidence = _impact_evidence(catalog, graph, identity, changed_node_ids)
+    if evidence is None:
         return baseline
-    if any(edge.stale_status != AppContextStaleStatus.CURRENT for edge in graph.edges):
-        return baseline
+    affected = {item.affected_node_id for item in evidence}
+    return AppJourneySelection(
+        journey_ids=tuple(
+            journey.journey_id
+            for journey in catalog.journeys
+            if not journey.graph_node_ids or not affected.isdisjoint(journey.graph_node_ids)
+        ),
+        reason="impact",
+        graph_digest=digest,
+    )
+
+
+def _impact_evidence(
+    catalog: AppJourneyCatalog, graph: AppContextGraph,
+    identity: GraphSnapshotIdentity, changed_node_ids: Collection[str],
+) -> list[ImpactEvidence] | None:
+    if not _current(graph):
+        return None
     known_ids = {node.node_id for node in graph.nodes}
     seeds = set(changed_node_ids)
-    if graph.stale_status != AppContextStaleStatus.CURRENT or not seeds.issubset(known_ids):
-        return baseline
+    if not seeds.issubset(known_ids):
+        return None
     if any(not known_ids.issuperset(journey.graph_node_ids) for journey in catalog.journeys):
-        return baseline
+        return None
 
     query = ImpactQuery(
         snapshot_digest=identity.identity_digest,
@@ -193,7 +215,7 @@ def select_affected_journeys(
         report = analyze_impact(graph=graph, snapshot_identity=identity, query=query)
     except ValueError:
         # Symbol seeds require authoritative parser evidence before traversal.
-        return baseline
+        return None
     if (
         report.truncated
         or report.parser_degradation
@@ -201,14 +223,196 @@ def select_affected_journeys(
         or report.ambiguity_risks
         or any(item.distance >= query.max_depth for item in report.evidence)
     ):
-        return baseline
-    affected = set(report.affected_node_ids)
-    return AppJourneySelection(
-        journey_ids=tuple(
-            journey.journey_id
-            for journey in catalog.journeys
-            if not journey.graph_node_ids or not affected.isdisjoint(journey.graph_node_ids)
-        ),
-        reason="impact",
-        graph_digest=digest,
+        return None
+    return report.evidence
+
+
+def _current(graph: AppContextGraph) -> bool:
+    return (
+        graph.stale_status == AppContextStaleStatus.CURRENT
+        and all(node.stale_status == AppContextStaleStatus.CURRENT for node in graph.nodes)
+        and all(edge.stale_status == AppContextStaleStatus.CURRENT for edge in graph.edges)
+    )
+
+
+class JourneyImpactMatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    changed_path: str
+    matched_node_id: str
+    relationships: tuple[GraphEdgeType, ...]
+
+
+class JourneyImpact(BaseModel):
+    """Why one journey is in the report. No runner or model output is included."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    journey_id: JourneyId
+    reason: Literal["baseline", "always_run", "affected", "no_match"]
+    route_node_ids: tuple[str, ...] = ()
+    matches: tuple[JourneyImpactMatch, ...] = ()
+
+
+class AppJourneyImpactReport(BaseModel):
+    """Advisory comparison of two source indexes for one application."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str
+    artifact_version_id: str
+    baseline_artifact_version_id: str | None
+    baseline_graph_digest: str | None
+    changed_paths: tuple[str, ...]
+    selection: AppJourneySelection
+    journeys: tuple[JourneyImpact, ...]
+    warnings: tuple[str, ...]
+
+
+def _journey_routes(graph: AppContextGraph) -> dict[str, tuple[str, ...]]:
+    # A manifest route and a physical schema page can have distinct graph IDs.
+    # Keep both as positive evidence. Never guess from a label or URL fragment.
+    routes: dict[str, set[str]] = {}
+    for node in graph.nodes:
+        path = node.metadata.get("route_path")
+        if node.node_type in (GraphNodeType.PAGE, GraphNodeType.ROUTE) and isinstance(path, str):
+            routes.setdefault(path, set()).add(node.node_id)
+    return {path: tuple(sorted(ids)) for path, ids in routes.items()}
+
+
+def _source_links(index: AppContextIndex) -> set[tuple[str, GraphEdgeType, str]]:
+    # The artifact wrapper changes on every revision, even for identical source.
+    wrapper = f"artifact:{index.artifact_version_id}"
+    return {
+        (edge.source_node_id, edge.edge_type, edge.target_node_id)
+        for edge in index.app_context_graph.edges
+        if wrapper not in (edge.source_node_id, edge.target_node_id)
+    }
+
+
+def _index_warnings(index: AppContextIndex, app_id: str) -> list[str]:
+    graph = index.app_context_graph
+    if index.app_id != app_id or graph.app_id != app_id:
+        raise ValueError("Journey catalog and source indexes belong to different apps")
+    warnings: list[str] = []
+    version = index.source_ref.metadata.get("artifact_version_id")
+    if (
+        not index.matches_source_scan or index.source_ref not in graph.source_refs
+        or (version is not None and version != index.artifact_version_id)
+    ):
+        warnings.append("source_snapshot_mismatch")
+    if not _current(graph):
+        warnings.append("stale_graph")
+    if any(node.node_type == GraphNodeType.ROUTE and node.metadata.get("unresolved_schema") for node in graph.nodes):
+        warnings.append("unresolved_page_schema")
+    health = ContextGraphHealthReport.model_validate(index.health_report)
+    if health.status != "healthy":
+        warnings.extend(health.blockers + health.warnings or ["unhealthy_index"])
+    scan = index.scan_result.health
+    if scan.get("limit_reached") or any(scan.get("skipped", {}).values()):
+        warnings.append("incomplete_source_scan")
+    if scan.get("source") == "artifact_composition":
+        warnings.append("redacted_source_composition")
+    return warnings
+
+
+# Keep the number of bounded traversals independent of the size of an import.
+_MAX_REPORT_FILES = 16
+
+
+def _journey_matches(
+    catalog: AppJourneyCatalog, graph: AppContextGraph, identity: GraphSnapshotIdentity,
+    changes: tuple[str, ...], routes: dict[str, tuple[str, ...]],
+) -> tuple[dict[str, list[JourneyImpactMatch]], str | None]:
+    if len(changes) > _MAX_REPORT_FILES:
+        return {}, "change_limit_exceeded"
+    # Manifest declarations point out to routes. Inbound traversal alone
+    # cannot account for all the pages affected by a navigation edit.
+    if any(is_route_manifest(path) for path in changes):
+        return {}, "route_manifest_changed"
+    files = {n.metadata.get("path"): n.node_id for n in graph.nodes if n.node_type == GraphNodeType.FILE}
+    matches: dict[str, list[JourneyImpactMatch]] = {}
+    # A multi-seed traversal retains only the nearest seed per node. Trace
+    # each file separately to distinguish shared coverage from a missing link.
+    for path in changes:
+        if path not in files:
+            return {}, "missing_file_node"
+        evidence = _impact_evidence(catalog, graph, identity, [files[path]])
+        if evidence is None:
+            return {}, "incomplete_impact"
+        covered = False
+        for journey in catalog.journeys:
+            links = set(journey.graph_node_ids).union(routes.get(journey.start_route or "", ()))
+            hit = next((item for item in evidence if item.affected_node_id in links), None)
+            if hit is None:
+                continue
+            covered = True
+            matches.setdefault(journey.journey_id, []).append(JourneyImpactMatch(
+                changed_path=path, matched_node_id=hit.affected_node_id, relationships=tuple(hit.relationship_types),
+            ))
+        if not covered:
+            return {}, "uncovered_change"
+    return matches, None
+
+
+def report_journey_impact(
+    catalog: AppJourneyCatalog, *, candidate: AppContextIndex, baseline: AppContextIndex | None = None,
+) -> AppJourneyImpactReport:
+    """Explain a real source diff without mutating the catalog or scheduling checks.
+
+    An exact start route adds evidence. It cannot narrow an always-run journey.
+    Use the original scan for comparison, since redaction can hide a change.
+    """
+    graph = candidate.app_context_graph
+    warnings = _index_warnings(candidate, catalog.app_id)
+    routes = _journey_routes(graph)
+    changes: tuple[str, ...] = ()
+    baseline_digest = None
+    if baseline is not None:
+        warnings.extend(_index_warnings(baseline, catalog.app_id))
+        baseline_digest = build_graph_snapshot_identity(baseline.app_context_graph).identity_digest
+        before, after = baseline.scan_result.file_map, candidate.scan_result.file_map
+        changes = tuple(sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)))
+        if before.keys() - after.keys():
+            warnings.append("removed_source")
+        if changes and baseline.artifact_version_id == candidate.artifact_version_id:
+            warnings.append("reused_artifact_version")
+        if changes and not warnings:
+            # Candidate-only traversal cannot see a route or dependency that disappeared.
+            previous = _journey_routes(baseline.app_context_graph)
+            if _source_links(baseline) - _source_links(candidate) or any(
+                not set(ids).issubset(routes.get(route, ())) for route, ids in previous.items()
+            ):
+                warnings.append("removed_graph_link")
+
+    identity = build_graph_snapshot_identity(graph)
+    matches: dict[str, list[JourneyImpactMatch]] = {}
+    if changes and not warnings:
+        matches, warning = _journey_matches(catalog, graph, identity, changes, routes)
+        if warning:
+            warnings.append(warning)
+
+    rows: list[JourneyImpact] = []
+    for journey in catalog.journeys:
+        hits = matches.get(journey.journey_id, [])
+        rows.append(JourneyImpact(
+            journey_id=journey.journey_id,
+            reason=(
+                "baseline" if not changes or warnings else
+                "affected" if hits else
+                "always_run" if not journey.graph_node_ids else "no_match"
+            ),
+            route_node_ids=routes.get(journey.start_route or "", ()),
+            matches=tuple(hits),
+        ))
+    selection = AppJourneySelection(
+        journey_ids=tuple(row.journey_id for row in rows if row.reason != "no_match"),
+        reason="baseline" if not changes else "graph_incomplete" if warnings else "impact",
+        graph_digest=identity.identity_digest,
+    )
+    return AppJourneyImpactReport(
+        app_id=catalog.app_id, artifact_version_id=candidate.artifact_version_id,
+        baseline_artifact_version_id=baseline.artifact_version_id if baseline else None,
+        baseline_graph_digest=baseline_digest, changed_paths=changes,
+        selection=selection, journeys=tuple(rows), warnings=tuple(sorted(set(warnings))),
     )
