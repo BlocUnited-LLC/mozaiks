@@ -92,11 +92,14 @@ class BuilderArtifactStore:
     async def list_concept_observations(self, *, scope: dict[str, str]) -> list[dict[str, Any]]:
         """Keep owner evidence separate from concept snapshots and generation inputs."""
         coll = await self._collection(BuilderCollections.CONCEPT_OBSERVATIONS)
-        projection = {"_id": 0, "id": 1, "observation": 1, "recorded_at": 1, "artifact_version_id": 1}
-        return await coll.find(scope, projection).sort([("recorded_at", 1), ("_id", 1)]).to_list(length=None)
+        projection = {"_id": 0, "id": 1, "observation": 1, "assessment": 1, "recorded_at": 1, "artifact_version_id": 1}
+        cursor = coll.find(scope, projection).sort([("recorded_at", 1), ("_id", 1)])
+        rows: list[dict[str, Any]] = await cursor.to_list(length=None)
+        return rows
 
     async def record_concept_observation(
         self, *, scope: dict[str, str], observation_id: str, observation: str, artifact_version_id: str,
+        assessment: str | None = None,
     ) -> bool:
         """Reserve a per-review idempotency key. A retry cannot change its content or origin."""
         from pymongo.errors import DuplicateKeyError
@@ -105,12 +108,16 @@ class BuilderArtifactStore:
         await coll.create_index([("app_id", 1), ("review_id", 1)], name="concept_review_observations")
         key = {"_id": f"{scope['review_id']}:{observation_id}"}
         row = {**scope, "id": observation_id, "artifact_version_id": artifact_version_id, "observation": observation}
+        if assessment is not None:
+            row["assessment"] = assessment
         try:
             await coll.update_one(key, {"$setOnInsert": {**row, "recorded_at": datetime.now(UTC).isoformat()}}, upsert=True)
         except DuplicateKeyError:
             # A concurrent identical upsert can win between match and insert.
             pass
-        return await coll.find_one({**key, **row}, {"_id": 1}) is not None
+        # A null equality also matches legacy notes lacking the field. A
+        # retry omitting a previously supplied assessment must still conflict.
+        return await coll.find_one({**key, **row, "assessment": assessment}, {"_id": 1}) is not None
 
     async def ensure_design_doc_indexes(self) -> None:
         await self._ensure_indexes(

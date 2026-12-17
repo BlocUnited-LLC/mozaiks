@@ -6,13 +6,18 @@ import json
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, computed_field, field_validator
 
 from factory_app.app.modules.app_registry.backend.service import (
     owns_value_idea_claim,
     value_idea_chat_id,
 )
-from factory_app.workflows.ValueEngine.validation import validate_plan
+from factory_app.workflows.ValueEngine.validation import (
+    Assessment,
+    ValidationStep,
+    validate_plan,
+    validation_next_step,
+)
 from mozaiksai.core.artifacts import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
@@ -94,6 +99,7 @@ class RecordObservation(BaseModel):
     build_registry_id: BuildIdentity
     target_app_id: BuildIdentity
     observation: StrictStr = Field(min_length=1, max_length=4000)
+    assessment: Assessment | None = None
 
     @field_validator("observation")
     @classmethod
@@ -119,6 +125,10 @@ class ValueEngineConcept(BaseModel):
     observations: list[dict[str, Any]] = Field(default_factory=list)
     can_record: bool
 
+    @computed_field
+    def next_step(self) -> ValidationStep:
+        return validation_next_step(self.concept.get("validation_plan"), self.observations)
+
     def evidence_scope(self) -> dict[str, str]:
         # Review creates a second immutable build record. Share observations only
         # across those two versions of the same proposal, never across redrafts.
@@ -134,10 +144,12 @@ class ValueEngineConcept(BaseModel):
             request.review_id, request.chat_id, request.build_registry_id, request.target_app_id
         ) != (self.review_id, self.chat_id, self.build_registry_id, self.target_app_id):
             raise HTTPException(status_code=409, detail="The concept changed. Reopen it before recording a result.")
+        if request.assessment is not None and not self.concept.get("validation_plan"):
+            raise HTTPException(status_code=409, detail="This concept has no test criteria to assess.")
         store = BuilderArtifactStore()
         if not await store.record_concept_observation(
             scope=self.evidence_scope(), observation_id=request.id, observation=request.observation,
-            artifact_version_id=self.artifact_version_id,
+            artifact_version_id=self.artifact_version_id, assessment=request.assessment,
         ):
             raise HTTPException(status_code=409, detail="This observation was already recorded with different content.")
         self.observations = await store.list_concept_observations(scope=self.evidence_scope())
@@ -183,6 +195,7 @@ async def authorized_concept(
         and current.get("review_owner_user_id") == result.owner_user_id
         and current.get("status") == concept["status"]
         and (current.get("Blueprint") or {}).get("validation_plan") == concept.get("validation_plan")
+        and (current.get("Blueprint") or {}).get("comparison") == concept.get("comparison")
     )
     result.observations = await store.list_concept_observations(scope=result.evidence_scope())
     return result

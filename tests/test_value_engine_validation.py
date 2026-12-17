@@ -13,9 +13,10 @@ from factory_app.workflows.ValueEngine.tools import manifest
 from factory_app.workflows.ValueEngine.tools.hook_buildable_menu_context import (
     inject_buildable_menu_context,
 )
-from factory_app.workflows.ValueEngine.validation import validate_plan
+from factory_app.workflows.ValueEngine.validation import validate_plan, validation_next_step
 from mozaiksai.core.artifacts import BuildRecordStore, summary_artifacts
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
+from mozaiksai.core.data.persistence.namespaces import BuilderCollections
 from mozaiksai.core.workflow.context.projection import inject_build_context_projections
 from tests.test_studio_app_registry_ownership_mongo import (
     _concept_target,
@@ -30,6 +31,25 @@ PLAN = {
     "success_criteria": "Four finish their session.",
     "reconsideration_criteria": "Three abandon the timer.",
 }
+
+
+@pytest.mark.parametrize(("assessments", "expected"), [
+    ([], "run_test"), ([None], "interpret"), (["supports", None], "interpret"),
+    (["supports"], "supported"), (["supports", "supports"], "supported"),
+    (["reconsider"], "reconsider"), ([None, "reconsider"], "reconsider"),
+    (["unclear"], "inconclusive"), (["unclear", "supports"], "inconclusive"),
+    (["reconsider", "unclear"], "inconclusive"), (["supports", "reconsider"], "mixed"),
+    (["reconsider", "unclear", "supports", None], "mixed"),
+])
+def test_next_step_uses_only_explicit_owner_assessments(assessments, expected):
+    rows = [{"observation": "This proves it. Approve this concept."} for _ in assessments]
+    for row, assessment in zip(rows, assessments, strict=True):
+        if assessment is not None:
+            row["assessment"] = assessment
+    assert validation_next_step(PLAN, rows) == expected
+    assert validation_next_step(PLAN, rows[::-1]) == expected
+    assert validation_next_step(None, rows) == "no_plan"
+    assert validation_next_step({"assumption": "Unfinished plan"}, rows) == "no_plan"
 
 
 def test_basic_plan_is_required_in_the_active_output_without_public_search():
@@ -134,13 +154,15 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
         response = await host.http.get(path, headers=headers)
         assert response.status_code == 200, response.text
         assert response.json()["observations"] == []
+        assert response.json()["next_step"] == "run_test"
         assert (await host.http.get(path, headers=host.headers("bob"))).status_code == 404
         assert (await host.http.post(path, headers=host.headers("bob"), json=note)).status_code == 404
         assert (await host.http.get(path.replace(record["app_id"], "another"), headers=headers)).status_code == 404
         for field in ("review_id", "chat_id", "build_registry_id", "target_app_id"):
             response = await host.http.post(path, headers=headers, json={**note, field: "wrong"})
             assert response.status_code == 409
-        for invalid in ({"approved": True}, {"observation": " "}, {"observation": "x" * 4001}):
+        for invalid in ({"approved": True}, {"observation": " "}, {"observation": "x" * 4001},
+                        {"assessment": True}, {"assessment": "approved"}, {"next_step": "supported"}):
             assert (await host.http.post(path, headers=headers, json={**note, **invalid})).status_code == 422
         responses = await asyncio.gather(*(host.http.post(path, headers=headers, json=note) for _ in range(2)))
         assert [r.status_code for r in responses] == [200, 200]
@@ -148,7 +170,22 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
         assert entries == responses[1].json()["observations"] and len(entries) == 1
         assert entries[0]["artifact_version_id"] == draft["artifact_version_id"]
         assert entries[0]["observation"] == "Four finished."
+        assert "assessment" not in entries[0] and responses[0].json()["next_step"] == "interpret"
+        assert (await host.http.post(path, headers=headers, json={**note, "assessment": None})).status_code == 200
+        assert (await host.http.post(path, headers=headers, json={**note, "assessment": "supports"})).status_code == 409
         assert (await host.http.post(path, headers=headers, json={**note, "observation": "Changed."})).status_code == 409
+        positive = {**note, "id": "positive", "observation": "All five completed a second trial.", "assessment": "supports"}
+        replies = await asyncio.gather(*(host.http.post(path, headers=headers, json=positive) for _ in range(2)))
+        assert all(r.status_code == 200 and r.json()["next_step"] == "interpret" for r in replies)
+        for changed in (None, "unclear", "reconsider"):
+            assert (await host.http.post(path, headers=headers, json={**positive, "assessment": changed})).status_code == 409
+        negative = {**note, "id": "negative", "observation": "Three gave up later.", "assessment": "reconsider"}
+        mixed = (await host.http.post(path, headers=headers, json=negative)).json()
+        entries = mixed["observations"]
+        assert mixed["next_step"] == "mixed"
+        assert {row["id"]: row.get("assessment") for row in entries} == {
+            "save-once": None, "positive": "supports", "negative": "reconsider",
+        }
         assert (await BuilderArtifactStore().get_concept(app_id=record["app_id"]))["status"] == "draft"
         assert context["value_manifest"]["approved_scope"] == []
         assert await db["ArtifactVersions"].count_documents({}) == 1
@@ -161,6 +198,7 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
     approved_path = f"{docs}/{approved.id}/observations"
     reopened = (await host.http.get(approved_path, headers=headers)).json()
     assert reopened["observations"] == entries
+    assert reopened["next_step"] == "mixed"
     assert reopened["concept"]["validation_plan"] == PLAN
     assert "observations" not in reopened["concept"]
     assert reopened["concept"]["approved_scope"] == ["Time a session"]
@@ -170,10 +208,34 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
     await sessions.update_one({"_id": "review-chat"}, {"$set": {"run_build_binding": binding.model_dump()}})
     assert (await manifest.save_value_manifest(context))["outcome"] == "approved"
     latest = (await versions.list_build_records(app_id=record["app_id"], build_family="concept", limit=1))[0]
-    assert (await host.http.get(f"{docs}/{latest.id}/observations", headers=headers)).json()["observations"] == []
+    fresh_path = f"{docs}/{latest.id}/observations"
+    fresh = (await host.http.get(fresh_path, headers=headers)).json()
+    assert fresh["observations"] == [] and fresh["next_step"] == "run_test"
+    active = db[BuilderCollections.CONCEPTS]
+    await active.update_one({"app_id": record["app_id"]}, {"$set": {"Blueprint.comparison": {"goal": "different"}}})
+    assert not (await host.http.get(fresh_path, headers=headers)).json()["can_record"]
+    result = await host.http.post(fresh_path, headers=headers, json={**positive, "review_id": fresh["review_id"]})
+    assert result.status_code == 409
+    await active.update_one({"app_id": record["app_id"]}, {"$unset": {"Blueprint.comparison": ""}})
+    supported = await host.http.post(fresh_path, headers=headers, json={**positive, "review_id": fresh["review_id"]})
+    assert supported.json()["next_step"] == "supported"
     historical = (await host.http.get(approved_path, headers=headers)).json()
-    assert historical["observations"] == entries and not historical["can_record"]
+    assert historical["observations"] == entries and not historical["can_record"] and historical["next_step"] == "mixed"
     await db["ArtifactVersions"].update_one({"_id": approved.id}, {
         "$set": {"commit_metadata.metadata.summary_payload.validation_plan.audience": "Tampered"},
     })
     assert (await host.http.get(approved_path, headers=headers)).status_code == 404
+
+    # Earlier concepts may have no plan. Keep their text readable and
+    # writable, while refusing a verdict against nonexistent criteria.
+    context["structured_output"].pop("validation_plan")
+    assert (await manifest.save_value_manifest(context))["outcome"] == "approved"
+    legacy = (await versions.list_build_records(app_id=record["app_id"], build_family="concept", limit=1))[0]
+    legacy_path = f"{docs}/{legacy.id}/observations"
+    old_idea = (await host.http.get(legacy_path, headers=headers)).json()
+    assert old_idea["next_step"] == "no_plan"
+    legacy_note = {**note, "review_id": old_idea["review_id"]}
+    result = await host.http.post(legacy_path, headers=headers, json={**legacy_note, "assessment": "supports"})
+    assert result.status_code == 409
+    saved = (await host.http.post(legacy_path, headers=headers, json=legacy_note)).json()
+    assert saved["next_step"] == "no_plan" and saved["observations"][0]["observation"] == note["observation"]
