@@ -162,6 +162,8 @@ async def test_pending_sync_preserves_active_terms_and_references_until_retry(te
     assert row["references"] == {} and "draft" not in row
     with pytest.raises(RuntimeError, match="Reconcile"):
         await _request(editor, "discard")
+    with pytest.raises(RuntimeError, match="Reconcile"):
+        await _request(editor, "preview")
     published = await _request(editor, "publish", preview_id=preview["preview_id"], confirm_transition=True)
     assert published["revision"] == 1 and published["live"] == plans
     first, retry = publisher.sync.await_args_list
@@ -171,6 +173,63 @@ async def test_pending_sync_preserves_active_terms_and_references_until_retry(te
     with pytest.raises(RuntimeError):
         await editor.apply("owner", {"action": "publish", "version": pending["version"], "preview_id": preview["preview_id"]})
     assert publisher.sync.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_publish_repreview_drops_staged_references_and_requires_new_approval(terms):
+    publisher = SimpleNamespace(preview=AsyncMock(return_value={"affected": 1}), sync=AsyncMock(side_effect=[
+        {"status": "synced", "references": {"catalog_version": "first"}},
+        {"status": "failed", "references": {"catalog_version": "unused"}},
+        {"status": "synced", "references": {"catalog_version": "second"}},
+    ]))
+    editor = CustomerPlans(**terms, seller_id="seller", adapter=publisher)
+    plans = (await editor.read())["live"]
+    plans[1]["price"]["amount_cents"] = 1000
+    await _request(editor, "save", plans=plans)
+    assert (await _publish(editor))["revision"] == 1
+    previous = await catalog.active_catalog_row(http.APP_ID)
+    plans[1]["price"]["amount_cents"] = 2000
+    await _request(editor, "save", plans=plans)
+    failed = await _publish(editor)
+    old = failed["preview"]["preview_id"]
+    assert failed["sync"]["status"] == "failed"
+    assert await catalog.active_catalog_row(http.APP_ID) == previous
+    with pytest.raises(RuntimeError, match="Reconcile"):
+        await _request(editor, "save", plans=plans)
+    publisher.preview.return_value = {"affected": 2}
+    refreshed = await _request(editor, "preview")
+    assert publisher.preview.await_args.kwargs["scope"]["references"] == {"catalog_version": "first"}
+    assert refreshed["sync"]["status"] == "ready" and refreshed["draft"] == plans
+    assert refreshed["preview"]["affected"] == 2 and refreshed["preview"]["preview_id"] != old
+    assert await catalog.active_catalog_row(http.APP_ID) == previous
+    with pytest.raises(RuntimeError, match="changed"):
+        await editor.apply("owner", {"action": "discard", "version": failed["version"]})
+    with pytest.raises(RuntimeError, match="Review"):
+        await _request(editor, "publish", preview_id=old)
+    result = await _request(editor, "publish", preview_id=refreshed["preview"]["preview_id"])
+    assert result["revision"] == 2 and result["live"] == plans and publisher.sync.await_count == 3
+    assert (await catalog.active_catalog_row(http.APP_ID))["references"] == {"catalog_version": "second"}
+
+
+@pytest.mark.asyncio
+async def test_failed_publish_discard_after_compatible_regeneration_never_activates_staged_terms(terms):
+    publisher = SimpleNamespace(preview=AsyncMock(return_value={"affected": 0}),
+                                sync=AsyncMock(side_effect=RuntimeError("provider failure")))
+    editor = CustomerPlans(**terms, seller_id="seller", adapter=publisher)
+    plans = (await editor.read())["live"]
+    plans[1]["price"]["amount_cents"] = 1300
+    await _request(editor, "save", plans=plans)
+    failed = await _publish(editor)
+    assert failed["sync"]["status"] == "failed"
+    rebuilt = CustomerPlans(**{**terms, "build_id": "next"}, seller_id="seller", adapter=publisher)
+    saved = await rebuilt.read()
+    assert saved["draft"] == plans and saved["preview"] is None
+    with pytest.raises(RuntimeError, match="no longer current"):
+        await editor.read()
+    result = await _request(rebuilt, "discard")
+    assert result["revision"] == 0 and result["sync"]["status"] == "ready"
+    assert not result["draft"] and not result["history"] and result["live"][1]["price"]["amount_cents"] == 900
+    assert publisher.sync.await_count == 1
 
 
 @pytest.mark.asyncio

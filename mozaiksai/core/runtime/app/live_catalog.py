@@ -202,7 +202,7 @@ class CustomerPlans:
         if row["scope"]["build_id"] != self.build_id:
             if self.build_id in row.get("superseded_builds", []):
                 raise RuntimeError("The selected build is no longer current.")
-            if row["sync"]["status"] not in {"ready", "synced"}:
+            if row["sync"]["status"] not in {"ready", "synced", "failed"}:
                 raise RuntimeError("The selected build changed while an edit was open. Review the pending edit.")
             # A host must obtain its build from the current accepted registry,
             # never from a client. Compatible regeneration retains live terms.
@@ -344,7 +344,14 @@ class CustomerPlans:
         change = _Change.model_validate(body)
         row = await self._get()
         self._check_version(row, change.version)
-        if row["sync"]["status"] in {"syncing", "pending", "failed"} and change.action != "publish":
+        if (row["sync"]["status"] == "failed" and row["draft"]
+                and change.action in {"discard", "preview"}):
+            # Failed provisioning never selected a live version. Explicitly
+            # abandoning that attempt must not promote its staged references
+            # or pass them into a new preview. Only a retry may reuse them.
+            row.pop("pending_references", None)
+            row.update(preview=None, sync={"status": "ready"})
+        elif row["sync"]["status"] in {"syncing", "pending", "failed"} and change.action != "publish":
             raise RuntimeError("Reconcile the pending sync before making another change.")
         if change.action == "save" and change.plans:
             retired = set().union(*(_index(item["catalog"]).keys() for item in row["history"])) - _index(row["live"]).keys()

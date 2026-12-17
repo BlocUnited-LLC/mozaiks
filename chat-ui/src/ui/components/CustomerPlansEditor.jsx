@@ -271,6 +271,15 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
         </div>)}
       </details>}
     </fieldset>
+    {state.sync.status === 'failed' && state.draft && <section aria-label="Recover unpublished draft" className={card}>
+      <p>Your draft is still saved. Refresh the subscriber impact before editing or publishing again, or discard the unpublished draft.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" disabled={busy} onClick={() =>
+          run(() => send('preview', { transition }))}>Refresh change preview</Button>
+        <Button variant="outline" disabled={busy} onClick={() =>
+          run(() => send('discard'))}>Discard unpublished draft</Button>
+      </div>
+    </section>}
     {preview && <>
       <Changes preview={preview} />
       {preview.transition && <label className="flex items-start gap-2 text-sm">

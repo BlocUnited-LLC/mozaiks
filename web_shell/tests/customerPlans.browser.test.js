@@ -47,7 +47,12 @@ test('owner edits and subscription chat share the draft, preview and explicit pu
               recipients: [{ label: 'Pat', renewal_at: 'Feb 1 UTC', deadline: 'Jan 31 UTC', first_charge_at: 'Feb 1 UTC' }],
               changes: state.live.map((before, i) => ({ plan_id: before.plan_id, before, after: state.draft[i] })),
             }
-            if (data.action === 'publish') Object.assign(state, { live: state.draft, draft: null, preview: null, revision: 1 })
+            if (data.action === 'preview') state.sync = { status: 'ready' }
+            if (data.action === 'discard') Object.assign(state, { draft: null, preview: null, sync: { status: 'ready' } })
+            if (data.action === 'publish') {
+              if (window.syncFails) state.sync = { status: 'failed' }
+              else Object.assign(state, { live: state.draft, draft: null, preview: null, revision: 1 })
+            }
           }
           return structuredClone(state)
         }
@@ -76,6 +81,25 @@ test('owner edits and subscription chat share the draft, preview and explicit pu
       const posts = await page.evaluate(() => window.posts)
       assert.deepEqual(posts.map(item => item.action), ['save', 'preview', 'publish'])
       assert.equal(posts[2].confirm_transition, true)
+      await page.evaluate(() => { window.syncFails = true })
+      await page.getByLabel('Price for Team').fill('18.00')
+      await page.getByRole('checkbox', { name: /Move existing subscribers/ }).check()
+      await action('Preview changes').click()
+      const confirm = page.getByRole('checkbox', { name: /I reviewed affected subscribers/ })
+      await confirm.check()
+      await action('Publish customer plans').click()
+      await expect(page.getByRole('status')).toContainText('Sync failed')
+      await action('Refresh change preview').focus()
+      await page.keyboard.press('Enter')
+      await expect(action('Publish customer plans')).toBeDisabled()
+      await expect(confirm).not.toBeChecked()
+      await confirm.check()
+      await action('Publish customer plans').click()
+      await action('Discard unpublished draft').click()
+      await expect(page.getByLabel('Price for Team')).toHaveValue('12.50')
+      await expect(page.getByRole('status')).toContainText('Live revision 1')
+      assert.deepEqual(await page.evaluate(() => window.posts.slice(3).map(item => item.action)),
+        ['save', 'preview', 'publish', 'preview', 'publish', 'discard'])
     } finally { await page.close() }
   })
 })
