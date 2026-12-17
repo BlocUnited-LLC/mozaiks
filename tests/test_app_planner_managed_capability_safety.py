@@ -770,8 +770,8 @@ class TestCapabilityDirectoryProjection:
         assert mozaikspay["capability_kind"] == "operator_pack"
         assert "saas" in mozaikspay["domains"]
         assert any("SaaS" in signal or "plans" in signal.lower() for signal in mozaikspay["intent_signals"])
-        alternatives = {item["id"] for item in mozaikspay["alternatives"]}
-        assert alternatives == {"custom_payments_provider"}
+        # MozaiksPay is the only payment provider; no other payment adapter is offered.
+        assert "alternatives" not in mozaikspay
         assert "billing_pack" not in entries
 
     def test_appgenerator_manifest_projects_capability_directory_to_appplanagent(self):
@@ -797,7 +797,7 @@ class TestCapabilityDirectoryProjection:
         middleware = _read_text("factory_app/workflows/AppGenerator/middleware.yaml")
         assert "agent: AppPlanAgent\n  function: mozaiksai.core.workflow.context.projection.inject_build_context_projections" in middleware
 
-    def test_capability_directory_injects_mozaikspay_first_and_custom_provider_alternative(self):
+    def test_capability_directory_injects_mozaikspay_first_without_another_payment_provider(self):
         class _ProjectionAgent:
             name = "AppPlanAgent"
 
@@ -819,7 +819,7 @@ class TestCapabilityDirectoryProjection:
         assert "[CAPABILITY DIRECTORY]" in injected
         assert "mozaikspay" in injected
         assert "recommendation_rank: 1" in injected
-        assert "custom_payments_provider" in injected
+        assert "custom_payments_provider" not in injected
         assert "billing_portal facade" in injected
 
 

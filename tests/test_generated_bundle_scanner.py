@@ -489,61 +489,78 @@ def test_scan_generated_bundle_rejects_page_binding_to_selected_managed_capabili
     assert any("calls managed capability endpoint" in error for error in errors)
 
 
-def test_scan_generated_bundle_rejects_managed_setup_raw_provider_env_handles() -> None:
-    errors = scan_generated_bundle(
-        {
-            "config/integrations.yaml": """
+_MOZAIKSPAY_REQUIREMENT = """
 schema_version: mozaiks.integrations.v1
 requirements:
   - integration_id: payments
     service: mozaikspay
+    provider: mozaiks_pay
     preferred_setup_lane: managed
     allowed_setup_lanes: [managed, bring_your_own_key]
-""",
+"""
+
+_BYOK_STRIPE_REQUIREMENT = """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: stripe
+    service: stripe
+    provider: stripe
+    kind: api_key
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+"""
+
+_BYOK_STRIPE_CLIENT = (
+    "import httpx\n\n"
+    "class StripeClient:\n"
+    "    async def create_session(self, amount):\n"
+    "        async with httpx.AsyncClient() as client:\n"
+    "            return await client.post('https://api.stripe.com/v1/checkout/sessions', data={'amount': amount})\n"
+)
+
+
+def _payment_provider_errors(errors: list[str]) -> list[str]:
+    return [error for error in errors if "MozaiksPay is the only payment provider" in error]
+
+
+def test_scan_generated_bundle_rejects_other_payment_provider_env_handles() -> None:
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
             ".env.example": "STRIPE_SECRET_KEY=\nSTRIPE_WEBHOOK_SECRET=\n",
         }
     )
 
-    assert any("raw payment-provider environment handles" in error for error in errors)
+    assert any(
+        error.startswith(".env.example: declares another payment provider's credential handles")
+        for error in _payment_provider_errors(errors)
+    )
 
 
-def test_scan_generated_bundle_rejects_managed_setup_provider_webhook_routes() -> None:
+def test_scan_generated_bundle_rejects_other_payment_provider_webhook_routes() -> None:
     errors = scan_generated_bundle(
         {
-            "config/integrations.yaml": """
-schema_version: mozaiks.integrations.v1
-requirements:
-  - integration_id: payments
-    service: mozaikspay
-    preferred_setup_lane: managed
-    allowed_setup_lanes: [managed, bring_your_own_key]
-""",
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
             "services/routes/webhooks.py": '@router.post("/webhooks/stripe")\nasync def webhook(): pass\n',
         }
     )
 
-    assert any("raw payment-provider webhook or checkout routes" in error for error in errors)
+    assert any("webhook or checkout route" in error for error in _payment_provider_errors(errors))
 
 
-def test_scan_generated_bundle_rejects_managed_setup_provider_sdk_mechanics() -> None:
+def test_scan_generated_bundle_rejects_other_payment_provider_sdk_mechanics() -> None:
     errors = scan_generated_bundle(
         {
-            "config/integrations.yaml": """
-schema_version: mozaiks.integrations.v1
-requirements:
-  - integration_id: payments
-    service: mozaikspay
-    preferred_setup_lane: managed
-    allowed_setup_lanes: [managed, bring_your_own_key]
-""",
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
             "modules/billing/backend/service.py": "session = stripe.checkout.Session.create()\n",
         }
     )
 
-    assert any("raw payment-provider SDK mechanics" in error for error in errors)
+    assert any("calls another payment provider's SDK" in error for error in _payment_provider_errors(errors))
 
 
-def test_scan_generated_bundle_allows_provider_env_handles_when_no_managed_setup_lane() -> None:
+def test_scan_generated_bundle_rejects_byok_payment_provider_without_managed_lane() -> None:
+    """A bring-your-own-key payment connector is not an escape from MozaiksPay."""
     errors = scan_generated_bundle(
         {
             "config/integrations.yaml": """
@@ -558,7 +575,80 @@ requirements:
         }
     )
 
-    assert not any("managed setup lane" in error for error in errors)
+    leaks = _payment_provider_errors(errors)
+    assert any("requirement 'direct_payments' declares a payment connector other than MozaiksPay" in e for e in leaks)
+    assert any(error.startswith(".env.example:") for error in leaks)
+
+
+def test_scan_generated_bundle_rejects_commerce_with_byok_payment_client_and_webhook() -> None:
+    """Commerce plus another processor's BYOK HTTP client and webhook is a provider leak (PR #1298 review)."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": _BYOK_STRIPE_REQUIREMENT,
+            "services/integrations/stripe_client.py": _BYOK_STRIPE_CLIENT,
+            "services/adapters/payments/stripe.py": "def normalize(event):\n    return event\n",
+            "services/routes/payment_webhooks.py": (
+                '@router.post("/api/stripe/webhook")\n'
+                "async def webhook(request):\n"
+                "    signature = request.headers['Stripe-Signature']\n"
+            ),
+            "requirements.txt": "httpx>=0.27\nstripe==11.0.0\n",
+            "ui/package.json": json.dumps({"dependencies": {"@stripe/stripe-js": "^4.0.0", "react": "^19.0.0"}}),
+        },
+        capability_packs=[{"id": "commerce"}],
+    )
+
+    leaks = _payment_provider_errors(errors)
+    assert any("requirement 'stripe' declares a payment connector other than MozaiksPay" in e for e in leaks)
+    assert any(e.startswith("services/integrations/stripe_client.py: is another payment provider's integration client") for e in leaks)
+    assert any(e.startswith("services/integrations/stripe_client.py: calls another payment provider's API") for e in leaks)
+    assert any(e.startswith("services/adapters/payments/stripe.py: is an app-owned payment adapter") for e in leaks)
+    assert any(e.startswith("services/routes/payment_webhooks.py: declares another payment provider's webhook") for e in leaks)
+    assert any(e.startswith("services/routes/payment_webhooks.py: calls another payment provider's SDK") for e in leaks)
+    assert any(e.startswith("requirements.txt: depends on another payment provider's SDK ['stripe']") for e in leaks)
+    assert any(e.startswith("ui/package.json: depends on another payment provider's SDK ['@stripe/stripe-js']") for e in leaks)
+
+
+def test_scan_generated_bundle_allows_non_payment_byok_integration() -> None:
+    """Email, maps and other non-payment connectors are unaffected by the MozaiksPay-only rule."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: sendgrid
+    service: email_provider
+    provider: sendgrid
+    kind: api_key
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+  - integration_id: mapbox
+    service: maps_provider
+    provider: mapbox
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+            "services/integrations/sendgrid_client.py": (
+                "import httpx\n\nasync def send(message):\n"
+                "    async with httpx.AsyncClient() as client:\n"
+                "        return await client.post('https://api.sendgrid.com/v3/mail/send', json=message)\n"
+            ),
+            "services/adapters/email/sendgrid.py": "def deliver(message):\n    return message\n",
+            "services/routes/sendgrid_webhooks.py": '@router.post("/webhooks/sendgrid")\nasync def events(): pass\n',
+            ".env.example": "SENDGRID_API_KEY=\nMAPBOX_TOKEN=\n",
+            "requirements.txt": "httpx>=0.27\nsendgrid==6.11.0\n",
+            "ui/package.json": json.dumps({"dependencies": {"mapbox-gl": "^3.0.0"}}),
+        },
+        capability_packs=[{"id": "commerce"}],
+    )
+
+    assert _payment_provider_errors(errors) == []
+
+
+def test_scan_generated_bundle_accepts_mozaikspay_requirement() -> None:
+    errors = scan_generated_bundle({"config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT})
+
+    assert _payment_provider_errors(errors) == []
 
 
 def test_scan_generated_bundle_accepts_mozaikspay_saas_contract_with_deployment_artifacts() -> None:

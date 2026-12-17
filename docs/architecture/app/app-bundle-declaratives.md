@@ -82,11 +82,14 @@ metadata, frontend-safe managed defaults, required field names, and
 `required_by` references. It must never contain raw API keys, OAuth tokens,
 passwords, webhook secrets, or provider SDK state.
 
-When any requirement includes the `managed` setup lane, the generated bundle
-scanner also rejects raw payment-provider environment handles, provider webhook
-routes, and direct provider SDK mechanics. Managed setup means the app talks to
-the selected managed capability or app-owned facade, not to the underlying
-provider.
+MozaiksPay is the only payment provider. Whatever setup lane a requirement
+uses, managed or bring-your-own-key, the generated bundle scanner rejects a
+requirement naming another payment connector and any other payment provider's
+client, adapter (including all of `services/adapters/payments/`), SDK
+dependency, environment handles, webhook or checkout routes, SDK calls, or API
+hosts. The app talks to the selected MozaiksPay capability through its
+app-owned facade, never to the underlying provider. Non-payment integrations
+such as email or maps are unaffected.
 
 `app/config/targets.json` is the canonical generated-app target intent
 contract. AppGenerator materializes it during assembly from the deployment

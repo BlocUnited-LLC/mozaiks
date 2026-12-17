@@ -197,3 +197,34 @@ def test_saved_design_keeps_requested_workflows_and_same_common_commerce_data(
     commerce = next(row for row in contract["surfaces"] if row["surface_id"] == "commerce")
     assert {row["name"] for row in commerce["collections"]} == {"products", "carts", "orders", "checkout_requests"}
     assert all(row["lifecycle"]["write_mode"] == "module_action" for row in commerce["collections"])
+
+
+def _smoke_harness():
+    """The documented browser qualification script, loaded without running it."""
+    import importlib.util
+
+    path = ROOT / "scripts/smoke_commerce_workflow_recipe.py"
+    spec = importlib.util.spec_from_file_location("smoke_commerce_workflow_recipe_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_smoke_harness_checkout_calls_satisfy_the_commerce_action_schemas():
+    """Both qualification variants seed a checkout; the calls must pass the pack's own input schemas."""
+    from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
+
+    harness = _smoke_harness()
+    module = yaml.safe_load((PACK / "templates/modules/commerce/module.yaml").read_text())
+    schemas = {action["id"]: action["input_schema"] for action in module["actions"]}
+    result = harness.checkout_result_params("order-1", "run-1")
+
+    assert validate_json_schema(harness.CHECKOUT_START_PARAMS, schemas["start_checkout"]) is None
+    assert validate_json_schema(result, schemas["record_checkout_result"]) is None
+    assert result["provider"] == "mozaikspay"
+    # The schemas the harness follows still refuse a buyer-chosen or foreign provider.
+    assert validate_json_schema({"payment_provider": "mozaikspay"}, schemas["start_checkout"]) is not None
+    assert validate_json_schema({**result, "provider": "isolated_fixture"}, schemas["record_checkout_result"]) is not None
+    source = (ROOT / "scripts/smoke_commerce_workflow_recipe.py").read_text(encoding="utf-8")
+    assert '"start_checkout", dict(CHECKOUT_START_PARAMS)' in source
+    assert "checkout_result_params(" in source.split('"record_checkout_result"', 1)[1].split("\n", 1)[0]

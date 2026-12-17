@@ -142,21 +142,87 @@ _RAW_CLOUD_PROVIDER_IMPORT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_MANAGED_SETUP_RAW_PROVIDER_ENV_RE = re.compile(
+# MozaiksPay is the only payment provider a generated app may use, so another
+# payment provider's client, adapter, webhook or SDK is an error in every bundle.
+# Detection reads declared structure first: integration requirement ids,
+# services/integrations client names, the services/adapters/payments area,
+# services/adapters provider names, and dependency manifests. The textual checks
+# below stay narrow: each one pairs a payment provider's identity with a
+# payment-specific shape (a credential handle, a webhook or checkout route, an
+# SDK call, or the provider's API host), which a non-payment integration cannot
+# match.
+_MOZAIKSPAY_PROVIDER_IDS = frozenset({"mozaikspay", "mozaiks_pay"})
+_OTHER_PAYMENT_PROVIDER_IDS = frozenset(
+    {
+        "adyen",
+        "authorizenet",
+        "braintree",
+        "klarna",
+        "lemonsqueezy",
+        "mollie",
+        "paddle",
+        "paypal",
+        "razorpay",
+        "square",
+        "squareup",
+        "stripe",
+        "worldpay",
+    }
+)
+# A requirement naming a payment connector must name MozaiksPay.
+_PAYMENT_CONNECTOR_TOKENS = frozenset({"payment", "payments"})
+_OTHER_PAYMENT_PYTHON_PACKAGES = frozenset(
+    {
+        "adyen",
+        "braintree",
+        "mollie-api-python",
+        "paddle-billing-client",
+        "paddle-python-sdk",
+        "paypal-checkout-serverside-sdk",
+        "paypal-server-sdk",
+        "paypalrestsdk",
+        "paypalserversdk",
+        "razorpay",
+        "squareup",
+        "stripe",
+    }
+)
+_OTHER_PAYMENT_NPM_PACKAGES = frozenset(
+    {
+        "braintree",
+        "braintree-web",
+        "braintree-web-drop-in",
+        "razorpay",
+        "react-square-web-payments-sdk",
+        "square",
+        "stripe",
+    }
+)
+_OTHER_PAYMENT_NPM_SCOPES = frozenset(
+    {"@adyen", "@braintree", "@lemonsqueezy", "@mollie", "@paddle", "@paypal", "@square", "@stripe"}
+)
+_OTHER_PAYMENT_PROVIDER_ENV_RE = re.compile(
     r"\b(?:STRIPE|PADDLE|PAYPAL|BRAINTREE|SQUARE)_[A-Z0-9_]*"
     r"(?:SECRET|KEY|TOKEN|PRIVATE|WEBHOOK|CLIENT_ID|PUBLISHABLE)[A-Z0-9_]*\b"
 )
-_MANAGED_SETUP_PROVIDER_ROUTE_RE = re.compile(
+_OTHER_PAYMENT_PROVIDER_ROUTE_RE = re.compile(
     r"(?:^|[\"'\s:=])/?(?:api/)?(?:webhooks/(stripe|paddle|paypal|braintree|square)\b|"
     r"(stripe|paddle|paypal|braintree|square)/webhooks?\b|"
     r"(stripe|paddle|paypal|braintree|square)/(?:checkout|payment|billing)\b)",
     re.IGNORECASE,
 )
-_MANAGED_SETUP_PROVIDER_MECHANIC_RE = re.compile(
+_OTHER_PAYMENT_PROVIDER_MECHANIC_RE = re.compile(
     r"\b(?:stripe|paddle|paypal|braintree|square)\s*\.\s*"
     r"(?:checkout|webhooks|PaymentIntent|Customer|Subscription|Refund|refunds)\b|"
     r"\bStripe-Signature\b|"
     r"\brequire\s*\(\s*[\"'](?:stripe|paddle|paypal|braintree|square)[\"']\s*\)",
+    re.IGNORECASE,
+)
+_OTHER_PAYMENT_PROVIDER_API_HOST_RE = re.compile(
+    r"\b(?:api\.stripe\.com|checkout\.stripe\.com|js\.stripe\.com|api(?:-m)?\.(?:sandbox\.)?paypal\.com|"
+    r"connect\.(?:squareup|squareupsandbox)\.com|(?:sandbox-)?api\.paddle\.com|"
+    r"api\.braintreegateway\.com|[a-z0-9-]+\.adyen\.com|api\.razorpay\.com|api\.mollie\.com|"
+    r"api\.lemonsqueezy\.com)\b",
     re.IGNORECASE,
 )
 _PAYMENT_PROVIDER_API_KEY_RE = re.compile(r"\bpayment_provider\s*\.\s*api_key\s*=")
@@ -643,68 +709,142 @@ def _load_integration_requirements(
     return requirements, errors
 
 
-def _requirement_uses_managed_lane(requirement: dict[str, Any]) -> bool:
-    allowed = requirement.get("allowed_setup_lanes")
-    lanes: set[str] = set()
-    if isinstance(allowed, list):
-        lanes.update(str(item or "").strip() for item in allowed)
-    preferred = str(requirement.get("preferred_setup_lane") or "").strip()
-    if preferred:
-        lanes.add(preferred)
-    return "managed" in lanes
+def _identifier_tokens(value: Any) -> set[str]:
+    return {token for token in re.split(r"[^a-z0-9]+", str(value or "").strip().lower()) if token}
 
 
-def _managed_requirement_labels(requirements: list[dict[str, Any]]) -> list[str]:
+def _requirement_label(requirement: dict[str, Any]) -> str:
+    return str(
+        requirement.get("integration_id")
+        or requirement.get("service")
+        or requirement.get("provider")
+        or "<unknown>"
+    ).strip()
+
+
+def _other_payment_requirement_labels(requirements: list[dict[str, Any]]) -> list[str]:
+    """Integration requirements that declare a payment connector other than MozaiksPay."""
     labels: list[str] = []
     for requirement in requirements:
-        if not _requirement_uses_managed_lane(requirement):
-            continue
-        label = str(
-            requirement.get("integration_id")
-            or requirement.get("service")
-            or requirement.get("provider")
-            or "<unknown>"
-        ).strip()
-        if label and label not in labels:
-            labels.append(label)
+        identifiers = [
+            str(requirement.get(key) or "").strip().lower()
+            for key in ("integration_id", "service", "provider")
+        ]
+        tokens: set[str] = set()
+        for identifier in identifiers:
+            tokens |= _identifier_tokens(identifier)
+        names_mozaikspay = any(identifier in _MOZAIKSPAY_PROVIDER_IDS for identifier in identifiers)
+        if tokens & _OTHER_PAYMENT_PROVIDER_IDS or (
+            tokens & _PAYMENT_CONNECTOR_TOKENS and not names_mozaikspay
+        ):
+            label = _requirement_label(requirement)
+            if label not in labels:
+                labels.append(label)
     return sorted(labels)
 
 
-def _scan_managed_setup_provider_leaks(
-    files_map: dict[str, str],
-    *,
-    capability_packs: list[dict[str, Any]] | None,
-) -> list[str]:
-    requirements, errors = _load_integration_requirements(files_map)
-    managed_labels = _managed_requirement_labels(requirements)
-    selected_managed = sorted(_selected_managed_capability_ids(capability_packs))
-    if not managed_labels and not selected_managed:
-        return errors
+def _other_payment_provider_service_path(path: str) -> str | None:
+    """Why a services/ path is another payment provider's client or adapter, else None."""
+    parts = path.split("/")
+    if len(parts) < 3 or parts[0] != "services":
+        return None
+    if parts[1] == "adapters" and parts[2] == "payments":
+        return "is an app-owned payment adapter (services/adapters/payments/)"
+    stem = parts[-1].split(".", 1)[0]
+    if parts[1] == "integrations" and len(parts) == 3 and stem.endswith("_client"):
+        if _identifier_tokens(stem.removesuffix("_client")) & _OTHER_PAYMENT_PROVIDER_IDS:
+            return "is another payment provider's integration client"
+    if parts[1] == "adapters" and len(parts) >= 4 and _identifier_tokens(stem) & _OTHER_PAYMENT_PROVIDER_IDS:
+        return "is another payment provider's adapter"
+    return None
 
-    context = sorted(set(managed_labels + selected_managed))
-    context_label = ", ".join(context) if context else "managed setup"
+
+def _python_requirement_names(content: str) -> set[str]:
+    names: set[str] = set()
+    for raw_line in content.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        match = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line)
+        if match:
+            names.add(re.sub(r"[._]+", "-", match.group(0).lower()))
+    return names
+
+
+def _npm_dependency_names(content: str) -> set[str]:
+    try:
+        manifest = json.loads(content)
+    except ValueError:
+        return set()
+    if not isinstance(manifest, dict):
+        return set()
+    names: set[str] = set()
+    for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        section = manifest.get(field)
+        if isinstance(section, dict):
+            names.update(str(name).strip().lower() for name in section)
+    return names
+
+
+def _other_payment_dependencies(path: str, content: str) -> list[str]:
+    name = path.rsplit("/", 1)[-1]
+    if name == "requirements.txt" or (name.startswith("requirements") and name.endswith(".txt")):
+        return sorted(_python_requirement_names(content) & _OTHER_PAYMENT_PYTHON_PACKAGES)
+    if name == "package.json":
+        return sorted(
+            dependency
+            for dependency in _npm_dependency_names(content)
+            if dependency in _OTHER_PAYMENT_NPM_PACKAGES
+            or dependency.split("/", 1)[0] in _OTHER_PAYMENT_NPM_SCOPES
+        )
+    return []
+
+
+_MOZAIKSPAY_ONLY = (
+    "MozaiksPay is the only payment provider for Mozaiks apps: take money through the "
+    "selected mozaikspay capability (or the commerce pack's MozaiksPay checkout) and remove "
+    "any other payment provider's client, adapter, webhook, SDK and credentials."
+)
+
+
+def _scan_payment_provider_leaks(files_map: dict[str, str]) -> list[str]:
+    """Reject another payment provider's client, adapter, webhook or SDK in any generated bundle.
+
+    The rule holds whether the connector is managed or bring-your-own-key and
+    whichever packs are selected: code that moves money through another
+    processor means the app takes money outside MozaiksPay. Non-payment
+    integrations are not matched (see the pattern notes above).
+    """
+    requirements, errors = _load_integration_requirements(files_map)
+    for label in _other_payment_requirement_labels(requirements):
+        errors.append(
+            f"config/integrations.yaml: requirement {label!r} declares a payment connector "
+            f"other than MozaiksPay. {_MOZAIKSPAY_ONLY}"
+        )
     normalized_files = _normalized_files_map(files_map)
     for path, content in sorted(normalized_files.items()):
+        reason = _other_payment_provider_service_path(path)
+        if reason:
+            errors.append(f"{path}: {reason}. {_MOZAIKSPAY_ONLY}")
         if not isinstance(content, str):
             continue
-        if _MANAGED_SETUP_RAW_PROVIDER_ENV_RE.search(content):
+        dependencies = _other_payment_dependencies(path, content)
+        if dependencies:
             errors.append(
-                f"{path}: managed setup lane ({context_label}) must not expose raw "
-                "payment-provider environment handles. Use the managed capability "
-                "client contract and names-only Mozaiks-managed handles instead."
+                f"{path}: depends on another payment provider's SDK {dependencies}. {_MOZAIKSPAY_ONLY}"
             )
-        if _MANAGED_SETUP_PROVIDER_ROUTE_RE.search(content):
+        if _OTHER_PAYMENT_PROVIDER_ENV_RE.search(content):
             errors.append(
-                f"{path}: managed setup lane ({context_label}) must not generate raw "
-                "payment-provider webhook or checkout routes. Provider callbacks "
-                "belong in the managed/hosted product boundary."
+                f"{path}: declares another payment provider's credential handles. {_MOZAIKSPAY_ONLY}"
             )
-        if _MANAGED_SETUP_PROVIDER_MECHANIC_RE.search(content):
+        if _OTHER_PAYMENT_PROVIDER_ROUTE_RE.search(content):
             errors.append(
-                f"{path}: managed setup lane ({context_label}) must not contain raw "
-                "payment-provider SDK mechanics. Generated apps should call an "
-                "app-owned facade or managed capability client."
+                f"{path}: declares another payment provider's webhook or checkout route. {_MOZAIKSPAY_ONLY}"
             )
+        if _OTHER_PAYMENT_PROVIDER_MECHANIC_RE.search(content):
+            errors.append(f"{path}: calls another payment provider's SDK. {_MOZAIKSPAY_ONLY}")
+        if _OTHER_PAYMENT_PROVIDER_API_HOST_RE.search(content):
+            errors.append(f"{path}: calls another payment provider's API. {_MOZAIKSPAY_ONLY}")
     return errors
 
 
@@ -2779,10 +2919,7 @@ def scan_generated_bundle(
         )
     )
     errors.extend(
-        _scan_managed_setup_provider_leaks(
-            scannable_files_map,
-            capability_packs=resolved_rows,
-        )
+        _scan_payment_provider_leaks(scannable_files_map)
     )
     errors.extend(
         _scan_token_wallets_require_mozaikspay(

@@ -379,7 +379,7 @@ agents:
       - scoped coding or contract-surface planning is needed after route selection
       - artifact-family routing depends on request meaning, not just fixed `workflow_sequence` wiring
       If the app is mostly CRUD/modules, one known workflow, or fixed transition/sequence routing, do not emit `refinement`; prefer `module` or `workflow`.
-      Use `external_integration` when the surface is mainly a third-party system boundary such as payment provider onboarding, hosting providers, ads APIs, or CRM APIs. Use `ui_only` only for purely presentational/reporting surfaces that do not own durable business state.
+      Use `external_integration` when the surface is mainly a third-party system boundary such as hosting providers, ads APIs, or CRM APIs (never a payment provider: MozaiksPay is the only one). Use `ui_only` only for purely presentational/reporting surfaces that do not own durable business state.
 
       Your structured output is a proposed concept, not an approved contract.
       The save_value_manifest auto tool persists the draft and waits for an explicit structured user review.

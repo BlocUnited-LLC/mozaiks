@@ -1420,12 +1420,15 @@ binding to provider internals, facade handlers accepting synthetic payload
 wrappers, missing app-level service packages, invalid companion manifests, or
 template files that cannot be imported by the runtime loader.
 
-When `config/integrations.yaml` declares a managed setup lane, the same scanner
-also rejects raw payment-provider env handles, provider webhook/checkout routes,
-and direct provider SDK mechanics anywhere in the generated bundle. Managed
-setup is a contract boundary: provider callbacks and processor mechanics stay
-with the managed/hosted product, while the generated app uses the managed
-capability client and app-owned facade.
+The same scanner rejects every payment provider other than MozaiksPay, in
+every generated bundle and for managed and bring-your-own-key connectors
+alike: an integration requirement naming another payment connector, a
+`services/integrations/{provider}_client.py` or `services/adapters/**/{provider}`
+file, anything under `services/adapters/payments/`, the provider's SDK in
+`requirements.txt` or `package.json`, and its env handles, webhook/checkout
+routes, SDK calls or API hosts anywhere in the bundle. Provider callbacks and
+processor mechanics stay with the hosted MozaiksPay product, while the
+generated app uses the MozaiksPay client and app-owned facade.
 
 ### Route/component registration drift
 
