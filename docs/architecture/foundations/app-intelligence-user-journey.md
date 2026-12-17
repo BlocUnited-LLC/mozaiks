@@ -157,6 +157,42 @@ runner after staged files are ready. The proposed files are overlaid into the
 isolated validation workspace so review is based on the edited source, not only
 the pre-edit index.
 
+### Compare journey impact with full validation
+
+Use two complete `AppContextIndex` snapshots from the same app and its
+`AppJourneyCatalog` to see which journeys a change may affect. For example,
+given the original and edited file maps and their artifact version IDs:
+
+```python
+from mozaiksai.core.app_context import index_file_map, report_journey_impact
+
+before = index_file_map(app_id=catalog.app_id, artifact_version_id=old_id, file_map=old_files)
+after = index_file_map(app_id=catalog.app_id, artifact_version_id=new_id, file_map=new_files)
+report = report_journey_impact(catalog, baseline=before, candidate=after)
+print(report.model_dump_json(indent=2))
+```
+
+The report compares the original scans in memory. It returns version IDs,
+graph digests, changed paths, warnings and one representative match per
+changed file for each affected journey. It omits source text and task
+instructions. For example, a form
+at `/tasks` can call an action declared in a changed module. The report follows
+the inbound edges from that file to the page and shows the relationship chain
+from the page back to the file.
+
+An exact `start_route` can add evidence alongside declared `graph_node_ids`.
+Journeys without declared nodes always stay in the recommendation. Missing
+baselines, incomplete or unverifiable scans, stale graphs, removed links,
+route manifest edits and changes without coverage keep the full catalog.
+The comparison traces up to 16 files independently so two edits reaching the
+same page can both be explained. Larger edits keep the full catalog. Supply
+complete inputs since the index cannot detect files omitted by the caller.
+
+This comparison is advisory. Run the full suite and compare its results with
+`report.selection.journey_ids` for the same candidate. A match does not prove a
+journey passed. Record failed and unreached journeys separately. The report
+cannot schedule retries, skip checks or authorize promotion.
+
 ## Review And Promote
 
 Mozaiks stages edits as reviewable artifacts. The review surface should show:

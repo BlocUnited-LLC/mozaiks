@@ -778,7 +778,10 @@ def _add_structural_nodes(
             node_id,
             GraphNodeType.PAGE,
             label=page_id,
-            metadata={"page_id": page_id, "path": path, "source_path": path},
+            metadata={
+                "page_id": page_id, "path": path, "source_path": path,
+                "route_path": file_context.structured_metadata.get("route_path"),
+            },
         )
         graph.add_edge("app", node_id, GraphEdgeType.CONTAINS, metadata={"source_path": path})
         graph.add_edge(node_id, file_node_id, GraphEdgeType.GENERATED_FROM, metadata={"source_path": path})
@@ -1365,6 +1368,7 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
             except PageSchemaValidationError:
                 pass  # Generic graph inspection can also encounter incomplete page documents.
             else:
+                metadata["route_path"] = page.route
                 metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
     else:
         metadata["schema_version"] = _first_text(data, "schema_version", "schemaVersion")
