@@ -202,7 +202,8 @@ def test_apps_page_fetches_workspace_apps_endpoint() -> None:
     layout_source = _read("chat-ui/src/workspace/WorkspaceLayout.jsx")
     assert "/api/studio/apps" in hook_source
     assert "/api/studio/dashboard" in _read("factory_app/app/admin/pages/dashboardRoutes.js")
-    assert "getDefaultPortalRoute(dashboardConfig, 'app')" in source
+    assert "getDefaultPortal(dashboardConfig, 'app')" in source
+    assert "appDashboardRoute = appPortal?.route" in source
     assert "buildWorkspacePortfolio(apps, { appDashboardRoute })" in source
     assert "buildAppDashboardHref(options.appDashboardRoute, appId)" in model_source
     assert "/apps/${encodeURIComponent(appId)}/overview" not in source

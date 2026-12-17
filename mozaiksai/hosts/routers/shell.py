@@ -85,6 +85,12 @@ async def get_theme_config():
         validate_page_title_theme(config)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    assets = config.get("assets")
+    if isinstance(assets, dict) and assets.get("chatbackgroundImage"):
+        factory_theme = (_resolve_default_brand_root() / "theme_config.json").resolve()
+        active_theme = (resolve_active_app_root() / "brand" / "theme_config.json").resolve()
+        if config_path == factory_theme and config_path != active_theme:
+            assets["chatbackgroundImage"] = None
     return config
 
 

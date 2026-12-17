@@ -301,6 +301,10 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
     )
     assert batch_context["workflow_bundle_status"] == "completed"
     assert {call.context_variables["current_task"]["name"] for call in calls} == set(failed)
+    for call in calls:
+        assert call.prompt.count("[WORKFLOW BUNDLE REPAIR REQUEST]") == 1
+        assert call.context_variables["current_task"]["initial_message"] in call.prompt
+        assert "The response `task_id` MUST" not in call.prompt
     if defect == "consumer_yaml":
         task = calls[0].context_variables["current_task"]
         assert task["depends_on"] == []
@@ -418,3 +422,49 @@ def test_missing_typed_pack_name_blocks_before_archive_or_artifact_writes(monkey
     assert not (tmp_path / "generated").exists()
     generate_and_download_module.use_ui_tool.assert_not_awaited()
     generate_and_download_module._register_workflow_bundle_artifact_version.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift", [
+    {"workflow_name": "ListingReview"}, {"pattern_id": 9}, {"workflow_name": "ListingReview", "pattern_id": 9},
+])
+async def test_parallel_workflows_correct_only_the_wrong_bundle_before_consumer(monkeypatch, drift):
+    from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
+    from mozaiksai.core.ports.orchestration import RunStatus
+    from mozaiksai.core.workflow import task_batches
+    from tests.fixtures.commerce_workflows import commerce_workflow_fixture
+
+    fixture = commerce_workflow_fixture()
+    entries = {entry["workflow_name"]: entry for entry in fixture["bundle_entries"]}
+    calls = {name: [] for name in entries}
+
+    async def worker(self, request):
+        name = request.task_id
+        calls[name].append(request)
+        output = copy.deepcopy(entries[name])
+        if name == "PaidOrderReview" and len(calls[name]) == 1:
+            output.update(drift)
+        return AG2TaskBatchRunnerResult(status=RunStatus.COMPLETED, output=output)
+
+    monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", worker)
+    context = {"workflows_spec": fixture["workflows_spec"]}
+    await task_batches.execute_task_batches_for_trigger(
+        workflow_name="AgentGenerator", trigger_agent="PackBuildCoordinator",
+        batches_config=task_batches.load_task_batches_config("AgentGenerator"),
+        agents={"WorkflowBundleBuilderAgent": object()}, context_variables=context, fresh_agents_per_task=False,
+    )
+    assert {name: len(reqs) for name, reqs in calls.items()} == {"ListingReview": 1, "PaidOrderReview": 2, "Fulfillment": 1}
+    retry = calls["PaidOrderReview"][1].prompt
+    assert "[REJECTED TASK OUTPUT]" in retry
+    assert all(f"{field} must match the assigned" in retry for field in drift)
+    consumer = calls["Fulfillment"][0]
+    assert '"workflow_name":"name"' in consumer.prompt.splitlines()[-2]
+    envelope = json.loads(consumer.prompt.splitlines()[-1])
+    assert set(envelope["dependency_task_outputs"]) == {"PaidOrderReview"}
+    producer = envelope["dependency_task_outputs"]["PaidOrderReview"]
+    assert "_ag2_task_lifecycle" not in producer
+    assert producer["workflow_name"] == "PaidOrderReview"
+    assert producer["pattern_id"] == entries["PaidOrderReview"]["pattern_id"]
+    assert producer["files"] == entries["PaidOrderReview"]["files"]
+    assert envelope["current_task"]["inputs"] == fixture["workflows_spec"][2]["inputs"]
+    assert "_ag2_task_lifecycle" in consumer.context_variables["dependency_task_outputs"]["PaidOrderReview"]

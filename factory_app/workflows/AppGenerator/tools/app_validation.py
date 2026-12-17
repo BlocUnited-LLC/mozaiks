@@ -31,6 +31,7 @@ from typing import Any
 import yaml
 from anyio import CancelScope
 
+from factory_app.workflows._shared.theme_background import read_theme_background_assets
 from factory_app.workflows._shared.workflow_integration import (
     hydrate_workflow_integration_context_from_latest_artifact,
     workflow_binding_module,
@@ -2064,7 +2065,13 @@ async def run_app_bundle_acceptance_gate(
         generated_files = admitted_app_file_map(
             context_variables, revision_baseline=await load_revision_baseline(context_variables),
         )
+    required_bundle_errors: list[str] = []
     binary_assets = dict(runtime_binary_assets or {})
+    if runtime_binary_assets is None:
+        try:
+            binary_assets = await read_theme_background_assets(context_variables, generated_files)
+        except (OSError, ValueError, ContentNotFoundError) as exc:
+            required_bundle_errors.append(f"Captured theme assets are unavailable: {exc}")
     if set(binary_assets) & set(generated_files) or any(
         not isinstance(content, bytes) for content in binary_assets.values()
     ):
@@ -2088,7 +2095,6 @@ async def run_app_bundle_acceptance_gate(
     from .generated_bundle_scanner import scan_generated_bundle
     from .validate_wiring import validate_wiring
 
-    required_bundle_errors: list[str] = []
     if revision_baseline_required(context_variables):
         _context_set(context_variables, "revision_asset_evidence", None)
         try:
@@ -2891,11 +2897,13 @@ async def validate_materialized_app_bundle(
         files=materialized_files, context_variables=context_variables,
     )
     if acceptance_result["passed"]:
+        theme_assets = await read_theme_background_assets(context_variables, materialized_files)
         validation = await validate_app_build(
             files=materialized_files, commands=commands,
             start_dev_server=bool(request.get("start_dev_server", True)),
             timeout_seconds=request.get("timeout_seconds", 120),
             validation_strategy=request.get("validation_strategy"), context_variables=context_variables,
+            **({"runtime_binary_assets": theme_assets} if theme_assets else {}),
         )
     else:
         validation = _base_result(strategy="skip", status="pending")

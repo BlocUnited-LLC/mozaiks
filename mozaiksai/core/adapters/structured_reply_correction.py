@@ -64,6 +64,8 @@ async def correct_structured_reply(
     structured_model: Any,
     correction_agent: Any,
     dependencies: Any = None,
+    response_schema: Any = None,
+    variables: dict[str, Any] | None = None,
     corrections: int = STRUCTURED_REPLY_CORRECTIONS,
 ) -> Any:
     """Return the reply once it satisfies the agent's structured output, or after the last correction."""
@@ -83,6 +85,8 @@ async def correct_structured_reply(
             _correction_request(validation.model_name, str(body), validation.error),
             dependencies=dependencies,
             middleware=[Middleware(RefuseToolsDuringCorrection)],
+            **({"response_schema": response_schema} if response_schema is not None else {}),
+            **({"variables": dict(variables)} if variables is not None else {}),
         )
     return reply
 

@@ -320,7 +320,7 @@ task_contracts:
       - Auth for /api/modules/** is platform-owned. Custom API adapters must not bypass module action auth, permissions, entitlement checks, or module_scope_resolver scope validation.
       - Emit bespoke REST adapters only when explicitly requested.
       - Delegate behavior to backend/handler.py instead of duplicating business logic.
-      - For the split admin surface, return app_backend_admin_config and an empty code_files list. The Factory renders both files and exposes only GET /api/admin/config.
+      - Only the Factory renders the split admin files and exposes GET /api/admin/config. Never author or duplicate that route in an adapter.
       - For managed-capability adapter tasks (owned_paths under services/integrations/), generate thin client wrappers only — no provider business logic, no proprietary provider internals in generated files.
       - Managed capability adapter clients must target the stable API contract supplied by the operator/provider boundary (e.g. POST {APP_BACKEND_URL}/api/modules/{module_id}/{action_id}). Do not embed host-specific secrets or provider credentials in generated files.
       - Pages must not bind directly to /api/modules/{managed_capability_id}/{action}. When managed-capability data must appear on a persistent page, AppGenerator generates an app-owned façade module (generated_module) whose service calls the managed capability adapter client. Pages bind to /api/modules/{facade_module_id}/{action} using the standard page→module convention.

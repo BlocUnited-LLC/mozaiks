@@ -26,7 +26,7 @@
     "logo":              "mozaik_logo.svg",
     "wordmark":          "mozaik.png",
     "favicon":           "/favicon.ico",
-    "chatbackgroundImage": null
+    "chatbackgroundImage": "chat_bg_template.png"
   },
 
   "fonts": {

@@ -31,6 +31,17 @@ Mozaiks owns deterministic product and runtime contracts around AG2:
 
 ## Runtime Handoff
 
+A Factory workflow's `orchestrator.yaml` `entry_outcome` only decides whether
+the declared graph needs to run at all. It runs once, before any agent or AG2
+channel exists. When it returns a declared terminal value, the run completes
+with no AG2 run; otherwise AG2 runs the graph unchanged. It wraps no AG2 API and
+schedules, replaces or reorders no AG2 turn, so it has no watchpoint entry. The
+AgentGenerator quality gate and generated-bundle validation refuse it in
+generated workflows, and the runtime refuses to load or run it for a workflow
+served from the active app's own workflows root unless the active app is the
+Factory's own bundle (`ENTRY_OUTCOME_FACTORY_ONLY`). See
+[Workflow Authoring Contracts](workflow-authoring-contracts.md).
+
 Declared task batches execute after their trigger agent's validated output and
 auto tools, before AG2 folds that agent's outgoing packet. This applies at any
 point in the graph, including after an interview, human approval, or resume.

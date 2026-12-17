@@ -272,13 +272,13 @@ tools:
         properties: {}
         additionalProperties: true
 - agent: AppValidationAgent
-  file: app_validation.py
-  function: validate_app_bundle_from_request
+  file: studio_validation.py
+  function: validate_studio_build
   description: >
     Deterministically validate the generated app bundle from AppValidationAgent's
     structured request. Materializes auth scaffolding from assembled app.json
     before every validation, then runs app build validation, agent-backend checks when
-    agent backend context exists, and module/page wiring checks. Called
+    agent backend context exists, module/page wiring and configured browser checks. Called
     automatically after AppValidationAgent speaks.
   tool_type: Agent_Tool
   auto_tool_call: true

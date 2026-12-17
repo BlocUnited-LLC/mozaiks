@@ -177,6 +177,16 @@ class TaskBatchSource(BaseModel):
         return text
 
 
+class TaskResponseIdentity(BaseModel):
+    """A response field that must equal a scalar on the assigned task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_field: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    response_field: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    optional: bool = Field(default=False, strict=True)
+
+
 class TaskBatchWorker(BaseModel):
     """How a task item maps to an AG2 worker call."""
 
@@ -186,6 +196,29 @@ class TaskBatchWorker(BaseModel):
     agent_field: str = "initial_agent"
     prompt_field: str = "initial_message"
     context_fields: list[str] = Field(default_factory=list)
+    response_identity: list[TaskResponseIdentity] = Field(default_factory=list)
+
+    @field_validator("response_identity")
+    @classmethod
+    def _unique_response_fields(cls, bindings: list[TaskResponseIdentity]) -> list[TaskResponseIdentity]:
+        if len({binding.response_field for binding in bindings}) != len(bindings):
+            raise ValueError("response_identity must target distinct response fields")
+        return bindings
+
+    def identity_fields(self, task: dict[str, Any]) -> dict[str, str]:
+        """Resolve response fields to their validated task keys before dispatch."""
+        fields = {}
+        for binding in self.response_identity:
+            key = binding.task_field
+            if binding.optional and key not in task:
+                continue
+            value = task.get(key)
+            if type(value) not in (str, int) or (isinstance(value, str) and not value.strip()):
+                raise ValueError(f"response_identity requires a nonempty string or integer task field {key!r}")
+            fields[binding.response_field] = key
+        if self.response_identity and not fields:
+            raise ValueError("response_identity must match at least one task field")
+        return fields
 
     @field_validator("agent_field", "prompt_field")
     @classmethod
@@ -685,9 +718,13 @@ def _batch_input_fingerprint(
             path = workflow_path / name
             if path.exists():
                 contracts[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Keep the fingerprint of batches with no additional identity contract stable.
+    batch_evidence = batch.model_dump(mode="json")
+    if not batch.worker.response_identity:
+        batch_evidence["worker"].pop("response_identity")
     return task_evidence_digest({
         "workflow": workflow_name, "chat_id": chat_id, "app_id": app_id, "parent_channel_id": parent_channel_id,
-        "batch": batch.model_dump(mode="json"), "tasks": task_items, "contracts": contracts,
+        "batch": batch_evidence, "tasks": task_items, "contracts": contracts,
         "inputs": {key: context_variables.get(key) for key in batch.recovery.input_keys} if batch.recovery else {},
     })
 
@@ -1203,8 +1240,18 @@ async def _run_one_task(
                 "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
                 "and checks their acceptance criteria after your response."
             )
-    envelope = TaskBatchEnvelope.from_context(task_context)
-    scoped_prompt = envelope.prompt(prompt)
+    app_build_task = workflow_name == "AppGenerator" and batch.id == "app_build_tasks"
+    identity = batch.worker.identity_fields(task)
+    # Schema-bound workers use their own response keys. Keep the complete
+    # task and AG2 events for hooks, admission, checkpoints and recovery.
+    schema_bound = app_build_task or bool(identity)
+    field = batch.worker.prompt_field
+    split_brief = identity and field not in identity.values() and prompt == str(task[field]).strip()
+    envelope = TaskBatchEnvelope.from_context(
+        task_context, include_lifecycle=not schema_bound,
+        prompt_field=field if split_brief else None,
+    )
+    scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity)
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
         scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
@@ -1351,6 +1398,14 @@ async def _run_one_task(
             json.dumps(prior_failure["rejected_output"], separators=(",", ":"), default=str)
             if prior_failure and prior_failure.get("rejected_output") is not None else None
         )
+        registry = _structured_registry_for_agent(workflow_name, agent_name) if code_owned_output is None else {}
+        scope = None
+        if app_build_task and code_owned_output is None:
+            from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                app_worker_scope,
+            )
+
+            scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
         stop_at = min(attempts, spent + 1) if prior_failure else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
@@ -1376,6 +1431,15 @@ async def _run_one_task(
                 )
             elif last_error:
                 display = rejected_output
+                if scope and display:
+                    # Undo only restored null defaults in the example shown on
+                    # retry. Never erase a conflicting value or change evidence.
+                    candidate = json.loads(display)
+                    if isinstance(candidate, dict):
+                        for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
+                            if candidate.get(key) is None:
+                                candidate.pop(key, None)
+                        display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
                     display = _service_repair_display(display)
                 attempt_prompt += _validation_feedback(last_error, display)
@@ -1403,7 +1467,8 @@ async def _run_one_task(
                     agent=agent,
                     prompt=attempt_prompt,
                     context_variables=task_context,
-                    structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+                    structured_registry=registry,
+                    worker_scope=scope if response_model is None else None,
                     response_model=response_model,
                     prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
@@ -1444,6 +1509,13 @@ async def _run_one_task(
                 # AG2 task attempts have independent streams; preserve the candidate for repair.
                 candidate_json = json.dumps(output, separators=(",", ":"), default=str)
                 _reject_task_output_identity_drift(task, output)
+                mismatches = [
+                    f"{field} must match the assigned {key} {task[key]!r}"
+                    for field, key in identity.items()
+                    if type(output.get(field)) is not type(task[key]) or output[field] != task[key]
+                ]
+                if mismatches:
+                    raise ValueError("Task response identity mismatch: " + ", ".join(mismatches))
                 if read_repair is not None:
                     output = read_repair.resolve(output)
                     candidate_json = json.dumps(output, separators=(",", ":"), default=str)

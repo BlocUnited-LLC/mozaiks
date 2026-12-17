@@ -41,6 +41,9 @@ and the existing static Python/tool checks. Registry overlays use the runtime
 loader's explicit `mozaiks.default_workflow_registry` contract. Unknown source
 paths, unsafe paths, missing referenced workflow sources, and unresolved
 bindings fail validation. The existing archive file-count and byte bounds apply.
+A generated workflow whose `orchestrator.yaml` declares `entry_outcome` fails
+with `ENTRY_OUTCOME_FACTORY_ONLY`; default Factory workflows inherited through
+the registry overlay are not refused.
 
 The facade never imports candidate Python, executes tools or agents, repairs a
 plan, or grants approval to promote an artifact. Runtime-optional sections stay
@@ -181,6 +184,12 @@ workflow_startup_mode: AgentDriven
 orchestration_pattern: Pipeline
 initial_message: "Help the user define the requested workflow."
 initial_agent: ExampleHostAgent
+# Factory workflows only:
+entry_outcome:
+  file: decide_entry.py
+  function: example_entry_outcome
+  context_key: example_entry_outcome
+  terminal_values: [nothing_to_decide]
 triggers:
   - type: chat
     description: Start from chat transport
@@ -200,6 +209,32 @@ Rules:
   variable whose text the runtime reports to the user as the failed run's
   `error` when the transition graph ends the run as `workflow_failed`. Only a
   deterministic tool should write it, when it decides the run cannot continue.
+- `entry_outcome` is optional and allowed in Factory workflows only. It lets
+  code decide that a run has nothing for its agents to decide.
+  - `file` resolves like a tool file (the workflow folder, then `tools/`) and
+    must stay inside the workflow folder. `function` must accept
+    `context_variables`.
+  - The runtime calls the function once per new run: after context load, the
+    `before_chat` lifecycle tools and the runtime authority check, and before
+    any agent is created. Resumes never call it again.
+  - `None` runs the declared AG2 graph as usual.
+  - A value from `terminal_values` is written to `context_key`, and the chat is
+    completed with no agent turn and no model call. `context_key` must be a
+    declared, persisted `type: string` state with `default: null`,
+    `authority_class: closed_writer_routing_state` and
+    `writer_ids: [deterministic_tool]`. A tool outcome must not own it.
+  - Any other return value, or a context write returned with `None`, fails the
+    run. A failing entry function never falls back to an agent turn.
+  - Generated workflows cannot declare it. The AgentGenerator quality gate and
+    generated-bundle validation refuse it with `ENTRY_OUTCOME_FACTORY_ONLY`.
+  - The workflow manager refuses to load it, and the runtime refuses to run it,
+    for a workflow served from the active app's own workflows root
+    (`PLATFORM_PATH` or `MOZAIKS_APP_WORKSPACE_PATH`), unless that root is the
+    packaged Factory workflows root or the active app is a Factory bundle
+    (`factory_app/app`, as `mozaiks serve` selects it). That is where generated
+    and product workflows run. A copy of the Factory workflows served from
+    another path, such as a bind mount named by `MOZAIKS_WORKFLOWS_PATH`, still
+    runs its entry outcome.
 
 ### `agents.yaml`
 

@@ -1289,9 +1289,8 @@ def test_every_owned_task_gets_one_repair_after_the_shared_budget_is_spent():
 
 
 def test_a_nonselecting_validation_between_repairs_does_not_make_a_task_untried_again():
-    # #1205 review: deterministic acceptance passes and calls the policy without
-    # selecting, which drops the active proposal from history; build validation
-    # then fails the same owned file again. The selection record must still cap it.
+    # A passing static scan between two identical build failures must retain
+    # the settled response and stop the second dispatch.
     from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 
     context = _Context()
@@ -1308,8 +1307,149 @@ def test_a_nonselecting_validation_between_repairs_does_not_make_a_task_untried_
             context.set("bundle_repair_result", state)
         prepare_bundle_repair({"passed": True, "diagnostics": []}, context, select_repairs=False)
 
-    assert selections == ["AppSchemaAgent", "AppSchemaAgent", None, None, None, None]
+    assert selections == ["AppSchemaAgent", None, None, None, None, None]
+    assert [item["status"] for item in context.get("bundle_repair_result")["history"]] == ["responded"]
     assert context.get("bundle_repair_result")["selected_task_ids"] == ["pages"]
+
+
+def _studio_candidate():
+    from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
+
+    files = {"app.json": "{}", "ui/pages/focus.yaml": "page", "modules/notes/backend/service.py": "service"}
+    context = _Context({"generated_files": files, "integration_tests_passed": True,
+                        "app_validation_status": "passed", "app_bundle_acceptance_status": "passed"})
+    _accept_tasks(context, files, {
+        "front": ("AppSchemaAgent", ["ui/pages/focus.yaml"]),
+        "back": ("ServiceAgent", ["modules/notes/backend/service.py"]),
+    })
+    context.get("app_build_plan")["build_tasks"][0]["depends_on"] = ["back"]
+    accepted = {"passed": True, "snapshot_digest": artifact_snapshot_digest(context, files)}
+    context.set("app_bundle_acceptance_result", accepted)
+    return context, {
+        "status": "success", "integration_tests_passed": True, "app_bundle_acceptance_result": accepted,
+        "app_validation_result": {"success": True, "validation_status": "passed", "sandbox_image_id": "sha256:" + "1"*64},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observation", ["defect", "runner", "drift", "unowned", "cancelled"])
+async def test_studio_only_dispatches_witnessed_owned_browser_defects(monkeypatch, observation):
+    from factory_app.workflows.AppGenerator.tools import studio_validation
+    from factory_app.workflows.AppGenerator.tools.export_app_code import resolve_export_gate
+
+    monkeypatch.setenv("MOZAIKS_APP_BROWSER_CHECKS", "1")
+    context, result = _studio_candidate()
+
+    async def built(request, **kwargs):
+        assert request == {} and kwargs["context_variables"] is context
+        return result
+
+    async def observe(**kwargs):
+        assert context.get("integration_tests_passed") is False
+        assert not resolve_export_gate(context)["allow_export"]
+        if observation == "cancelled":
+            raise asyncio.CancelledError
+        if observation == "runner":
+            raise RuntimeError("private runner detail")
+        if observation == "drift":
+            context.get("generated_files")["ui/pages/focus.yaml"] = "changed while running"
+        path = "ui/pages/other.yaml" if observation == "unowned" else "ui/pages/focus.yaml"
+        return {"status": "failed", "file": path, "message": "Missing required action input 'title'."}
+
+    monkeypatch.setattr(studio_validation.gate, "validate_app_bundle_from_request", built)
+    browser = importlib.import_module("factory_app.workflows.AppGenerator.tools.browser_validation")
+    monkeypatch.setattr(browser, "check_generated_ui", observe)
+    if observation == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await studio_validation.validate_studio_build({}, context_variables=context)
+        assert context.get("app_validation_status") == "pending"
+        assert not resolve_export_gate(context)["allow_export"]
+        return
+    failure = await studio_validation.validate_studio_build({}, context_variables=context)
+    assert failure["status"] == context.get("app_validation_status") == "failed"
+    assert not context.get("integration_tests_passed") and not resolve_export_gate(context)["allow_export"]
+    assert "private runner detail" not in str(failure)
+    if observation == "defect":
+        assert context.get("bundle_repair_target") == "AppSchemaAgent"
+        assert context.get("current_build_task_id") == "front"
+        assert "complete existing manifest" in context.get("bundle_repair_request")
+        assert set(context.get("dependency_task_outputs")) == {"back"}
+        assert failure["bundle_repair"]["active"]["allowed_paths"] == ["ui/pages/focus.yaml"]
+        assert not context.get("app_validation_ends_run")
+    else:
+        assert context.get("bundle_repair_target") is None
+        assert context.get("app_validation_ends_run")
+
+
+@pytest.mark.asyncio
+async def test_studio_requires_matching_browser_receipt_after_export_scaffolding(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools import studio_validation
+    from factory_app.workflows.AppGenerator.tools.export_app_code import resolve_export_gate
+    from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
+
+    monkeypatch.setenv("MOZAIKS_APP_BROWSER_CHECKS", "1")
+    context, result = _studio_candidate()
+    observations = []
+
+    async def observe(**kwargs):
+        observations.append(kwargs["files"])
+        return {"status": "passed", "checks": 1}
+
+    browser = importlib.import_module("factory_app.workflows.AppGenerator.tools.browser_validation")
+    monkeypatch.setattr(browser, "check_generated_ui", observe)
+    assert not resolve_export_gate(context)["allow_export"]
+    await studio_validation.finish_studio_validation(result, context)
+    gate = resolve_export_gate(context)
+    assert gate["allow_export"], gate["reasons"]
+    files = context.get("generated_files")
+    files["requirements.txt"] = "pydantic"
+    accepted = {"passed": True, "snapshot_digest": artifact_snapshot_digest(context, files)}
+    context.set("app_bundle_acceptance_result", accepted)
+    assert not resolve_export_gate(context)["allow_export"]
+    for _ in range(2):
+        await studio_validation.verify_export_snapshot(context, files, accepted)
+        assert resolve_export_gate(context)["allow_export"]
+    assert len(observations) == 2 and "requirements.txt" not in observations[0]
+    context.get("app_validation_result")["sandbox_image_id"] = "other"
+    assert not resolve_export_gate(context)["allow_export"]
+
+
+@pytest.mark.asyncio
+async def test_studio_stages_only_verified_revision_bytes(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools import studio_validation
+
+    assets = {"brand/logo.png": b"opaque"}
+    evidence = {"source_artifact_version_id": "source", "opaque_assets": []}
+    context = _Context({"revision_asset_evidence": evidence})
+
+    async def retained(context, files):
+        return dict(assets), evidence
+
+    monkeypatch.setattr(studio_validation.gate, "revision_baseline_required", lambda _: True)
+    monkeypatch.setattr(studio_validation.gate, "revision_asset_evidence", retained)
+    assert await studio_validation.verified_bundle_assets(context, {}) == assets
+    context.set("revision_asset_evidence", {"source_artifact_version_id": "different"})
+    with pytest.raises(ValueError, match="source assets differ"):
+        await studio_validation.verified_bundle_assets(context, {})
+
+
+@pytest.mark.asyncio
+async def test_studio_routes_compiler_evidence_without_opening_browser(monkeypatch):
+    from factory_app.workflows.AppGenerator.tools import studio_validation
+
+    context, result = _studio_candidate()
+    result.update(status="failed", integration_tests_passed=False)
+    result["app_validation_result"].update(validation_status="failed", success=False)
+    monkeypatch.setenv("MOZAIKS_APP_BROWSER_CHECKS", "1")
+    monkeypatch.setattr(studio_validation, "build_failure_diagnostics", lambda *_: [
+        {"path": "modules/notes/backend/service.py", "error": "Python syntax error at line 17"},
+    ])
+    failure = await studio_validation.finish_studio_validation(result, context)
+    assert failure["bundle_repair"]["active"]["task_id"] == "back"
+    assert "manifest" not in context.get("bundle_repair_request")
+    assert "generated_ui_browser" not in failure["app_validation_result"]
+    assert context.get("bundle_repair_target") == "ServiceAgent"
+    assert not context.get("app_validation_ends_run")
 
 
 def test_a_reaction_diagnostic_naming_its_module_has_one_repair_owner():

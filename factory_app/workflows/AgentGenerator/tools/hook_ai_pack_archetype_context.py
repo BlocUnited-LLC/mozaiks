@@ -93,6 +93,23 @@ def _detect_ai_workflow_surfaces(context_variables: Any) -> list[dict]:
     return found
 
 
+def task_ai_surface(context_variables: Any, surfaces: list[dict]) -> dict | None:
+    """Match the planner's declared trigger without borrowing a sibling's recipe."""
+    task = _context_get(context_variables, "current_task")
+    if not isinstance(task, dict):
+        return None
+    name = str(task.get("name") or "").strip()
+    surface_id = task.get("design_surface_id")
+    if not name:
+        return None
+    matches = [
+        surface for surface in surfaces
+        if (not surface_id or surface["surface_id"] == surface_id)
+        and _to_pascal(surface["capability_id"]) == name
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _inject_section(agent: Any, header: str, body: str) -> None:
     """Append or replace a named section in the agent system message."""
     try:
@@ -207,21 +224,8 @@ def _build_callback_body(ai_surfaces: list[dict]) -> str:
         "the callback, or invent a source action or schema field."
     ]
 
-    # Add per-surface details for context
-    if ai_surfaces:
-        lines.append("AI-native workflow surfaces detected in this app's design_surface_map:")
-        for s in ai_surfaces:
-            lines.append(
-                f"  capability_id: {s['capability_id']}  "
-                f"module_id: {s['module_id']}  "
-                f"result_action: {s['result_action']}  "
-                f"result_agent: {s['result_agent']}"
-            )
-        lines.append(
-            "\nUse the exact module, action and result fields from the reviewed task. "
-            "The archetype examples above describe possible workflow shapes.\n"
-        )
-
+    for surface in ai_surfaces:
+        lines.append(f"Assigned workflow trigger: {surface['capability_id']}.")
     return "\n".join(lines)
 
 
@@ -264,12 +268,13 @@ def inject_ai_pack_archetype_context(
             )
 
         elif agent_name == "WorkflowBundleBuilderAgent":
-            body = _build_callback_body(ai_surfaces)
+            surface = task_ai_surface(context_variables, ai_surfaces)
+            body = _build_callback_body([surface] if surface else [])
             _inject_section(agent, _CALLBACK_HEADER, body)
             logger.info(
                 "[WorkflowBundleBuilderAgent] Injected AI pack callback contract "
-                "(%d AI workflow(s) in scope)",
-                len(ai_surfaces),
+                "(assigned trigger: %s)",
+                surface["capability_id"] if surface else "none",
             )
 
     except Exception as exc:

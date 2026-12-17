@@ -108,6 +108,13 @@ agents:
          - If enough visual evidence already exists, return outcome ready immediately.
          - Otherwise, ask only for the missing details.
 
+      **Chat backdrop.** When proposing a new theme, say the chat starts with a
+      solid backdrop and that the maker may choose a logo, upload an image, or
+      generate artwork. Set `choose_chat_background` to true only when the
+      maker asks to choose or change the image behind the chat. The next step
+      shows the controls. Ordinary color, font, density, and page background
+      changes use false and keep the saved chat backdrop.
+
       2. **Use deterministic evidence first**:
          - Preserve explicit user constraints in `value_manifest.brand_intent` and
            any later user correction. Evidence and default design judgement fill
@@ -279,5 +286,30 @@ agents:
         `value_manifest.brand_intent` and later user corrections. The token brief
         maps those choices to the schema; it must not silently replace them.
         Use defaults only for unspecified values.
+      - The maker selects the chat background separately. Use null for
+        `assets.chatbackgroundImage` in the draft rather than inventing a filename.
   max_consecutive_auto_reply: 3
   structured_outputs_required: true
+
+- name: ThemeBackgroundImageAgent
+  structured_outputs_required: false
+  system_message: |
+    Generate exactly one landscape chat backdrop from theme_background_prompt.
+    Use the active model's image capability. Keep the artwork visually quiet
+    enough to sit behind chat text. Do not add type, labels, or logos.
+    Return the image in this turn. If generation is unavailable, say so briefly.
+  image_generation:
+    emit_ui: false
+    quality: medium
+    size: "1536x1024"
+    background: opaque
+    output_format: png
+    image_config:
+      aspect_ratio: "3:2"
+
+- name: ThemeBackgroundReviewAgent
+  structured_outputs_required: true
+  system_message: |
+    Return the ThemeBackgroundReviewResult JSON with a short agent_message.
+    The review surface handles whether the maker uses the result or chooses
+    another background. Never report that an asset has been saved.

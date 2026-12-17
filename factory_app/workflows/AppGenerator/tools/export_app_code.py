@@ -6,18 +6,21 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from factory_app.workflows._shared.theme_background import read_theme_background_assets
 from factory_app.workflows.AgentGenerator.tools.export_to_github import export_to_github_tool
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_asset_evidence,
     revision_baseline_required,
     revision_source_artifact_id,
 )
+from factory_app.workflows.AppGenerator.tools.studio_validation import browser_checks_enabled
 from factory_app.workflows.AppGenerator.tools.task_integrity import (
     artifact_snapshot_digest,
     planned_artifact_diagnostics,
 )
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
+from mozaiksai.core.runtime.app.provenance import read_bundle_runtime
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.app_code_versions import (
     build_snapshot_document,
@@ -33,6 +36,7 @@ from mozaiksai.core.workflow.generator_support.workflow_exports import (
     get_latest_workflow_export,
     record_workflow_export,
 )
+from mozaiksai.source_revision import RuntimeRevisionRefused, verify_runtime_published
 
 ALLOWED_EXPORT_VALIDATION_STATUSES = {"passed"}
 
@@ -103,6 +107,16 @@ def resolve_export_gate(context_variables: Any | None, *, files: dict[str, str] 
             digest = None
         if not digest or accepted.get("snapshot_digest") != digest:
             reasons.append("The final artifact snapshot does not have matching acceptance evidence.")
+        if browser_checks_enabled():
+            validation = _read_ctx(context_variables, "app_validation_result") or {}
+            browser = validation.get("generated_ui_browser") or {}
+            if (
+                browser.get("status") not in {"passed", "not_applicable"}
+                or browser.get("snapshot_digest") != digest
+                or not browser.get("image_id")
+                or browser["image_id"] != validation.get("sandbox_image_id")
+            ):
+                reasons.append("The final artifact snapshot lacks matching browser validation evidence.")
 
     return {
         "allow_export": len(reasons) == 0,
@@ -112,6 +126,17 @@ def resolve_export_gate(context_variables: Any | None, *, files: dict[str, str] 
         "app_validation_strategy_used": validation_strategy,
         "integration_tests_passed": integration_passed,
     }
+
+
+async def _verify_snapshot_runtime(snapshot: dict[str, str]) -> None:
+    """The exported bundle must install a published, pinned Mozaiks runtime.
+
+    Studio builds only pinned bundles; a vendored runtime comes from the CLI.
+    """
+    runtime = read_bundle_runtime(snapshot)
+    if runtime.source != "pinned":
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "Studio exports only a pinned runtime")
+    await verify_runtime_published(runtime.revision)
 
 
 def _get_ctx_meta(context_variables: Any | None) -> tuple[str | None, dict[str, Any]]:
@@ -169,12 +194,15 @@ async def export_app_code_to_github(
         try:
             snapshot: dict[str, str] = {}
             binary_assets: dict[str, bytes] = {}
+            generated_files = _read_ctx(context_variables, "generated_files") or {}
             if revision_baseline_required(context_variables):
-                binary_assets, source_evidence = await revision_asset_evidence(
-                    context_variables, _read_ctx(context_variables, "generated_files") or {},
-                )
+                binary_assets, source_evidence = await revision_asset_evidence(context_variables, generated_files)
                 if source_evidence != _read_ctx(context_variables, "revision_asset_evidence"):
                     raise ValueError("revision source assets differ from accepted evidence")
+            for path, data in (await read_theme_background_assets(context_variables, generated_files)).items():
+                if path in binary_assets and binary_assets[path] != data:
+                    raise ValueError("The approved background conflicts with a source asset")
+                binary_assets[path] = data
             seen_binary: set[str] = set()
             prefix = Path(bundle_path).stem + "/"
             with zipfile.ZipFile(bundle_path) as archive:
@@ -191,13 +219,20 @@ async def export_app_code_to_github(
                 raw = base64.b64decode(entry["contentBase64"], validate=True)
                 if path in binary_assets:
                     if raw != binary_assets[path]:
-                        raise ValueError(f"changed revision binary asset: {path}")
+                        raise ValueError(f"changed binary asset: {path}")
                     seen_binary.add(path)
                 else:
                     snapshot[path] = raw.decode("utf-8")
             if seen_binary != set(binary_assets):
-                raise ValueError("missing revision binary assets: " + ", ".join(sorted(set(binary_assets) - seen_binary)))
+                raise ValueError("missing binary assets: " + ", ".join(sorted(set(binary_assets) - seen_binary)))
             gate = resolve_export_gate(context_variables, files=snapshot)
+            if gate["allow_export"]:
+                await _verify_snapshot_runtime(snapshot)
+        except RuntimeRevisionRefused as refusal:
+            gate = {
+                **gate, "allow_export": False, "reasons": [refusal.message],
+                "runtime_revision_code": refusal.code,
+            }
         except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
             gate = {**gate, "allow_export": False, "reasons": [f"Final export snapshot unavailable: {exc}"]}
     allow_export = bool(gate["allow_export"])
@@ -216,6 +251,7 @@ async def export_app_code_to_github(
             "app_validation_status": gate["app_validation_status"],
             "app_validation_strategy_used": gate["app_validation_strategy_used"],
             "integration_tests_passed": gate["integration_tests_passed"],
+            **({"runtime_revision_code": gate["runtime_revision_code"]} if gate.get("runtime_revision_code") else {}),
             "repo_url": None,
             "job_id": None,
         }

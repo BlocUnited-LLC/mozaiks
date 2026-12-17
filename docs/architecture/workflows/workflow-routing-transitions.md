@@ -590,6 +590,18 @@ Both must persist their actual disposition before completing. Nonempty plans,
 collaborative mode, and missing or unknown modes retain their existing reviews.
 App validation, final artifact review, acceptance, and promotion gates still apply.
 
+When the build does not request monetization, SubscriptionContractDesigner ends
+through its `entry_outcome` in every participation mode. It treats monetization
+as requested when `monetization_enabled` (the `MONETIZATION_ENABLED` operator
+switch) is true, or when the Studio choice sets `builder_options.monetization.enabled`
+or a `monetization` entry in `builder_options.provider_backed_capabilities`. Code records the same
+`not_required` no-contract result, and `subscription_contract_entry_outcome`
+is `not_monetized`. No agent turn runs and no review card is shown. The designer
+agent still runs for a run that carries a change request (`refinement_request`
+text, a `subscription_patch` or `subscription_revision` sequence, or a
+`subscription_contract` request), for a subscription revision, and for a
+selected app whose saved contract sells or cannot be verified.
+
 DesignDocs defaults `coding_participation` to `guided`. Brownfield and refinement
 sequences that do not visit the participation selector therefore keep these
 reviews; an explicit upstream `autonomous` choice is preserved by context relay.

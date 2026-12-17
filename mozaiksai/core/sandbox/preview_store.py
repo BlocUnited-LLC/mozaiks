@@ -258,7 +258,7 @@ class MongoPreviewStore:
         return await self.get(sandbox_id)  # type: ignore[return-value]
 
     def _snapshot(self, entry: dict[str, Any], session: dict[str, Any] | None) -> dict[str, Any]:
-        result = {**entry, "status": "starting", "session_id": None, "preview_url": None, "last_error": None,
+        result: dict[str, Any] = {**entry, "status": "starting", "session_id": None, "preview_url": None, "last_error": None,
                   "manifest": None, "paths": [], "has_requirements": False, "health_checked_at": None,
                   "operation": None, "revision": 0}
         if session is not None:

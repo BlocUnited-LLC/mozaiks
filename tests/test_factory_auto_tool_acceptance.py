@@ -19,14 +19,19 @@ emission, and no stripped "clean" payload accepted later.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import types
+from datetime import UTC, datetime, timedelta
 from enum import Enum
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin
+from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 from pydantic import BaseModel
 
 from mozaiksai.core.events import auto_tool_handler as _auto_tool_mod
@@ -218,6 +223,98 @@ async def _drive_runtime(
         auto_tool_agents={agent},
         wf_logger=_Logger(),
     )
+
+
+async def test_theme_capture_only_generates_after_choice_and_saves_after_image_review(
+    factory_manager, side_effect_probes, monkeypatch, tmp_path,
+):
+    from mozaiksai.core.artifacts.content_store import LocalArtifactContentStore
+    from mozaiksai.core.media.types import MediaSource
+    from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+    from mozaiksai.core.workflow.context.authority import build_context_authority_policy
+
+    chat_id = "chat-theme-background-flow"
+    buffer = BytesIO()
+    Image.new("RGB", (12, 8), "#234567").save(buffer, "PNG")
+    image = buffer.getvalue()
+    content_store = LocalArtifactContentStore(tmp_path)
+    monkeypatch.setattr("mozaiksai.core.artifacts.get_artifact_content_store", lambda: content_store)
+
+    class ThemeStore:
+        async def save_theme_capture(self, **kwargs):
+            side_effect_probes["theme_saves"].append(kwargs)
+
+        async def pin_theme_capture_asset(self, **kwargs):
+            side_effect_probes["pinned_theme"] = kwargs
+
+    persist = AsyncMock(return_value=types.SimpleNamespace(id="exact-theme-capture"))
+    monkeypatch.setattr("mozaiksai.core.artifacts.persist_summary_artifact", persist)
+    monkeypatch.setattr("mozaiksai.core.data.persistence.artifact_store.BuilderArtifactStore", ThemeStore)
+    picker = AsyncMock(side_effect=[
+        {"mode": "generate", "prompt": "Muted mountains"},
+        {"mode": "generated"},
+    ])
+    monkeypatch.setattr("mozaiksai.core.workflow.ui_tools.use_ui_tool", picker)
+    monkeypatch.setattr("mozaiksai.core.workflow.llm_config.workflow_model_catalog", AsyncMock(return_value=(
+        "openai:fixture", {"openai:fixture": {"api_type": "openai", "model": "fixture"}},
+    )))
+    generated = types.SimpleNamespace(
+        asset_id="selected-image", app_id="app-theme-1", source_chat_id=chat_id,
+        source_workflow=WORKFLOW, source=MediaSource.GENERATED,
+        generation_params={"agent_name": "ThemeBackgroundImageAgent"},
+        created_at=datetime.now(UTC) + timedelta(seconds=30), media_type="image/png",
+        size_bytes=len(image), sha256=hashlib.sha256(image).hexdigest(),
+    )
+    media = AsyncMock(return_value=[
+        types.SimpleNamespace(
+            asset_id="unrelated", source_workflow=WORKFLOW, generation_params={"agent_name": "OtherAgent"},
+            created_at=datetime.now(UTC) + timedelta(seconds=1), media_type="image/png",
+        ),
+        generated,
+    ])
+    get_asset = AsyncMock(return_value=generated)
+    monkeypatch.setattr("mozaiksai.core.media.store.get_media_asset_store", lambda: types.SimpleNamespace(
+        list_generated_assets_for_chat=media,
+        get_asset=get_asset,
+        get_asset_content=AsyncMock(return_value=image),
+    ))
+    assert not factory_manager.reload_workflow(WORKFLOW).get("error")
+    config = factory_manager.get_config(WORKFLOW)
+    policy = build_context_authority_policy(
+        workflow_name=WORKFLOW,
+        definitions=config["context_variables"]["definitions"],
+        transition_rules=config["transition_graph"]["transition_rules"],
+    )
+    pattern = ContextVariablesBridge({
+        **_PatternContext().data,
+        "app_id": "app-theme-1", "chat_id": chat_id, "user_id": "user-1", "workflow_name": WORKFLOW,
+        "interview_attempts": 0, "interview_outcome": "blocked",
+        "theme_background_review_outcome": "blocked", "theme_background_review_attempts": 0,
+    }, authority_policy=policy)
+    pattern._bind_run((WORKFLOW, "app-theme-1", chat_id), policy)
+    await _drive_runtime(
+        {"agent_message": "Let’s choose a chat backdrop.", "outcome": "ready", "choose_chat_background": True},
+        pattern, agent="ThemeInterviewAgent", chat_id=chat_id,
+    )
+    assert pattern.get("theme_background_picker_ready") is True
+
+    await _drive_runtime(_valid_theme_payload(), pattern, turn=2, chat_id=chat_id)
+    assert pattern.get("theme_save_outcome") == "generate"
+    assert "Muted mountains" in pattern.get("theme_background_prompt")
+    picker.assert_awaited_once()
+    persist.assert_not_awaited()
+    media.assert_not_awaited()
+
+    await _drive_runtime(
+        {"agent_message": "Review this image."}, pattern, turn=3, agent="ThemeBackgroundReviewAgent", chat_id=chat_id,
+    )
+    assert picker.call_args.args[1]["generated_image"]["url"] == "/api/media/assets/app-theme-1/selected-image/content"
+    get_asset.assert_awaited_once_with(app_id="app-theme-1", asset_id="selected-image")
+    assert pattern.get("theme_background_review_outcome") == "saved"
+    approved = persist.call_args.kwargs["summary_payload"]["background_asset"]
+    assert pattern.get("captured_theme_config")["assets"]["chatbackgroundImage"] == approved["filename"]
+    assert side_effect_probes["pinned_theme"]["artifact_version_id"] == "exact-theme-capture"
+    assert len(await content_store.get_verified_blob(approved["sha256"])) == approved["size_bytes"]
 
 
 async def test_workflow_bundle_download_asks_for_confirmation_from_typed_agent_output(

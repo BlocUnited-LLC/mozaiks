@@ -1,0 +1,21 @@
+/* Isolate the chat artwork without changing the shell header's layer. */
+[data-chat-workspace]:has(> img[src$="/chat_bg_template.png"]) {
+  isolation: isolate;
+}
+
+[data-chat-workspace]:has(> img[src$="/chat_bg_template.png"]) .cosmic-ui-module {
+  background: rgba(0, 0, 0, .4);
+  border-color: rgba(var(--color-primary-light-rgb, 103, 232, 249), .5);
+}
+
+[data-chat-workspace]:has(> img[src$="/chat_bg_template.png"]) :is(.chat-feed-backdrop, .workflow-canvas-backdrop) {
+  background: linear-gradient(to bottom, rgba(2, 6, 23, .18), rgba(4, 8, 18, .5));
+}
+
+[data-chat-workspace]:has(> img[src$="/chat_bg_template.png"]) .chat-feed-shell-ask::before {
+  background: rgba(5, 10, 24, .3);
+}
+
+[data-chat-workspace]:has(> img[src$="/chat_bg_template.png"]) .workflow-canvas-header {
+  background: rgba(4, 8, 18, .6);
+}

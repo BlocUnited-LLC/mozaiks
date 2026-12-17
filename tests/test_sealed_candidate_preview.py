@@ -191,6 +191,8 @@ async def test_docker_sealed_session_is_offline_pinned_read_only_and_without_log
     assert "--log-driver=none" in args
     assert "--pull=never" in args and "--read-only" in args
     assert "mozaiks.preview.sealed=true" in args
+    assert "/tmp:rw,nosuid,nodev,size=512m,uid=10001,gid=10001,mode=0700" in args
+    assert "--memory=2g" in args and "--memory-swap=2g" in args
     assert "--tmpfs" in args and "-p" not in args and "-e" not in args
     assert "--mount" not in args and "-v" not in args
     assert args[-4] == IMAGE_ID

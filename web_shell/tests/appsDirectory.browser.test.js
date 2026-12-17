@@ -54,8 +54,11 @@ async function fixture(t) {
       builder.onResolve({ filter: /^(?:@mozaiks\/chat-ui\/workspace)$|(?:studioApi|useWorkspaceApps|useWorkflowStart)\.js$/ }, args => ({ path: args.path, namespace: 'host-boundary' }));
       builder.onLoad({ filter: /.*/, namespace: 'host-boundary' }, args => ({
         contents: args.path.endsWith('studioApi.js')
-          ? `export const studioFetch=async()=>new Response(JSON.stringify({app:{scope:'app',default_portal:'overview',
-                portals:[{id:'overview',route:window.testDashboardRoute || '/apps/:appId/overview'}]}}));`
+          ? `export const studioFetch=async()=>{
+              await window.portalReady;
+              return new Response(JSON.stringify({app:window.testAppSurface ?? {scope:'app',default_portal:'overview',
+                portals:[{id:'overview',route:window.testDashboardRoute || '/apps/:appId/overview'}]}}));
+            };`
           : args.path.endsWith('useWorkspaceApps.js')
             ? 'export const useWorkspaceApps=()=>({apps:[]});'
             : args.path.endsWith('useWorkflowStart.js')
@@ -133,6 +136,48 @@ test('AppsDirectory accepts server pages, controlled search/filters, retry and b
   ] }));
   await page.getByText('Older record', { exact: true }).filter({ visible: true }).waitFor();
   assert.deepEqual(await page.locator('tbody tr td:first-child .font-semibold').allTextContents(), ['Older record', 'Newer record'], 'server page order must be preserved');
+});
+
+test('AppsDirectory uses the default portal label on desktop and mobile while keeping hosted URLs', async t => {
+  const page = await fixture(t);
+  const label = 'App home for contributors and community organizers';
+  await page.addInitScript(label => {
+    window.portalReady = new Promise(resolve => { window.showPortal = resolve; });
+    window.testAppSurface = { scope: 'app', default_portal: 'summary', portals: [
+      { id: 'overview', route: '/apps/:appId/overview', label: 'Other portal' },
+      { id: 'summary', route: '/apps/:appId/summary', label: '  ' + label + '  ' },
+    ] };
+  }, label);
+  await page.reload();
+  await expect(page.getByText('First app', { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toHaveCount(0);
+  await page.evaluate(() => window.showPortal());
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const button = page.getByRole('button', { name: label, exact: true });
+    await expect(button).toBeVisible();
+    await expect(button).toHaveAttribute('title', label);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await button.click();
+    await expect(page).toHaveURL(/\/apps\/first\/overview$/);
+    await page.goBack();
+  }
+});
+
+test('AppsDirectory falls back to Dashboard for blank and invalid portal labels', async t => {
+  const page = await fixture(t);
+  await page.addInitScript(() => {
+    const label = location.search === '?blank' ? '  ' : { text: 'Invalid' };
+    window.testAppSurface = { scope: 'app', default_portal: 'summary', portals: [
+      { id: 'summary', route: '/apps/:appId/summary', label },
+    ] };
+  });
+  for (const query of ['blank', 'invalid']) {
+    await page.goto(new URL('/apps?' + query, page.url()).href);
+    await page.evaluate(() => window.updateDirectory({ stock: true }));
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    await expect(page).toHaveURL(/\/apps\/app-first\/summary$/);
+  }
 });
 
 test('AppsDirectory keeps local filtering when a complete portfolio is supplied', async t => {

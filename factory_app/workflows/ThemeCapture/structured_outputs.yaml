@@ -7,8 +7,17 @@ registry:
   ThemeInterviewAgent: ThemeInterviewResult
   ThemeAnalysisAgent: null
   ThemeConfigAssemblerAgent: CapturedThemeConfig
+  ThemeBackgroundImageAgent: null
+  ThemeBackgroundReviewAgent: ThemeBackgroundReviewResult
 
 models:
+  ThemeBackgroundReviewResult:
+    type: model
+    fields:
+      agent_message:
+        type: str
+        description: A brief message opening the chat background review.
+
   ThemeInterviewResult:
     type: model
     description: A user-facing clarification or confirmation with explicit readiness.
@@ -20,6 +29,10 @@ models:
         type: literal
         values: [needs_input, ready]
         description: Use needs_input whenever agent_message asks for a decision, preference or confirmation. Use ready only when sufficient evidence is agreed or delegated and no question remains unanswered.
+      choose_chat_background:
+        type: bool
+        default: false
+        description: True only when the maker explicitly asks to choose or change the image behind the chat, including removing it.
 
   ColorVariant:
     type: model
@@ -209,7 +222,7 @@ models:
         description: Favicon asset or null.
       chatbackgroundImage:
         type: optional_str
-        description: Optional chat background image asset or null.
+        description: Defaults to null. The workflow writes an owned image filename after the maker chooses a background.
 
   ThemeColors:
     type: model

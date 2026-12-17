@@ -358,11 +358,26 @@ definitions:
       default: []
   subscription_contract_review_status:
     type: string
-    description: Review disposition; not_required records a validated autonomous no-contract decision without human confirmation.
+    description: >-
+      Review disposition. not_required records a no-contract decision that needs no
+      human confirmation: a validated autonomous decision by the agent, or, when
+      subscription_contract_entry_outcome is not_monetized, the decision code
+      recorded because monetization is off for the build.
     authority_class: closed_writer_routing_state
     writer_ids: [deterministic_tool]
     persisted: true
     source: {type: state, default: blocked}
+  subscription_contract_entry_outcome:
+    type: string
+    description: >-
+      How the run ended before any agent turn; null when the designer agent ran.
+      not_monetized: monetization is off for the build, so code recorded the
+      no-contract decision.
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    source: {type: state, default: null}
   subscription_contract_review_attempts:
     type: integer
     authority_class: closed_writer_quality_state

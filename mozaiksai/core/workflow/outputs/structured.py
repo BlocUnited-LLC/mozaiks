@@ -19,6 +19,7 @@ _workflow_registries: dict[str, dict[str, type[BaseModel]]] = {}
 # Cache of workflow -> set(agent_names) that have structured output models
 _workflow_structured_agents: dict[str, set[str]] = {}
 _provider_response_model_cache: dict[type[BaseModel], type[BaseModel]] = {}
+_task_response_models: dict[type[BaseModel], dict[tuple[str, str | None], type[BaseModel]]] = {}
 logger = logging.getLogger(__name__)
 
 # Type mapping for consistent field resolution
@@ -260,6 +261,29 @@ def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
     for name, field in schema.get("properties", {}).items():
         if field.get("title") == name.title().replace("_", " ").strip():
             del field["title"]
+
+
+def task_response_model(
+    canonical: type[BaseModel], *, mode: str, inactive: str | None,
+) -> type[BaseModel]:
+    """Narrow an existing mode enum and omit only an inactive field with a null default."""
+    models = _task_response_models.setdefault(canonical, {})
+    cached = models.get((mode, inactive))
+    if cached is not None:
+        return cached
+    if inactive and canonical.model_fields[inactive].default is not None:
+        raise ValueError(f"{canonical.__name__}.{inactive} no longer defaults to null")
+    allowed = canonical.model_fields["mode"].annotation
+    if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
+        raise ValueError(f"Undeclared {canonical.__name__} mode {mode}")
+    selected = _build_literal_enum("Literal", [mode])
+    fields = {
+        name: (selected if name == "mode" else field.annotation, field)
+        for name, field in canonical.model_fields.items() if name != inactive
+    }
+    model: type[BaseModel] = create_model(canonical.__name__, __config__=canonical.model_config, **fields)  # type: ignore[call-overload]
+    models[mode, inactive] = model
+    return model
 
 
 def get_provider_response_model(model_cls: type[BaseModel]) -> type[BaseModel]:
@@ -610,6 +634,8 @@ def invalidate_workflow_structured_outputs(workflow_name: str) -> None:
     for key in stale_keys:
         for model_cls in _workflow_models[key].values():
             _provider_response_model_cache.pop(model_cls, None)
+            for projection in _task_response_models.pop(model_cls, {}).values():
+                _provider_response_model_cache.pop(projection, None)
     for cache in (_workflow_models, _workflow_registries, _workflow_structured_agents):
         for key in [k for k in cache if k.lower() == normalized]:
             del cache[key]
@@ -621,6 +647,7 @@ def invalidate_all_workflow_structured_outputs() -> None:
     _workflow_registries.clear()
     _workflow_structured_agents.clear()
     _provider_response_model_cache.clear()
+    _task_response_models.clear()
 
 
 def get_structured_outputs_for_workflow(workflow_name: str) -> dict[str, type]:

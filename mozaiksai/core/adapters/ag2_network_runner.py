@@ -89,6 +89,9 @@ _INITIATOR_NAME = "mozaiks_user"
 # A channel fails only after this long without progress; runs stay bounded by
 # max_turns and tool attempt budgets, not by total elapsed time.
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
+# Bound for settling a cancelled channel wait; see _cancel_and_settle.
+_CANCEL_SETTLE_SECONDS = 5.0
+_CANCEL_SETTLE_INTERVAL_SECONDS = 0.1
 # Envelopes that show a channel advancing: a committed agent turn, a
 # checkpointed context write, or a message posted into the channel.
 _PROGRESS_EVENT_TYPES = frozenset({EV_PACKET, EV_CONTEXT_SET, EV_TEXT})
@@ -846,8 +849,7 @@ class AG2NetworkRunner:
                 )
 
                 if failure_task in done:
-                    event_task.cancel()
-                    await asyncio.gather(event_task, return_exceptions=True)
+                    await _cancel_and_settle(event_task)
                     failure = failure_task.result()
                     wal = await hub.read_wal(channel.channel_id)
                     state = hub.adapter_state(channel.channel_id)
@@ -954,11 +956,7 @@ class AG2NetworkRunner:
                 error="internal_error",
             )
         finally:
-            pending_tasks = [task for task in (failure_task, event_task) if task is not None and not task.done()]
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            await _cancel_and_settle(failure_task, event_task)
             if not keep_live_run:
                 for hub_client in reversed(hub_clients):
                     try:
@@ -1333,8 +1331,7 @@ class _AG2LiveWorkflowRun:
                 )
 
                 if failure_task in done:
-                    event_task.cancel()
-                    await asyncio.gather(event_task, return_exceptions=True)
+                    await _cancel_and_settle(event_task)
                     failure = failure_task.result()
                     result = await self._snapshot_result(
                         status=RunStatus.FAILED,
@@ -1375,14 +1372,7 @@ class _AG2LiveWorkflowRun:
                         close_reason="awaiting_user_input",
                     )
         finally:
-            pending_tasks = [
-                task for task in (failure_task, event_task)
-                if task is not None and not task.done()
-            ]
-            for task in pending_tasks:
-                task.cancel()
-            tasks = [failure_task, *([event_task] if event_task is not None else [])]
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await _cancel_and_settle(failure_task, event_task)
 
         return await self._snapshot_result(
             status=RunStatus.FAILED,
@@ -1662,6 +1652,54 @@ def _install_context_update_handler(
 def _turn_failure_error(failure: Mapping[str, str], agent: str) -> str:
     """A provider refusal is reported in its own words; any other failure names its agent."""
     return failure.get("refusal") or f"AG2 turn failed for {agent}: {failure['error']}"
+
+
+def _discard_task_outcome(task: asyncio.Task[Any]) -> None:
+    """Mark a detached task's outcome as retrieved so it is never reported as lost."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _cancel_and_settle(*tasks: asyncio.Task[Any] | None) -> None:
+    """Cancel channel-wait tasks and keep cancelling until each one has ended.
+
+    AG2's ``HumanClient.wait_for_channel_event`` awaits ``asyncio.wait_for``.
+    Before Python 3.12, ``asyncio.wait_for`` drops a cancellation that arrives
+    in the same event-loop tick as the item it is waiting for (CPython
+    gh-86296), and the wait then carries on. A failed agent turn reports the
+    failure and posts its envelope to the initiator's inbox in that same tick,
+    so awaiting a single cancellation could hang a failed run indefinitely.
+    Cancelling again until the task ends settles it; the bound keeps a run from
+    ever waiting on a wait that will not stop.
+
+    A task still running when this returns, at the bound or because the caller
+    was itself cancelled, is cancelled once more and detached with its outcome
+    consumed when it ends. The caller's cancellation always propagates.
+    """
+    live = [task for task in tasks if task is not None]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _CANCEL_SETTLE_SECONDS
+    try:
+        while True:
+            pending = [task for task in live if not task.done()]
+            if not pending:
+                break
+            if loop.time() >= deadline:
+                logger.warning(
+                    "AG2 channel wait did not stop after cancellation; detaching %d task(s)",
+                    len(pending),
+                )
+                break
+            for task in pending:
+                task.cancel()
+            await asyncio.wait(pending, timeout=_CANCEL_SETTLE_INTERVAL_SECONDS)
+    finally:
+        for task in live:
+            if task.done():
+                _discard_task_outcome(task)
+            else:
+                task.cancel()
+                task.add_done_callback(_discard_task_outcome)
 
 
 class _TurnFailureListener:

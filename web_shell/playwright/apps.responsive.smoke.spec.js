@@ -1316,6 +1316,15 @@ test.beforeEach(async ({ page }) => {
   await mockStudioApis(page);
 });
 
+test('Studio chat layers its space artwork behind a translucent surface', async ({ page }) => {
+  await page.goto(`/chat?mode=workflow&workflow=AppReview&app_id=${appConfig.appId}`);
+  const backdrop = page.locator('img[src$="/chat_bg_template.png"]');
+  await expect.poll(() => backdrop.evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  const workspace = backdrop.locator('xpath=..');
+  await expect(workspace).toHaveCSS('isolation', 'isolate');
+  await expect(workspace.locator('.chat-shell').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.4)');
+});
+
 test('mobile shell navigation uses icons and keeps readable action labels', async ({ page }, testInfo) => {
   await page.goto('/apps');
   await page.getByRole('dialog', { name: /Onboarding step 1 of 3/i })
@@ -1642,6 +1651,7 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
   await expect(main.getByRole('button', { name: 'Create App' })).toHaveCount(0);
   await expect(main.getByRole('button', { name: 'Import App' })).toHaveCount(0);
   await expect(main.getByPlaceholder('Search apps...')).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Overview', exact: true }).first()).toBeVisible();
   await expectNoHorizontalOverflow(page);
 
   const viewport = page.viewportSize();
@@ -1651,7 +1661,6 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
     await expect(page.getByRole('button', { name: 'Open Studio navigation' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Updated' })).toBeHidden();
     await expect(main.getByRole('button', { name: 'Continue Build' }).first()).toBeVisible();
-    await expect(main.getByRole('button', { name: 'Dashboard' }).first()).toBeVisible();
 
     await expect(page.locator('.widget-floating-launcher')).toBeHidden();
     await expect(page.getByRole('navigation', { name: 'Mobile app navigation' })
@@ -1938,8 +1947,13 @@ test('app Launch keeps Studio navigation and downloads only the displayed build'
     route.fulfill({ json: buildOnboardingStatusPayload({ dismissed: true }) }));
   const launch = `/api/studio/apps/${APP_ID}/launch`;
   let status = 'validation_required';
+  const runtime = {
+    code: 'RUNTIME_REVISION_UNPUBLISHED',
+    message: 'The exact Mozaiks version this app needs is not available from the Mozaiks repository on GitHub yet. Once that commit is pushed there, try again.',
+    retryable: true,
+  };
   await page.route('**' + launch, route => route.fulfill({
-    json: { status, artifact_version_id: 'av_1', filename: 'workbench-av_1.zip' },
+    json: { status, artifact_version_id: 'av_1', filename: 'workbench-av_1.zip', ...(status === 'runtime_unavailable' ? { runtime } : {}) },
   }));
   await page.route('**' + launch + '/av_1/download', route => route.fulfill({
     contentType: 'application/zip', body: Buffer.from('test bundle'),
@@ -1951,8 +1965,13 @@ test('app Launch keeps Studio navigation and downloads only the displayed build'
     await page.getByRole('button', { name: 'Open Studio navigation' }).click();
   }
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Launch', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
-  status = 'ready';
+  status = 'runtime_unavailable';
   await page.reload();
+  await expect(page.getByText('Download unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByText(runtime.message, { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download app bundle' })).toHaveCount(0);
+  status = 'ready';
+  await page.getByRole('button', { name: 'Check again' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download app bundle' }).click();
   expect((await download).suggestedFilename()).toBe('workbench-av_1.zip');

@@ -7,6 +7,7 @@
  *
  */
 
+import './studio-chat-brand.css'
 import { registerAdminComponents } from '../admin/index.js'
 import { installOnboardingTour } from './installOnboardingTour.jsx'
 

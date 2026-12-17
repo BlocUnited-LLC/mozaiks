@@ -190,6 +190,12 @@ def resolve_app_theme_config(
     if patch is not None and not isinstance(patch, dict):
         raise ValueError("theme_config_patch must be an object or null")
     resolved = _deep_merge_dicts(captured or {}, patch or {})
+    captured_assets = (captured or {}).get("assets")
+    if isinstance(captured_assets, dict) and "chatbackgroundImage" in captured_assets:
+        assets = resolved.get("assets")
+        if not isinstance(assets, dict):
+            raise ValueError("theme assets must be an object")
+        assets["chatbackgroundImage"] = captured_assets["chatbackgroundImage"]
     if app_name:
         identity = resolved.get("identity") or {}
         if not isinstance(identity, dict):

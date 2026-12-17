@@ -684,7 +684,7 @@ function WorkflowConversation({
   />;
 
   return (
-    <div ref={layoutRef} className={`relative isolate flex h-full min-h-0 flex-col ${className}`}>
+    <div ref={layoutRef} data-chat-workspace="" className={`relative isolate flex h-full min-h-0 flex-col ${className}`}>
       {backdrop && <img src={backdrop} alt="" className="absolute inset-0 -z-10 h-full w-full object-cover" />}
       {sendError && <p role="alert">{sendError}</p>}
       {ownsCanvas ? (

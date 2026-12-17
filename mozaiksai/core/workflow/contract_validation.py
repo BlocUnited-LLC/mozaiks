@@ -13,6 +13,9 @@ if TYPE_CHECKING:
 
 _CONTEXT_VARIABLE_REF = re.compile(r"\$\{([^}]+)\}")
 
+# orchestrator.yaml entry_outcome is reserved for Factory workflows.
+ENTRY_OUTCOME_FACTORY_ONLY = "ENTRY_OUTCOME_FACTORY_ONLY"
+
 
 def _task_batches_at_path(workflow_path: Path) -> TaskBatchesConfig | None:
     from .task_batches import parse_task_batches_config
@@ -112,6 +115,7 @@ def validate_workflow_context_contract(
 
     validate_workflow_reply_tools(workflow_config)
     validate_workflow_tool_outcomes(workflow_config, task_batches=task_batches)
+    validate_workflow_entry_outcome(workflow_config, workflow_path=workflow_path)
     validate_workflow_statusbar_contract(
         workflow_name=workflow_name, workflow_config=workflow_config, task_batches=task_batches,
     )
@@ -275,6 +279,61 @@ def validate_workflow_tool_outcomes(
         raise ValueError("tools.yaml outcome contract mismatch: " + "; ".join(errors))
 
 
+def resolve_entry_outcome_file(workflow_path: Path, file: str) -> Path:
+    """Find an entry_outcome module the way tools are found, inside its own workflow only."""
+    root = workflow_path.resolve()
+    candidate = next(
+        (path for path in (workflow_path / file, workflow_path / "tools" / file) if path.exists()), None,
+    )
+    if candidate is None:
+        raise ValueError(f"entry_outcome file {file!r} was not found in the workflow or its tools/ directory")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"entry_outcome file {file!r} must stay inside its workflow directory")
+    if not resolved.is_file() or resolved.suffix != ".py":
+        raise ValueError(f"entry_outcome file {file!r} must be a Python file")
+    return resolved
+
+
+def validate_workflow_entry_outcome(
+    workflow_config: dict[str, Any], *, workflow_path: Path | None = None,
+) -> None:
+    """Check the entry outcome's state and, when the workflow is on disk, its module."""
+    spec = workflow_config.get("entry_outcome")
+    if not spec:
+        return
+    key = spec["context_key"]
+    definitions = (workflow_config.get("context_variables") or {}).get("definitions") or {}
+    definition = definitions.get(key) or {}
+    source = definition.get("source") or {}
+    errors: list[str] = []
+    if (
+        definition.get("type") != "string"
+        or definition.get("authority_class") != "closed_writer_routing_state"
+        or definition.get("writer_ids") != ["deterministic_tool"]
+        or definition.get("persisted") is not True
+        or source.get("type") != "state"
+        or source.get("triggers")
+        or source.get("default") is not None
+    ):
+        errors.append(
+            f"{key!r} requires a declared persisted string state with default null, "
+            "closed_writer_routing_state, and only deterministic_tool writes"
+        )
+    for tool in workflow_config.get("tools") or []:
+        outcome = tool.get("outcome") if isinstance(tool, dict) else None
+        if isinstance(outcome, dict) and key in {outcome.get("context_key"), outcome.get("attempts_key")}:
+            errors.append(f"{key!r} is already owned by the tools.yaml outcome of {tool.get('function')!r}")
+    if workflow_path is not None:
+        try:
+            resolve_entry_outcome_file(workflow_path, spec["file"])
+        except ValueError as exc:
+            errors.append(str(exc))
+    if errors:
+        name = workflow_config.get("workflow_name") or "workflow"
+        raise ValueError(f"{name} orchestrator.yaml entry_outcome contract mismatch: " + "; ".join(errors))
+
+
 def _failure_destination(rule: dict[str, Any]) -> bool:
     return rule.get("target_agent") == "user" or (
         rule.get("target_agent") == "terminate" and rule.get("termination_reason") == "workflow_failed"
@@ -289,4 +348,11 @@ def _context_expression_refs(expression: str) -> set[str]:
     }
 
 
-__all__ = ["validate_workflow_context_contract", "validate_workflow_statusbar_contract", "validate_workflow_tool_outcomes"]
+__all__ = [
+    "ENTRY_OUTCOME_FACTORY_ONLY",
+    "resolve_entry_outcome_file",
+    "validate_workflow_context_contract",
+    "validate_workflow_entry_outcome",
+    "validate_workflow_statusbar_contract",
+    "validate_workflow_tool_outcomes",
+]

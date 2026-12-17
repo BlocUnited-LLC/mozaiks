@@ -37,6 +37,7 @@ from mozaiksai.core.workflow.outputs.structured import build_models_from_config
 from mozaiksai.core.workflow.task_batches import (
     _build_task_context,
     _normalize_task_items,
+    execute_task_batches_for_trigger,
     load_task_batches_config,
 )
 
@@ -378,6 +379,65 @@ async def test_typed_workflow_assignment_carries_selected_ui_context_through_rea
     assert len(provider.calls) == 11
     latest_wire = json.dumps(provider.calls[-1]["messages"])
     assert updated_request in latest_wire and REQUEST not in latest_wire
+    assert "[SHIPPED UI PRIMITIVES]" in latest_wire and "[WORKFLOW UI PRIMITIVE CATALOG]" in latest_wire
     assert "accepted-review-v1" in latest_wire
     assert agent._mozaiks_context_bridge.snapshot() == revised
     _receipt(tmp_path / "worker-context.json", "AgentGenerator", agent.name, provider, results)
+
+
+@pytest.mark.asyncio
+async def test_workflow_batch_sends_reviewed_task_once_and_keeps_complete_output(monkeypatch):
+    from factory_app.workflows.AgentGenerator.tools.pattern_selection import pattern_selection
+    from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+    from tests.test_factory_workflow_result_generation import SPEC, entry
+
+    worker = "WorkflowBundleBuilderAgent"
+    bridge = ContextVariablesBridge({})
+    result = pattern_selection(PatternSelection={
+        "pack_name": "Task Review", "is_multi_workflow": False, "pack_partition_reason": None,
+        "workflows": [{**deepcopy(SPEC), "design_surface_id": None, "role": "primary",
+                       "description": "Summarize each new task", "pattern_id": 6, "pattern_name": "Pipeline",
+                       "initial_agent": worker, "depends_on": [], "initial_message": "Summarize with project-specific language."}],
+    }, context_variables=bridge)
+    assert result["outcome"] == "selected"
+    context = bridge.snapshot()
+    task = deepcopy(context["workflows_spec"][0])
+    output = {**entry(), "agent_message": "Prepared a summary.", "pattern_id": 6, "pattern_name": "Pipeline",
+              "outcome_plans": [], "statusbar_middleware": []}
+    for file in output["files"]:
+        file["installRequirements"] = []
+    _, provider, _, policy = await _agent(monkeypatch, "AgentGenerator", worker, context, output)
+    await execute_task_batches_for_trigger(
+        workflow_name="AgentGenerator", trigger_agent="PackBuildCoordinator",
+        batches_config=load_task_batches_config("AgentGenerator", workflows_root=WORKFLOWS),
+        agents={}, agents_factory=factory.create_agents, context_variables=context, context_authority_policy=policy,
+    )
+    assert context["workflows_spec"] == [task]
+    assert len(provider.calls) == 1
+    wire = json.dumps(provider.calls[0]["messages"])
+    assert wire.count("[WORKFLOW RESULT PLAN]") == 1
+    assert "The response `task_id` MUST" not in wire
+    assert "save_summary" in wire and "domain.tasks.task_created" in wire
+    assert "[SHIPPED UI PRIMITIVES]" not in wire and "[WORKFLOW UI PRIMITIVE CATALOG]" not in wire
+    assert "[WORKFLOW PROGRESS CONTRACT]" in wire and "[GENERATED MEDIA REVIEW CONTRACT]" in wire
+    accepted = context["workflow_bundle_results"][task["name"]]
+    assert accepted["files"] == provider.output["files"]
+    assert accepted["task_id"] == task["name"]
+    assert accepted["_ag2_task_lifecycle"]["events"]
+
+
+@pytest.mark.parametrize("plans", [[], [{"agent": "ResultAgent"}]])
+def test_unverified_background_hint_keeps_custom_ui_catalogs(plans):
+    from types import SimpleNamespace
+
+    from factory_app.workflows.AgentGenerator.tools.hook_primitive_catalog import (
+        inject_primitive_catalog,
+    )
+
+    agent = SimpleNamespace(name="WorkflowBundleBuilderAgent", _system_message="",
+                            context_variables={"current_task_batch_id": "workflow_generation_tasks",
+                                               "current_task": {"name": "BackgroundReview", "result_write_plans": plans,
+                                                                "initial_message": "BackendOnly"}})
+    inject_primitive_catalog(agent, [])
+    assert "[SHIPPED UI PRIMITIVES]" in agent._system_message
+    assert "[WORKFLOW UI PRIMITIVE CATALOG]" in agent._system_message

@@ -11,6 +11,9 @@ batches:
       mode: ag2_agent
       agent_field: initial_agent
       prompt_field: initial_message
+      response_identity:
+        - {task_field: name, response_field: workflow_name}
+        - {task_field: pattern_id, response_field: pattern_id, optional: true}
       context_fields:
         - concept_overview
         - design_surface_map

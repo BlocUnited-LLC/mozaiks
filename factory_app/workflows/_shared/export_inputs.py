@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.theme_background import load_pinned_theme_capture
 from factory_app.workflows.DesignDocs.tools.save_design_doc import verify_generator_design_inputs
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
@@ -63,6 +64,14 @@ async def export_input_versions(
     current_families = list(additional_families) if selected_inputs is None else []
     owned = {family: selected_inputs[family] for family in additional_families
              if selected_inputs is not None and family in selected_inputs}
+    if "theme_capture" in additional_families and (
+        selected_inputs is None or context.get("workflow_sequence") == "theme_revision"
+    ):
+        theme = await load_pinned_theme_capture(context, artifact_store=artifact_store)
+        if theme is not None:
+            owned["theme_capture"] = theme.id
+            if "theme_capture" in current_families:
+                current_families.remove("theme_capture")
     for family, producer in _PRODUCERS.items():
         record_id = revision.design_record.id if family == "design_docs" and revision else context.get(f"{family}_artifact_version_id")
         if not record_id:

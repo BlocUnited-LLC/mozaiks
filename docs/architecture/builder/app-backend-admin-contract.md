@@ -23,7 +23,16 @@ Recommended generated file ownership for split backends:
 
 For AppGenerator, the typed source of truth is `ControllerOutput.app_backend_admin_config`.
 The codegen step validates the config at generation time and materialises these two files
-from the typed object — no runtime Mozaiks import is required in the generated code.
+from the typed object. The generated code runs without importing Mozaiks.
+
+At admission the typed configuration takes precedence over worker-supplied copies.
+The batch stores the rendered files alongside the typed output and covers both
+with the accepted task digest. On resume, assembly verifies the approved plan,
+owner, paths and accepted output before reusing those exact files. Changing the
+renderer affects new admissions. It cannot silently rewrite an accepted app.
+Missing or changed evidence requires readmission. An isolated task without its
+batch can only replay if a fresh typed render matches the stored files.
+Later approved repairs still apply after the accepted task output.
 
 Generated example:
 

@@ -23,10 +23,16 @@ from ag2 import Context
 from ag2.events import BaseEvent, ModelResponse, TextInput
 from ag2.middleware import BaseMiddleware, LLMCall, Middleware, statusbar_middleware
 from ag2.middleware.base import MiddlewareFactory
+from pydantic import BaseModel
 
 from mozaiksai.core.utils.context_vars import context_get
 
-from ..context.context_utils import TaskBatchEnvelope, apply_context_exposures, context_to_dict
+from ..context.context_utils import (
+    TaskBatchEnvelope,
+    apply_context_exposures,
+    context_to_dict,
+    task_dependency_inputs,
+)
 from ..declarative import parse_middleware_config
 
 logger = logging.getLogger("middleware_loader")
@@ -37,6 +43,14 @@ class TaskPromptProjection:
     """System instructions selected by the task runner for this AG2 invocation."""
 
     system_message: str
+
+
+@dataclass(frozen=True)
+class TaskWorkerScope:
+    """Per-call worker instructions and response shape, retaining the agent's prompt hooks."""
+
+    system_message: str
+    response_model: type[BaseModel]
 
 
 class MozaiksActivityMiddleware(BaseMiddleware):
@@ -99,11 +113,12 @@ class MozaiksPromptMiddleware(BaseMiddleware):
             context.prompt[:] = [projection.system_message]
             return await call_next(events, context)
 
-        if not (self._middleware_functions or self._context_exposures or self._context_variables):
+        scope = context.dependencies.get(TaskWorkerScope)
+        if not (scope or self._middleware_functions or self._context_exposures or self._context_variables):
             return await call_next(events, context)
 
         captured_prompt = await self._run_prompt_middleware(
-            context, envelope=context.dependencies.get(TaskBatchEnvelope)
+            context, envelope=context.dependencies.get(TaskBatchEnvelope), scope=scope,
         )
         if captured_prompt is not None:
             context.prompt[:] = [captured_prompt]
@@ -111,12 +126,13 @@ class MozaiksPromptMiddleware(BaseMiddleware):
         return await call_next(events, context)
 
     async def _run_prompt_middleware(
-        self, context: Context, *, envelope: TaskBatchEnvelope | None = None,
+        self, context: Context, *, envelope: TaskBatchEnvelope | None = None, scope: TaskWorkerScope | None = None,
     ) -> str | None:
         class _PromptCapture:
             def __init__(self, name: str, ctx: Any, base_message: str) -> None:
                 self.name = name
                 self.context_variables = ctx
+                self.worker_scope = scope
                 self.system_message = base_message
                 self._system_message = base_message
                 self._captured: str | None = None
@@ -141,8 +157,13 @@ class MozaiksPromptMiddleware(BaseMiddleware):
             and ("current_build_task" in self._context_variables or "dependency_task_outputs" in self._context_variables)
         ):
             exposure_context = envelope.exposure_context(prompt_context, invocation_context)
+        # A correction twin receives the rejected reply without an envelope.
+        # Show accepted inputs there too, while keeping hook context intact.
+        dependencies = exposure_context.get("dependency_task_outputs")
+        if scope and isinstance(dependencies, dict):
+            exposure_context = {**exposure_context, "dependency_task_outputs": task_dependency_inputs(dependencies)}
         projected_message = apply_context_exposures(
-            self._base_system_message,
+            scope.system_message if scope else self._base_system_message,
             self._context_exposures,
             exposure_context,
             self._context_variables,

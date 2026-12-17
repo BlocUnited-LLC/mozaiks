@@ -47,6 +47,10 @@ Without pagination, the existing local portfolio search, filters and summary
 remain available. The shared component does not define hosted app ownership,
 provider calls, or the host's paging API.
 
+My Apps uses the enabled default app portal’s label for its management button
+on desktop and mobile. Missing, blank or non-text labels fall back to
+“Dashboard”. Hosts can still supply the destination through `navigationForApp`.
+
 ## Canonical File
 
 Apps declare dashboard structure in:
