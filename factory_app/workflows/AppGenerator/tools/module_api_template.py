@@ -53,8 +53,9 @@ _MODULE_API_TEMPLATE = """\
  *   For INSUFFICIENT_TOKENS, navigate when insufficientTokensRecoveryPath(err)
  *   returns a route. Otherwise show inline administrator-contact guidance.
  *   Do not retry the action automatically.
- *   For ENTITLEMENT_REQUIRED, navigate to entitlementUpgradePath(err)
- *   and do not retry the action automatically.
+ *   A direct user action opens the shared upgrade overlay on a verified plan denial.
+ *   For an asynchronous user gesture pass { upgradePrompt: true } as option five.
+ *   Leave the current page intact. Never retry a mutation automatically.
  *
  *   Example:
  *     try {
@@ -155,16 +156,9 @@ export function insufficientTokensRecoveryPath(err, fallback = '/billing') {
 }
 
 export function isEntitlementRequiredError(err) {
-  // Token depletion can also use HTTP 402. Its explicit code takes precedence;
-  // status remains a fallback when an entitlement body is unreadable.
   if (isInsufficientTokensError(err)) return false
-  return (
-    err?.status === 402 ||
-    err?.error_code === 'ENTITLEMENT_REQUIRED' ||
-    err?.code === 'ENTITLEMENT_REQUIRED' ||
-    err?.data?.error_code === 'ENTITLEMENT_REQUIRED' ||
-    err?.data?.detail?.error_code === 'ENTITLEMENT_REQUIRED'
-  )
+  const code = err?.error_code ?? err?.code ?? err?.data?.error_code ?? err?.data?.detail?.error_code
+  return (err?.status == null || err?.status === 0 || err?.status === 402) && code === 'ENTITLEMENT_REQUIRED'
 }
 
 export function entitlementUpgradePath(err, fallback = '/pricing') {
@@ -177,8 +171,49 @@ export function entitlementUpgradePath(err, fallback = '/pricing') {
   )
 }
 
-export async function moduleAction(moduleName, actionName, input = {}) {
-  const response = await fetch(`${API_BASE}/api/modules/${moduleName}/${actionName}`, {
+function upgradeIntent(options) {
+  if (typeof window === 'undefined') return null
+  const prompt = options?.upgradePrompt
+  const direct = ['click', 'submit', 'keydown', 'keyup'].includes(window.event?.type)
+  if (prompt === false || (!prompt && !direct)) return null
+  return { href: window.location.href, trigger: document.activeElement,
+    resumeKey: prompt?.resumeKey, onGranted: prompt?.onGranted }
+}
+
+function announceEntitlementRequired(err, moduleName, actionName, scope, intent) {
+  const denial = err.data
+  if (!intent || intent.href !== window.location.href || !isEntitlementRequiredError(err) ||
+      err.status !== 402 || denial?.module !== moduleName || denial?.action !== actionName ||
+      !denial?.capability_id || !denial?.scope_key) return
+  window.dispatchEvent(new CustomEvent('mozaiks:entitlement-required', {
+    detail: { ...intent, moduleName, actionName, scope, capabilityId: denial.capability_id,
+      scopeKey: denial.scope_key },
+  }))
+}
+
+export function registerUpgradeResume(resumeKey, onGranted) {
+  const resume = event => {
+    if (resumeKey && event.detail?.resumeKey === resumeKey && !event.defaultPrevented) {
+      event.preventDefault()
+      onGranted()
+    }
+  }
+  window.addEventListener('mozaiks:upgrade-resume', resume)
+  window.dispatchEvent(new CustomEvent('mozaiks:upgrade-ready', { detail: { resumeKey } }))
+  return () => window.removeEventListener('mozaiks:upgrade-resume', resume)
+}
+
+export async function moduleAction(moduleName, actionName, input = {}, scope = {}, options = {}) {
+  const intent = upgradeIntent(options)
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(scope)) {
+    if (!['tenant_id', 'workspace_id'].includes(key) || typeof value !== 'string' || !value.trim()) {
+      throw new Error('Invalid module request scope')
+    }
+    query.set(key, value.trim())
+  }
+  const suffix = query.size ? `?${query.toString()}` : ''
+  const response = await fetch(`${API_BASE}/api/modules/${moduleName}/${actionName}${suffix}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -186,6 +221,7 @@ export async function moduleAction(moduleName, actionName, input = {}) {
       ...authHeaders(),
     },
     body: JSON.stringify(input || {}),
+    signal: options?.signal,
   })
 
   if (!response.ok) {
@@ -208,6 +244,7 @@ export async function moduleAction(moduleName, actionName, input = {}) {
     // Preserve the unwrapped payload for callers that need additional context
     // fields. Do not attach secrets or provider credentials here.
     if (payload != null) err.data = payload
+    announceEntitlementRequired(err, moduleName, actionName, scope, intent)
     throw err
   }
 

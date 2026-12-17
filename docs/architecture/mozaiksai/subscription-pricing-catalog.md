@@ -171,6 +171,38 @@ Subscription page requirements use routes already approved in
 `experience_spec.pages`, including the pricing surface designed before the
 subscription contract.
 
+## Upgrading from a locked action
+
+The web shell installs one subscription overlay. A schema submit/delete or a
+direct button call to the generated `moduleAction` opens it only for a verified
+HTTP 402 `ENTITLEMENT_REQUIRED` denial that identifies the module, action,
+capability and signed-in scope. Token depletion, permissions, generic payment
+errors and background reads stay separate. Pages, chat tools, inline controls
+and artifacts share the same helper. For a click handler that awaits other work
+before calling the module, pass `{ upgradePrompt: true }` as argument five.
+Use `{ upgradePrompt: false }` for background loads. Keep the original view
+mounted when handling the thrown error.
+
+The default adapter uses the app's live `billing_portal` catalog, subscription
+status and version-checked checkout. Hosted products can supply their own
+commercial policy via `installSubscriptionUpgrade(adapter)` from
+`@mozaiks/chat-ui/ui`. Each offer must include the requested capability.
+The original tab retains its route and draft during provider checkout. The
+provider receives a return URL with a random nonce only. A 30-minute tab-local
+bookmark stores identifiers and a route digest. A return signal asks the
+original tab to recheck the same gate. The server resolves the current scope
+and verifies the permission and entitlement through
+`POST /api/subscriptions/access/{module}/{action}`, without running the action.
+
+For automatic return to a specific draft use
+`{ upgradePrompt: { resumeKey } }` and subscribe in the owning view with
+`registerUpgradeResume(resumeKey, refreshView)`. Use a lowercase SHA-256 digest
+of the scoped view and record IDs. Unsubscribe on unmount. The view owns its
+normal draft persistence and revision checks across reloads. The callback can
+refresh the same view after a verified grant. It must never submit a mutation
+or treat payment as approval. Existing apps must update their shell, runtime,
+module helper and billing facade together. No offer is created for a free app.
+
 ## Boundary
 
 OSS owns:

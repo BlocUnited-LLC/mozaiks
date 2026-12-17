@@ -7,6 +7,7 @@
         "error": "Entitlement required for premium_reports.generate_report: premium.reports.generate",
         "error_code": "ENTITLEMENT_REQUIRED",
         "module": "premium_reports",
+        "capability_id": "premium.reports.generate",
         "action": "generate_report"
       }
     }

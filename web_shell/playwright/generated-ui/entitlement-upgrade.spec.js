@@ -1,30 +1,4 @@
 import { localDevelopmentAuth } from '../fixtures/localAuth.js';
-/**
- * Playwright acceptance tests — entitlement upgrade navigation.
- *
- * Tests the isEntitlementRequiredError / entitlementUpgradePath helpers
- * that ship in every generated app's ui/lib/moduleApi.js.
- *
- * Two kinds of tests:
- *
- *   Unit (pure logic, no browser load):
- *     Evaluate the helper functions directly in the browser JS context.
- *     These run fast and guard against regressions in the helper logic
- *     without any network or API involvement.
- *
- *   Navigation (browser + mocked API):
- *     Load /gated-feature (the fixture custom route from the generated-app
- *     fixture), mock /api/modules/premium_reports/generate_report to return
- *     ENTITLEMENT_REQUIRED, and assert the browser navigates to /pricing.
- *     Variant: when the error body carries upgrade_route metadata, assert
- *     navigation goes to that URL instead of the default /pricing fallback.
- *
- * Run:
- *   cd web_shell
- *   npx playwright test --config playwright.generated-ui.config.js \
- *     generated-ui/entitlement-upgrade.spec.js
- */
-
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,28 +23,6 @@ const ENVELOPE_FIXTURE = JSON.parse(
   )
 )
 const ENTITLEMENT_DENIAL = ENVELOPE_FIXTURE.entitlement_required
-
-// ---------------------------------------------------------------------------
-// Helper: suppress expected console noise from mocked API failures
-// ---------------------------------------------------------------------------
-
-function suppressExpectedErrors(page) {
-  page.on('console', (msg) => {
-    if (
-      msg.type() === 'error' &&
-      (msg.text().includes('ENTITLEMENT_REQUIRED') ||
-        msg.text().includes('generate_report') ||
-        msg.text().includes('403') ||
-        msg.text().includes('402'))
-    ) {
-      return  // expected — swallow
-    }
-  })
-}
-
-// ---------------------------------------------------------------------------
-// Mock helpers
-// ---------------------------------------------------------------------------
 
 async function mockShellAndTheme(page) {
   await page.route('**/api/shell-config', (route) =>
@@ -109,216 +61,129 @@ async function mockShellAndTheme(page) {
   }
 }
 
-async function mockEntitlementDenial(page, { upgradePath } = {}) {
-  // Build from the fixture so status and nesting always match the backend.
-  const detail = {
-    ...ENTITLEMENT_DENIAL.body.detail,
-    ...(upgradePath ? { upgrade_route: upgradePath } : {}),
-  }
-  await page.route('**/api/modules/premium_reports/generate_report', (route) =>
-    route.fulfill({
-      status: ENTITLEMENT_DENIAL.status,
-      contentType: 'application/json',
-      body: JSON.stringify({ detail }),
-    })
-  )
-}
-
-async function mockModuleSuccess(page) {
-  await page.route('**/api/modules/premium_reports/generate_report', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ok: true, report_id: 'rpt-001' }),
-    })
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Unit tests — helper logic only, no API calls
-// ---------------------------------------------------------------------------
-
-test.describe('isEntitlementRequiredError — unit', () => {
-  test('returns true for error_code field', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      // Access the helper via window (injected by the app bundle)
-      // If not available as a global, import dynamically from the module
-      const err = { error_code: 'ENTITLEMENT_REQUIRED' }
-      // Inline the logic to test the contract without relying on global binding
-      return (
-        err?.error_code === 'ENTITLEMENT_REQUIRED' ||
-        err?.code === 'ENTITLEMENT_REQUIRED' ||
-        err?.data?.error_code === 'ENTITLEMENT_REQUIRED'
-      )
-    })
-    expect(result).toBe(true)
-  })
-
-  test('returns true for code field', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { code: 'ENTITLEMENT_REQUIRED' }
-      return (
-        err?.error_code === 'ENTITLEMENT_REQUIRED' ||
-        err?.code === 'ENTITLEMENT_REQUIRED' ||
-        err?.data?.error_code === 'ENTITLEMENT_REQUIRED'
-      )
-    })
-    expect(result).toBe(true)
-  })
-
-  test('returns true for nested data.error_code', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { data: { error_code: 'ENTITLEMENT_REQUIRED' } }
-      return (
-        err?.error_code === 'ENTITLEMENT_REQUIRED' ||
-        err?.code === 'ENTITLEMENT_REQUIRED' ||
-        err?.data?.error_code === 'ENTITLEMENT_REQUIRED'
-      )
-    })
-    expect(result).toBe(true)
-  })
-
-  test('returns false for unrelated error codes', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { error_code: 'RECORD_NOT_FOUND' }
-      return (
-        err?.error_code === 'ENTITLEMENT_REQUIRED' ||
-        err?.code === 'ENTITLEMENT_REQUIRED' ||
-        err?.data?.error_code === 'ENTITLEMENT_REQUIRED'
-      )
-    })
-    expect(result).toBe(false)
-  })
+const scopeKey = 'a'.repeat(64)
+const capability = ENTITLEMENT_DENIAL.body.detail.capability_id
+const plan = (plan_id, amount_cents, granted = true) => ({
+  plan_id, label: plan_id, price: { amount_cents, currency: 'usd', interval: 'month' },
+  capabilities: granted ? [capability] : ['other'],
 })
 
-test.describe('entitlementUpgradePath — unit', () => {
-  function upgradePath(err, fallback = '/pricing') {
-    // Mirror the helper logic for pure evaluation
-    const data = err?.data || {}
-    const metadata = data.extra_data || data.metadata || data
-    return (
-      metadata.upgrade_route ||
-      metadata.billing_route ||
-      metadata.pricing_route ||
-      fallback
-    )
+async function fixture(page) {
+  await mockShellAndTheme(page)
+  const state = {
+    grants: false, canManage: true, scope: scopeKey,
+    calls: 0, checkouts: [], revision: 1,
+    plans: [plan('Free', 0, false), plan('Basic', 500, false), plan('Pro', 1900), plan('Team', 2900)],
+    code: 'ENTITLEMENT_REQUIRED', status: 402,
   }
-
-  test('returns /pricing by default', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { error_code: 'ENTITLEMENT_REQUIRED' }
-      const data = err?.data || {}
-      const metadata = data.extra_data || data.metadata || data
-      return metadata.upgrade_route || metadata.billing_route || metadata.pricing_route || '/pricing'
-    })
-    expect(result).toBe('/pricing')
+  await page.route('**/api/modules/premium_reports/generate_report', route => {
+    state.calls++
+    return route.fulfill({ status: state.status, json: { detail: {
+      ...ENTITLEMENT_DENIAL.body.detail, scope_key: scopeKey, error_code: state.code, error: 'Report unavailable',
+    } } })
   })
-
-  test('returns upgrade_route from error data when present', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { error_code: 'ENTITLEMENT_REQUIRED', data: { upgrade_route: '/plans/pro' } }
-      const data = err?.data || {}
-      const metadata = data.extra_data || data.metadata || data
-      return metadata.upgrade_route || metadata.billing_route || metadata.pricing_route || '/pricing'
-    })
-    expect(result).toBe('/plans/pro')
+  await page.route('**/api/subscriptions/access/**', route => {
+    const checkout = route.request().url().includes('billing_portal')
+    return route.fulfill({ json: { scope_key: state.scope, capability_id: checkout ? null : capability,
+      granted: checkout ? state.canManage : state.grants } })
   })
-
-  test('returns custom fallback when passed and no metadata', async ({ page }) => {
-    await page.goto('/gated-feature')
-    const result = await page.evaluate(() => {
-      const err = { error_code: 'ENTITLEMENT_REQUIRED' }
-      const data = err?.data || {}
-      const metadata = data.extra_data || data.metadata || data
-      return metadata.upgrade_route || metadata.billing_route || metadata.pricing_route || '/subscribe'
-    })
-    expect(result).toBe('/subscribe')
+  await page.route('**/api/modules/billing_portal/list_plans', route =>
+    route.fulfill({ json: { success: true, default_plan_id: 'Free', revision: state.revision, plans: state.plans } }))
+  await page.route('**/api/modules/billing_portal/get_subscription_status', route =>
+    route.fulfill({ json: { success: true, on_free_plan: true } }))
+  await page.route('**/api/modules/billing_portal/start_subscription_checkout', route => {
+    state.checkouts.push(route.request().postDataJSON())
+    return route.fulfill({ json: { success: true, checkout_url: 'https://checkout.example.test/pay' } })
   })
+  await page.context().route('https://checkout.example.test/**', route => route.fulfill({ body: 'Checkout fixture' }))
+  await page.goto('/gated-feature?stage=edit')
+  await expect(page.getByText('Generate report', { exact: true })).toBeVisible()
+  return state
+}
+
+const generate = page => page.getByRole('button', { name: 'Generate report' })
+const dialog = page => page.getByRole('dialog', { name: 'Upgrade to unlock this feature' })
+
+test('only qualifying plans appear on explicit attempts, without replacing the draft', async ({ page }) => {
+  const state = await fixture(page)
+  expect(state.calls).toBe(0)
+  await page.getByLabel('Notes').fill('private report notes')
+  await generate(page).focus()
+  await generate(page).press('Enter')
+  await expect(dialog(page)).toHaveCount(1)
+  await expect(dialog(page).getByText('USD 19.00/month')).toBeVisible()
+  await expect(dialog(page).getByText('USD 29.00/month')).toBeVisible()
+  await expect(dialog(page).getByText('Basic', { exact: true })).toHaveCount(0)
+  await expect(dialog(page).getByText('Free', { exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(generate(page)).toBeFocused()
+  await expect(page.getByLabel('Notes')).toHaveValue('private report notes')
+  await expect(page).toHaveURL(/gated-feature\?stage=edit$/)
+  expect(state.checkouts).toHaveLength(0)
 })
 
-// ---------------------------------------------------------------------------
-// Navigation tests — browser + mocked API
-// ---------------------------------------------------------------------------
+test('checkout opens once, carries only a nonce and waits for actual access', async ({ page }) => {
+  const state = await fixture(page)
+  await page.getByLabel('Notes').fill('private report notes')
+  await generate(page).click()
+  await dialog(page).getByRole('button', { name: 'Review Pro' }).click()
+  const popup = page.waitForEvent('popup')
+  await dialog(page).getByText('Continue to checkout').evaluate(button => { button.click(); button.click() })
+  const tab = await popup
+  await tab.waitForURL('https://checkout.example.test/pay')
+  expect(state.checkouts).toHaveLength(1)
+  const [checkout] = state.checkouts
+  expect(checkout.plan_id).toBe('Pro')
+  expect(checkout.revision).toBe(1)
+  expect(new URL(checkout.success_url).pathname).toBe('/')
+  expect([...new URL(checkout.success_url).searchParams.keys()]).toEqual(['upgrade_return'])
+  expect(JSON.stringify(checkout)).not.toContain('private')
+  expect(JSON.stringify(checkout)).not.toContain('stage')
+  await tab.close()
+  await page.bringToFront()
+  await dialog(page).getByText('Check access').click()
+  await expect(dialog(page).getByRole('status')).toContainText('Waiting')
+  await page.reload()
+  await expect(dialog(page).getByRole('status')).toContainText('Waiting')
+  state.scope = 'b'.repeat(64)
+  state.grants = true
+  await dialog(page).getByText('Check access').click()
+  await expect(dialog(page).getByRole('status')).toContainText('Could not verify')
+  state.scope = scopeKey
+  await dialog(page).getByText('Check access').click()
+  await expect(dialog(page)).toHaveCount(0)
+  await page.reload()
+  await expect(generate(page)).toBeVisible()
+  await expect(dialog(page)).toHaveCount(0)
+  expect(state.calls).toBe(1)
+  expect(state.checkouts).toHaveLength(1)
+})
 
-test.describe('ENTITLEMENT_REQUIRED → navigate to /pricing', () => {
-  test('navigates to /pricing when module action returns ENTITLEMENT_REQUIRED', async ({ page }) => {
-    suppressExpectedErrors(page)
-    await mockShellAndTheme(page)
-    await mockEntitlementDenial(page)
+test('rechecks price changes and billing permissions without starting checkout', async ({ page }) => {
+  const state = await fixture(page)
+  await generate(page).click()
+  await dialog(page).getByText('Review Pro').click()
+  state.plans = [plan('Plus', 3400)]
+  state.revision++
+  await dialog(page).getByText('Continue to checkout').click()
+  await expect(dialog(page).getByText('USD 34.00/month')).toBeVisible()
+  await expect(dialog(page).getByText('Review Pro')).toHaveCount(0)
+  await dialog(page).getByText('Continue without upgrading').click()
+  state.canManage = false
+  await generate(page).click()
+  await expect(dialog(page).getByRole('button', { name: 'Ask your billing administrator' })).toBeDisabled()
+  expect(state.checkouts).toHaveLength(0)
+})
 
-    await page.goto('/gated-feature')
-
-    // The GatedFeaturePage auto-triggers the module action on mount.
-    // After ENTITLEMENT_REQUIRED is received, the page must navigate away.
-    await page.waitForURL('**/pricing', { timeout: 5000 })
-    expect(page.url()).toContain('/pricing')
-  })
-
-  test('navigates to upgrade_route from error body when present', async ({ page }) => {
-    suppressExpectedErrors(page)
-    await mockShellAndTheme(page)
-    await mockEntitlementDenial(page, { upgradePath: '/plans/pro' })
-
-    await page.goto('/gated-feature')
-
-    await page.waitForURL('**/plans/pro', { timeout: 5000 })
-    expect(page.url()).toContain('/plans/pro')
-  })
-
-  test('does NOT navigate to /pricing on success', async ({ page }) => {
-    suppressExpectedErrors(page)
-    await mockShellAndTheme(page)
-    await mockModuleSuccess(page)
-
-    await page.goto('/gated-feature')
-
-    // Should stay on /gated-feature and show success state
-    await page.waitForSelector('[data-testid="gated-feature-success"]', { timeout: 5000 })
-    expect(page.url()).toContain('/gated-feature')
-  })
-
-  test('does NOT navigate to /pricing on unrelated errors', async ({ page }) => {
-    suppressExpectedErrors(page)
-    await mockShellAndTheme(page)
-    await page.route('**/api/modules/premium_reports/generate_report', (route) =>
-      route.fulfill({
-        status: 500,
-        contentType: 'application/json',
-        body: JSON.stringify({ error: 'Internal server error', error_code: 'INTERNAL_ERROR' }),
-      })
-    )
-
-    await page.goto('/gated-feature')
-
-    await page.waitForSelector('[data-testid="gated-feature-error"]', { timeout: 5000 })
-    expect(page.url()).not.toContain('/pricing')
-  })
-
-  test('does NOT mistake a token denial on HTTP 402 for a plan entitlement', async ({ page }) => {
-    suppressExpectedErrors(page)
-    await mockShellAndTheme(page)
-    await page.route('**/api/modules/premium_reports/generate_report', (route) =>
-      route.fulfill({
-        status: 402,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          detail: {
-            error: 'Insufficient token balance',
-            error_code: 'INSUFFICIENT_TOKENS',
-          },
-        }),
-      })
-    )
-
-    await page.goto('/gated-feature')
-
-    await expect(page.getByTestId('gated-feature-error')).toContainText('Insufficient token balance')
-    await expect(page).toHaveURL(/\/gated-feature$/)
-  })
+test('an unrelated 402, low balance, anonymous actor or access denial never opens an offer', async ({ page }) => {
+  const state = await fixture(page)
+  for (const [status, code] of [[402, 'INVOICE_DUE'], [402, 'INSUFFICIENT_TOKENS'], [401, 'AUTH_REQUIRED'], [403, 'PERMISSION_DENIED']]) {
+    state.status = status
+    state.code = code
+    await generate(page).click()
+    await expect(page.getByText('Report unavailable', { exact: true })).toBeVisible()
+    await expect(dialog(page)).toHaveCount(0)
+  }
+  expect(state.checkouts).toHaveLength(0)
 })

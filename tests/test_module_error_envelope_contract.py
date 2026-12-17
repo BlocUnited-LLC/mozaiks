@@ -51,6 +51,7 @@ def test_platform_router_produces_the_checked_in_entitlement_envelope(monkeypatc
                 success=False,
                 error=case["body"]["detail"]["error"],
                 error_code="ENTITLEMENT_REQUIRED",
+                capability_id="premium.reports.generate",
             )
 
     monkeypatch.setenv("AUTH_ENABLED", "false")
@@ -65,7 +66,10 @@ def test_platform_router_produces_the_checked_in_entitlement_envelope(monkeypatc
     ).post("/api/modules/premium_reports/generate_report", json={})
 
     assert response.status_code == case["status"]
-    assert response.json() == case["body"]
+    detail = response.json()["detail"]
+    scope = detail.pop("scope_key")
+    assert scope is None or len(scope) == 64
+    assert detail == case["body"]["detail"]
     assert "error_code" not in response.json(), "structured fields are never top-level"
 
 
