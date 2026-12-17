@@ -10,11 +10,13 @@ This tool:
 """
 
 
+import asyncio
 import json
 import os
 import re
 import uuid
 import zipfile
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
@@ -43,7 +45,7 @@ from factory_app.workflows.AppGenerator.tools.export_app_code import (
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_source_artifact_id,
 )
-from factory_app.workflows.AppGenerator.tools.requirements_scanner import scan_requirements
+from factory_app.workflows.AppGenerator.tools.requirements_scanner import render_requirements
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     pin_workspace_pack_selections,
 )
@@ -55,13 +57,29 @@ from factory_app.workflows.AppGenerator.tools.studio_validation import (
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.app_context.store import register_greenfield_app_context_version
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
+from mozaiksai.core.runtime.app.provenance import (
+    AppProvenanceLoadError,
+    AppProvenanceRuntime,
+    build_default_app_provenance,
+    dump_app_provenance_yaml,
+    set_app_provenance_runtime,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.agent_endpoints import (
     resolve_agent_api_url,
     resolve_agent_websocket_url,
 )
+from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+    configured_app_runtime_image_id,
+)
 from mozaiksai.core.workflow.generator_support.workflow_exports import get_latest_workflow_export
 from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    current_runtime_revision,
+    require_validator_runtime,
+    runtime_requirement,
+)
 
 try:
     from logs.tools_logs import get_tool_logger as _get_tool_logger  # type: ignore
@@ -85,6 +103,68 @@ def add_deployment_files(files_map: dict[str, str], deployment_files: dict[str, 
     if ".dockerignore" in rendered and isinstance(existing_ignore, str) and existing_ignore.strip():
         rendered[".dockerignore"] = merge_dockerignore(existing_ignore)
     files_map.update(rendered)
+
+
+async def apply_runtime_pin(files_map: dict[str, str], *, context_variables: Any) -> dict[str, Any]:
+    """Pin the exact Mozaiks commit this process runs into the bundle, or record why not.
+
+    The commit must also be the one the configured app test image records,
+    because the final acceptance gate checks the app only inside that image.
+    Pinned: requirements.txt starts with the archive line of that commit and
+    provenance.yaml records ``runtime`` (created when absent); the record names
+    the app test image whose label matched. Refused: no runtime line is
+    written, requirements.txt starts with a comment naming the refusal, and any
+    carried ``runtime`` is removed, so a repair or revision never re-exports a
+    baseline's pin. The build itself continues either way; only export reads
+    the returned record. Runs before the final acceptance gate, so acceptance
+    covers the pinned bytes.
+    """
+    image_id = configured_app_runtime_image_id()
+    try:
+        revision = await asyncio.to_thread(current_runtime_revision)
+        await asyncio.to_thread(require_validator_runtime, revision.commit, image_id)
+    except RuntimeRevisionRefused as refusal:
+        files_map["requirements.txt"] = render_requirements(files_map, runtime_requirement=None, unpinned=refusal)
+        _set_bundle_runtime(files_map, None, context_variables=context_variables)
+        return refusal.record()
+    files_map["requirements.txt"] = render_requirements(
+        files_map, runtime_requirement=runtime_requirement(revision.commit),
+    )
+    _set_bundle_runtime(
+        files_map, AppProvenanceRuntime(revision=revision.commit, source="pinned"),
+        context_variables=context_variables,
+    )
+    return {"status": "pinned", "revision": revision.commit, **({"validator_image_id": image_id} if image_id else {})}
+
+
+def runtime_revision_notice(runtime_revision: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the App Workbench shows for a build whose runtime was not pinned, else ``None``."""
+    if runtime_revision.get("status") != "refused":
+        return None
+    refusal = RuntimeRevisionRefused.from_record(runtime_revision)
+    return {"status": "refused", "code": refusal.code, "message": refusal.message}
+
+
+def _set_bundle_runtime(
+    files_map: dict[str, str], runtime: AppProvenanceRuntime | None, *, context_variables: Any,
+) -> None:
+    text = files_map.get("provenance.yaml")
+    if not isinstance(text, str):
+        if runtime is None:
+            return
+        text = dump_app_provenance_yaml(build_default_app_provenance(
+            app_kind="generated",
+            created_mode="factory",
+            workflow=str(_context_get(context_variables, "workflow_name") or "AppGenerator"),
+            build_id=require_build_binding(context_variables).build_id,
+            timestamp=_context_get(context_variables, "build_timestamp"),
+        ))
+    try:
+        files_map["provenance.yaml"] = set_app_provenance_runtime(text, runtime)
+    except AppProvenanceLoadError:
+        # Acceptance reports invalid provenance; this step never rewrites it.
+        files_map["provenance.yaml"] = text
+
 
 async def _check_workbench_selection(
     context_variables: Any, *, app_id: str, user_id: str | None,
@@ -614,6 +694,7 @@ async def _register_app_bundle_artifact_version(
     context_variables: Any | None,
     artifact_store: Any | None = None,
     include_current_theme: bool = True,
+    runtime_revision: Mapping[str, Any] | None = None,
 ):
     try:
         import hashlib
@@ -719,6 +800,9 @@ async def _register_app_bundle_artifact_version(
     }
     if app_dir is not None:
         bundle_content_metadata["workspace_dir"] = str(app_dir.resolve())
+    if runtime_revision is not None:
+        # Export reads this record: a pinned revision, or the named reason it was refused.
+        bundle_content_metadata["runtime_revision"] = dict(runtime_revision)
     binding = require_build_binding(context_variables)
     bundle_content_metadata.update(binding.model_dump())
     # Include the carry-forward preservation report in artifact metadata when present.
@@ -915,9 +999,16 @@ async def generate_and_download(
         files_map["app.json"] = json.dumps(app_manifest, indent=2) + "\n"
     await _inject_agent_context_env(files_map=files_map, app_id=target_app_id, context_variables=context_variables)
 
-    # Inject requirements.txt if the agents did not produce one.
-    if "requirements.txt" not in files_map:
-        files_map["requirements.txt"] = scan_requirements(files_map)
+    # The exact runtime pin is written before the final acceptance gate so the
+    # contained load, smoke and snapshot digest cover the bytes that ship.
+    runtime_revision = await apply_runtime_pin(files_map, context_variables=context_variables)
+    if runtime_revision["status"] == "pinned":
+        wf_logger.info("Pinned the app runtime to Mozaiks commit %s", runtime_revision["revision"])
+    else:
+        wf_logger.warning(
+            "App runtime not pinned (%s: %s); the build continues and export is refused",
+            runtime_revision["code"], runtime_revision["detail"],
+        )
 
     # Inject any pending migration file produced by DatabaseAgent during refinement.
     pending_migration: dict[str, Any] | None = None
@@ -1064,6 +1155,7 @@ async def generate_and_download(
         app_dir=app_dir,
         written_paths=written_paths,
         context_variables=context_variables,
+        runtime_revision=runtime_revision,
     )
 
     artifact_version_id = artifact_version.id if artifact_version else None
@@ -1125,6 +1217,13 @@ async def generate_and_download(
         # Workbench context (best-effort): allow ChatUI to render file tree + editor + preview.
         "generated_files": files_map,
     }
+    runtime_notice = runtime_revision_notice(runtime_revision)
+    if runtime_notice is not None:
+        # Said where the owner looks after a build, not first at download.
+        ui_payload["runtime_revision"] = runtime_notice
+        ui_payload["agent_message"] = ui_payload["description"] = (
+            f"Your app was built, but it cannot be downloaded yet. {runtime_notice['message']}"
+        )
     if include_dockerfiles or include_workflow or include_compose:
         ui_payload["deployment_profile"] = deployment_profile
         ui_payload["deployment_artifacts_included"] = True

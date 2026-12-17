@@ -175,12 +175,14 @@ separate `app_runtime_load_worker` check only after the bounded worker returns
 and its removal is confirmed. The runtime smoke uses a private MongoDB container
 and a source-free observer; that smoke and the host-owned worker check govern
 acceptance. Unconfirmed container cleanup blocks export.
-Build the local validator with
-`docker build -f infra/docker/Dockerfile.preview -t mozaiks-sandbox:local .`,
-then set `MOZAIKS_APP_RUNTIME_IMAGE_ID` to the full value from
-`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. On Windows,
-`scripts/run-studio.ps1` does both from the checkout before it starts the
-backend. The gate never pulls an image automatically.
+Build the local validator from the commit Studio runs, with that commit as
+the `MOZAIKS_SOURCE_REVISION` build argument, as
+[Local Docker setup](../builder/app-validation-sandboxes.md#local-docker-setup)
+shows, then set `MOZAIKS_APP_RUNTIME_IMAGE_ID` to the full value from
+`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. An image
+without that build argument validates apps that cannot be downloaded. On
+Windows, `scripts/run-studio.ps1` does both from the checkout before it starts
+the backend. The gate never pulls an image automatically.
 
 **Boot.** The contained app loads the bundle with `AppLoader.load()` and applies the
 declared indexes and data migrations to its private disposable database. It registers modules
@@ -426,8 +428,9 @@ offline as a non-root user with a read-only image and bounded writable space.
 Candidate package scripts never run through a host npm subprocess. A passing
 runtime scope cannot override a failed or skipped build.
 
-The preview image must be rebuilt after changing this smoke module:
-`docker build -f infra/docker/Dockerfile.preview -t mozaiks-sandbox:local .`.
+The preview image must be rebuilt after changing this smoke module, as
+[Local Docker setup](../builder/app-validation-sandboxes.md#local-docker-setup)
+shows.
 An operator can select an equivalent trusted local image with
 `DOCKER_SANDBOX_IMAGE`; imported source cannot select the image.
 Set `MOZAIKS_IMPORTED_SMOKE_IMAGE_ID` to the trusted local image ID returned by

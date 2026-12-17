@@ -20,6 +20,7 @@ from factory_app.workflows.AppGenerator.tools.task_integrity import (
 )
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
+from mozaiksai.core.runtime.app.provenance import read_bundle_runtime
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.app_code_versions import (
     build_snapshot_document,
@@ -35,6 +36,7 @@ from mozaiksai.core.workflow.generator_support.workflow_exports import (
     get_latest_workflow_export,
     record_workflow_export,
 )
+from mozaiksai.source_revision import RuntimeRevisionRefused, verify_runtime_published
 
 ALLOWED_EXPORT_VALIDATION_STATUSES = {"passed"}
 
@@ -126,6 +128,17 @@ def resolve_export_gate(context_variables: Any | None, *, files: dict[str, str] 
     }
 
 
+async def _verify_snapshot_runtime(snapshot: dict[str, str]) -> None:
+    """The exported bundle must install a published, pinned Mozaiks runtime.
+
+    Studio builds only pinned bundles; a vendored runtime comes from the CLI.
+    """
+    runtime = read_bundle_runtime(snapshot)
+    if runtime.source != "pinned":
+        raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "Studio exports only a pinned runtime")
+    await verify_runtime_published(runtime.revision)
+
+
 def _get_ctx_meta(context_variables: Any | None) -> tuple[str | None, dict[str, Any]]:
     chat_id = None
     meta: dict[str, Any] = {}
@@ -213,6 +226,13 @@ async def export_app_code_to_github(
             if seen_binary != set(binary_assets):
                 raise ValueError("missing binary assets: " + ", ".join(sorted(set(binary_assets) - seen_binary)))
             gate = resolve_export_gate(context_variables, files=snapshot)
+            if gate["allow_export"]:
+                await _verify_snapshot_runtime(snapshot)
+        except RuntimeRevisionRefused as refusal:
+            gate = {
+                **gate, "allow_export": False, "reasons": [refusal.message],
+                "runtime_revision_code": refusal.code,
+            }
         except (OSError, ValueError, zipfile.BadZipFile, ContentNotFoundError) as exc:
             gate = {**gate, "allow_export": False, "reasons": [f"Final export snapshot unavailable: {exc}"]}
     allow_export = bool(gate["allow_export"])
@@ -231,6 +251,7 @@ async def export_app_code_to_github(
             "app_validation_status": gate["app_validation_status"],
             "app_validation_strategy_used": gate["app_validation_strategy_used"],
             "integration_tests_passed": gate["integration_tests_passed"],
+            **({"runtime_revision_code": gate["runtime_revision_code"]} if gate.get("runtime_revision_code") else {}),
             "repo_url": None,
             "job_id": None,
         }

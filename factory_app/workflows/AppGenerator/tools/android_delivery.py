@@ -40,6 +40,7 @@ from mozaiksai.core.semantics.archive import (
     build_deterministic_archive,
 )
 from mozaiksai.core.semantics.portable_path import detect_collisions, validate_portable_path
+from mozaiksai.source_revision import RuntimeRevisionRefused, read_installed_revision_file
 
 from .android_export_policy import BINARY_SUFFIXES, validate_android_export_file
 from .generated_bundle_scanner import scan_app_contracts
@@ -293,26 +294,12 @@ def _canonical_resource_bytes(name: str, raw: bytes) -> bytes:
 
 
 def _installed_source_commit(distribution: importlib.metadata.Distribution, root: Path) -> str:
-    revision_path = "mozaiksai/_build_revision.json"
-    entries = [
-        entry for entry in distribution.files or []
-        if str(entry).replace("\\", "/") == revision_path
-    ]
-    if len(entries) != 1:
-        raise AndroidDeliveryError("Installed OSS distribution has no exact source revision")
-    raw = _verified_distribution_bytes(distribution, entries[0], root / revision_path)
+    package_dir = root / "mozaiksai"
+    _check_ancestors(package_dir / "_build_revision.json")
     try:
-        revision = json.loads(raw) if len(raw) <= 512 else None
-        commit = revision["commit"] if isinstance(revision, dict) and revision.get("schema_version") == "mozaiks.source_revision.v1" else None
-        direct = json.loads(distribution.read_text("direct_url.json") or "{}")
-        installed_commit = direct.get("vcs_info", {}).get("commit_id")
-    except (TypeError, ValueError, KeyError, AttributeError):
-        raise AndroidDeliveryError("Installed OSS source revision is invalid") from None
-    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
-        raise AndroidDeliveryError("Installed OSS source revision is invalid")
-    if installed_commit and installed_commit != commit:
-        raise AndroidDeliveryError("Installed OSS revision differs from its VCS installation")
-    return commit
+        return read_installed_revision_file(distribution, package_dir)
+    except RuntimeRevisionRefused as refusal:
+        raise AndroidDeliveryError(f"Installed OSS source revision is unavailable: {refusal.detail}") from None
 
 
 def _framework_snapshot() -> tuple[dict[str, bytes], dict[str, Any]]:
