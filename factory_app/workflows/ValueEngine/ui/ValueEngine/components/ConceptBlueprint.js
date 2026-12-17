@@ -103,7 +103,7 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
       </header>
 
       <div className="px-5">
-        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} />
+        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} marketEvidence={blueprint?.market_evidence} />
       </div>
       {onResponse && payload.review_id && reviewActions.length > 0 && (
         <section aria-label="Concept review" className="space-y-3 px-5 pt-4">

@@ -315,6 +315,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       success_criteria: 'Four covered in a minute.', reconsideration_criteria: 'Three remain uncovered.'};
     const concept = {app_id:'notes', review_id:'review-two', status:'draft', value_proposition:'Find a shift replacement',
       validation_plan: plan, target_user: 'Shelter coordinators',
+      market_evidence: {report_id:'c'.repeat(64), summary:'Test both workflows.\nRoster · Coverage reminder. https://example.test/roster'},
       opportunity_review: {decision_focus:'feature', industry:'Community services',task:'Replace a volunteer',
         switching_reason:'Avoid losing coverage during a handover.',peer_question:'What would you change about the roster?',
         peer_hypotheses:['A coordinator might prefer text.'],alternatives:[{name:'Group message',feature:'Broadcast',
@@ -378,6 +379,9 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         const observation = page.getByLabel('What did you observe?')
         await expect(observation).toBeVisible()
         await expect(page.getByRole('region',{name:'Compare existing solutions'})).toContainText('Time to confirm coverage.')
+        await page.getByText('Market research used for this draft').click()
+        await expect(page.getByText('Test both workflows.')).toBeVisible()
+        await expect(page.getByRole('link',{name:'example.test'})).toHaveAttribute('href', 'https://example.test/roster')
         const explore = page.getByRole('button', {name:'Explore idea'})
         if (!extension) {
           await expect(explore).toHaveCount(0)

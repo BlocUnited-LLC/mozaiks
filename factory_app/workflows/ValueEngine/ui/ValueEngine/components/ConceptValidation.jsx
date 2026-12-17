@@ -32,7 +32,7 @@ const focusQuestions = {
   feature: 'Would this feature improve the current experience?',
 }
 
-export function ConceptComparison({ comparison, suggestions, opportunity }) {
+export function ConceptComparison({ comparison, suggestions, opportunity, marketEvidence }) {
   const labels = {
     hypothesis: 'Working assumption', owner_report: 'Based on your description', app_context: 'Based on the saved app',
   }
@@ -68,6 +68,15 @@ export function ConceptComparison({ comparison, suggestions, opportunity }) {
         <p><strong>What to check next</strong> · {opportunity.next_check}</p>
       </details>
     </>}
+    {marketEvidence?.summary && <details className="space-y-2">
+      <summary className="cursor-pointer font-medium">Market research used for this draft</summary>
+      <p className="text-xs text-muted-foreground">Reference material only. These sources do not establish demand.</p>
+      {marketEvidence.summary.split('\n').map((line, index) => {
+        const match = line.includes(' · ') && / (https:\/\/[^\s]+)$/.exec(line)
+        return <p key={index}>{match ? <>{line.slice(0, match.index)}{' '}
+          <a href={match[1]} target="_blank" rel="noopener noreferrer" className="underline">{match[1].split('/')[2]}</a></> : line}</p>
+      })}
+    </details>}
     {ready ? <>
       <p className="text-xs text-muted-foreground">{labels[comparison.basis] || 'Working assumption'} · Needs a comparison test</p>
       <dl className="space-y-3">{rows.map(([label, value]) => <div key={label}>

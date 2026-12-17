@@ -68,7 +68,7 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
         <h3 className="text-sm font-semibold text-muted-foreground">Who it helps</h3>
         <p className="mt-1 text-foreground">{audience || 'No intended user recorded.'}</p>
       </div>
-      <ConceptComparison comparison={concept.comparison} suggestions={concept.unique_differentiators} opportunity={concept.opportunity_review} />
+      <ConceptComparison comparison={concept.comparison} suggestions={concept.unique_differentiators} opportunity={concept.opportunity_review} marketEvidence={concept.market_evidence} />
       {jobs.length + scope.length > 0 && (
         <div className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2">
           {[['What they need to do', jobs], ['Agreed scope', scope]].map(([label, items]) => items.length > 0 && (
