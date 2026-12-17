@@ -124,7 +124,7 @@ class BuilderArtifactStore:
         except DuplicateKeyError:
             # A concurrent identical upsert can win between match and insert.
             pass
-        # A null equality also matches legacy notes lacking the field. A
+        # A null equality also matches earlier notes lacking the field. A
         # retry omitting a previously supplied assessment must still conflict.
         return await coll.find_one({**key, **row, "assessment": assessment, "kind": kind}, {"_id": 1}) is not None
 

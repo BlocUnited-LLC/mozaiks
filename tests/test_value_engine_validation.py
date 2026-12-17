@@ -338,12 +338,12 @@ async def test_basic_observations_are_owned_review_bound_and_never_approve(regis
     # writable, while refusing a verdict against nonexistent criteria.
     context["structured_output"].pop("validation_plan")
     assert (await manifest.save_value_manifest(context))["outcome"] == "approved"
-    legacy = (await versions.list_build_records(app_id=record["app_id"], build_family="concept", limit=1))[0]
-    legacy_path = f"{docs}/{legacy.id}/observations"
-    old_idea = (await host.http.get(legacy_path, headers=headers)).json()
+    unplanned = (await versions.list_build_records(app_id=record["app_id"], build_family="concept", limit=1))[0]
+    unplanned_path = f"{docs}/{unplanned.id}/observations"
+    old_idea = (await host.http.get(unplanned_path, headers=headers)).json()
     assert old_idea["next_step"] == "no_plan"
-    legacy_note = {**note, "review_id": old_idea["review_id"]}
-    result = await host.http.post(legacy_path, headers=headers, json={**legacy_note, "assessment": "supports"})
+    unplanned_note = {**note, "review_id": old_idea["review_id"]}
+    result = await host.http.post(unplanned_path, headers=headers, json={**unplanned_note, "assessment": "supports"})
     assert result.status_code == 409
-    saved = (await host.http.post(legacy_path, headers=headers, json=legacy_note)).json()
+    saved = (await host.http.post(unplanned_path, headers=headers, json=unplanned_note)).json()
     assert saved["next_step"] == "no_plan" and saved["observations"][0]["observation"] == note["observation"]
