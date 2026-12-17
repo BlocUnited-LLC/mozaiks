@@ -277,12 +277,33 @@ document endpoint. The panel shows the recorded value proposition, intended
 user, jobs and agreed scope. A current document may still be awaiting review.
 Only the saved concept's review status can identify an approval.
 
+The workflow begins with an interview, before a concept exists. Its research
+step compares the task with existing solutions, records what their features
+are for and gathers possible objections from simulated peers. A new product
+needs a reason to switch. An existing app uses discovery to identify an unmet
+need. An incremental feature needs a measurable improvement over today's
+journey. The original comparison travels into gap analysis and the concept
+review. Hypotheses remain distinct from app context and owner reports.
+
+Owners can include prior anonymized peer notes when starting a saved brief.
+After reviewing simulated perspectives they can edit one question and issue a
+private link at `/peer-review`. The token is in the URL fragment. The server
+stores its digest, accepts a single response from another signed-in user and
+expires the invitation after seven days. No message goes out automatically.
+Only the reviewed question goes to the respondent. Responses are recorded on
+the original concept and excluded from the owner's experiment assessment.
+
 The owner can select another saved version, inspect its proposed test, and
 reopen their observations. Each observation is recorded separately for the
 verified proposal. Reviewing the same proposal carries its observations into
 the decision snapshot. Requesting a different draft starts a fresh test
 history. Superseded versions remain readable. Existing concepts without a
 plan still display their saved contents.
+
+An optional assessment records whether a result supports the proposed
+advantage, favors the existing approach or leaves the question open.
+The suggested next step reflects those explicit assessments. Conflicting
+results call for checking who benefits. Approval remains a separate action.
 
 The panel and the workflow artifact share the same validation controls. An
 optional host component registered as `ValueEngineExtension` renders inside

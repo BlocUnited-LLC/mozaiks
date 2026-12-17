@@ -23,6 +23,7 @@ const WorkspaceIntegrationsPage  = lazy(() => import('./pages/WorkspaceIntegrati
 const CreateAppRedirectPage = lazy(() => import('./pages/CreateAppRedirectPage.jsx'))
 const DashboardPortalPage = lazy(() => import('./pages/DashboardPortalPage.jsx'))
 const AppValueEnginePanel = lazy(() => import('./pages/AppValueEnginePanel.jsx'))
+const ValuePeerReviewPage = lazy(() => import('./pages/ValuePeerReviewPage.jsx'))
 const AppOverviewPage    = lazy(() => import('./pages/AppOverviewPage.jsx'))
 const AppRevenuePage     = lazy(() => import('./pages/AppRevenuePage.jsx'))
 const AppBrandingPage = lazy(() => import('./pages/AppBrandingPage.jsx'))
@@ -77,6 +78,9 @@ export function registerAdminComponents(registerComponent) {
     description: 'Dashboard portal surface — renders enabled mozaiks.dashboard.v1 portal panels using generic Studio data.',
   })
 
+  registerComponent('ValuePeerReviewPage', ValuePeerReviewPage, {
+    description: 'Answer one private question from an app owner.',
+  })
   registerComponent('AppValueEnginePanel', AppValueEnginePanel, {
     description: 'The selected app’s saved Value Engine concept and review status.',
   })

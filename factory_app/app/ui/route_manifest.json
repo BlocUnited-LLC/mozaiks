@@ -243,6 +243,18 @@
       }
     },
     {
+      "id": "value-peer-review",
+      "path": "/peer-review",
+      "component": "ValuePeerReviewPage",
+      "label": "Peer question",
+      "meta": {
+        "surfaces": ["studio"],
+        "title": "Peer question",
+        "requiresAuth": true,
+        "navigation": { "include": false }
+      }
+    },
+    {
       "id": "value-engine",
       "path": "/apps/:appId/value-engine",
       "component": "DashboardPortalPage",

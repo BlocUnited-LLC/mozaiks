@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Check, ChevronDown, PencilLine, X } from 'lucide-react';
 import { workflowSurfaceStyles } from '@mozaiks/chat-ui/platform/workflowSurfaceStyles.js';
 import { normalizePrimitiveActions } from '@mozaiks/chat-ui/core/ui/workflowPrimitiveUtils.js';
-import ConceptValidation, { useConceptValidation } from './ConceptValidation.jsx';
+import ConceptValidation, { ConceptComparison, useConceptValidation } from './ConceptValidation.jsx';
 
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
 const asArray = (value) => (Array.isArray(value) ? value : []);
@@ -102,6 +102,9 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
         {benefit && <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{benefit}</p>}
       </header>
 
+      <div className="px-5">
+        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} />
+      </div>
       {onResponse && payload.review_id && reviewActions.length > 0 && (
         <section aria-label="Concept review" className="space-y-3 px-5 pt-4">
           {submitted ? <p role="status" className="text-sm text-muted-foreground">

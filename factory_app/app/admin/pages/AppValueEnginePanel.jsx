@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
-import ConceptValidation, { useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
+import ConceptValidation, { ConceptComparison, useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
 
 import {
   ActionButton, LinkButton, StatusPill, StudioInlineEmptyState, StudioLoadingState, SurfaceCard,
@@ -68,6 +68,7 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
         <h3 className="text-sm font-semibold text-muted-foreground">Who it helps</h3>
         <p className="mt-1 text-foreground">{audience || 'No intended user recorded.'}</p>
       </div>
+      <ConceptComparison comparison={concept.comparison} suggestions={concept.unique_differentiators} opportunity={concept.opportunity_review} />
       {jobs.length + scope.length > 0 && (
         <div className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2">
           {[['What they need to do', jobs], ['Agreed scope', scope]].map(([label, items]) => items.length > 0 && (
@@ -91,6 +92,7 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
 
 function FirstInterview({ idea }) {
   const pending = useRef(null)
+  const [notes, edit] = useState('')
   const { startWorkflow, starting, error, modelPicker, needsModel } = useStudioWorkflowStart(idea.revision)
   useEffect(() => () => pending.current?.abort(), [])
   async function open() {
@@ -101,7 +103,8 @@ function FirstInterview({ idea }) {
       await startWorkflow('ValueEngine', {}, {
         signal: controller.signal, trigger_source: 'manual', action_id: 'open_saved_value_idea',
         app_id: idea.host_app_id, build_registry_id: idea.build_registry_id,
-        trigger_payload: { dashboard_app_id: idea.dashboard_app_id, revision: idea.revision },
+        trigger_payload: { dashboard_app_id: idea.dashboard_app_id, revision: idea.revision,
+          ...(!idea.started && notes.trim() ? { peer_notes: notes.trim() } : {}) },
       })
     } finally { pending.current = null }
   }
@@ -110,8 +113,16 @@ function FirstInterview({ idea }) {
       <h2 className="text-base font-semibold">Your saved idea</h2>
       <p className="whitespace-pre-wrap">{idea.description}</p>
       <p className="text-sm text-muted-foreground">
-        Value Engine uses this brief to suggest a test. You’ll review the concept before anything is built.
+        First, explore what potential users might ask for. Compare similar apps and their workarounds, then test whether the difference matters.
       </p>
+      {!idea.started && <details className="text-sm">
+        <summary className="cursor-pointer font-medium">Already asked potential users? Add their feedback</summary>
+        <label className="mt-3 block">Notes from real conversations (optional)
+          <textarea rows={3} maxLength={1200} value={notes} disabled={starting} onChange={e => edit(e.target.value)}
+            className="mt-2 block w-full rounded-lg border border-border bg-background p-3 text-foreground"
+            placeholder="What did they try, and where did it fall short? Leave out names and private details." />
+        </label>
+      </details>}
       {modelPicker}
       <ActionButton onClick={open} disabled={starting || needsModel}>
         {starting ? 'Opening…' : idea.started ? 'Resume Value Engine' : 'Start Value Engine'}
