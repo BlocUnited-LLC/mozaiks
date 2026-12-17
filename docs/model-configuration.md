@@ -139,6 +139,17 @@ defaults below. The `gemini` choice remains the Studio default when available. G
 | `MOZAIKS_STUDIO_OPENAI_USE_RESPONSES_API` | `true` for `gpt-6-luna`, otherwise unset | `true` selects the OpenAI Responses API |
 | `MOZAIKS_STUDIO_OPENAI_REASONING_EFFORT` | `medium` for `gpt-6-luna`, otherwise unset | `none`, `low`, `medium`, `high`, `xhigh`, or `max` |
 
+OpenAI hosted web search is off by default. A self-hosted operator can set
+`MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH=1` for direct Responses workflows that
+declare `web_search: true`. [OpenAI bills each search separately](https://developers.openai.com/api/docs/pricing/#tools).
+The token wallet does not cap those fees. Leave this setting unset when a
+hard spending limit is required.
+
+The capped journey gateway always excludes hosted search. Responses also
+excludes `web_fetch`. Dedicated Chat Completions search models are rejected
+because they search automatically. Raw request overrides cannot enable
+hosted search. Existing local functions stay available.
+
 GPT-6 Luna is a reasoning model, so the `openai` choice uses the Responses API
 with medium reasoning effort and sends no temperature. Each variable overrides
 only its own default. Request options default only for GPT-6 Luna; another

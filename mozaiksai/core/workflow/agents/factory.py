@@ -104,11 +104,17 @@ def _supports_ag2_native_web_tool(
     api_type = str(entry.get("api_type") or "openai").strip().lower()
     if api_type != "openai":
         return bool(config.get("ag2_native_web_tools"))
-    model_config_name = type(model_config).__name__ if model_config is not None else ""
-    responses = bool(config.get("use_responses_api") or config.get("responses_api")) or (
-        model_config_name == "OpenAIResponsesConfig"
+
+    from ag2.config import OpenAIResponsesConfig
+
+    # Only the host can opt in to a separately billed tool. Trust the adapter's
+    # resolved route, including explicit False, over any conflicting raw flags.
+    return (
+        tool == "web_search"
+        and isinstance(model_config, OpenAIResponsesConfig)
+        and config.get("ag2_native_web_tools", True) is True
+        and os.getenv("MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH") == "1"
     )
-    return responses and tool == "web_search"
 
 
 def _log_existing_app_discovery_projection(
@@ -980,8 +986,7 @@ async def create_agents(
                 )
         elif not auto_tool_call_enabled and agent_config.get("web_search"):
             logger.warning(
-                "[AGENTS] web_search requested for '%s' but skipped: provider-native "
-                "web tools are unavailable on the selected route",
+                "[AGENTS] web_search requested for '%s' but skipped: hosted search is disabled or unsupported on this route",
                 agent_name,
             )
 
