@@ -45,6 +45,11 @@ from mozaiksai.core.sandbox.preview_store import (
     PreviewOperationBusy,
 )
 from mozaiksai.core.semantics.archive import read_archive_manifest
+from mozaiksai.source_revision import (
+    RUNTIME_DISTRIBUTION,
+    is_runtime_requirement_line,
+    runtime_requirement_extras,
+)
 
 logger = get_core_logger("artifact_preview_sessions")
 _ARTIFACT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
@@ -278,6 +283,30 @@ class PreviewSessionState:
             "session_id", "status", "preview_url", "last_error", "last_access_at",
             "manifest", "paths", "has_requirements", "health_checked_at", "keycloak_issuer", "keycloak_cleanup_grace",
         )}
+
+
+def _preview_requirements(text: str) -> str:
+    """The bundle's requirements.txt as the preview image installs it.
+
+    The preview image is the Mozaiks runtime, and its install step constrains
+    every package to the image's own ``pip list --format=freeze``. Installing
+    the bundle's runtime pin (an archive URL) would download and rebuild that
+    runtime inside every preview, so every runtime line is replaced by one
+    bare distribution name carrying the extras those lines asked for, such as
+    ``mozaiks[azure]``. pip then keeps the installed runtime ("Requirement
+    already satisfied") and installs only the dependencies those extras
+    declare in the image's own metadata. Runtime lines without extras are
+    dropped; requirements without a runtime line are returned unchanged.
+    """
+    lines = text.splitlines()
+    runtime = [line for line in lines if is_runtime_requirement_line(line)]
+    if not runtime:
+        return text
+    extras = sorted({extra for line in runtime for extra in runtime_requirement_extras(line)})
+    kept = [line for line in lines if not is_runtime_requirement_line(line)]
+    if extras:
+        kept.insert(0, f"{RUNTIME_DISTRIBUTION}[{','.join(extras)}]")
+    return "\n".join(kept) + "\n" if kept else ""
 
 
 class ArtifactPreviewSessionManager:
@@ -716,6 +745,9 @@ class ArtifactPreviewSessionManager:
         self._validate_identity(state, manifest)
         has_requirements = state.has_requirements
         if "requirements.txt" in next_files:
+            requirements = next_files["requirements.txt"]
+            text = requirements.decode("utf-8") if isinstance(requirements, bytes) else requirements
+            next_files["requirements.txt"] = _preview_requirements(text)
             has_requirements = bool(next_files["requirements.txt"].strip())
         if "requirements.txt" in deleted_paths:
             has_requirements = False

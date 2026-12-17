@@ -166,7 +166,12 @@ from mozaiksai.core.runtime.app.metrics_loader import (
     load_metrics_config,
 )
 from mozaiksai.core.runtime.app.module_permissions import resolve_module_permissions
-from mozaiksai.core.runtime.app.paths import APP_BINARY_ASSET_SUFFIXES, app_bundle_workspace_path
+from mozaiksai.core.runtime.app.paths import (
+    APP_BINARY_ASSET_SUFFIXES,
+    APP_PROVENANCE_PATH,
+    app_bundle_workspace_path,
+)
+from mozaiksai.core.runtime.app.provenance import REQUIREMENTS_PATH, read_bundle_runtime
 from mozaiksai.core.runtime.app.studio_summary import (
     build_app_overview_summary,
     build_apps_summary,
@@ -249,6 +254,11 @@ from mozaiksai.hosts.studio_value_engine import (
     ValueEngineConcept,
     authorized_concept,
 )
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    capture_process_runtime_revision,
+    verify_runtime_published,
+)
 
 app = platform_app.app
 register_repo_host_bootstrap(app, "studio")
@@ -285,6 +295,21 @@ async def _studio_preview_sessions_lifespan(app_instance):
 
 
 register_app_lifespan(app, _studio_preview_sessions_lifespan)
+
+
+@asynccontextmanager
+async def _studio_runtime_revision_lifespan(app_instance):
+    # Exports pin the commit this process started from, never a later checkout.
+    # Workers record theirs too: they run the builds that write the pin.
+    revision = await to_thread(capture_process_runtime_revision)
+    if isinstance(revision, RuntimeRevisionRefused):
+        logger.warning("App runtime cannot be pinned; app downloads will be refused (%s)", revision)
+    else:
+        logger.info("Apps built here pin Mozaiks commit %s (%s)", revision.commit, revision.evidence)
+    yield
+
+
+register_app_lifespan(app, _studio_runtime_revision_lifespan)
 logger = get_workflow_logger("studio_app")
 
 _BUNDLE_MAX_TEXT_FILES = 200
@@ -3076,10 +3101,76 @@ async def get_dashboard_app_branding(
     }
 
 
+_RUNTIME_FILE_MAX_BYTES = 256_000
+
+
+async def _runtime_export_refusal(version: BuildRecord) -> RuntimeRevisionRefused | None:
+    """Why this build's runtime pin cannot be exported, or ``None`` when it can.
+
+    Builds saved before runtime pinning recorded no revision and must be rebuilt.
+    """
+    record = _version_metadata(version).get("runtime_revision")
+    if not isinstance(record, dict):
+        return RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", "the build recorded no runtime revision", reason="built_before_pinning",
+        )
+    if record.get("status") == "refused":
+        return RuntimeRevisionRefused.from_record(record)
+    revision = record.get("revision")
+    if record.get("status") != "pinned" or not isinstance(revision, str):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build's runtime record is invalid")
+    try:
+        await verify_runtime_published(revision)
+    except RuntimeRevisionRefused as refusal:
+        return refusal
+    except ValueError:
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build's runtime record is invalid")
+    return None
+
+
+def _archive_runtime_refusal(version: BuildRecord, archive_bytes: bytes) -> RuntimeRevisionRefused | None:
+    """The archive itself must install the revision its build recorded."""
+    metadata = _version_metadata(version)
+    bundle_name = metadata.get("bundle_name")
+    files: dict[str, str] = {}
+    try:
+        if not isinstance(bundle_name, str) or not bundle_name:
+            raise ValueError("bundle name missing")
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            for name in (APP_PROVENANCE_PATH, REQUIREMENTS_PATH):
+                try:
+                    info = archive.getinfo(f"{bundle_name}/{name}")
+                except KeyError:
+                    continue
+                if info.file_size > _RUNTIME_FILE_MAX_BYTES:
+                    raise ValueError(f"{name} is too large")
+                files[name] = archive.read(info).decode("utf-8")
+        runtime = read_bundle_runtime(files)
+    except RuntimeRevisionRefused as refusal:
+        return refusal
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, UnicodeDecodeError, ValueError):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the archive's runtime files cannot be read")
+    if runtime.source != "pinned" or runtime.revision != (metadata.get("runtime_revision") or {}).get("revision"):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the archive's runtime differs from its build record")
+    return None
+
+
+def _runtime_http_error(refusal: RuntimeRevisionRefused) -> HTTPException:
+    # Plain words and the code only; local paths in the detail stay server-side.
+    return HTTPException(status_code=409, detail=f"{refusal.message} ({refusal.code})")
+
+
 async def _app_bundle_download(version: BuildRecord, *, target_app_id: str, artifact_version_id: str) -> Response:
     _enforce_artifact_validation_gate(version, action="exported")
+    refusal = await _runtime_export_refusal(version)
+    if refusal is not None:
+        raise _runtime_http_error(refusal)
+    archive_bytes = await _verified_app_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES)
+    refusal = _archive_runtime_refusal(version, archive_bytes)
+    if refusal is not None:
+        raise _runtime_http_error(refusal)
     return Response(
-        await _verified_app_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES), media_type="application/zip",
+        archive_bytes, media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{target_app_id}-{artifact_version_id}.zip"'},
     )
 
@@ -3111,7 +3202,14 @@ async def get_dashboard_app_launch(
     except HTTPException:
         return {"status": "validation_required"}
     _check_launch_archive(version)
-    return {"status": "ready", "artifact_version_id": version.id, "filename": f"{version.app_id}-{version.id}.zip"}
+    launch = {"artifact_version_id": version.id, "filename": f"{version.app_id}-{version.id}.zip"}
+    refusal = await _runtime_export_refusal(version)
+    if refusal is not None:
+        return {
+            "status": "runtime_unavailable", **launch,
+            "runtime": {"code": refusal.code, "message": refusal.message, "retryable": refusal.retryable},
+        }
+    return {"status": "ready", **launch}
 
 
 @app.get("/api/studio/apps/{dashboard_app_id}/launch/{artifact_version_id}/download")
