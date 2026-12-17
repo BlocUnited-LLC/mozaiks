@@ -581,6 +581,7 @@
         "capability_source": "managed_capability",
         "required_integrations": [
           {
+            "category": "payments",
             "service": "mozaikspay",
             "provider": "mozaiks_pay",
             "display_name": "MozaiksPay",

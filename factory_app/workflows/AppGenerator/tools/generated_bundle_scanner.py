@@ -21,6 +21,7 @@ Returns a list of human-readable error strings. An empty list means clean.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -128,11 +129,6 @@ _PAYMENT_PROVIDER_SECRET_LITERAL_RE = re.compile(
 _PAYMENT_PROVIDER_IMPORT_RE = re.compile(
     r"(?m)^\s*(?:import\s+payment_provider\b|from\s+payment_provider\s+import\b)"
 )
-_RAW_PAYMENT_PROVIDER_IMPORT_RE = re.compile(
-    r"(?m)^\s*(?:import\s+(stripe|paddle|paypal|braintree|square)\b|"
-    r"from\s+(stripe|paddle|paypal|braintree|square)\s+import\b)",
-    re.IGNORECASE,
-)
 # Cloud provider SDK imports are forbidden in generated app bundles.
 # Generated apps must route all cloud operations through the bounded MozaiksCloud
 # sub-clients; they must not import Azure, Cloudflare, or GitHub SDKs directly.
@@ -142,89 +138,39 @@ _RAW_CLOUD_PROVIDER_IMPORT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# MozaiksPay is the only payment provider a generated app may use, so another
-# payment provider's client, adapter, webhook or SDK is an error in every bundle.
-# Detection reads declared structure first: integration requirement ids,
-# services/integrations client names, the services/adapters/payments area,
-# services/adapters provider names, and dependency manifests. The textual checks
-# below stay narrow: each one pairs a payment provider's identity with a
-# payment-specific shape (a credential handle, a webhook or checkout route, an
-# SDK call, or the provider's API host), which a non-payment integration cannot
-# match.
-_MOZAIKSPAY_PROVIDER_IDS = frozenset({"mozaikspay", "mozaiks_pay"})
-_OTHER_PAYMENT_PROVIDER_IDS = frozenset(
-    {
-        "adyen",
-        "authorizenet",
-        "braintree",
-        "klarna",
-        "lemonsqueezy",
-        "mollie",
-        "paddle",
-        "paypal",
-        "razorpay",
-        "square",
-        "squareup",
-        "stripe",
-        "worldpay",
-    }
+# MozaiksPay is the only payment provider a generated app may use.
+#
+# Primary rule, declared and structural: every integration requirement in
+# config/integrations.yaml declares its category (AppIntegrationCategory); a
+# requirement declared for ``payments`` must name provider mozaikspay, and no
+# file may live under services/adapters/payments/. Classification comes from
+# the declared category, never from substrings of names.
+#
+# Backstop, defense in depth: the build-context catalog
+# build_context/AppGenerator/payment_provider_backstop.yaml lists precise
+# identifiers of other processors (integration ids, Python distributions and
+# import modules, npm packages and scopes, API hosts, credential env prefixes,
+# webhook signature headers, SDK object names). The scanner matches only those
+# exact identifiers, so email, maps and other integrations never match.
+#
+# Honest limit: hand-written code that calls an unlisted payment host without
+# declaring it cannot be fully detected statically. Enforcement is the declared
+# contract, the generator prompts and this backstop together.
+_PAYMENT_PROVIDER_BACKSTOP_PATH = workflow_context_path("AppGenerator", "payment_provider_backstop.yaml")
+_PAYMENT_BACKSTOP_LIST_FIELDS = (
+    "ids",
+    "python_packages",
+    "python_modules",
+    "npm_packages",
+    "npm_scopes",
+    "api_hosts",
+    "env_prefixes",
+    "signature_headers",
+    "sdk_objects",
 )
-# A requirement naming a payment connector must name MozaiksPay.
-_PAYMENT_CONNECTOR_TOKENS = frozenset({"payment", "payments"})
-_OTHER_PAYMENT_PYTHON_PACKAGES = frozenset(
-    {
-        "adyen",
-        "braintree",
-        "mollie-api-python",
-        "paddle-billing-client",
-        "paddle-python-sdk",
-        "paypal-checkout-serverside-sdk",
-        "paypal-server-sdk",
-        "paypalrestsdk",
-        "paypalserversdk",
-        "razorpay",
-        "squareup",
-        "stripe",
-    }
-)
-_OTHER_PAYMENT_NPM_PACKAGES = frozenset(
-    {
-        "braintree",
-        "braintree-web",
-        "braintree-web-drop-in",
-        "razorpay",
-        "react-square-web-payments-sdk",
-        "square",
-        "stripe",
-    }
-)
-_OTHER_PAYMENT_NPM_SCOPES = frozenset(
-    {"@adyen", "@braintree", "@lemonsqueezy", "@mollie", "@paddle", "@paypal", "@square", "@stripe"}
-)
-_OTHER_PAYMENT_PROVIDER_ENV_RE = re.compile(
-    r"\b(?:STRIPE|PADDLE|PAYPAL|BRAINTREE|SQUARE)_[A-Z0-9_]*"
-    r"(?:SECRET|KEY|TOKEN|PRIVATE|WEBHOOK|CLIENT_ID|PUBLISHABLE)[A-Z0-9_]*\b"
-)
-_OTHER_PAYMENT_PROVIDER_ROUTE_RE = re.compile(
-    r"(?:^|[\"'\s:=])/?(?:api/)?(?:webhooks/(stripe|paddle|paypal|braintree|square)\b|"
-    r"(stripe|paddle|paypal|braintree|square)/webhooks?\b|"
-    r"(stripe|paddle|paypal|braintree|square)/(?:checkout|payment|billing)\b)",
-    re.IGNORECASE,
-)
-_OTHER_PAYMENT_PROVIDER_MECHANIC_RE = re.compile(
-    r"\b(?:stripe|paddle|paypal|braintree|square)\s*\.\s*"
-    r"(?:checkout|webhooks|PaymentIntent|Customer|Subscription|Refund|refunds)\b|"
-    r"\bStripe-Signature\b|"
-    r"\brequire\s*\(\s*[\"'](?:stripe|paddle|paypal|braintree|square)[\"']\s*\)",
-    re.IGNORECASE,
-)
-_OTHER_PAYMENT_PROVIDER_API_HOST_RE = re.compile(
-    r"\b(?:api\.stripe\.com|checkout\.stripe\.com|js\.stripe\.com|api(?:-m)?\.(?:sandbox\.)?paypal\.com|"
-    r"connect\.(?:squareup|squareupsandbox)\.com|(?:sandbox-)?api\.paddle\.com|"
-    r"api\.braintreegateway\.com|[a-z0-9-]+\.adyen\.com|api\.razorpay\.com|api\.mollie\.com|"
-    r"api\.lemonsqueezy\.com)\b",
-    re.IGNORECASE,
-)
+_PAYMENTS_ADAPTER_AREA = ("services", "adapters", "payments")
+_PAYMENTS_CATEGORY = "payments"
+_JS_SOURCE_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 _PAYMENT_PROVIDER_API_KEY_RE = re.compile(r"\bpayment_provider\s*\.\s*api_key\s*=")
 _PAYMENT_PROVIDER_REFUND_CALL_RE = re.compile(
     r"\bpayment_provider\s*\.\s*(?:Refund\s*\.\s*create|refunds\s*\.\s*create)\s*\(",
@@ -709,8 +655,148 @@ def _load_integration_requirements(
     return requirements, errors
 
 
-def _identifier_tokens(value: Any) -> set[str]:
-    return {token for token in re.split(r"[^a-z0-9]+", str(value or "").strip().lower()) if token}
+class _PaymentBackstop:
+    """Compiled matchers for the payment-provider backstop catalog.
+
+    A plain class rather than a dataclass: tests load this module from its file
+    path without registering it in sys.modules, where dataclass annotation
+    resolution fails.
+    """
+
+    __slots__ = (
+        "allowed_ids",
+        "ids",
+        "python_packages",
+        "npm_packages",
+        "npm_scopes",
+        "python_import_re",
+        "js_import_re",
+        "host_re",
+        "env_re",
+        "header_re",
+        "route_re",
+        "sdk_re",
+    )
+
+    def __init__(
+        self,
+        *,
+        allowed_ids: frozenset[str],
+        ids: frozenset[str],
+        python_packages: frozenset[str],
+        npm_packages: frozenset[str],
+        npm_scopes: frozenset[str],
+        python_import_re: re.Pattern[str] | None,
+        js_import_re: re.Pattern[str] | None,
+        host_re: re.Pattern[str] | None,
+        env_re: re.Pattern[str] | None,
+        header_re: re.Pattern[str] | None,
+        route_re: re.Pattern[str] | None,
+        sdk_re: re.Pattern[str] | None,
+    ) -> None:
+        self.allowed_ids = allowed_ids
+        self.ids = ids
+        self.python_packages = python_packages
+        self.npm_packages = npm_packages
+        self.npm_scopes = npm_scopes
+        self.python_import_re = python_import_re
+        self.js_import_re = js_import_re
+        self.host_re = host_re
+        self.env_re = env_re
+        self.header_re = header_re
+        self.route_re = route_re
+        self.sdk_re = sdk_re
+
+
+def _normalized_identifier(value: Any) -> str:
+    return re.sub(r"[\s.-]+", "_", str(value or "").strip().lower())
+
+
+def _normalized_python_package(value: Any) -> str:
+    return re.sub(r"[._]+", "-", str(value or "").strip().lower())
+
+
+def _alternation(values: set[str]) -> str:
+    return "|".join(re.escape(value) for value in sorted(values, key=lambda item: (-len(item), item)))
+
+
+def _load_payment_backstop(path: Path) -> _PaymentBackstop:
+    """Load and compile the backstop catalog; an unreadable or malformed catalog fails closed."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema_version") != "mozaiks.payment_provider_backstop.v1":
+        raise ValueError(f"{path}: expected schema_version mozaiks.payment_provider_backstop.v1")
+    providers = raw.get("providers")
+    allowed = raw.get("allowed_payment_provider_ids")
+    if not isinstance(providers, list) or not providers or not isinstance(allowed, list) or not allowed:
+        raise ValueError(f"{path}: providers and allowed_payment_provider_ids must be non-empty lists")
+    values: dict[str, set[str]] = {field: set() for field in _PAYMENT_BACKSTOP_LIST_FIELDS}
+    for index, provider in enumerate(providers):
+        if not isinstance(provider, dict) or not str(provider.get("id") or "").strip():
+            raise ValueError(f"{path}: providers[{index}] must be a mapping with an id")
+        for field in _PAYMENT_BACKSTOP_LIST_FIELDS:
+            items = provider.get(field, [])
+            if not isinstance(items, list) or not all(isinstance(item, str) and item.strip() for item in items):
+                raise ValueError(f"{path}: providers[{index}].{field} must be a list of non-empty strings")
+            values[field].update(item.strip() for item in items)
+        values["ids"].add(str(provider["id"]).strip())
+    allowed_ids = {_normalized_identifier(item) for item in allowed}
+    ids = {_normalized_identifier(item) for item in values["ids"]}
+    if ids & allowed_ids:
+        raise ValueError(f"{path}: MozaiksPay identifiers cannot be listed as other payment providers")
+
+    def compiled(pattern: str, flags: int = 0) -> re.Pattern[str] | None:
+        return re.compile(pattern, flags) if pattern else None
+
+    modules = _alternation(values["python_modules"])
+    js_names = [re.escape(name) for name in sorted(values["npm_packages"])]
+    js_names += [f"{re.escape(scope)}/[^\"'/]+" for scope in sorted(values["npm_scopes"])]
+    hosts = []
+    for host in sorted(values["api_hosts"]):
+        domain = host.lstrip(".")
+        hosts.append(f"(?:[a-z0-9-]+\.)*{re.escape(domain)}" if host.startswith(".") else re.escape(host))
+    route_names = _alternation({name for item in values["ids"] for name in (item.lower(), item.lower().replace("_", "-"))})
+    env_prefixes = _alternation(values["env_prefixes"])
+    headers = _alternation(values["signature_headers"])
+    sdk_objects = _alternation(values["sdk_objects"])
+    return _PaymentBackstop(
+        allowed_ids=frozenset(allowed_ids),
+        ids=frozenset(ids),
+        python_packages=frozenset(_normalized_python_package(item) for item in values["python_packages"]),
+        npm_packages=frozenset(item.lower() for item in values["npm_packages"]),
+        npm_scopes=frozenset(item.lower() for item in values["npm_scopes"]),
+        python_import_re=compiled(rf"(?m)^\s*(?:import|from)\s+(?:{modules})\b" if modules else ""),
+        js_import_re=compiled(
+            rf"(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(?\s*)[\"'](?:{'|'.join(js_names)})(?:/[^\"']*)?[\"']"
+            if js_names else "",
+            re.IGNORECASE,
+        ),
+        host_re=compiled(
+            rf"(?<![A-Za-z0-9-])(?:{'|'.join(hosts)})(?![A-Za-z0-9-]|\.[A-Za-z0-9])" if hosts else "",
+            re.IGNORECASE,
+        ),
+        env_re=compiled(
+            rf"\b(?:{env_prefixes})_[A-Z0-9_]*(?:SECRET|KEY|TOKEN|PRIVATE|WEBHOOK|CLIENT_ID|PUBLISHABLE|MERCHANT)"
+            r"[A-Z0-9_]*\b"
+            if env_prefixes else ""
+        ),
+        header_re=compiled(rf"\b(?:{headers})\b" if headers else "", re.IGNORECASE),
+        route_re=compiled(
+            rf"(?:^|[\"'\s:=])/?(?:api/)?(?:webhooks?/(?:{route_names})\b|"
+            rf"(?:{route_names})/(?:webhooks?|checkout|payments?|billing)\b)"
+            if route_names else "",
+            re.IGNORECASE,
+        ),
+        sdk_re=compiled(
+            rf"\b(?:{sdk_objects})\s*\.\s*(?:checkout|webhooks|PaymentIntent|Customer|Subscription|Refund|refunds)\b"
+            if sdk_objects else "",
+            re.IGNORECASE,
+        ),
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def _payment_backstop() -> _PaymentBackstop:
+    return _load_payment_backstop(_PAYMENT_PROVIDER_BACKSTOP_PATH)
 
 
 def _requirement_label(requirement: dict[str, Any]) -> str:
@@ -722,40 +808,39 @@ def _requirement_label(requirement: dict[str, Any]) -> str:
     ).strip()
 
 
-def _other_payment_requirement_labels(requirements: list[dict[str, Any]]) -> list[str]:
-    """Integration requirements that declare a payment connector other than MozaiksPay."""
-    labels: list[str] = []
+def _payment_requirement_errors(requirements: list[dict[str, Any]], backstop: _PaymentBackstop) -> list[str]:
+    """Declared-purpose rule plus the exact-identifier backstop for integration requirements."""
+    errors: list[str] = []
     for requirement in requirements:
-        identifiers = [
-            str(requirement.get(key) or "").strip().lower()
-            for key in ("integration_id", "service", "provider")
-        ]
-        tokens: set[str] = set()
-        for identifier in identifiers:
-            tokens |= _identifier_tokens(identifier)
-        names_mozaikspay = any(identifier in _MOZAIKSPAY_PROVIDER_IDS for identifier in identifiers)
-        if tokens & _OTHER_PAYMENT_PROVIDER_IDS or (
-            tokens & _PAYMENT_CONNECTOR_TOKENS and not names_mozaikspay
-        ):
-            label = _requirement_label(requirement)
-            if label not in labels:
-                labels.append(label)
-    return sorted(labels)
+        label = _requirement_label(requirement)
+        identifiers = {
+            _normalized_identifier(requirement.get(key)) for key in ("integration_id", "service", "provider")
+        } - {""}
+        category = str(requirement.get("category") or "").strip().lower()
+        provider = _normalized_identifier(requirement.get("provider") or requirement.get("service"))
+        if category == _PAYMENTS_CATEGORY and (provider not in backstop.allowed_ids or identifiers & backstop.ids):
+            errors.append(
+                f"config/integrations.yaml: requirement {label!r} is declared for payments with a provider "
+                f"other than MozaiksPay. {_MOZAIKSPAY_ONLY}"
+            )
+        elif identifiers & backstop.ids:
+            errors.append(
+                f"config/integrations.yaml: requirement {label!r} names another payment provider. {_MOZAIKSPAY_ONLY}"
+            )
+    return errors
 
 
-def _other_payment_provider_service_path(path: str) -> str | None:
-    """Why a services/ path is another payment provider's client or adapter, else None."""
-    parts = path.split("/")
-    if len(parts) < 3 or parts[0] != "services":
-        return None
-    if parts[1] == "adapters" and parts[2] == "payments":
+def _payment_provider_path_reason(path: str, backstop: _PaymentBackstop) -> str | None:
+    """Why a services/ or modules/ path is a payment adapter or another provider's code, else None."""
+    parts = tuple(path.split("/"))
+    if parts[: len(_PAYMENTS_ADAPTER_AREA)] == _PAYMENTS_ADAPTER_AREA and len(parts) > len(_PAYMENTS_ADAPTER_AREA):
         return "is an app-owned payment adapter (services/adapters/payments/)"
-    stem = parts[-1].split(".", 1)[0]
-    if parts[1] == "integrations" and len(parts) == 3 and stem.endswith("_client"):
-        if _identifier_tokens(stem.removesuffix("_client")) & _OTHER_PAYMENT_PROVIDER_IDS:
-            return "is another payment provider's integration client"
-    if parts[1] == "adapters" and len(parts) >= 4 and _identifier_tokens(stem) & _OTHER_PAYMENT_PROVIDER_IDS:
-        return "is another payment provider's adapter"
+    if not parts or parts[0] not in {"services", "modules"}:
+        return None
+    for segment in parts[1:]:
+        stem = _normalized_identifier(segment.split(".", 1)[0]).removesuffix("_client")
+        if stem in backstop.ids:
+            return "is another payment provider's client, adapter or module"
     return None
 
 
@@ -767,7 +852,7 @@ def _python_requirement_names(content: str) -> set[str]:
             continue
         match = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line)
         if match:
-            names.add(re.sub(r"[._]+", "-", match.group(0).lower()))
+            names.add(_normalized_python_package(match.group(0)))
     return names
 
 
@@ -786,65 +871,63 @@ def _npm_dependency_names(content: str) -> set[str]:
     return names
 
 
-def _other_payment_dependencies(path: str, content: str) -> list[str]:
+def _payment_dependencies(path: str, content: str, backstop: _PaymentBackstop) -> list[str]:
     name = path.rsplit("/", 1)[-1]
-    if name == "requirements.txt" or (name.startswith("requirements") and name.endswith(".txt")):
-        return sorted(_python_requirement_names(content) & _OTHER_PAYMENT_PYTHON_PACKAGES)
+    if name.startswith("requirements") and name.endswith(".txt"):
+        return sorted(_python_requirement_names(content) & backstop.python_packages)
     if name == "package.json":
         return sorted(
             dependency
             for dependency in _npm_dependency_names(content)
-            if dependency in _OTHER_PAYMENT_NPM_PACKAGES
-            or dependency.split("/", 1)[0] in _OTHER_PAYMENT_NPM_SCOPES
+            if dependency in backstop.npm_packages or dependency.split("/", 1)[0] in backstop.npm_scopes
         )
     return []
 
 
 _MOZAIKSPAY_ONLY = (
-    "MozaiksPay is the only payment provider for Mozaiks apps: take money through the "
-    "selected mozaikspay capability (or the commerce pack's MozaiksPay checkout) and remove "
-    "any other payment provider's client, adapter, webhook, SDK and credentials."
+    "MozaiksPay is the only payment provider for Mozaiks apps: declare money movement as an "
+    "integration with category payments and provider mozaikspay, take money through the selected "
+    "mozaikspay capability (or the commerce pack's MozaiksPay checkout), and remove any other "
+    "payment provider's client, adapter, webhook, SDK and credentials."
 )
 
 
 def _scan_payment_provider_leaks(files_map: dict[str, str]) -> list[str]:
-    """Reject another payment provider's client, adapter, webhook or SDK in any generated bundle.
+    """Reject non-MozaiksPay payment integrations and code in any generated bundle.
 
-    The rule holds whether the connector is managed or bring-your-own-key and
-    whichever packs are selected: code that moves money through another
-    processor means the app takes money outside MozaiksPay. Non-payment
-    integrations are not matched (see the pattern notes above).
+    The declared rule (integration category, services/adapters/payments/) holds
+    whether the connector is managed or bring-your-own-key and whichever packs
+    are selected. The catalog backstop then matches only precise identifiers of
+    other processors. See the pattern notes above for what cannot be detected.
     """
+    backstop = _payment_backstop()
     requirements, errors = _load_integration_requirements(files_map)
-    for label in _other_payment_requirement_labels(requirements):
-        errors.append(
-            f"config/integrations.yaml: requirement {label!r} declares a payment connector "
-            f"other than MozaiksPay. {_MOZAIKSPAY_ONLY}"
-        )
+    errors.extend(_payment_requirement_errors(requirements, backstop))
     normalized_files = _normalized_files_map(files_map)
     for path, content in sorted(normalized_files.items()):
-        reason = _other_payment_provider_service_path(path)
+        reason = _payment_provider_path_reason(path, backstop)
         if reason:
             errors.append(f"{path}: {reason}. {_MOZAIKSPAY_ONLY}")
         if not isinstance(content, str):
             continue
-        dependencies = _other_payment_dependencies(path, content)
+        dependencies = _payment_dependencies(path, content, backstop)
         if dependencies:
-            errors.append(
-                f"{path}: depends on another payment provider's SDK {dependencies}. {_MOZAIKSPAY_ONLY}"
-            )
-        if _OTHER_PAYMENT_PROVIDER_ENV_RE.search(content):
-            errors.append(
-                f"{path}: declares another payment provider's credential handles. {_MOZAIKSPAY_ONLY}"
-            )
-        if _OTHER_PAYMENT_PROVIDER_ROUTE_RE.search(content):
-            errors.append(
-                f"{path}: declares another payment provider's webhook or checkout route. {_MOZAIKSPAY_ONLY}"
-            )
-        if _OTHER_PAYMENT_PROVIDER_MECHANIC_RE.search(content):
-            errors.append(f"{path}: calls another payment provider's SDK. {_MOZAIKSPAY_ONLY}")
-        if _OTHER_PAYMENT_PROVIDER_API_HOST_RE.search(content):
-            errors.append(f"{path}: calls another payment provider's API. {_MOZAIKSPAY_ONLY}")
+            errors.append(f"{path}: depends on another payment provider's SDK {dependencies}. {_MOZAIKSPAY_ONLY}")
+        lower_path = path.lower()
+        checks: list[tuple[re.Pattern[str] | None, str]] = [
+            (backstop.env_re, "declares another payment provider's credential handles"),
+            (backstop.route_re, "declares another payment provider's webhook or checkout route"),
+            (backstop.header_re, "verifies another payment provider's webhook signature"),
+            (backstop.sdk_re, "calls another payment provider's SDK"),
+            (backstop.host_re, "calls another payment provider's API"),
+        ]
+        if lower_path.endswith(".py"):
+            checks.append((backstop.python_import_re, "imports another payment provider's SDK"))
+        if lower_path.endswith(_JS_SOURCE_SUFFIXES):
+            checks.append((backstop.js_import_re, "imports another payment provider's SDK"))
+        for pattern, message in checks:
+            if pattern is not None and pattern.search(content):
+                errors.append(f"{path}: {message}. {_MOZAIKSPAY_ONLY}")
     return errors
 
 
@@ -3003,13 +3086,6 @@ def scan_generated_bundle(
             )
 
         if path.lower().endswith((".py", ".js", ".jsx", ".ts", ".tsx")):
-            for raw_provider_import in _RAW_PAYMENT_PROVIDER_IMPORT_RE.finditer(content):
-                provider_name = raw_provider_import.group(1) or raw_provider_import.group(2) or ""
-                errors.append(
-                    f"{path}: imports raw payment provider SDK {provider_name!r}. Generated apps must "
-                    "use app-owned facade modules and managed/provider-neutral adapter clients."
-                )
-
             for raw_cloud_import in _RAW_CLOUD_PROVIDER_IMPORT_RE.finditer(content):
                 provider_name = raw_cloud_import.group(1) or raw_cloud_import.group(2) or ""
                 errors.append(

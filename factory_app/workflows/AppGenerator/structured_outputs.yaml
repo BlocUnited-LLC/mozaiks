@@ -379,6 +379,33 @@ models:
       setup; connect_account = OAuth/provider account connection;
       bring_your_own_key = user supplies setup fields; not_required = optional
       integration may be skipped.
+  AppIntegrationCategory:
+    type: literal
+    values:
+    - payments
+    - email
+    - sms
+    - push
+    - notifications
+    - llms
+    - storage
+    - database
+    - cache
+    - search
+    - maps
+    - analytics
+    - crm
+    - auth
+    - source_control
+    - hosting
+    - other
+    description: >
+      What an integration is used for. payments covers every money movement:
+      checkout, subscriptions, top-ups, invoices, payouts and refunds. MozaiksPay
+      is the only payment provider, so a payments integration must name
+      provider mozaikspay; any other provider is rejected by bundle
+      validation. Declare payments for any money movement, whatever the
+      integration's name; never use other to avoid it.
   AppBuildIntegration:
     type: model
     fields:
@@ -404,7 +431,8 @@ models:
         - messaging
         - database
         description: >
-          Canonical integration category. payments = billing/subscription provider;
+          Canonical integration category. payments = any money movement (its only
+          allowed provider is MozaiksPay);
           email = transactional or marketing email; analytics = event tracking/reporting;
           agent-backend = LLM/AI API; storage = blob/file/object store; external-api =
           third-party REST/GraphQL API; auth = identity/SSO provider; messaging =
@@ -510,6 +538,9 @@ models:
       service:
         type: str
         description: Normalized connector service id such as email_provider, analytics_provider, crm_provider, storage_provider, or model_provider.
+      category:
+        type: AppIntegrationCategory
+        description: Declared purpose of this integration. Use payments for any money movement; its only allowed provider is mozaikspay.
       display_name:
         type: optional_str
         description: Human-readable label for inline credential collection.
@@ -576,6 +607,9 @@ models:
       service:
         type: str
         description: Normalized app-scoped connector service id required by the capability pack.
+      category:
+        type: AppIntegrationCategory
+        description: Declared purpose of this connector. Use payments for any money movement; its only allowed provider is mozaikspay.
       provider:
         type: optional_str
         description: Provider id used by the backing integration or managed capability.

@@ -26,9 +26,14 @@ async def record_integration_need(
     preferred_setup_lane: str | None = None,
     allowed_setup_lanes: list[str] | None = None,
     managed_default: dict[str, Any] | str | None = None,
+    category: str | None = None,
     context_variables: Any = None,
 ) -> dict[str, Any]:
-    """Record an integration need discovered by an AppGenerator task agent."""
+    """Record an integration need discovered by an AppGenerator task agent.
+
+    ``category`` is the declared purpose (AppIntegrationCategory). Use
+    ``payments`` for any money movement; its only allowed provider is mozaikspay.
+    """
 
     return await shared_record_integration_need(
         service=service,
@@ -43,6 +48,7 @@ async def record_integration_need(
         preferred_setup_lane=preferred_setup_lane,
         allowed_setup_lanes=allowed_setup_lanes,
         managed_default=managed_default,
+        category=category,
         context_variables=context_variables,
     )
 

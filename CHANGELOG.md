@@ -113,10 +113,16 @@ This project follows a practical pre-1.0 changelog format:
   store's checkout is always paid through MozaiksPay: buyers cannot choose a
   provider, and the checkout callback records only MozaiksPay results. The
   factory no longer offers another payment provider or an app-owned payment
-  adapter, and the generated-bundle check now fails any app that contains
-  another payment provider's connector, client, adapter, SDK dependency,
-  credentials, webhook or API calls, whether managed or bring-your-own-key.
-  Email, maps and other non-payment integrations are unaffected.
+  adapter. Every generated integration now declares its purpose (`category`),
+  and the generated-bundle check fails an app whose `payments` integration is
+  not MozaiksPay or that has a `services/adapters/payments/` adapter, managed or
+  bring-your-own-key. A catalog of other processors' SDK packages, imports, API
+  hosts and credential names backs this up. Email, maps and other non-payment
+  integrations are unaffected, including ones named after payments (such as
+  payment-reminder email). Limit: hand-written code calling an unlisted payment
+  host without declaring it cannot be fully detected statically. `mozaiks init`
+  no longer scaffolds a `services/adapters/payments/` folder. MozaiksPay pack
+  0.1.14 and Mozaiks Cloud pack 0.1.3 declare their integration categories.
 
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.

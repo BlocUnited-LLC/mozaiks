@@ -206,6 +206,47 @@ def _persisted_v1_subscription_contract(cfg: dict) -> dict:
     }
 
 
+def test_materialized_integrations_carry_the_declared_category() -> None:
+    """The declared purpose reaches config/integrations.yaml from every need source; bundle validation reads it."""
+    context = _Context(
+        {
+            "app_build_plan": {
+                "capability_packs": [
+                    {
+                        "capability_pack_id": "mozaikspay",
+                        "required_integrations": [
+                            {"service": "mozaikspay", "provider": "mozaiks_pay", "category": "payments"}
+                        ],
+                    }
+                ],
+                "build_tasks": [
+                    {
+                        "task_id": "notify",
+                        "integration_needs": [
+                            {"service": "payment_reminders", "provider": "sendgrid", "category": "email"},
+                            {"service": "maps_provider", "provider": "mapbox", "category": "not-a-category"},
+                        ],
+                    }
+                ],
+                "external_integrations": [{"name": "Analytics", "service": "analytics_provider", "kind": "analytics"}],
+            }
+        }
+    )
+
+    files = {
+        item["filename"]: item["content"]
+        for item in materialize_app_config_contracts(
+            app_id="demo-app", app_build_plan=context.get("app_build_plan"), context_variables=context
+        )
+    }
+    requirements = {row["service"]: row for row in yaml.safe_load(files["config/integrations.yaml"])["requirements"]}
+
+    assert requirements["mozaikspay"]["category"] == "payments"
+    assert requirements["payment_reminders"]["category"] == "email"
+    assert requirements["analytics_provider"]["category"] == "analytics"
+    assert "category" not in requirements["maps_provider"]
+
+
 def test_materialize_subscriptions_yaml_returns_none_for_non_saas() -> None:
     """No subscription contract → returns None (NoOpEntitlementAdapter wired at runtime)."""
     context = _Context({})

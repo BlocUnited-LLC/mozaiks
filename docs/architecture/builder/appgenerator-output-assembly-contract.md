@@ -1422,13 +1422,19 @@ template files that cannot be imported by the runtime loader.
 
 The same scanner rejects every payment provider other than MozaiksPay, in
 every generated bundle and for managed and bring-your-own-key connectors
-alike: an integration requirement naming another payment connector, a
-`services/integrations/{provider}_client.py` or `services/adapters/**/{provider}`
-file, anything under `services/adapters/payments/`, the provider's SDK in
-`requirements.txt` or `package.json`, and its env handles, webhook/checkout
-routes, SDK calls or API hosts anywhere in the bundle. Provider callbacks and
-processor mechanics stay with the hosted MozaiksPay product, while the
-generated app uses the MozaiksPay client and app-owned facade.
+alike. The primary rule is declared: each `config/integrations.yaml`
+requirement carries its `category`, a `payments` requirement must name provider
+`mozaikspay`, and nothing may live under `services/adapters/payments/`. The
+backstop catalog `factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`
+(declared in that context's `assets[]`) lists precise identifiers of other
+processors; the scanner rejects them as integration ids, client, adapter or
+module names, SDK packages in `requirements*.txt` or `package.json`, Python or
+JS imports, env handles, webhook signature headers and routes, SDK calls or API
+hosts. Only exact identifiers match, never generic words. Hand-written code that calls an unlisted payment host without declaring it
+cannot be fully detected statically; enforcement is the declared contract, the
+generator prompts and this backstop together.
+Provider callbacks and processor mechanics stay with the hosted MozaiksPay
+product, while the generated app uses the MozaiksPay client and app-owned facade.
 
 ### Route/component registration drift
 

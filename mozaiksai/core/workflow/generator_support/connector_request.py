@@ -76,6 +76,33 @@ def _context_set(context_variables: Any, key: str, value: Any) -> None:
         context_variables[key] = value
 
 
+# Declared purposes of an integration (AppGenerator ``AppIntegrationCategory``).
+# ``payments`` is any money movement; MozaiksPay is its only allowed provider.
+INTEGRATION_CATEGORIES: frozenset[str] = frozenset({
+    "payments", "email", "sms", "push", "notifications", "llms", "storage", "database",
+    "cache", "search", "maps", "analytics", "crm", "auth", "source_control", "hosting", "other",
+})
+# ``AppBuildIntegration.kind`` is the plan-level integration category; each value
+# names exactly one declared purpose.
+_PLAN_INTEGRATION_KIND_CATEGORIES: dict[str, str] = {
+    "payments": "payments",
+    "email": "email",
+    "analytics": "analytics",
+    "agent-backend": "llms",
+    "storage": "storage",
+    "external-api": "other",
+    "auth": "auth",
+    "messaging": "notifications",
+    "database": "database",
+}
+
+
+def normalize_integration_category(category: Any) -> str | None:
+    """The declared category, or None when it is absent or not a known category."""
+    value = str(category or "").strip().lower()
+    return value if value in INTEGRATION_CATEGORIES else None
+
+
 def normalize_service(service: Any) -> str:
     return str(service or "").strip().lower().replace(" ", "_")
 
@@ -101,6 +128,7 @@ def _append_need(
     allowed_setup_lanes: Any = None,
     setup_lanes: Any = None,
     managed_default: Any = None,
+    category: Any = None,
 ) -> None:
     normalized = normalize_service(service)
     if not normalized:
@@ -123,6 +151,9 @@ def _append_need(
         "required_by": dict(required_by or {}),
         "optional": bool(optional),
     }
+    declared_category = normalize_integration_category(category)
+    if declared_category:
+        need["category"] = declared_category
     if preferred_setup_lane is not None:
         need["preferred_setup_lane"] = preferred_setup_lane
     raw_lanes = allowed_setup_lanes if allowed_setup_lanes is not None else setup_lanes
@@ -186,6 +217,8 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
             allowed_setup_lanes=integration.get("allowed_setup_lanes"),
             setup_lanes=integration.get("setup_lanes"),
             managed_default=integration.get("managed_default"),
+            category=integration.get("category")
+            or _PLAN_INTEGRATION_KIND_CATEGORIES.get(str(integration.get("kind") or "")),
         )
 
     for pack in _iter_dicts(app_build_plan.get("capability_packs")):
@@ -216,6 +249,7 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
                     allowed_setup_lanes=requirement.get("allowed_setup_lanes"),
                     setup_lanes=requirement.get("setup_lanes"),
                     managed_default=requirement.get("managed_default"),
+                    category=requirement.get("category"),
                 )
                 continue
             _append_need(
@@ -249,6 +283,7 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
                 allowed_setup_lanes=need.get("allowed_setup_lanes"),
                 setup_lanes=need.get("setup_lanes"),
                 managed_default=need.get("managed_default"),
+                category=need.get("category"),
             )
     return needs
 
@@ -280,6 +315,7 @@ def _extract_needs_from_nested(value: Any, *, source: str) -> list[dict[str, Any
                     allowed_setup_lanes=need.get("allowed_setup_lanes"),
                     setup_lanes=need.get("setup_lanes"),
                     managed_default=need.get("managed_default"),
+                    category=need.get("category"),
                 )
             for key, child in node.items():
                 if key in {"integration_needs", "connector_needs"}:
@@ -324,6 +360,10 @@ def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, 
             by_service[service] = normalized_need
             continue
         existing["optional"] = bool(existing.get("optional")) and bool(need.get("optional", False))
+        next_category = normalize_integration_category(need.get("category"))
+        if next_category and (not existing.get("category") or next_category == "payments"):
+            # A need declared for money movement keeps that purpose when merged.
+            existing["category"] = next_category
         if not existing.get("purpose") and need.get("purpose"):
             existing["purpose"] = need.get("purpose")
         next_required_fields = _normalize_required_fields(need) if need.get("required_fields") else []
@@ -392,6 +432,7 @@ async def record_integration_need(
     allowed_setup_lanes: Any = None,
     setup_lanes: Any = None,
     managed_default: Any = None,
+    category: Any = None,
     context_variables: Any = None,
 ) -> dict[str, Any]:
     """Record a discovered integration need in context for later readiness checks."""
@@ -413,6 +454,7 @@ async def record_integration_need(
         allowed_setup_lanes=allowed_setup_lanes,
         setup_lanes=setup_lanes,
         managed_default=managed_default,
+        category=category,
     )
     deduped = dedupe_integration_needs(needs)
     _context_set(context_variables, "integration_needs", deduped)

@@ -125,6 +125,7 @@ recommended_domains:
 
 required_integrations:
   - service: mozaikspay
+    category: payments
     provider: mozaiks_pay
     display_name: MozaiksPay
     kind: api_key

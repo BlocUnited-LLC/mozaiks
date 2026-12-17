@@ -289,7 +289,6 @@ def _create_bundle_scaffold(
       "cloud",
       "storage",
       "secrets",
-      "payments",
     )),
     modules_dir,
     workflows_dir,
@@ -425,7 +424,6 @@ mozaiks[gemini]=={_current_mozaiks_version()}
 
 # App-specific dependencies — add packages your modules and integrations need.
 # Examples:
-#   payment_provider>=8.0.0
 #   boto3>=1.34.0
 #   azure-identity>=1.16.0
 #   azure-keyvault-secrets>=4.8.0
@@ -1166,7 +1164,6 @@ def _write_service_support_stubs(services_dir: Path) -> None:
         "cloud",
         "storage",
         "secrets",
-        "payments",
     ):
         _write_text(services_dir / "adapters" / area / "__init__.py", "")
 

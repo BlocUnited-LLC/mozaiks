@@ -210,6 +210,18 @@ class TestCapabilitySourceSchema:
         assert {"service", "provider", "display_name", "kind", "purpose", "required_at", "required_fields"} <= set(fields)
         assert fields["required_fields"]["items"] == "AppIntegrationRequiredField"
         assert "api_key" in fields["kind"]["values"]
+        # Every integration declares its purpose; payments is MozaiksPay-only (scanner-enforced).
+        assert fields["category"]["type"] == "AppIntegrationCategory"
+        assert "default" not in fields["category"]
+        assert models["AppIntegrationNeed"]["fields"]["category"]["type"] == "AppIntegrationCategory"
+        assert "default" not in models["AppIntegrationNeed"]["fields"]["category"]
+        categories = models["AppIntegrationCategory"]["values"]
+        assert "payments" in categories and "email" in categories and "other" in categories
+        for pack_id, category in (("mozaikspay", "payments"), ("mozaiks_cloud", "hosting")):
+            for name in ("context.yaml", "contract.yaml"):
+                pack = _read_yaml(f"factory_app/build_context/{pack_id}/{name}")
+                rows = pack.get("required_integrations") or (pack.get("pack") or {}).get("required_integrations")
+                assert [row["category"] for row in rows] == [category]
 
     def test_appbuildtask_has_capability_pack_id_field(self):
         models = _read_yaml(

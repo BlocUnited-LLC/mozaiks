@@ -209,8 +209,9 @@ Use this policy whenever a generated app needs an external capability:
 - [x] Add scanner rules that reject direct provider leakage when a managed lane is
   selected.
 - [x] Reject every payment provider other than MozaiksPay in all generated
-  bundles, managed or bring-your-own-key (MozaiksPay is the only payment
-  provider).
+  bundles, managed or bring-your-own-key: integrations declare a `category`,
+  and `payments` allows only `mozaikspay`, with a catalog backstop of other
+  processors' precise identifiers.
 
 Acceptance:
 

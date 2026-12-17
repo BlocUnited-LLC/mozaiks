@@ -15,6 +15,7 @@ EXPECTED_APPGENERATOR_CATALOGS = {
     "capability_routing.yaml",
     "file_contracts.yaml",
     "module_archetypes.yaml",
+    "payment_provider_backstop.yaml",
     "shell_presets.yaml",
     "workflow_archetypes.yaml",
     "workspace_extensions_contract.yaml",

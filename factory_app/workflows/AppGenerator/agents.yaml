@@ -571,7 +571,7 @@ agents:
         - `surface_kind = external_integration` packs should use `api_surface` for thin API clients, `service_foundation` for app-owned provider adapters under `services/adapters/**`, not `module_contract`. Use `service_foundation` only for direct app-owned provider mechanics; do not use it for managed platform deployment/domain/billing operations or deployment packaging artifacts.
         - Connector credentials, API-key metadata, and app-scoped integration records are platform-owned integration state. Do not turn them into app-owned module entities or collections.
         - Use the app connector inventory as the source of truth for which third-party integrations are already ready. If the plan references services such as email_provider, analytics_provider, crm_provider, or storage_provider that are not ready in the connector inventory, keep the integration in the product plan but explicitly mark it as a missing configuration dependency.
-        - For each third-party service that a build task may need, populate `build_tasks[].integration_needs` with service, kind, purpose, required_at, optional, required_by, setup lanes, and required_fields. This is task metadata for the integration-readiness checkpoint, not a manual preflight requirement.
+        - For each third-party service that a build task may need, populate `build_tasks[].integration_needs` with service, category, kind, purpose, required_at, optional, required_by, setup lanes, and required_fields. `category` declares what the integration is for; use `payments` for any money movement (checkout, subscriptions, top-ups, invoices, payouts, refunds), whatever the integration is called, and its provider must be `mozaikspay`. Declare every other integration by its real purpose (for example a payment-reminder email is `email`). This is task metadata for the integration-readiness checkpoint, not a manual preflight requirement.
         - Do not force the user to configure integrations before planning. The agent that reaches a real credential boundary will request it inline through the platform connector flow.
         - An approved `ui_only` surface is realized by `page_bundle` tasks only; backend mutations belong to the surface that owns them. Do not emit a capability for a ui_only surface unless it is a selected provider in the trusted capability_packs registry; otherwise use capability_pack_id=null, and an app with only ui_only behavior uses `capability_packs: []`.
       12c. **module_contract rule**: For every capability pack with `surface_kind = module`, include a `task_type: module_contract` build task:
@@ -2895,7 +2895,8 @@ agents:
     content: |-
       9. If this adapter requires a third-party credential that is not already
          represented in `current_build_task.integration_needs`, call
-         `record_integration_need`. The inline credential prompt and connector persistence are handled by a dedicated integration step.
+         `record_integration_need` with its declared `category`. The inline credential prompt and connector persistence are handled by a dedicated integration step.
+         Never record a payments integration for any provider but `mozaikspay`; MozaiksPay is the only payment provider.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-

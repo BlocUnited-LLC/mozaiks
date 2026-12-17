@@ -357,12 +357,13 @@ Generated bundle scanners should reject managed-capability leakage:
 - provider customer/account IDs in generated config
 - raw secrets in source, config, deployment artifacts, or docs
 - any payment provider other than MozaiksPay, in every bundle whether or not a
-  managed lane is selected: an integration requirement naming another payment
-  connector, a `services/integrations/{provider}_client.py` or
-  `services/adapters/**/{provider}` file, anything under
-  `services/adapters/payments/`, its SDK in `requirements.txt` or
-  `package.json`, its credential handles, webhook or checkout routes, SDK
-  calls, or API hosts
+  managed lane is selected: a requirement declared `category: payments` with a
+  provider other than `mozaikspay`, anything under
+  `services/adapters/payments/`, and, as a backstop, the precise identifiers in
+  `build_context/AppGenerator/payment_provider_backstop.yaml` (client, adapter
+  or module names, SDK packages and imports, API hosts, credential handles,
+  webhook signature headers and routes). Undeclared hand-written code calling an
+  unlisted payment host cannot be fully detected statically
 
 Scanner rules are contract driven. A selected managed capability pack
 declares `forbidden_outputs` in its verified `contract.yaml`; the generated

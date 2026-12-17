@@ -77,19 +77,24 @@ policy is needed; a configured file that is missing is an error.
 requirement contract. AppGenerator materializes it during assembly from
 `AppBuildPlan.external_integrations`, capability-pack `required_integrations`,
 build-task `integration_needs`, and recorded task-agent needs. It contains
-service ids, provider-neutral purpose, required lifecycle point, setup lane
-metadata, frontend-safe managed defaults, required field names, and
-`required_by` references. It must never contain raw API keys, OAuth tokens,
+service ids, the declared `category`, provider-neutral purpose, required
+lifecycle point, setup lane metadata, frontend-safe managed defaults, required
+field names, and `required_by` references. It must never contain raw API keys, OAuth tokens,
 passwords, webhook secrets, or provider SDK state.
 
-MozaiksPay is the only payment provider. Whatever setup lane a requirement
-uses, managed or bring-your-own-key, the generated bundle scanner rejects a
-requirement naming another payment connector and any other payment provider's
-client, adapter (including all of `services/adapters/payments/`), SDK
-dependency, environment handles, webhook or checkout routes, SDK calls, or API
-hosts. The app talks to the selected MozaiksPay capability through its
-app-owned facade, never to the underlying provider. Non-payment integrations
-such as email or maps are unaffected.
+MozaiksPay is the only payment provider. The rule is declared and structural:
+a requirement with `category: payments` must name provider `mozaikspay`, and no
+file may live under `services/adapters/payments/`, whatever setup lane the
+requirement uses. The category, never a substring of the integration's name,
+decides what is a payment, so a `payment_reminders` email connector is
+unaffected. As a backstop, the generated bundle scanner also rejects precise
+identifiers of other processors listed in
+`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`:
+integration ids, client and adapter names, Python and npm SDK packages and
+imports, API hosts, credential env prefixes, webhook signature headers and
+routes. Hand-written code that calls an unlisted payment host without declaring it
+cannot be fully detected statically; enforcement is the declared contract, the
+generator prompts and this backstop together.
 
 `app/config/targets.json` is the canonical generated-app target intent
 contract. AppGenerator materializes it during assembly from the deployment

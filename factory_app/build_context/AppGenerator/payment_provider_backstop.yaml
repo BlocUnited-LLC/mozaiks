@@ -1,0 +1,251 @@
+schema_version: mozaiks.payment_provider_backstop.v1
+catalog_id: appgenerator_payment_provider_backstop
+description: >
+  Defense-in-depth identifiers for payment processors other than MozaiksPay.
+  MozaiksPay is the only payment provider a generated app may use. The primary
+  rule is declared and structural: every integration declares its category,
+  a payments integration must name provider mozaikspay, and no file may live
+  under services/adapters/payments/. The generated bundle scanner uses this
+  catalog only as a backstop for code that names another processor anyway.
+  Every entry is a precise identifier: an integration or service id, a Python
+  distribution or import module, an npm package or scope, an API host, an
+  environment-variable prefix, a webhook signature header, or an SDK object
+  name. Generic words never appear here, so email, maps and other non-payment
+  integrations cannot match.
+  Honest limit: hand-written code that calls an unlisted payment host without
+  declaring it cannot be fully detected statically. Enforcement is the declared
+  contract plus the generator prompts plus this backstop.
+allowed_payment_provider_ids:
+  - mozaikspay
+  - mozaiks_pay
+# Field meanings:
+#   ids                integration_id / service / provider / client / adapter names (exact match)
+#   python_packages    distribution names in requirements*.txt (normalized: lowercase, "-" separators)
+#   python_modules     top-level modules in `import x` / `from x import`
+#   npm_packages       package names in package.json or JS/TS imports
+#   npm_scopes         npm scopes whose every package is the processor's
+#   api_hosts          hostnames; a leading "." matches the domain and any subdomain
+#   env_prefixes       NAME_ prefixes of credential env handles (with a KEY/SECRET/TOKEN-like suffix)
+#   signature_headers  webhook signature headers
+#   sdk_objects        SDK object names whose payment calls (obj.checkout, obj.PaymentIntent, ...) are matched
+providers:
+  - id: stripe
+    ids: [stripe]
+    python_packages: [stripe]
+    python_modules: [stripe]
+    npm_packages: [stripe]
+    npm_scopes: ["@stripe"]
+    api_hosts: [api.stripe.com, checkout.stripe.com, js.stripe.com, connect.stripe.com]
+    env_prefixes: [STRIPE]
+    signature_headers: [Stripe-Signature]
+    sdk_objects: [stripe]
+  - id: paypal
+    ids: [paypal]
+    python_packages: [paypalrestsdk, paypal-checkout-serverside-sdk, paypal-server-sdk, paypalserversdk]
+    python_modules: [paypalrestsdk, paypalcheckoutsdk, paypalserversdk]
+    npm_packages: [paypal-rest-sdk]
+    npm_scopes: ["@paypal"]
+    api_hosts: [api.paypal.com, api-m.paypal.com, api.sandbox.paypal.com, api-m.sandbox.paypal.com, www.paypal.com, www.paypalobjects.com]
+    env_prefixes: [PAYPAL]
+    signature_headers: [PAYPAL-TRANSMISSION-SIG]
+    sdk_objects: [paypal]
+  - id: square
+    ids: [square, squareup]
+    python_packages: [squareup]
+    python_modules: [square, squareup]
+    npm_packages: [square, react-square-web-payments-sdk]
+    npm_scopes: ["@square"]
+    api_hosts: [connect.squareup.com, connect.squareupsandbox.com, web.squarecdn.com, sandbox.web.squarecdn.com]
+    env_prefixes: [SQUARE]
+    signature_headers: [X-Square-Hmacsha256-Signature]
+    sdk_objects: [square]
+  - id: paddle
+    ids: [paddle]
+    python_packages: [paddle-python-sdk, paddle-billing-client]
+    python_modules: [paddle_billing, paddle_billing_client]
+    npm_packages: []
+    npm_scopes: ["@paddle"]
+    api_hosts: [api.paddle.com, sandbox-api.paddle.com, vendors.paddle.com, cdn.paddle.com]
+    env_prefixes: [PADDLE]
+    signature_headers: [Paddle-Signature]
+    sdk_objects: [paddle]
+  - id: braintree
+    ids: [braintree]
+    python_packages: [braintree]
+    python_modules: [braintree]
+    npm_packages: [braintree, braintree-web, braintree-web-drop-in]
+    npm_scopes: ["@braintree"]
+    api_hosts: [.braintreegateway.com, payments.braintree-api.com]
+    env_prefixes: [BRAINTREE]
+    signature_headers: []
+    sdk_objects: [braintree]
+  - id: adyen
+    ids: [adyen]
+    python_packages: [adyen]
+    python_modules: [Adyen]
+    npm_packages: []
+    npm_scopes: ["@adyen"]
+    api_hosts: [.adyen.com, .adyenpayments.com]
+    env_prefixes: [ADYEN]
+    signature_headers: []
+    sdk_objects: []
+  - id: paystack
+    ids: [paystack]
+    python_packages: [paystackapi, pypaystack2, paystack-sdk]
+    python_modules: [paystackapi, pypaystack2, paystack_sdk]
+    npm_packages: [paystack, paystack-api, react-paystack]
+    npm_scopes: ["@paystack"]
+    api_hosts: [api.paystack.co, js.paystack.co, checkout.paystack.com]
+    env_prefixes: [PAYSTACK]
+    signature_headers: [X-Paystack-Signature]
+    sdk_objects: []
+  - id: authorize_net
+    ids: [authorize_net, authorizenet, authnet]
+    python_packages: [authorizenet]
+    python_modules: [authorizenet]
+    npm_packages: [authorizenet]
+    npm_scopes: []
+    api_hosts: [api.authorize.net, apitest.authorize.net, accept.authorize.net, jstest.authorize.net, js.authorize.net]
+    env_prefixes: [AUTHORIZE_NET, AUTHORIZENET, AUTHNET]
+    signature_headers: [X-ANET-Signature]
+    sdk_objects: []
+  - id: flutterwave
+    ids: [flutterwave]
+    python_packages: [rave-python, flutterwave-python]
+    python_modules: [rave_python]
+    npm_packages: [flutterwave-node-v3, flutterwave-react-v3, flutterwave-angular-v3]
+    npm_scopes: []
+    api_hosts: [api.flutterwave.com, checkout.flutterwave.com, api.ravepay.co]
+    env_prefixes: [FLUTTERWAVE, FLW]
+    signature_headers: [verif-hash]
+    sdk_objects: []
+  - id: mollie
+    ids: [mollie]
+    python_packages: [mollie-api-python]
+    python_modules: [mollie]
+    npm_packages: []
+    npm_scopes: ["@mollie"]
+    api_hosts: [api.mollie.com, js.mollie.com]
+    env_prefixes: [MOLLIE]
+    signature_headers: []
+    sdk_objects: []
+  - id: checkout_com
+    ids: [checkout_com, checkoutcom]
+    python_packages: [checkout-sdk]
+    python_modules: [checkout_sdk]
+    npm_packages: [checkout-sdk-node, frames-react]
+    npm_scopes: ["@checkout.com"]
+    api_hosts: [api.checkout.com, api.sandbox.checkout.com, cdn.checkout.com, checkout-web-components.checkout.com]
+    env_prefixes: [CHECKOUT_COM, CKO]
+    signature_headers: [Cko-Signature]
+    sdk_objects: []
+  - id: worldpay
+    ids: [worldpay]
+    python_packages: [worldpay]
+    python_modules: [worldpay]
+    npm_packages: [worldpay]
+    npm_scopes: []
+    api_hosts: [access.worldpay.com, try.access.worldpay.com, secure.worldpay.com, api.worldpay.com]
+    env_prefixes: [WORLDPAY]
+    signature_headers: []
+    sdk_objects: []
+  - id: two_checkout
+    ids: [two_checkout, twocheckout, 2checkout, verifone]
+    python_packages: [twocheckout, 2checkout]
+    python_modules: [twocheckout]
+    npm_packages: [2checkout-node]
+    npm_scopes: []
+    api_hosts: [api.2checkout.com, secure.2checkout.com, sandbox.2checkout.com, api.avangate.com, secure.avangate.com]
+    env_prefixes: [TWOCHECKOUT, TWO_CHECKOUT, VERIFONE]
+    signature_headers: []
+    sdk_objects: []
+  - id: gocardless
+    ids: [gocardless]
+    python_packages: [gocardless-pro]
+    python_modules: [gocardless_pro]
+    npm_packages: [gocardless-nodejs, gocardless-pro]
+    npm_scopes: []
+    api_hosts: [api.gocardless.com, api-sandbox.gocardless.com, pay.gocardless.com]
+    env_prefixes: [GOCARDLESS]
+    signature_headers: []
+    sdk_objects: []
+  - id: klarna
+    ids: [klarna]
+    python_packages: []
+    python_modules: []
+    npm_packages: []
+    npm_scopes: ["@klarna"]
+    api_hosts: [.klarna.com, .klarnaservices.com, .klarnacdn.net]
+    env_prefixes: [KLARNA]
+    signature_headers: []
+    sdk_objects: []
+  - id: afterpay
+    ids: [afterpay, clearpay]
+    python_packages: []
+    python_modules: []
+    npm_packages: []
+    npm_scopes: ["@afterpay"]
+    api_hosts: [api.afterpay.com, global-api.afterpay.com, api-sandbox.afterpay.com, global-api-sandbox.afterpay.com, js.afterpay.com, portal.afterpay.com]
+    env_prefixes: [AFTERPAY, CLEARPAY]
+    signature_headers: []
+    sdk_objects: []
+  - id: coinbase_commerce
+    ids: [coinbase_commerce]
+    python_packages: [coinbase-commerce]
+    python_modules: [coinbase_commerce]
+    npm_packages: [coinbase-commerce-node]
+    npm_scopes: []
+    api_hosts: [api.commerce.coinbase.com, commerce.coinbase.com]
+    env_prefixes: [COINBASE_COMMERCE]
+    signature_headers: [X-CC-Webhook-Signature]
+    sdk_objects: []
+  - id: mercado_pago
+    ids: [mercado_pago, mercadopago]
+    python_packages: [mercadopago]
+    python_modules: [mercadopago]
+    npm_packages: [mercadopago]
+    npm_scopes: ["@mercadopago"]
+    api_hosts: [api.mercadopago.com, sdk.mercadopago.com, .mercadopago.com]
+    env_prefixes: [MERCADOPAGO, MERCADO_PAGO]
+    signature_headers: []
+    sdk_objects: []
+  - id: razorpay
+    ids: [razorpay]
+    python_packages: [razorpay]
+    python_modules: [razorpay]
+    npm_packages: [razorpay, react-razorpay]
+    npm_scopes: []
+    api_hosts: [api.razorpay.com, checkout.razorpay.com]
+    env_prefixes: [RAZORPAY]
+    signature_headers: [X-Razorpay-Signature]
+    sdk_objects: []
+  - id: lemon_squeezy
+    ids: [lemon_squeezy, lemonsqueezy]
+    python_packages: []
+    python_modules: []
+    npm_packages: []
+    npm_scopes: ["@lemonsqueezy"]
+    api_hosts: [api.lemonsqueezy.com, app.lemonsqueezy.com, assets.lemonsqueezy.com]
+    env_prefixes: [LEMONSQUEEZY, LEMON_SQUEEZY]
+    signature_headers: []
+    sdk_objects: []
+  - id: chargebee
+    ids: [chargebee]
+    python_packages: [chargebee]
+    python_modules: [chargebee]
+    npm_packages: [chargebee, chargebee-typescript]
+    npm_scopes: ["@chargebee"]
+    api_hosts: [.chargebee.com]
+    env_prefixes: [CHARGEBEE]
+    signature_headers: []
+    sdk_objects: []
+  - id: recurly
+    ids: [recurly]
+    python_packages: [recurly]
+    python_modules: [recurly]
+    npm_packages: [recurly]
+    npm_scopes: []
+    api_hosts: [.recurly.com]
+    env_prefixes: [RECURLY]
+    signature_headers: [recurly-signature]
+    sdk_objects: []
