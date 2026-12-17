@@ -163,6 +163,33 @@ def test_route_manifest_edits_keep_pages_beyond_the_declaring_config(path):
     } == {"/books": BOOKS, "/tasks": TASKS}
 
 
+def test_route_alias_reaches_its_physical_page_even_if_another_journey_already_covers_the_file():
+    nav = '{"pages":[{"path":"/reading","component":"SchemaPage","schema":"books"}]}'
+    files = {**FILES, "app/ui/route_manifest.json": nav}
+    cases = catalog(BOOK_ROW, journey("reading", context_graph_file_node_id(TASKS)))
+    result = report_journey_impact(
+        cases, baseline=index(files, "before"), candidate=index({**files, BOOKS: page("books") + "\n"}),
+    )
+    assert result.selection.journey_ids == ("books", "reading")
+    assert result.journeys[1].matches[0].relationships == ("generated_from", "renders")
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_ambiguous_or_missing_route_schema_is_not_guessed(ambiguous):
+    nav = '{"pages":[{"path":"/reading","component":"SchemaPage","schema":"books"}]}'
+    files = {**FILES, "app/ui/route_manifest.json": nav}
+    if ambiguous:
+        files["app/ui/pages/books/page.yaml"] = page("books")
+    else:
+        del files[BOOKS]
+    cases = catalog(journey("tasks"), journey("reading", context_graph_file_node_id(MODULE)))
+    result = report_journey_impact(
+        cases, baseline=index(files, "before"), candidate=index({**files, TASKS: FILES[TASKS] + "\n"}),
+    )
+    assert result.selection.journey_ids == ("tasks", "reading")
+    assert "unresolved_page_schema" in result.warnings
+
+
 def test_an_empty_manifest_cannot_narrow_the_suite():
     path = "app/ui/route_manifest.json"
     cases = catalog(journey("home", context_graph_file_node_id(path)), BOOK_ROW)

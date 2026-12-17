@@ -303,6 +303,8 @@ def _index_warnings(index: AppContextIndex, app_id: str) -> list[str]:
         warnings.append("source_snapshot_mismatch")
     if not _current(graph):
         warnings.append("stale_graph")
+    if any(node.node_type == GraphNodeType.ROUTE and node.metadata.get("unresolved_schema") for node in graph.nodes):
+        warnings.append("unresolved_page_schema")
     health = ContextGraphHealthReport.model_validate(index.health_report)
     if health.status != "healthy":
         warnings.extend(health.blockers + health.warnings or ["unhealthy_index"])

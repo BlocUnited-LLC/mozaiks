@@ -176,12 +176,12 @@ The report compares the original scans in memory. It returns version IDs,
 graph digests, changed paths, warnings and one representative match per
 changed file for each affected journey. It omits source text and task
 instructions. A form at `/tasks` can call an action declared in a changed
-module. The report follows
-the inbound edges from that file to the page and shows the relationship chain
-from the page back to the file.
+module. The report lists the inbound edges in traversal order, starting at
+the changed file and ending at the journey’s matching node.
 
 The graph reads the route manifest’s `pages` list. For a `SchemaPage` entry,
-the schema name and route identify the validated page that the route renders.
+the schema file name identifies the validated page even at an alternate URL.
+A missing or ambiguous schema keeps every journey in the recommendation.
 An exact `start_route` can add evidence alongside declared `graph_node_ids`.
 Journeys without declared nodes always stay in the recommendation. Missing
 baselines, incomplete or unverifiable scans, stale graphs, removed links,

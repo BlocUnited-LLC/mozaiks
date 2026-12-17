@@ -775,8 +775,11 @@ def _add_structural_nodes(
         page_id = str(file_context.structured_metadata.get("page_id") or PurePosixPath(path).stem)
         node_id = owner_node_by_key.setdefault(f"page:{path}", f"page:{_stable_token(path)}")
         route_path = file_context.structured_metadata.get("route_path")
-        if route_path:
-            owner_node_by_key[f"schema:{page_id}:{route_path}"] = node_id
+        schema = file_context.structured_metadata.get("schema_name")
+        if schema:
+            # Multiple source files for one schema cannot prove which file is served.
+            key = f"schema:{schema}"
+            owner_node_by_key[key] = node_id if key not in owner_node_by_key else ""
         graph.add_node(
             node_id,
             GraphNodeType.PAGE,
@@ -861,11 +864,19 @@ def _add_structural_nodes(
             if not route_path:
                 continue
             route_node_id = _stable_id("route", route_path)
+            page_id = str(route.get("page_id") or "").strip()
+            # SchemaPage resolves by schema file name, even at an alternate URL.
+            key = f"schema:{page_id}" if route.get("schema_page") else f"page:{page_id}"
+            page_node_id = owner_node_by_key.get(key)
+            unresolved = route.get("schema_page") and not page_node_id
             graph.add_node(
                 route_node_id,
                 GraphNodeType.ROUTE,
                 label=route_path,
-                metadata={"route_path": route_path, "source_path": path, "authority": "authoritative"},
+                metadata={
+                    "route_path": route_path, "source_path": path, "authority": "authoritative",
+                    "unresolved_schema": True if unresolved else None,
+                },
             )
             graph.add_edge(
                 node_id,
@@ -873,11 +884,8 @@ def _add_structural_nodes(
                 GraphEdgeType.DECLARES,
                 metadata={"source_path": path, "relationship": "route_manifest_declares_route", "authority": "authoritative"},
             )
-            page_id = str(route.get("page_id") or "").strip()
-            if page_id:
-                # SchemaPage is a shared renderer. Match its schema and route to the physical page.
-                key = f"schema:{page_id}:{route_path}" if route.get("schema_page") else f"page:{page_id}"
-                page_node_id = owner_node_by_key.get(key) or _stable_id("page", page_id)
+            if page_id and not unresolved:
+                page_node_id = page_node_id or _stable_id("page", page_id)
                 graph.add_node(
                     page_node_id,
                     GraphNodeType.PAGE,
@@ -1369,11 +1377,12 @@ def _extract_structured_metadata(path: str, content: str) -> dict[str, Any]:
         nested = len(parts) == 4 and parts[-1] in {"page.yaml", "page.yml"}
         if flat or nested:
             try:
-                page = validate_page_schema(data, expected_name=PurePosixPath(parts[2]).stem if flat else parts[2])
+                schema_name = PurePosixPath(parts[2]).stem if flat else parts[2]
+                page = validate_page_schema(data, expected_name=schema_name)
             except PageSchemaValidationError:
                 pass  # Generic graph inspection can also encounter incomplete page documents.
             else:
-                metadata["page_id"] = page.name
+                metadata["schema_name"] = schema_name
                 metadata["route_path"] = page.route
                 metadata["page_module_endpoints"] = sorted({(module, action) for _, module, action in iter_page_module_endpoints(page)})
     else:
