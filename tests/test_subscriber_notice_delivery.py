@@ -156,6 +156,21 @@ async def test_broadened_delivery_contract_fails_closed_and_recovers_on_exact_re
     delivery.mail.assert_awaited_once()
 
 
+async def test_cancel_before_renewal_supersedes_a_scheduled_switch(delivery):
+    async def stage(name):
+        return await delivery.http.post(POST, headers=HEADERS, json={**COMMAND, "stage": name})
+
+    for name in ("price_change", "consent_confirmed", "switch_confirmed", "cancel_confirmed"):
+        assert (await stage(name)).status_code == 200
+    assert (await stage("cancel_confirmed")).json()["replayed"]
+    assert (await stage("switch_confirmed")).status_code == 409
+    response = await delivery.http.get(INBOX + "&status=unread", headers=delivery.headers("alice"))
+    assert [row["context"]["stage"] for row in response.json()["notifications"]] == ["cancel_confirmed"]
+    assert (await stage("superseded")).status_code == 200
+    assert (await stage("cancel_confirmed")).status_code == 409
+    assert delivery.mail.await_count == 5
+
+
 async def test_generated_workspace_profile_only_grants_its_direct_billing_alert(delivery, monkeypatch):
     command = {**COMMAND, "tenant_id": "tenant", "workspace_id": "team"}
     assert (await delivery.http.post(POST, headers=HEADERS, json=command)).status_code == 200

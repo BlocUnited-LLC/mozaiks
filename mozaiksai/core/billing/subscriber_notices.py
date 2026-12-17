@@ -20,7 +20,7 @@ from mozaiksai.core.runtime.composition.module_event_router import ModuleEventRo
 
 Identity = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^\S+$")]
 Stage = Literal["price_change", "switch_confirmed", "cancel_confirmed", "consent_confirmed", "superseded"]
-_STAGE_ORDER = {"price_change": 0, "consent_confirmed": 1, "switch_confirmed": 2, "cancel_confirmed": 2, "superseded": 3}
+_STAGE_ORDER = {"price_change": 0, "consent_confirmed": 1, "switch_confirmed": 2, "cancel_confirmed": 3, "superseded": 4}
 _EVENT = "hosted.billing.subscription.notice"
 
 
@@ -175,7 +175,11 @@ async def deliver_subscriber_notice(
     # Retain the historical notice, but retire the original review link even
     # when the replacement cannot yet be delivered.
     retired = {"$unset": {"context.review_id": ""}, "$set": {"context.superseded": True, "status": "read"}}
-    old = {"group": group, "stage": "price_change", "_id": {"$ne": event_id}, "revision": {"$lte": command.revision}}
+    earlier = [stage for stage, rank in _STAGE_ORDER.items() if rank < _STAGE_ORDER[command.stage]]
+    old = {"group": group, "$or": [
+        {"revision": {"$lt": command.revision}},
+        {"revision": command.revision, "stage": {"$in": earlier}},
+    ]}
     old_events = await receipts.distinct("_id", old)
     if old_events:
         await alerts.update_many({"app_id": command.app_id, "event_type": _EVENT, "source_event_id": {"$in": old_events}}, retired)
