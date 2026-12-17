@@ -23,8 +23,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from shutil import copytree
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from jsonschema import validate
@@ -235,6 +237,8 @@ def test_billing_portal_module_declares_expected_actions() -> None:
 
     assert _action_ids(module_yaml) == {
         "get_subscription_status",
+        "review_subscription_change",
+        "decide_subscription_change",
         "get_usage_status",
         "get_token_status",
         "list_plans",
@@ -311,6 +315,64 @@ async def test_list_plans_publishes_only_normalized_recurring_prices_and_display
     assert rows[1]["price"] == {"amount_cents": 12045, "currency": "eur", "interval": "year"}
     assert all("price" not in row for row in rows[3:])
     assert "private-price" not in str(catalog)
+
+
+@pytest.mark.asyncio
+async def test_renewal_review_rechecks_scope_version_and_options_before_one_decision(tmp_path, monkeypatch):
+    app = copytree(TEMPLATES, tmp_path / "app")
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.syspath_prepend(str(app))
+    billing = ModuleLoader(str(app)).load("billing_portal")
+    from services.integrations.mozaikspay_client import MozaiksPayClient, MozaiksPayHTTPError
+
+    handler = billing.handler
+    handler._service._mozaikspay_client = MozaiksPayClient(api_base="https://billing.invalid", api_key="test")
+    ctx = SimpleNamespace(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
+    key = "b" * 64
+    date = "2027-02-28T16:30:00+00:00"
+    review = {
+        "review_id": key, "version": 2, "status": "consent_required",
+        "subject": "Upcoming change", "body": "New subscription terms",
+        "renewal_at": date, "deadline": date, "first_charge_at": date,
+        "can_consent": False, "can_cancel": True, "can_switch": True,
+        "subscription_id": "sensitive", "alternatives": [{
+            "plan_id": "other", "label": "Other", "effective_at": date,
+            "price": {"currency": "usd", "amount_cents": 1500, "interval": "month"},
+            "price_id": "sensitive",
+        }],
+    }
+    decisions = []
+
+    async def request(_client, method, url, *, json, params, headers):
+        assert method == "POST" and url.startswith("https://billing.invalid/api/mozaikspay/v1/subscription/")
+        assert headers["Authorization"] == "Bearer test"
+        assert {field: json[field] for field in vars(ctx)} == vars(ctx)
+        if url.endswith("/decision"):
+            decisions.append(json)
+            if json["action"] == "cancel":
+                raise httpx.ReadTimeout("uncertain")
+        else:
+            assert url.endswith("/review") and not set(json).intersection({"action", "plan_id", "version"})
+        return httpx.Response(200, json={"success": True, "reviews": [review]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    result = await handler.review_subscription_change(ctx)
+    assert result["success"] and "sensitive" not in str(result)
+    assert not (await handler.review_subscription_change(ctx, review_id="a" * 64))["success"]
+    assert not (await handler.review_subscription_change(None))["success"]
+    for values in [
+        {"action": "switch", "plan_id": "orphan"}, {"action": "switch"}, {"action": "consent"},
+        {"action": "cancel", "version": 1}, {"action": "cancel", "plan_id": "other"},
+    ]:
+        denied = await handler.decide_subscription_change(ctx, review_id=key, **{"version": 2, **values})
+        assert not denied["success"]
+    assert not decisions
+    choice = {"review_id": key, "version": 2, "action": "switch", "plan_id": "other"}
+    assert (await handler.decide_subscription_change(ctx, **choice))["success"]
+    assert decisions == [{**vars(ctx), **choice}]
+    with pytest.raises(MozaiksPayHTTPError):
+        await handler.decide_subscription_change(ctx, review_id=key, version=2, action="cancel")
+    assert len(decisions) == 2
 
 
 def test_plan_price_contract_example_is_a_canonical_plan() -> None:

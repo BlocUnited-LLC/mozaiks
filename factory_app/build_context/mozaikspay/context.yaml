@@ -11,7 +11,7 @@ assets:
     kind: templates
 pack:
   id: mozaikspay
-  version: "0.1.13"
+  version: "0.1.14"
   status: active
   capability_source: managed_capability
   required_integrations:
@@ -74,6 +74,8 @@ facades:
       - create_billing_portal_session
       - subscription_status
       - get_subscription_status
+      - review_subscription_change
+      - decide_subscription_change
       - subscription_checkout
       - create_subscription_checkout_session
       - start_subscription_checkout

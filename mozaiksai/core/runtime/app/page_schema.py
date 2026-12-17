@@ -480,6 +480,7 @@ class AppPricingCatalogAddOn(PageContractModel):
 
 
 class AppPricingCatalogConfig(DataBackedConfig):
+    subscriber_controls: bool = False
     title: str | None = None
     subtitle: str | None = None
     plans_key: str | None = None
@@ -496,6 +497,12 @@ class AppPricingCatalogConfig(DataBackedConfig):
     add_ons: list[AppPricingCatalogAddOn] | None = None
     plan_action: AppPageAction | None = None
     add_on_action: AppPageAction | None = None
+
+    @model_validator(mode="after")
+    def _subscriber_controls_require_billing_portal(self) -> AppPricingCatalogConfig:
+        if self.subscriber_controls and self.api_endpoint != "/api/modules/billing_portal/list_plans":
+            raise ValueError("Subscriber controls require billing_portal.list_plans")
+        return self
 
 
 class AppPageChildSection(PageContractModel):

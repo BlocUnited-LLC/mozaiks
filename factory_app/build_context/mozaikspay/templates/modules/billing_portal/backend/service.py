@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -10,7 +11,12 @@ from services.integrations.mozaikspay_client import MozaiksPayClient
 from mozaiksai.core.runtime.app.live_catalog import live_catalog_snapshot
 from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef, SubscriptionsConfig
 
-from .schemas import SubscriptionStatus, safe_checkout_response, safe_portal_response
+from .schemas import (
+    SubscriptionStatus,
+    safe_checkout_response,
+    safe_portal_response,
+    safe_review_response,
+)
 
 
 def _auth_token_from_ctx(ctx: Any) -> str | None:
@@ -167,6 +173,38 @@ class BillingPortalService:
     async def get_subscription_status(self, ctx: Any) -> dict[str, Any]:
         raw = await self._client(ctx).get_subscription_status_for_scope(**_ctx_scope(ctx))
         return SubscriptionStatus.from_hosted(raw).to_dict()
+
+    async def review_subscription_change(self, ctx: Any, *, review_id: str | None = None) -> dict[str, Any]:
+        if not getattr(ctx, "user_id", None) or (
+            review_id is not None and not re.fullmatch("[0-9a-f]{64}", review_id)
+        ):
+            return {"success": False, "reviews": []}
+        raw = await self._client(ctx).subscription_review(review_id=review_id, **_ctx_scope(ctx))
+        return safe_review_response(raw, review_id)
+
+    async def decide_subscription_change(
+        self, ctx: Any, *, review_id: str, version: int, action: str, plan_id: str | None = None,
+    ) -> dict[str, Any]:
+        refused = {"success": False, "reviews": []}
+        if (not review_id or type(version) is not int or version < 0
+                or action not in {"consent", "cancel", "switch"}
+                or (action == "switch") != (plan_id is not None)):
+            return refused
+        current = await self.review_subscription_change(ctx, review_id=review_id)
+        if not current["reviews"]:
+            return refused
+        review = current["reviews"][0]
+        if review["version"] != version or not review[f"can_{action}"]:
+            return refused
+        decision = {"action": action, "version": version}
+        if action == "switch":
+            if not plan_id or not any(plan["plan_id"] == plan_id for plan in review["alternatives"]):
+                return refused
+            decision["plan_id"] = plan_id
+        raw = await self._client(ctx).subscription_review(
+            review_id=review_id, decision=decision, **_ctx_scope(ctx)
+        )
+        return safe_review_response(raw, review_id)
 
     async def get_usage_status(
         self,

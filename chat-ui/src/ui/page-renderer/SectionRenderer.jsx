@@ -18,6 +18,7 @@ import { emitAppEvent, useAppEvent } from '../hooks/useAppEventBus.js';
 import { cn } from '../lib/cn.js';
 import { useWorkflowStart } from '../../hooks/useWorkflowStart.js';
 import { authFetch } from '../../adapters/api.js';
+import { SubscriptionReview } from '../components/SubscriptionReview.jsx';
 
 function UnknownPrimitive({ type }) {
   return (
@@ -802,6 +803,8 @@ export function SectionRenderer({
 
   return (
     <div className={cn('w-full', className)}>
+      {section.primitive === 'PricingCatalog' && config.subscriber_controls === true &&
+        config.api_endpoint === '/api/modules/billing_portal/list_plans' && <SubscriptionReview />}
       {section.title && (
         <h2 className="mb-3 text-sm font-black uppercase tracking-widest text-muted-foreground">
           {section.title}

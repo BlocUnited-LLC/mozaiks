@@ -666,7 +666,9 @@ agents:
           recovery metadata, include `billing_portal` as the app-owned facade module
           with actions such as `list_plans`, `get_token_status`,
           `start_subscription_checkout`, `start_token_top_up`, and
-          `open_billing_portal` as applicable. When the selected pack's templates provide
+          `open_billing_portal` as applicable. Preserve the managed pack's
+          subscriber_controls on Billing and its review_subscription_change
+          and decide_subscription_change actions. When the selected pack's templates provide
           `billing_portal` (its `required_outputs` declare the module), plan no task for it.
           Otherwise the module must read
           `config/subscriptions.yaml` for plans, token wallets, recovery metadata,

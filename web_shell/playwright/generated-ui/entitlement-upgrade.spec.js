@@ -38,6 +38,7 @@ async function mockShellAndTheme(page) {
         pages: [
           { path: '/gated-feature', component: 'GatedFeaturePage', id: 'gated-feature', label: 'Feature', order: 10, meta: { title: 'Gated Feature', requiresAuth: false } },
           { path: '/pricing', component: 'SchemaPage', schema: 'tickets', id: 'pricing', label: 'Pricing', order: 20, meta: { title: 'Pricing', requiresAuth: false } },
+          { path: '/billing', component: 'SchemaPage', schema: 'billing', id: 'billing', label: 'Billing', order: 30, meta: { title: 'Billing', requiresAuth: true } },
         ],
         header: { logo: { wordmark: 'Test App', href: '/' }, pages: [], actions: [] },
         notifications: { show: false, path: '/notifications' },
@@ -186,4 +187,77 @@ test('an unrelated 402, low balance, anonymous actor or access denial never open
     await expect(dialog(page)).toHaveCount(0)
   }
   expect(state.checkouts).toHaveLength(0)
+})
+
+async function renewal(page, linked = true) {
+  await mockShellAndTheme(page)
+  const review_id = 'c'.repeat(64)
+  const date = '2027-02-15T11:00:00+00:00'
+  const decisions = []
+  const reads = []
+  await page.route('**/api/pages/billing', route => route.fulfill({ json: {
+    schema_version: 'mozaiks.app_page.v1', name: 'Billing', route: '/billing', title: 'Billing',
+    layout: 'full-width', sections: [
+      { id: 'billing-catalog', primitive: 'PricingCatalog', config: {
+        api_endpoint: '/api/modules/billing_portal/list_plans', subscriber_controls: true, plans_key: 'plans',
+      } },
+    ],
+  } }))
+  await page.route('**/api/modules/billing_portal/list_plans', route => route.fulfill({ json: { success: true, plans: [] } }))
+  await page.route('**/api/modules/billing_portal/review_subscription_change', route => {
+    reads.push(route.request().postDataJSON())
+    return route.fulfill({ json: { success: true, reviews: [{
+      review_id, version: 3, subject: 'Renewal for Reports', status: 'consent_required',
+      body: 'From USD 19.00 to USD 29.00 per month. Without your agreement the current price stays in place.',
+      renewal_at: date, first_charge_at: date, deadline: date,
+      can_switch: true, can_consent: true, can_cancel: true,
+      alternatives: [{ plan_id: 'starter', label: 'Starter', effective_at: date,
+        price: { amount_cents: 1000, currency: 'usd', interval: 'month' } }],
+    }] } })
+  })
+  await page.route('**/api/modules/billing_portal/decide_subscription_change', route => {
+    decisions.push(route.request().postDataJSON())
+    return route.fulfill({ json: { success: true, reviews: [] } })
+  })
+  await page.goto(linked ? '/billing?review_id=' + review_id + '&action=cancel' : '/billing')
+  await expect(page.getByText('Renewal for Reports')).toBeVisible()
+  expect(reads.at(-1)).toEqual(linked ? { review_id } : {})
+  expect(decisions).toHaveLength(0)
+  return { decisions, review_id }
+}
+
+test('a notice only opens the review and cancellation needs separate confirmation', async ({ page }) => {
+  const { decisions, review_id } = await renewal(page)
+  await page.getByRole('button', { name: 'Cancel subscription' }).click()
+  await expect(page.getByRole('dialog')).toContainText('15 Feb 2027 11:00:00 GMT')
+  await page.getByRole('button', { name: 'Go back' }).click()
+  expect(decisions).toHaveLength(0)
+  await page.getByRole('button', { name: 'Cancel subscription' }).click()
+  await page.getByRole('button', { name: 'Confirm cancellation' }).evaluate(button => { button.click(); button.click() })
+  await expect(page.getByText(/Cancellation confirmed/)).toBeVisible()
+  expect(decisions).toEqual([{ review_id, action: 'cancel', version: 3 }])
+})
+
+test('billing settings show alternatives and require review of the new cost and effective date', async ({ page }) => {
+  const { decisions, review_id } = await renewal(page, false)
+  await page.getByText('Change plan', { exact: true }).click()
+  await page.getByRole('button', { name: /Starter/ }).click()
+  const confirmation = page.getByRole('dialog')
+  await expect(confirmation).toContainText('USD 10.00/month')
+  await expect(confirmation).toContainText('15 Feb 2027 11:00:00 GMT')
+  expect(decisions).toHaveLength(0)
+  await confirmation.getByText('Confirm switch').click()
+  await expect(page.getByText(/Plan change confirmed/)).toBeVisible()
+  expect(decisions).toEqual([{ review_id, action: 'switch', version: 3, plan_id: 'starter' }])
+})
+
+test('an expired review cannot authorize a change or offer another checkout', async ({ page }) => {
+  await renewal(page)
+  await page.route('**/api/modules/billing_portal/decide_subscription_change', route =>
+    route.fulfill({ status: 403, json: { detail: { error_code: 'PERMISSION_DENIED' } } }))
+  await page.getByText('Review new terms').click()
+  await page.getByRole('button', { name: 'Confirm new terms' }).click()
+  await expect(page.getByText(/decision could not be confirmed/)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('Reload subscription')).toBeVisible()
 })

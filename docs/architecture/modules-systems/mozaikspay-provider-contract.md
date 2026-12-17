@@ -111,6 +111,9 @@ factory_app/build_context/mozaikspay/provider_api_contract.yaml
 The current public endpoints consumed by generated apps are:
 
 - `GET /api/mozaikspay/v1/subscription/status`
+- `POST /api/mozaikspay/v1/subscription/catalog`
+- `POST /api/mozaikspay/v1/subscription/review`
+- `POST /api/mozaikspay/v1/subscription/decision`
 - `POST /api/mozaikspay/v1/billing-portal/session`
 - `POST /api/mozaikspay/v1/subscription/checkout-session`
 - `POST /api/mozaikspay/v1/tokens/top-up-session`
@@ -128,6 +131,8 @@ is not a hosted-provider ledger API.
 The generated `billing_portal` module exposes the app-facing actions:
 
 - `get_subscription_status`
+- `review_subscription_change`
+- `decide_subscription_change`
 - `get_usage_status`
 - `get_token_status`
 - `list_plans`
@@ -135,8 +140,26 @@ The generated `billing_portal` module exposes the app-facing actions:
 - `start_token_top_up`
 - `open_billing_portal`
 
-Read actions require `billing_portal.read`. Checkout, top-up, and billing portal
-actions require `billing_portal.manage`.
+The public catalog is read-only. Private reads require `billing_portal.read`.
+Checkout, top-up, billing portal and subscriber decisions require
+`billing_portal.manage`.
+
+On the authenticated billing page, `PricingCatalog` with
+`subscriber_controls: true` loads renewal notices using the current account.
+`/billing?review_id=<64 lowercase hex characters>` limits the read to one
+review. Opening a link never confirms a decision. The generated facade sends
+only the authenticated scope and approved review fields to the provider.
+The provider must verify subscription ownership, review version, eligible
+alternatives, notice and consent state and effective dates again before
+applying any decision. A decision carries `review_id`, `version` and one of
+`consent`, `cancel` or `switch`. Only a switch includes `plan_id`.
+Providers must confirm execution before reporting success. Uncertain writes
+are never replayed by the generated client. A cancellation ends renewal at
+the paid-through date and keeps current access until then.
+
+Existing generated apps can adopt this by updating the billing pack templates
+and compatible ChatUI runtime together. An older provider must implement the
+review and decision endpoints before enabling subscriber controls.
 
 ## Entitlement And Fulfillment Boundary
 

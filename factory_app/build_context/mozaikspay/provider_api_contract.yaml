@@ -81,6 +81,43 @@ endpoints:
         success: { type: boolean, value: false }
         error_code: { type: string }
 
+  - id: subscription_review
+    method: POST
+    path: /api/mozaikspay/v1/subscription/review
+    description: Read only the authenticated subscriber's pending changes and eligible alternatives.
+    request_body:
+      user_id: { type: string, required: true }
+      tenant_id: { type: string, required: false }
+      workspace_id: { type: string, required: false }
+      review_id: { type: string, required: false, pattern: "^[0-9a-f]{64}$" }
+    response:
+      success_shape:
+        success: { type: boolean, value: true }
+        reviews: { type: array }
+      error_shape:
+        success: { type: boolean, value: false }
+        error_code: { type: string }
+
+  - id: subscription_decision
+    method: POST
+    path: /api/mozaikspay/v1/subscription/decision
+    description: Recheck the authenticated subscriber, affected subscription, revision and eligible terms before a confirmed action.
+    request_body:
+      user_id: { type: string, required: true }
+      tenant_id: { type: string, required: false }
+      workspace_id: { type: string, required: false }
+      review_id: { type: string, required: true, pattern: "^[0-9a-f]{64}$" }
+      version: { type: integer, required: true }
+      action: { type: string, required: true, enum: [cancel, switch, consent] }
+      plan_id: { type: string, required: false, description: Required for switch only. }
+    response:
+      success_shape:
+        success: { type: boolean, value: true }
+        reviews: { type: array }
+      error_shape:
+        success: { type: boolean, value: false }
+        error_code: { type: string }
+
   - id: subscription_status
     method: GET
     path: /api/mozaikspay/v1/subscription/status

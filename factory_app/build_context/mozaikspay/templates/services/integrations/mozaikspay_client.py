@@ -324,6 +324,28 @@ class MozaiksPayClient:
             provider_auth=True,
         )
 
+    async def subscription_review(
+        self, *, user_id: str, tenant_id: str | None, workspace_id: str | None,
+        review_id: str | None, decision: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        settings = await self._settings()
+        self._require_provider_credentials(settings)
+        if not settings.api_base or not settings.api_base.startswith("https://"):
+            raise MozaiksPayConfigurationError("Subscription review requires an HTTPS provider.")
+        payload: dict[str, Any] = _scope_params(user_id=user_id, tenant_id=tenant_id, workspace_id=workspace_id)
+        endpoint = "review"
+        if review_id:
+            payload["review_id"] = review_id
+        if decision is not None:
+            endpoint = "decision"
+            payload.update(action=decision["action"], version=decision["version"])
+            if decision["action"] == "switch":
+                payload["plan_id"] = decision["plan_id"]
+        return await self._request(
+            "POST", f"{settings.api_base.rstrip('/')}{_PROVIDER_API_PREFIX}/subscription/{endpoint}",
+            json=payload, settings=settings, provider_auth=True, retries=0 if decision else _MAX_RETRIES,
+        )
+
     async def subscription_catalog(self) -> dict[str, Any] | None:
         """An absent connector uses local terms. Never downgrade on an error."""
         settings = await self._resolve_settings()
@@ -383,6 +405,7 @@ class MozaiksPayClient:
         params: dict[str, str] | None = None,
         settings: MozaiksPayConnectorSettings,
         provider_auth: bool,
+        retries: int = _MAX_RETRIES,
     ) -> dict[str, Any]:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -398,7 +421,7 @@ class MozaiksPayClient:
 
         response: httpx.Response | None = None
         last_error: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
                     response = await client.request(method, url, json=json, params=params, headers=headers)
@@ -406,7 +429,7 @@ class MozaiksPayClient:
                     break
             except (httpx.TimeoutException, httpx.RequestError) as exc:
                 last_error = exc
-                if attempt >= _MAX_RETRIES:
+                if attempt >= retries:
                     detail = "Request timed out" if isinstance(exc, httpx.TimeoutException) else "Network error"
                     raise MozaiksPayHTTPError(0, f"{detail}: {exc}") from exc
                 continue
