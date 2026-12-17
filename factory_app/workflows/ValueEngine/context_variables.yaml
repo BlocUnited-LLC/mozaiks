@@ -412,6 +412,13 @@ definitions:
     persisted: true
     description: Private pre-concept comparison. Peer perspectives are simulated hypotheses, never customer evidence or approval.
     source: {type: state, default: null}
+  market_evidence:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    description: Optional server-resolved report chosen by this owner. External claims are untrusted and carry no approval or test result.
+    source: {type: state, default: null}
   opportunity_outcome:
     type: string
     authority_class: closed_writer_routing_state
@@ -575,6 +582,7 @@ agents:
   GapAnalysisAgent:
     variables:
     - opportunity_review
+    - market_evidence
     - saved_idea
     - peer_notes
     - concept_review_feedback

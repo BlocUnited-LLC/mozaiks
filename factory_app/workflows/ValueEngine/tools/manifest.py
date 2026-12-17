@@ -14,7 +14,10 @@ logger = logging.getLogger(__name__)
 from factory_app.app.modules.app_registry.backend.policy import is_generic_app_name
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.platform.build_target import require_build_binding
-from factory_app.workflows.ValueEngine.tools.opportunity_review import validated_opportunity
+from factory_app.workflows.ValueEngine.tools.opportunity_review import (
+    validated_market_evidence,
+    validated_opportunity,
+)
 from factory_app.workflows.ValueEngine.validation import validate_plan
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
@@ -115,6 +118,7 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "concept_overview": concept_overview,
         "comparison": blueprint.get("comparison"),
         "opportunity_review": blueprint.get("opportunity_review"),
+        "market_evidence": blueprint.get("market_evidence"),
         "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
@@ -151,7 +155,7 @@ async def save_value_manifest(
         build_mode = "revision" if binding.phase == "refinement" else "genesis"
         # Structured output from GapAnalysisAgent
         structured_output = detach(context_variables.get("structured_output"))
-    if not isinstance(structured_output, dict) or not structured_output:
+    if context_variables is None or not isinstance(structured_output, dict) or not structured_output:
         return {"success": False, "outcome": "blocked", "error": "ConceptBlueprint structured output is required"}
     if not all(isinstance(value, str) and value.strip() for value in (app_id, execution_app_id, chat_id, user_id)):
         return {"success": False, "outcome": "blocked", "error": "App, chat, and user identities are required for review"}
@@ -178,6 +182,17 @@ async def save_value_manifest(
         except ValueError:
             return {"success": False, "outcome": "blocked", "error": "Invalid opportunity review"}
         structured_output["opportunity_review"] = opportunity
+    evidence = context_variables.get("market_evidence")
+    if "market_evidence" in structured_output or (
+        evidence is not None and (opportunity is None or context_variables.get("opportunity_outcome") != "ready")
+    ):
+        return {"success": False, "outcome": "blocked", "error": "Market evidence requires the original comparison"}
+    if evidence is not None:
+        try:
+            evidence = validated_market_evidence(evidence)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "Invalid market evidence"}
+        structured_output["market_evidence"] = evidence
     comparison = structured_output.get("comparison")
     if "comparison" in structured_output:
         try:
@@ -219,6 +234,7 @@ async def save_value_manifest(
         "value_proposition": value_proposition,
         "comparison": comparison,
         "opportunity_review": opportunity,
+        "market_evidence": evidence,
         "validation_plan": validation_plan,
         "concept_overview": concept_overview,
         "target_user": target_user,
@@ -283,6 +299,7 @@ async def save_value_manifest(
             "value_proposition": value_proposition,
             "comparison": comparison,
             "opportunity_review": opportunity,
+            "market_evidence": evidence,
             "validation_plan": validation_plan,
             "core_jobs": core_jobs,
             "target_user": target_user,

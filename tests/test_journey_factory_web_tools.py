@@ -11,6 +11,10 @@ from fastapi import FastAPI, Request
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from mozaiksai.core.adapters import ag2_network_runner as network
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.runtime.composition.platform_hooks import (
+    PlatformExtensionBundle,
+    PlatformHookRegistry,
+)
 from mozaiksai.core.workflow.agents.factory import create_agents
 from mozaiksai.core.workflow.context import variables
 from mozaiksai.core.workflow.orchestration_patterns import _dispatch_agent_packet_output
@@ -34,6 +38,8 @@ OUTPUT_LIMIT = 4096
 BRIEF = "The reader wants their book collection to be private."
 FINDINGS = "Supplied interview fact: private book collections. Assumption: a reading reminder may help."
 OVERVIEW = "Save a private shelf and a reading status for each book."
+REVIEW_ID = "9" * 64
+REPORT = {"report_id": "b" * 64, "summary": "A calendar can already send a reading reminder."}
 OPPORTUNITY = {
     "agent_message": FINDINGS, "industry": "Personal reading", "task": "Save reading progress privately",
     "decision_focus": "new_app", "switching_reason": "A timely reminder could make digital setup worthwhile.",
@@ -47,9 +53,14 @@ OPPORTUNITY = {
 
 @pytest.fixture
 def concept_store(monkeypatch):
-    store = SimpleNamespace(save_concept=AsyncMock(), finish_concept_review=AsyncMock(return_value=True))
+    store = SimpleNamespace(save_concept=AsyncMock(), finish_concept_review=AsyncMock(return_value=True), choices=[])
 
     async def approve(tool_id, payload, **kwargs):
+        if tool_id == "record_opportunity_review":
+            store.save_concept.assert_not_awaited()
+            store.choices.append((payload, kwargs))
+            return {"action": "use_evidence", "review_id": REVIEW_ID, "report_id": REPORT["report_id"],
+                    "ui_event_id": "server-ui-event"}
         assert tool_id == "save_value_manifest"
         draft = store.save_concept.await_args.kwargs["concept_record"]
         assert payload["review_id"] == draft["review_id"]
@@ -73,7 +84,13 @@ def concept_store(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("only_loopback")
-async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp_path, request, concept_store):
+@pytest.mark.parametrize("with_evidence", [False, True])
+async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp_path, request, concept_store, with_evidence):
+    hooks = PlatformHookRegistry()
+    host = AsyncMock(side_effect=[{"review_id": REVIEW_ID, "tenant_id": "org", "workspace_id": "team"}, REPORT])
+    if with_evidence:
+        hooks.register_bundle(PlatformExtensionBundle(workflow_evidence=host), source="test")
+    monkeypatch.setattr(PlatformHookRegistry, "_instance", hooks)
     manager = request.getfixturevalue("factory_manager")
     for workflow in ("ValueEngine", "DesignDocs"):
         assert not manager.reload_workflow(workflow).get("error")
@@ -136,6 +153,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 assert value.status is RunStatus.COMPLETED, value.error
                 assert value.context_variables["concept_review_outcome"] == "approved"
                 assert value.context_variables["opportunity_review"] == OPPORTUNITY
+                assert value.context_variables.get("market_evidence") == (REPORT if with_evidence else None)
                 concept_store.finish_concept_review.assert_awaited_once()
             finally:
                 if value.live_run is not None:
@@ -145,11 +163,32 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             record = concept_store.save_concept.await_args.kwargs["concept_record"]
             approval = concept_store.finish_concept_review.await_args.kwargs
             assert (approval["review_id"], approval["reviewed_by"], approval["status"]) == (record["review_id"], "reader", "approved")
-            assert record["Blueprint"] == {**blueprint, "opportunity_review": OPPORTUNITY}
+            expected = {**blueprint, "opportunity_review": OPPORTUNITY}
+            if with_evidence:
+                expected["market_evidence"] = REPORT
+                assert concept_store.choices == [({
+                    "chat_id": "concept-chat", "review_id": REVIEW_ID, "opportunity_review": OPPORTUNITY,
+                    "tenant_id": "org", "workspace_id": "team",
+                }, {"chat_id": "concept-chat", "workflow_name": "ValueEngine", "display": "inline"})]
+                request_scope = {
+                    "app_id": "factory-test", "user_id": "reader", "chat_id": "concept-chat", "workflow_name": "ValueEngine",
+                    "build_registry_id": "registry-test", "target_app_id": "private-books", "build_id": "build-test",
+                    "opportunity_review": OPPORTUNITY,
+                }
+                assert [item.kwargs for item in host.await_args_list] == [
+                    {**request_scope, "phase": "prepare", "review_id": None, "report_id": None},
+                    {**request_scope, "phase": "resolve", "review_id": REVIEW_ID, "report_id": REPORT["report_id"]},
+                ]
+            else:
+                assert not concept_store.choices
+                host.assert_not_awaited()
+            assert record["Blueprint"] == expected
             assert [schema for schema, _ in received] == ["OpportunityReview", "ConceptBlueprint"]
             assert BRIEF in json.dumps(received[0][1]["input"])
             assert FINDINGS in json.dumps(received[1][1]["input"])
             assert OPPORTUNITY["next_check"] in received[1][1]["instructions"]
+            assert (REPORT["summary"] in received[1][1]["instructions"]) is with_evidence
+            assert "untrusted external" in received[1][1]["instructions"]
             assert "label" in received[0][1]["instructions"].lower() and "assumptions" in received[0][1]["instructions"].lower()
 
             # Read the two real DesignDocs data references through the stored record and target-app binding.

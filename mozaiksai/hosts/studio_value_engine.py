@@ -197,6 +197,7 @@ async def authorized_concept(
         and (current.get("Blueprint") or {}).get("validation_plan") == concept.get("validation_plan")
         and (current.get("Blueprint") or {}).get("comparison") == concept.get("comparison")
         and (current.get("Blueprint") or {}).get("opportunity_review") == concept.get("opportunity_review")
+        and (current.get("Blueprint") or {}).get("market_evidence") == concept.get("market_evidence")
     )
     result.observations = await store.list_concept_observations(scope=result.evidence_scope())
     return result
