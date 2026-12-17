@@ -1,11 +1,12 @@
 """
-requirements_scanner — scan generated Python files for third-party imports.
+requirements_scanner — render a generated app's requirements.txt.
 
 Called by generate_and_download.py after the full files_map is assembled.
-Uses stdlib ast only — no extra dependencies.
-
-Output is written to requirements.txt in the bundle if the agents did not
-already produce one.
+Third-party packages come from the generated Python imports (stdlib ast only).
+The Mozaiks runtime line is code-owned: the caller passes the exact runtime
+requirement (or the refusal when the runtime revision was refused), and any
+runtime line an agent or a compilation plan wrote is replaced by it, keeping
+the extras that line asked for.
 """
 
 from __future__ import annotations
@@ -13,7 +14,14 @@ from __future__ import annotations
 import ast
 import sys
 
-from mozaiksai.version import __version__
+from mozaiksai.source_revision import (
+    UNPINNED_RUNTIME_PREFIX,
+    RuntimeRevisionRefused,
+    is_runtime_package_requirement_line,
+    is_runtime_requirement_line,
+    runtime_requirement_extras,
+    unpinned_runtime_comment,
+)
 
 # sys.stdlib_module_names is Python 3.10+; fall back to a curated set.
 try:
@@ -29,9 +37,11 @@ except AttributeError:
         "unittest", "urllib", "uuid", "warnings", "weakref", "zipfile",
     })
 
-# Packages installed by the mozaiks framework itself — no need to re-declare.
+# Packages installed by the mozaiks framework itself — no need to re-declare,
+# and never a package index name (a requirement of that name could replace
+# Mozaiks files).
 _FRAMEWORK_ROOTS: frozenset[str] = frozenset({
-    "mozaiksai", "ag2", "factory_app", "workflows",
+    "mozaiksai", "mozaiks_cli", "factory_app", "mozaiks_chat_ui", "web_shell", "logs", "ag2", "workflows",
 })
 
 # Import name → PyPI package name when they differ.
@@ -91,7 +101,7 @@ def _extract_top_level_imports(source: str) -> set[str]:
     return names
 
 
-def scan_requirements(files_map: dict[str, str]) -> str:
+def scan_requirements(files_map: dict[str, str], *, runtime_requirement: str | None) -> str:
     """
     Scan every .py file in files_map and return requirements.txt content.
 
@@ -103,7 +113,7 @@ def scan_requirements(files_map: dict[str, str]) -> str:
     - names starting with _ (private / test artifacts)
 
     Applies known import-name → PyPI-name mappings and sorts alphabetically.
-    Always includes the version of Mozaiks running the generator.
+    ``runtime_requirement``, the exact Mozaiks runtime line, comes first when given.
     """
     packages: set[str] = set()
     local_roots: set[str] = set()
@@ -136,12 +146,56 @@ def scan_requirements(files_map: dict[str, str]) -> str:
                 continue
             packages.add(_IMPORT_TO_PYPI.get(raw, raw))
 
-    # mozaiks is always required — it's the runtime that loads and serves the app bundle.
+    # The runtime line is owned by the caller, never inferred from an import.
     packages.discard("mozaiks")
     extras = sorted(packages, key=str.lower)
-    lines = [f"mozaiks=={__version__}", *extras]
-    return "\n".join(lines) + "\n"
+    lines = [*([runtime_requirement] if runtime_requirement else []), *extras]
+    return "\n".join(lines) + "\n" if lines else ""
 
 
-__all__ = ["scan_requirements"]
+def _with_extras(requirement: str, extras: list[str]) -> str:
+    """``requirement`` (``mozaiks @ <archive>``) asking also for ``extras``."""
+    name, separator, location = requirement.partition(" @ ")
+    merged = sorted(set(runtime_requirement_extras(requirement)) | set(extras))
+    if not merged or not separator:
+        return requirement
+    return f"{name.split('[', 1)[0].strip()}[{','.join(merged)}]{separator}{location}"
+
+
+def render_requirements(
+    files_map: dict[str, str], *, runtime_requirement: str | None,
+    unpinned: RuntimeRevisionRefused | None = None,
+) -> str:
+    """Return the bundle's requirements.txt with exactly the code-owned runtime line.
+
+    An existing requirements.txt (from a compilation plan or an agent) keeps its
+    lines except any that install the Mozaiks runtime or name a package that is
+    part of Mozaiks itself, such as ``mozaiksai`` (the runtime line installs
+    those); otherwise the generated imports are scanned. ``runtime_requirement`` is prepended when given, with
+    any extras (such as ``[azure]``) the replaced runtime lines asked for. When
+    the runtime was refused, ``unpinned`` is recorded as the first line, a
+    comment that names the refusal for anyone who opens the folder.
+    """
+    existing = files_map.get("requirements.txt")
+    if isinstance(existing, str):
+        lines = [line for line in existing.splitlines() if not line.strip().startswith(UNPINNED_RUNTIME_PREFIX.strip())]
+        extras = sorted({extra for line in lines for extra in runtime_requirement_extras(line)})
+        kept = [
+            line for line in lines
+            if not is_runtime_requirement_line(line) and not is_runtime_package_requirement_line(line)
+        ]
+        while kept and not kept[-1].strip():
+            kept.pop()
+        if runtime_requirement:
+            runtime_requirement = _with_extras(runtime_requirement, extras)
+        rendered = [*([runtime_requirement] if runtime_requirement else []), *kept]
+        text = "\n".join(rendered) + "\n" if rendered else ""
+    else:
+        text = scan_requirements(files_map, runtime_requirement=runtime_requirement)
+    if unpinned is not None and not runtime_requirement:
+        text = unpinned_runtime_comment(unpinned) + "\n" + text
+    return text
+
+
+__all__ = ["render_requirements", "scan_requirements"]
 

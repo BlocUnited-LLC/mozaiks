@@ -22,7 +22,7 @@ from factory_app.workflows.AppGenerator.tools.deployment_contract import (
     generate_deployment_artifacts,
 )
 from factory_app.workflows.AppGenerator.tools.requirements_scanner import scan_requirements
-from mozaiksai.version import __version__
+from mozaiksai.source_revision import is_runtime_requirement_line, runtime_requirement
 from tests.test_continuous_deterministic_materialization import _write_bundle
 from tests.test_materialized_bundle_production_runtime import _assemble_from_payload
 
@@ -71,26 +71,30 @@ async def test_materialized_generated_app_image_boots_and_serves_runtime(
         pytest.skip("set MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE=1 for the Docker smoke")
 
     files, _ = await _assemble_from_payload()
+    # A pushed commit makes the image install the real archive pin generated
+    # apps ship; otherwise a wheel of this checkout is served locally instead.
+    runtime_pin = os.environ.get("MOZAIKS_GENERATED_APP_RUNTIME_PIN", "").strip()
     repo_root = Path(__file__).parents[1]
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "--no-build-isolation",
-            "--wheel-dir",
-            str(wheel_dir),
-            str(repo_root),
-        ],
-        check=True,
-        cwd=repo_root,
-    )
+    if not runtime_pin:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "wheel",
+                "--no-deps",
+                "--no-build-isolation",
+                "--wheel-dir",
+                str(wheel_dir),
+                str(repo_root),
+            ],
+            check=True,
+            cwd=repo_root,
+        )
     wheels = list(wheel_dir.glob("mozaiks-*.whl"))
-    assert len(wheels) == 1
+    assert len(wheels) == (0 if runtime_pin else 1)
 
     package_port = _free_port()
     handler = partial(_QuietFileHandler, directory=str(wheel_dir))
@@ -109,10 +113,12 @@ async def test_materialized_generated_app_image_boots_and_serves_runtime(
     )
     logs = ""
     try:
-        requirements = scan_requirements(files).splitlines()
-        requirements[requirements.index(f"mozaiks=={__version__}")] = (
-            f"http://host.docker.internal:{package_port}/{wheels[0].name}"
-        )
+        requirements = scan_requirements(
+            files, runtime_requirement=runtime_requirement(runtime_pin or "0" * 40),
+        ).splitlines()
+        if not runtime_pin:
+            runtime_line, = (index for index, line in enumerate(requirements) if is_runtime_requirement_line(line))
+            requirements[runtime_line] = f"http://host.docker.internal:{package_port}/{wheels[0].name}"
         files["requirements.txt"] = "\n".join(requirements) + "\n"
         deployment = generate_deployment_artifacts(
             app_id="deterministic-reports",
