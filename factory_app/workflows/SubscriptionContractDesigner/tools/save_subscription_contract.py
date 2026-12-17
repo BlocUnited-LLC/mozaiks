@@ -712,8 +712,6 @@ async def save_subscription_contract(
     binding = require_build_binding(context_variables)
     app_id = binding.target_app_id
     chat_id = _cv_get(context_variables, "chat_id")
-    user_id = _cv_get(context_variables, "user_id")
-    build_mode = "revision" if binding.phase == "refinement" else "genesis"
     workflow_name = _cv_get(context_variables, "workflow_name") or "SubscriptionContractDesigner"
 
     if not app_id:
@@ -851,9 +849,40 @@ async def save_subscription_contract(
                 )
             review_status = "confirmed"
 
+    return await _save_contract(
+        context_variables,
+        normalized,
+        design_context=design_context,
+        review_status=review_status,
+        review_response=review_response,
+        clear_review_response=autonomous_no_contract,
+        clear_included_usage_baseline=included_usage_baseline is not None,
+    )
+
+
+async def _save_contract(
+    context_variables: Any,
+    normalized: dict[str, Any],
+    *,
+    design_context: Mapping[str, Any],
+    review_status: str,
+    review_response: dict[str, Any] | None,
+    clear_review_response: bool,
+    clear_included_usage_baseline: bool,
+) -> dict[str, Any]:
+    """Record a decided contract and publish it to the run's context."""
+    from factory_app.workflows._shared.platform.build_target import require_build_binding
+
+    binding = require_build_binding(context_variables)
+    app_id = binding.target_app_id
+    chat_id = _cv_get(context_variables, "chat_id")
+    user_id = _cv_get(context_variables, "user_id")
+    build_mode = "revision" if binding.phase == "refinement" else "genesis"
+    workflow_name = _cv_get(context_variables, "workflow_name") or "SubscriptionContractDesigner"
+
     normalized["review_status"] = review_status
     normalized["user_confirmed"] = review_status == "confirmed"
-    if autonomous_no_contract:
+    if clear_review_response:
         normalized.pop("review_response", None)
     if review_response:
         normalized["review_response"] = review_response
@@ -912,12 +941,12 @@ async def save_subscription_contract(
         logger.warning("[SubscriptionContractDesigner] Artifact persistence failed: %s", exc)
         raise
 
-    if included_usage_baseline is not None:
+    if clear_included_usage_baseline:
         _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
     _cv_set(context_variables, "subscription_contract", normalized)
     _cv_set(context_variables, "subscription_contract_files", normalized.get("code_files") or [])
     _cv_set(context_variables, "subscription_contract_review_status", review_status)
-    if review_response or autonomous_no_contract:
+    if review_response or clear_review_response:
         _cv_set(context_variables, "subscription_contract_review_response", review_response)
 
     return {
@@ -930,8 +959,122 @@ async def save_subscription_contract(
     }
 
 
+NOT_MONETIZED = "not_monetized"
+_SUBSCRIPTION_REVISION_SEQUENCES = frozenset({"subscription_patch", "subscription_revision"})
+
+
+def _monetization_requested(context_variables: Any) -> bool:
+    """The operator switch (MONETIZATION_ENABLED), or the owner's Build with monetization choice in Studio."""
+    if _cv_get(context_variables, "monetization_enabled") is True:
+        return True
+    options = _cv_get(context_variables, "builder_options")
+    if not isinstance(options, Mapping):
+        return False
+    monetization = options.get("monetization")
+    if isinstance(monetization, Mapping) and monetization.get("enabled") is True:
+        return True
+    capabilities = options.get("provider_backed_capabilities")
+    return isinstance(capabilities, (list, tuple)) and any(
+        isinstance(item, Mapping) and item.get("intent_id") == "monetization" for item in capabilities
+    )
+
+
+def _change_request_present(context_variables: Any) -> bool:
+    """Whether someone asked this run for a change. Only the agent reads what was asked."""
+    request = _cv_get(context_variables, "refinement_request")
+    if isinstance(request, str) and request.strip():
+        return True
+    if _cv_get(context_variables, "workflow_sequence") in _SUBSCRIPTION_REVISION_SEQUENCES:
+        return True
+    meta = _cv_get(context_variables, "refinement_request_meta")
+    return isinstance(meta, Mapping) and meta.get("build_family") == "subscription_contract"
+
+
+def _unsold_output(context_variables: Any) -> dict[str, Any]:
+    """Today's no-contract decision, stated by code because monetization is off for this build."""
+    from factory_app.workflows._shared.platform.build_target import require_build_binding
+
+    app_id = require_build_binding(context_variables).target_app_id
+    blueprint = _cv_get(context_variables, "concept_blueprint")
+    app_name = blueprint.get("app_name") if isinstance(blueprint, dict) else None
+    return {
+        "contract_required": False,
+        "rationale": "Monetization is off for this build, so it needs no subscription plans, token wallets or metering.",
+        "plan_design_rationale": [],
+        "app_id": app_id,
+        # The review card falls back to the app id the same way.
+        "app_name": app_name.strip() if isinstance(app_name, str) and app_name.strip() else app_id,
+        "subscription_config_file": None,
+        "metering_declarations": [],
+        "page_surface_requirements": [],
+        "app_generator_instructions": [],
+        "validation_notes": [],
+        "forbidden_outputs": [],
+    }
+
+
+async def _selected_app_contract_sells(context_variables: Any) -> bool:
+    """Whether a selected app's saved contract sells, or cannot be shown not to."""
+    from factory_app.workflows._shared.export_inputs import load_pinned_input_record
+    from factory_app.workflows._shared.platform.build_target import require_build_binding
+    from factory_app.workflows._shared.revision_app_source import app_contract_source_inputs
+    from mozaiksai.core.artifacts import get_artifact_store
+    from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
+
+    app_inputs = await app_contract_source_inputs(context_variables)
+    record_id = (app_inputs or {}).get("subscription_contract")
+    if not record_id:
+        return False
+    try:
+        record = await load_pinned_input_record(
+            artifact_store=get_artifact_store(), family="subscription_contract", record_id=record_id,
+            app_id=require_build_binding(context_variables).target_app_id,
+            user_id=_cv_get(context_variables, "user_id"),
+        )
+        return verified_summary_payload(record).get("contract_required") is not False
+    except Exception as exc:
+        logger.info("SUBSCRIPTION_ENTRY_SELECTED_CONTRACT_UNVERIFIED record=%s: %s", record_id, exc)
+        return True
+
+
+async def subscription_entry_outcome(
+    context_variables: Annotated[Any | None, "Runtime context"] = None,
+) -> str | None:
+    """Record today's no-contract outcome from code when monetization is off for the build.
+
+    Returns None, so the designer agent runs as before, when the operator switch
+    or the owner's Build with monetization choice is on, when the run carries a
+    change request, when a saved subscription is being revised, or when the
+    selected app's saved contract sells or cannot be verified. When in doubt it
+    keeps the agent.
+    """
+    from factory_app.workflows._shared.subscription_revision import subscription_revision_baseline
+
+    if _monetization_requested(context_variables) or _change_request_present(context_variables):
+        return None
+    if subscription_revision_baseline(context_variables) is not None:
+        return None
+    design_context = await subscription_design_context(context_variables)
+    if await _selected_app_contract_sells(context_variables):
+        return None
+    normalized = normalize_subscription_contract(_unsold_output(context_variables), design_context)
+    # The record is written before the outcome is returned: a missing record fails the run.
+    await _save_contract(
+        context_variables,
+        normalized,
+        design_context=design_context,
+        review_status="not_required",
+        review_response=None,
+        clear_review_response=True,
+        clear_included_usage_baseline=False,
+    )
+    return NOT_MONETIZED
+
+
 __all__ = [
+    "NOT_MONETIZED",
     "_build_review_payload",
     "normalize_subscription_contract",
     "save_subscription_contract",
+    "subscription_entry_outcome",
 ]
