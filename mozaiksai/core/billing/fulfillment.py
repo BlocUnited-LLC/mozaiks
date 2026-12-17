@@ -1145,16 +1145,24 @@ class BillingFulfillmentService:
             if command.product_id is not None:
                 return None, "unknown_product"
             plans = tuple(config.plans)
-            if (self._managed_app_id and _managed_revision(command)
-                    and "granted_capabilities" in command.model_fields_set):
-                if command.app_id != self._managed_app_id:
-                    return None, "wrong_subscription_app"
+            installed = next((p for p in plans if p.plan_id == command.plan_id), None)
+            purchase = bool(self._managed_app_id and _managed_revision(command)
+                            and "granted_capabilities" in command.model_fields_set)
+            if purchase and command.app_id != self._managed_app_id:
+                return None, "wrong_subscription_app"
+            if purchase or installed is None:
                 # A purchase (including grandfathered terms) may differ from
                 # both the installed seed and the catalog now on sale. Permit
                 # exactly the feature moves available to the plan editor.
                 editable = _mutable_catalog_features(config.model_dump(mode="json"))
-                if editable:
-                    installed = next((p for p in plans if p.plan_id == command.plan_id), None)
+                if editable and command.event_type == "subscription_cancelled":
+                    if config.assignment_store and command.status in config.assignment_store.active_statuses:
+                        return None, "invalid_subscription_status"
+                elif editable:
+                    # Do not fall through to the general v1 custom snapshot
+                    # path for a plan added after the app was generated.
+                    if not purchase:
+                        return None, "unknown_plan"
                     before = set(installed.capabilities) if installed else set()
                     if (before ^ set(command.granted_capabilities)) - editable:
                         return None, "invalid_subscription_features"
@@ -1165,6 +1173,17 @@ class BillingFulfillmentService:
                             p.model_copy(update={"capabilities": command.granted_capabilities}) if p is installed else p
                             for p in plans
                         )
+                    else:
+                        if command.token_allowances or command.usage_limits:
+                            return None, "invalid_subscription_features"
+                        try:
+                            added = PlanDef(
+                                plan_id=command.plan_id or "", label=command.plan_label or command.plan_id or "",
+                                capabilities=command.granted_capabilities,
+                            )
+                        except ValueError:
+                            return None, "invalid_subscription_features"
+                        plans = (*plans, added)
             return _SubscriptionTarget(
                 product_id=None,
                 assignment_store=config.assignment_store,

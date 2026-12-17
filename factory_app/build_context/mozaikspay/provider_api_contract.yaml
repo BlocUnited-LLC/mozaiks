@@ -84,6 +84,7 @@ endpoints:
   - id: subscription_review
     method: POST
     path: /api/mozaikspay/v1/subscription/review
+    required_headers: [X-Mozaiks-Subscriber-Proof]
     description: Read only the authenticated subscriber's pending changes and eligible alternatives.
     request_body:
       user_id: { type: string, required: true }
@@ -101,6 +102,7 @@ endpoints:
   - id: subscription_decision
     method: POST
     path: /api/mozaikspay/v1/subscription/decision
+    required_headers: [X-Mozaiks-Subscriber-Proof]
     description: Recheck the authenticated subscriber, affected subscription, revision and eligible terms before a confirmed action.
     request_body:
       user_id: { type: string, required: true }

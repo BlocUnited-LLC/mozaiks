@@ -342,9 +342,16 @@ class MozaiksPayClient:
             payload.update(action=decision["action"], version=decision["version"])
             if decision["action"] == "switch":
                 payload["plan_id"] = decision["plan_id"]
+        from mozaiksai.core.billing.subscriber_authority import deployment_subscriber_proof
+
+        try:
+            proof = deployment_subscriber_proof(app_id=self._app_id or "", operation=endpoint, payload=payload)
+        except ValueError:
+            raise MozaiksPayConfigurationError("Subscription review requires a managed deployment.") from None
         return await self._request(
             "POST", f"{settings.api_base.rstrip('/')}{_PROVIDER_API_PREFIX}/subscription/{endpoint}",
             json=payload, settings=settings, provider_auth=True, retries=0 if decision else _MAX_RETRIES,
+            subscriber_proof=proof,
         )
 
     async def subscription_catalog(self) -> dict[str, Any] | None:
@@ -407,12 +414,15 @@ class MozaiksPayClient:
         settings: MozaiksPayConnectorSettings,
         provider_auth: bool,
         retries: int = _MAX_RETRIES,
+        subscriber_proof: str | None = None,
     ) -> dict[str, Any]:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "X-MozaiksPay-Contract-Version": _CONTRACT_VERSION,
         }
         provider_credential = settings.api_key or settings.client_secret
+        if subscriber_proof:
+            headers["X-Mozaiks-Subscriber-Proof"] = subscriber_proof
         if provider_auth and provider_credential:
             if not settings.api_key and settings.client_id:
                 headers["X-MozaiksPay-Client-Id"] = settings.client_id

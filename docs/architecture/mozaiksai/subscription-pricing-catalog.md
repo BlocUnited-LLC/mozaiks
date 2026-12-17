@@ -253,10 +253,12 @@ module helper and billing facade together. No offer is created for a free app.
 For a managed v1 plan, a revision delivered with the deployment credential
 for the loaded app can carry the purchased feature list, including an empty
 list. Only features in the editable inventory may differ from an installed
-plan. The assignment stores those grants so reusing a plan ID for new sales
+plan. New generated plan IDs require an explicit, verified list and cannot
+introduce usage limits or token allowances. The assignment stores those grants so reusing a plan ID for new sales
 preserves a previous customer's terms. A receipt without a list uses the
 installed grants. An ordinary billing administrator cannot assert a managed
-revision by filling in the same fields.
+revision by filling in the same fields. When a generated subscription ends,
+the current default plan determines which shared features remain available.
 
 ## Boundary
 

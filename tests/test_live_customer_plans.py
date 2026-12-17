@@ -144,11 +144,7 @@ async def test_same_bundle_module_http_before_and_after_publish_and_rollback(ter
     assert terms["seed"].plans[0].capabilities == [FEATURE]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("initial_access", [False, True])
-async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
-    terms, runtime, monkeypatch, initial_access,
-):
+def _purchase_runtime(terms, runtime, monkeypatch, *, initial_access):
     seed = terms["seed"].model_dump()
     seed["assignment_store"] = {"data_alias": "billing.subscriptions", "user_id_field": "user_id"}
     seed["plans"][1]["capabilities"] = [FEATURE] if initial_access else []
@@ -195,6 +191,15 @@ async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
         assert response.status_code == 200 or http._refused(response)
         return response.status_code == 200
 
+    return editor, deliver, access
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_access", [False, True])
+async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
+    terms, runtime, monkeypatch, initial_access,
+):
+    editor, deliver, access = _purchase_runtime(terms, runtime, monkeypatch, initial_access=initial_access)
     plans = (await editor.read())["live"]
     original = plans[1]["capabilities"]
     assert deliver("prior", granted_capabilities=original) == "applied"
@@ -205,9 +210,9 @@ async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
     assert deliver("new", granted_capabilities=purchased) == "replayed"
     assert access("new") is not initial_access
     assert access("prior") is initial_access
-    assert deliver("legacy") == "applied"
-    assert deliver("legacy", granted_capabilities=[]) == "conflict"
-    assert access("legacy") is initial_access
+    assert deliver("omitted-grants") == "applied"
+    assert deliver("omitted-grants", granted_capabilities=[]) == "conflict"
+    assert access("omitted-grants") is initial_access
     assert deliver("admin-issued", headers=runtime.token("operator", roles=["admin"]),
                    granted_capabilities=purchased) == "applied"
     assert access("admin-issued") is initial_access
@@ -215,6 +220,40 @@ async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
     assert deliver("protected", granted_capabilities=["admin.manage"]) == "invalid_subscription_features"
     assert deliver("other", app_id="other", granted_capabilities=purchased) == "wrong_subscription_app"
     assert terms["seed"].plans[1].capabilities == original
+
+
+@pytest.mark.asyncio
+async def test_added_plan_receipts_require_a_verified_purchase_and_only_editable_features(
+    terms, runtime, monkeypatch,
+):
+    editor, deliver, access = _purchase_runtime(terms, runtime, monkeypatch, initial_access=True)
+    plans = (await editor.read())["live"]
+    plans[0]["capabilities"] = []
+    plans.append({**plans[1], "plan_id": "annual", "label": "Annual",
+                  "price": {"amount_cents": 6000, "interval": "year"}})
+    await _request(editor, "save", plans=plans)
+    assert (await _publish(editor))["revision"] == 1
+    purchase = {"plan_id": "annual", "granted_capabilities": [FEATURE]}
+    assert deliver("buyer", **purchase) == "applied"
+    assert access("buyer")
+    assert deliver("buyer", **purchase) == "replayed"
+    assert deliver("no-features", plan_id="annual", granted_capabilities=[]) == "applied"
+    assert not access("no-features")
+    assert deliver("missing", plan_id="annual", plan_label="Annual") == "unknown_plan"
+    admin = runtime.token("operator", roles=["admin"])
+    assert deliver("admin-issued", headers=admin, **purchase) == "unknown_plan"
+    assert deliver("manual", headers=admin, source="manual", **purchase) == "unknown_plan"
+    assert deliver("unversioned", subject_revision=None, **purchase) == "unknown_plan"
+    assert deliver("other", app_id="other", **purchase) == "wrong_subscription_app"
+    assert deliver("protected", plan_id="annual", granted_capabilities=["admin.manage"]) == "invalid_subscription_features"
+    assert deliver("tokens", token_allowances=[{"amount": 1}], **purchase) == "invalid_subscription_features"
+    assert deliver("limits", usage_limits=[{"meter_id": "reports"}], **purchase) == "invalid_subscription_features"
+    assert deliver("bad-id", plan_id="!", granted_capabilities=[FEATURE]) == "invalid_subscription_features"
+    assert deliver("active-cancel", headers=admin, event_type="subscription_cancelled",
+                   status="active", **purchase) == "invalid_subscription_status"
+    assert deliver("cancel", plan_id="annual", event_type="subscription_cancelled") == "applied"
+    for user in ("missing", "admin-issued", "manual", "unversioned", "other", "protected", "tokens", "limits"):
+        assert not access(user)
 
 
 @pytest.mark.asyncio

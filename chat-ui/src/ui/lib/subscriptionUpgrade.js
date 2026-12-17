@@ -109,10 +109,10 @@ export async function routeDigest(href) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function saveCheckout(attempt, digest) {
+export function saveCheckout(attempt, digest, managing = false) {
   const { moduleName, actionName, scopeKey, scope, capabilityId, resumeKey } = attempt;
   const pending = { moduleName, actionName, scopeKey, scope, capabilityId, resumeKey,
-    digest, id: crypto.randomUUID(), expires: Date.now() + 30 * 60 * 1000,
+    digest, ...(managing ? { managing: true } : {}), id: crypto.randomUUID(), expires: Date.now() + 30 * 60 * 1000,
     scroll: [window.scrollX, window.scrollY], focus: attempt.trigger?.id || null };
   sessionStorage.setItem(BOOKMARK, JSON.stringify(pending));
   return pending;

@@ -52,7 +52,7 @@ export function SubscriptionUpgrade() {
     const attempt = active.current;
     if (!attempt) return;
     attempt.controller.abort();
-    if (forget) clearBookmark(attempt.id);
+    if (forget || attempt.managing) clearBookmark(attempt.id);
     active.current = null;
     setView(null);
     requestAnimationFrame(() => restorePosition(attempt));
@@ -100,6 +100,7 @@ export function SubscriptionUpgrade() {
         }
         attempt.id = pending.id;
         attempt.expires = pending.expires;
+        attempt.managing = pending.managing;
       }
       if (granted) {
         resume(attempt);
@@ -205,7 +206,9 @@ export function SubscriptionUpgrade() {
     if (!attempt || !current(attempt) || attempt.busy || attempt.id || plan.disabled) return;
     const tab = window.open('about:blank', '_blank');
     if (!tab) {
-      setView({ review: plan, message: 'Allow a new checkout tab, then try again.' });
+      setView(plan.resumeOnManage
+        ? { waiting: true, message: 'Allow a new billing tab, then check access again.' }
+        : { review: plan, message: 'Allow a new checkout tab, then try again.' });
       return;
     }
     tab.opener = null;
@@ -222,14 +225,23 @@ export function SubscriptionUpgrade() {
         resume(attempt);
         return;
       }
-      if (!plans.some(option => option.quote === plan.quote && !option.disabled)) {
+      if (!plans.some(option => option.quote === plan.quote && !option.disabled &&
+        option.managePath === plan.managePath && option.resumeOnManage === plan.resumeOnManage)) {
         tab.close();
         setView({ plans, message: 'These options changed. Review the current plans before continuing.' });
         return;
       }
-      const pending = saveCheckout(attempt, digest);
+      const managing = plan.resumeOnManage === true && !!plan.managePath;
+      const destination = managing ? new URL(plan.managePath, window.location.origin) : null;
+      if (destination && destination.origin !== window.location.origin) throw new Error();
+      const pending = saveCheckout(attempt, digest, managing);
       Object.assign(attempt, pending);
       setCheckoutId(pending.id);
+      if (destination) {
+        setView({ waiting: true, message: 'Review your plan in the billing tab. Your work stays here.' });
+        tab.location.replace(destination.href);
+        return;
+      }
       setView({ waiting: true, message: 'Complete checkout in the new tab. Your work stays here.' });
       const result = await adapter.checkout(attempt, plan, returnUrls(pending.id), tab);
       if (!current(attempt) || result?.success === false || !result?.checkout_url) throw new Error();
@@ -276,7 +288,8 @@ export function SubscriptionUpgrade() {
         </div>
       ) : (
         <PricingCatalog plans={view.plans || []} onPlanAction={selected => {
-          if (selected.managePath) window.open(selected.managePath, '_blank', 'noopener,noreferrer');
+          if (selected.managePath && selected.resumeOnManage) void checkout(selected);
+          else if (selected.managePath) window.open(selected.managePath, '_blank', 'noopener,noreferrer');
           else setView({ review: selected });
         }} />
       )}

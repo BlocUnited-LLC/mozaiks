@@ -123,6 +123,14 @@ The generated client authenticates with a MozaiksPay API key when configured, or
 with the compatibility client-credentials headers described in
 `provider_api_contract.yaml`.
 
+For subscription review and decisions the generated billing service also
+signs the exact request with the active deployment key. It derives user,
+tenant and workspace from the authenticated session. The receiver verifies
+`X-Mozaiks-Subscriber-Proof` against the registered app, operation, payload
+and a 90-second clock window. Only the proof crosses the network. Merchant
+credentials alone cannot authorize a subscriber decision. The review
+version and recorded decision still control retries and duplicate effects.
+
 Runtime usage status is read from the app runtime through `MOZAIKS_APP_URL`; it
 is not a hosted-provider ledger API.
 

@@ -146,7 +146,10 @@ class ConfiguredEntitlementAdapter:
             # the shared executor or expose one app's plan to another request.
             return await ConfiguredEntitlementAdapter(
                 config=current, collection_resolver=self._collection_resolver,
-            ).check(capability_id, app_id=app_id, user_id=user_id, tenant_id=tenant_id, workspace_id=workspace_id)
+            )._check_single_plan(
+                capability_id, app_id=app_id, user_id=user_id, tenant_id=tenant_id,
+                workspace_id=workspace_id, live_feature=True,
+            )
 
         # v2: multi-product — union capabilities across all products
         if self._config.products:
@@ -166,7 +169,17 @@ class ConfiguredEntitlementAdapter:
                     best_expires_at = result.expires_at
             return EntitlementResult(granted=False, reason=best_reason, expires_at=best_expires_at)
 
-        # v1: single assignment store (existing logic preserved exactly)
+        return await self._check_single_plan(
+            capability_id, app_id=app_id, user_id=user_id, tenant_id=tenant_id,
+            workspace_id=workspace_id, live_feature=False,
+        )
+
+    async def _check_single_plan(
+        self, capability_id: str, *, app_id: str, user_id: str | None,
+        tenant_id: str | None, workspace_id: str | None, live_feature: bool,
+    ) -> EntitlementResult:
+        if self._config is None:
+            return EntitlementResult(granted=False, reason="not_configured")
         store = self._config.assignment_store
         if store is None:
             return self._check_default_plan(capability_id)
@@ -184,6 +197,10 @@ class ConfiguredEntitlementAdapter:
 
             status = str(_field_value(record, store.status_field, "") or "").strip().lower()
             if status not in {s.lower() for s in store.active_statuses}:
+                # A former subscriber keeps features in the current default
+                # plan. Unknown and delinquent states still fail closed.
+                if live_feature and status in {"cancelled", "canceled", "expired"}:
+                    return self._check_default_plan(capability_id)
                 return EntitlementResult(
                     granted=False,
                     reason="inactive_subscription" if status else "subscription_status_missing",
@@ -193,6 +210,8 @@ class ConfiguredEntitlementAdapter:
             expires_at = self._expires_at(record, store)
             parsed_expiry = _parse_datetime(expires_at)
             if parsed_expiry is not None and parsed_expiry <= datetime.now(UTC):
+                if live_feature:
+                    return self._check_default_plan(capability_id)
                 return EntitlementResult(granted=False, reason="expired", expires_at=expires_at)
 
             capabilities = self._capabilities_for_record(record, store)

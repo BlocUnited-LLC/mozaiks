@@ -102,9 +102,6 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
         {benefit && <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{benefit}</p>}
       </header>
 
-      <div className="px-5">
-        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} marketEvidence={blueprint?.market_evidence} />
-      </div>
       {onResponse && payload.review_id && reviewActions.length > 0 && (
         <section aria-label="Concept review" className="space-y-3 px-5 pt-4">
           {submitted ? <p role="status" className="text-sm text-muted-foreground">
@@ -138,6 +135,10 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
           )}
         </section>
       )}
+
+      <div className="px-5">
+        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} marketEvidence={blueprint?.market_evidence} />
+      </div>
 
       <section aria-label="Core features" className="space-y-2 px-5 py-5">
         <h3 className="font-sans text-sm font-medium">Core features</h3>

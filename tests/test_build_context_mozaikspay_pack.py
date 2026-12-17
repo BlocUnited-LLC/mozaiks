@@ -319,6 +319,9 @@ async def test_list_plans_publishes_only_normalized_recurring_prices_and_display
 
 @pytest.mark.asyncio
 async def test_renewal_review_rechecks_scope_version_and_options_before_one_decision(tmp_path, monkeypatch):
+    from mozaiksai.core.billing.subscriber_authority import verify_subscriber_proof
+
+    monkeypatch.setenv("INTERNAL_API_KEY", "fixture-only")
     app = copytree(TEMPLATES, tmp_path / "app")
     monkeypatch.setenv("PLATFORM_PATH", str(app))
     monkeypatch.syspath_prepend(str(app))
@@ -326,7 +329,7 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     from services.integrations.mozaikspay_client import MozaiksPayClient, MozaiksPayHTTPError
 
     handler = billing.handler
-    handler._service._mozaikspay_client = MozaiksPayClient(api_base="https://billing.invalid", api_key="test")
+    handler._service._mozaikspay_client = MozaiksPayClient(api_base="https://billing.invalid", api_key="test", app_id="example")
     ctx = SimpleNamespace(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
     key = "b" * 64
     date = "2027-02-28T16:30:00+00:00"
@@ -348,8 +351,13 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
         assert headers["Authorization"] == "Bearer test"
         assert {field: json[field] for field in vars(ctx)} == vars(ctx)
         if url.endswith("/checkout-session"):
+            assert "X-Mozaiks-Subscriber-Proof" not in headers
             decisions.append(json)
             raise httpx.ReadTimeout("uncertain")
+        assert verify_subscriber_proof(
+            headers["X-Mozaiks-Subscriber-Proof"], key="fixture-only", app_id="example",
+            operation=url.rsplit("/", 1)[1], payload=json,
+        )
         if url.endswith("/decision"):
             decisions.append(json)
             if json["action"] == "cancel":
