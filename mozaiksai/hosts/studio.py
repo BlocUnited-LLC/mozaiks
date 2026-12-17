@@ -216,6 +216,7 @@ from mozaiksai.core.workflow.generator_support.connector_service import (
     save_connector,
 )
 from mozaiksai.hosts import platform as platform_app
+from mozaiksai.hosts import studio_value_peers as peers
 from mozaiksai.hosts.bootstrap import register_repo_host_bootstrap
 from mozaiksai.hosts.platform import (
     build_shell_config,
@@ -1361,6 +1362,10 @@ def _dashboard_host_scope(principal: UserPrincipal) -> tuple[str, str]:
 async def _get_owned_dashboard_app_record(principal: UserPrincipal, dashboard_app_id: str) -> dict[str, Any]:
     """Authorize the dashboard selection before using its Factory target for reads or writes."""
     host_app_id, user_id = _dashboard_host_scope(principal)
+    return await _dashboard_record_for_owner(host_app_id, user_id, dashboard_app_id)
+
+
+async def _dashboard_record_for_owner(host_app_id: str, user_id: str, dashboard_app_id: str) -> dict[str, Any]:
     bindings_for = getattr(app.state, "list_studio_app_bindings", None)
     unavailable = HTTPException(status_code=404, detail="Dashboard app not found")
     if bindings_for is None:
@@ -2592,6 +2597,12 @@ async def resolve_value_engine_concept(
 ) -> ValueEngineConcept:
     """Shared authority for an exact saved proposal and its original conversation."""
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    return await _bound_value_concept(record, dashboard_app_id, artifact_version_id)
+
+
+async def _bound_value_concept(
+    record: dict[str, Any], dashboard_app_id: str, artifact_version_id: str,
+) -> ValueEngineConcept:
     version = await _project_document_version(record, artifact_version_id)
     source = await _get_app_registry_service().repo.get_owned_document_session(
         app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=version.source_chat_id,
@@ -2600,6 +2611,50 @@ async def resolve_value_engine_concept(
         record=record, version=version, dashboard_app_id=dashboard_app_id,
         source=source, binding=_document_session_binding(source, record),
     )
+
+
+async def _invited_concept(scope: dict[str, str], artifact_version_id: str) -> ValueEngineConcept:
+    # Only the server-issued invitation can supply the owner, target and revision.
+    record = await _dashboard_record_for_owner(
+        scope["host_app_id"], scope["owner_user_id"], scope["dashboard_app_id"],
+    )
+    return await _bound_value_concept(record, scope["dashboard_app_id"], artifact_version_id)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites")
+async def issue_peer_invitation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: peers.Question, response: Response,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str]:
+    peers.signed_in(principal)
+    concept = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    response.headers["Cache-Control"] = "no-store"
+    return await peers.issue(concept, request)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites/revoke")
+async def revoke_peer_invitation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: peers.Invitation,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, bool]:
+    peers.signed_in(principal)
+    concept = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    return await peers.revoke(concept, request)
+
+
+@app.post("/api/studio/value-engine/peer-review")
+async def review_peer_question(
+    request: peers.Invitation, response: Response, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str | bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return await peers.respond(principal, _dashboard_host_scope(principal)[0], request, _invited_concept)
+
+
+@app.post("/api/studio/value-engine/peer-reply")
+async def submit_peer_reply(
+    request: peers.Reply, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str | bool]:
+    return await peers.respond(principal, _dashboard_host_scope(principal)[0], request, _invited_concept)
 
 
 @app.get("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations")
@@ -5422,8 +5477,14 @@ async def _open_saved_value_idea(
 
     if (body.workflow_id != "ValueEngine" or body.trigger_source != "manual" or not body.build_registry_id
             or body.context_variables or body.retry_failed or body.journey_id or body.source_chat_id
-            or body.artifact_key or body.settings_selection or set(body.trigger_payload) != {"dashboard_app_id", "revision"}):
+            or body.artifact_key or body.settings_selection
+            or set(body.trigger_payload) - {"peer_notes"} != {"dashboard_app_id", "revision"}):
         raise HTTPException(400, "Open a saved idea from its selected app.")
+    peer_notes = body.trigger_payload.get("peer_notes")
+    if "peer_notes" in body.trigger_payload:
+        if not isinstance(peer_notes, str) or not peer_notes.strip() or len(peer_notes) > 1200:
+            raise HTTPException(400, "Use 1 to 1,200 characters of feedback without names, or omit it.")
+        peer_notes = peer_notes.strip()
     try:
         dashboard = TypeAdapter(BuildIdentity).validate_python(body.trigger_payload["dashboard_app_id"])
     except ValidationError as exc:
@@ -5440,15 +5501,36 @@ async def _open_saved_value_idea(
     record, idea = await selected()
     chat_id = value_idea_chat_id(record)
     result = {"app_id": app_id, "workflow_id": "ValueEngine", "chat_id": chat_id}
-    if idea.started and await idea.published(record):
+
+    async def published(record: dict[str, Any], idea: SavedValueIdea) -> bool:
+        from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+        ready = await idea.published(record)
+        if peer_notes is not None:
+            sessions = await _PERSISTENCE_MANAGER._coll()
+            existing = await sessions.find_one(
+                {"_id": chat_id, "app_id": app_id, "user_id": user_id, "workflow_name": "ValueEngine",
+                 "trigger_meta.saved_idea_revision": idea.revision},
+                {"peer_notes": 1},
+            )
+            # A partial launch may already have persisted the seed before
+            # recording its router session. A retry must not replace it.
+            if ((ready and not existing)
+                    or (existing is not None and existing.get("peer_notes") != peer_notes)):
+                raise HTTPException(409, "This interview already started. Resume without resubmitting feedback.")
+        return ready
+
+    if idea.started and await published(record, idea):
         return result
     try:
         async with chat_execution_lease(app_id=app_id, chat_id=chat_id):
             record, idea = await selected()
-            if await idea.published(record):
+            if await published(record, idea):
                 return result
             model = await select_studio_model(principal, body.refinement_model)
             seed = {"saved_idea": idea.description}
+            if peer_notes is not None:
+                seed["peer_notes"] = peer_notes
             if validate_context_for_workflow("ValueEngine", seed) != seed:
                 raise HTTPException(409, "The saved brief could not be loaded into this workflow.")
             with CancelScope(shield=True):
@@ -5465,11 +5547,12 @@ async def _open_saved_value_idea(
                 binding = _document_session_binding(launch.session_fields, record)
                 if (not idea.started or not binding or binding.build_id != record["current_build_run"]["build_id"]
                         or binding.phase != "genesis" or launch.workflow_id != "ValueEngine" or launch.chat_id != chat_id
-                        or launch.validated_context.get("saved_idea") != idea.description):
+                        or launch.validated_context.get("saved_idea") != idea.description
+                        or launch.validated_context.get("peer_notes") != peer_notes):
                     raise changed
                 await launch_prepared_workflow(launch)
                 record, idea = await selected()
-                if not await idea.published(record):
+                if not await published(record, idea):
                     raise changed
                 return result
     except (ValueError, LockAcquisitionError) as exc:
@@ -5487,6 +5570,10 @@ async def trigger_workflow(
     authorize_http_workflow_source_paths(body.context_variables, principal=principal)
     if body.action_id == OPEN_VALUE_IDEA:
         return await _open_saved_value_idea(body, principal, app_id, user_id)
+    if body.workflow_id == "ValueEngine" and (
+        "peer_notes" in body.context_variables or "peer_notes" in body.trigger_payload
+    ):
+        raise HTTPException(400, "Peer feedback can only accompany a saved idea from its selected app.")
     settings_selection = body.settings_selection
     settings_baseline = None
     document_origin = None
