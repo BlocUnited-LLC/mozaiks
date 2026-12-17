@@ -63,6 +63,39 @@ class OrchestratorTriggerSpec(DeclarativeModel):
         return self
 
 
+class OrchestratorEntryOutcomeSpec(DeclarativeModel):
+    """A Factory workflow's code-only decision, made once before any agent runs.
+
+    The function returns None to run the declared graph, or one of
+    ``terminal_values``; the runtime then writes that value to ``context_key``
+    and completes the run without an agent turn.
+    """
+
+    file: str
+    function: str
+    context_key: str
+    terminal_values: list[str] = Field(min_length=1)
+
+    @field_validator("file", "function", "context_key")
+    @classmethod
+    def _validate_names(cls, value: str) -> str:
+        if not value or value != value.strip():
+            raise ValueError("entry_outcome file, function and context_key must be non-empty and have no surrounding whitespace")
+        return value
+
+    @field_validator("terminal_values")
+    @classmethod
+    def _validate_values(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values) or any(not v or v != v.strip() for v in values):
+            raise ValueError("entry_outcome terminal_values must be unique non-empty strings")
+        return values
+
+    @model_validator(mode="after")
+    def _validate_context_key(self) -> OrchestratorEntryOutcomeSpec:
+        require_application_context_name_allowed(self.context_key, where="orchestrator.yaml entry_outcome")
+        return self
+
+
 class OrchestratorConfig(DeclarativeModel):
     schema_version: Literal["mozaiks.orchestrator.v1"]
     workflow_name: str
@@ -75,6 +108,8 @@ class OrchestratorConfig(DeclarativeModel):
     # Context key whose text the runtime reports to the user when the
     # transition graph ends a run as workflow_failed.
     failure_message_key: str | None = None
+    # Factory workflows only: decides from code whether the declared graph runs.
+    entry_outcome: OrchestratorEntryOutcomeSpec | None = None
     triggers: list[OrchestratorTriggerSpec] = Field(default_factory=list)
     @field_validator("workflow_name", "orchestration_pattern")
     @classmethod

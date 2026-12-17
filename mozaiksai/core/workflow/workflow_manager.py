@@ -378,6 +378,10 @@ class UnifiedWorkflowManager:
             workflow_config=config,
             workflow_path=workflow_path,
         )
+        if config.get("entry_outcome"):
+            from .execution.entry_outcome import require_factory_entry_outcome
+
+            require_factory_entry_outcome(workflow_name, workflow_path)
 
         workflow_info = WorkflowInfo(name=workflow_name, config=config, path=str(workflow_path))
 

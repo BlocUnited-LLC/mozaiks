@@ -896,6 +896,20 @@ async def run_workflow_orchestration(
             ctx_dict,
             policy=getattr(context, "_mozaiks_context_authority_policy", None),
         )
+        # A Factory entry outcome decides from code whether the graph runs at all,
+        # before any agent, model config or AG2 channel exists. Resumes never re-run it.
+        if config.get("entry_outcome") and not resume_existing_only:
+            from .execution.entry_outcome import finish_with_entry_outcome
+
+            entry_result = await finish_with_entry_outcome(
+                workflow_name=workflow_name, app_id=app_id, chat_id=chat_id, user_id=user_id,
+                spec=config["entry_outcome"], context_variables=ctx_dict,
+                policy=getattr(context, "_mozaiks_context_authority_policy", None),
+                persistence_manager=persistence_manager, transport=transport, started_at=start_time,
+            )
+            if entry_result is not None:
+                workflow_status_value = 1
+                return entry_result
         from .task_batches import take_task_batch_start
 
         admitted_start = None if resume_existing_only else take_task_batch_start(
