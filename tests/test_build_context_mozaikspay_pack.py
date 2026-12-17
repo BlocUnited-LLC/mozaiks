@@ -347,6 +347,9 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
         assert method == "POST" and url.startswith("https://billing.invalid/api/mozaikspay/v1/subscription/")
         assert headers["Authorization"] == "Bearer test"
         assert {field: json[field] for field in vars(ctx)} == vars(ctx)
+        if url.endswith("/checkout-session"):
+            decisions.append(json)
+            raise httpx.ReadTimeout("uncertain")
         if url.endswith("/decision"):
             decisions.append(json)
             if json["action"] == "cancel":
@@ -373,6 +376,12 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     with pytest.raises(MozaiksPayHTTPError):
         await handler.decide_subscription_change(ctx, review_id=key, version=2, action="cancel")
     assert len(decisions) == 2
+    with pytest.raises(MozaiksPayHTTPError):
+        await handler._service._mozaikspay_client.create_subscription_checkout_session(
+            plan_id="starter", success_url="https://app.invalid/success", cancel_url="https://app.invalid/back",
+            **vars(ctx),
+        )
+    assert len(decisions) == 3
 
 
 def test_plan_price_contract_example_is_a_canonical_plan() -> None:

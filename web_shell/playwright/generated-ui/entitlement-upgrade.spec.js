@@ -161,6 +161,35 @@ test('checkout opens once, carries only a nonce and waits for actual access', as
   expect(state.checkouts).toHaveLength(1)
 })
 
+test('another route cannot take a pending checkout and cancellation clears the bookmark', async ({ page }) => {
+  const state = await fixture(page)
+  const original = page.url()
+  await generate(page).click()
+  await dialog(page).getByText('Review Pro').click()
+  const popup = page.waitForEvent('popup')
+  await dialog(page).getByText('Continue to checkout').click()
+  const tab = await popup
+  await tab.waitForURL('https://checkout.example.test/pay')
+  await dialog(page).getByText('Continue without upgrading').click()
+  await page.goto('/gated-feature?stage=another')
+  await generate(page).click()
+  await expect(dialog(page).getByText(/original task/)).toBeVisible()
+  await expect(dialog(page).getByText('Review Pro')).toHaveCount(0)
+  await page.goto(original)
+  await expect(dialog(page).getByText(/Waiting for subscription/)).toBeVisible()
+  const id = new URL(state.checkouts[0].cancel_url).searchParams.get('upgrade_return')
+  await page.evaluate(key => {
+    const channel = new BroadcastChannel('mozaiks:checkout:' + key)
+    channel.postMessage('cancelled')
+    channel.close()
+  }, id)
+  await expect(dialog(page)).toHaveCount(0)
+  await tab.close()
+  expect(state.checkouts).toHaveLength(1)
+  expect(state.calls).toBe(2)
+  expect(await page.evaluate(() => sessionStorage.getItem('mozaiks:subscription-checkout'))).toBeNull()
+})
+
 test('rechecks price changes and billing permissions without starting checkout', async ({ page }) => {
   const state = await fixture(page)
   await generate(page).click()

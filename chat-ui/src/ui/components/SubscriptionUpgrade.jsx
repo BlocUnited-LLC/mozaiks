@@ -78,6 +78,19 @@ export function SubscriptionUpgrade() {
     try {
       const granted = await hasAccess(attempt, signal);
       if (!current(attempt)) return;
+      const pending = readCheckout();
+      if (!attempt.id && pending?.scopeKey === attempt.scopeKey) {
+        const digest = await routeDigest(attempt.href);
+        if (!current(attempt)) return;
+        if (pending.digest !== digest || pending.resumeKey !== attempt.resumeKey ||
+            pending.capabilityId !== attempt.capabilityId || pending.moduleName !== attempt.moduleName ||
+            pending.actionName !== attempt.actionName) {
+          setView({ message: 'A checkout is already open. Return to the original task to check access.' });
+          return;
+        }
+        attempt.id = pending.id;
+        attempt.expires = pending.expires;
+      }
       if (granted) {
         resume(attempt);
       } else if (attempt.id) {
@@ -108,13 +121,6 @@ export function SubscriptionUpgrade() {
         dismiss();
       }
       const attempt = { ...detail, controller: new AbortController() };
-      const pending = readCheckout();
-      if (pending?.scopeKey === attempt.scopeKey) {
-        // A second click must not create another Checkout session, even on
-        // another surface of the same app in this tab.
-        attempt.id = pending.id;
-        attempt.expires = pending.expires;
-      }
       active.current = attempt;
       void refresh(attempt);
     };
@@ -142,6 +148,7 @@ export function SubscriptionUpgrade() {
     window.addEventListener('mozaiks:subscription-updated', check);
     window.addEventListener('focus', check);
     window.addEventListener('popstate', check);
+    window.navigation?.addEventListener('currententrychange', check);
     document.addEventListener('visibilitychange', check);
     return () => {
       stopped = true;
@@ -152,6 +159,7 @@ export function SubscriptionUpgrade() {
       window.removeEventListener('mozaiks:subscription-updated', check);
       window.removeEventListener('focus', check);
       window.removeEventListener('popstate', check);
+      window.navigation?.removeEventListener('currententrychange', check);
       document.removeEventListener('visibilitychange', check);
     };
   }, []);

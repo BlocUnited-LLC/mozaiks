@@ -480,7 +480,7 @@ class AppPricingCatalogAddOn(PageContractModel):
 
 
 class AppPricingCatalogConfig(DataBackedConfig):
-    subscriber_controls: bool = False
+    subscriber_controls: bool | None = None
     title: str | None = None
     subtitle: str | None = None
     plans_key: str | None = None
@@ -1091,6 +1091,10 @@ def iter_page_module_endpoints(page: AppPageSchema) -> Iterable[tuple[str, str, 
 
 def _walk_api_endpoints(value: Any, location: str = "$") -> Iterable[tuple[str, str]]:
     if isinstance(value, Mapping):
+        config = value.get("config")
+        if value.get("primitive") == "PricingCatalog" and isinstance(config, Mapping) and config.get("subscriber_controls"):
+            for action in ("review_subscription_change", "decide_subscription_change"):
+                yield f"{location}.config.subscriber_controls", f"/api/modules/billing_portal/{action}"
         for key, item in value.items():
             if key in {"payload", "context_variables", "params"}:
                 continue  # Data sent to an action can include literal URL strings.

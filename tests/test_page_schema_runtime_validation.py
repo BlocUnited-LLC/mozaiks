@@ -232,6 +232,19 @@ def _pricing_catalog_config() -> dict[str, Any]:
     }
 
 
+def test_subscriber_controls_require_the_billing_catalog_and_both_action_bindings() -> None:
+    config = {"subscriber_controls": True, "api_endpoint": "/api/modules/billing_portal/list_plans"}
+    page = _valid_page(sections=[{"id": "billing", "primitive": "PricingCatalog", "config": config}])
+    actions = frozenset({"list_plans", "review_subscription_change", "decide_subscription_change"})
+    assert validate_page_schema(page, action_index={"billing_portal": actions}).sections[0].config == config
+    for missing in actions:
+        with pytest.raises(PageSchemaValidationError):
+            validate_page_schema(page, action_index={"billing_portal": actions - {missing}})
+    config["api_endpoint"] = "/api/modules/unrelated/list_plans"
+    with pytest.raises(PageSchemaValidationError):
+        validate_page_schema(page)
+
+
 def test_pricing_catalog_inline_entries_are_closed_and_preserve_valid_shapes() -> None:
     page = _valid_page(
         sections=[

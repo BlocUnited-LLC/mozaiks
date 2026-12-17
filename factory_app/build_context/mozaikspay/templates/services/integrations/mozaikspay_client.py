@@ -284,6 +284,7 @@ class MozaiksPayClient:
             json=payload,
             settings=settings,
             provider_auth=True,
+            retries=0,
         )
 
     async def create_token_top_up_session(
