@@ -124,6 +124,40 @@ test('only qualifying plans appear on explicit attempts, without replacing the d
   expect(state.checkouts).toHaveLength(0)
 })
 
+test('schema form submissions share the dialog without replaying or resetting the form', async ({ page }) => {
+  const state = await fixture(page)
+  await page.route('**/api/pages/billing', route => route.fulfill({ json: {
+    schema_version: 'mozaiks.app_page.v1', name: 'Billing', route: '/billing', title: 'Billing',
+    layout: 'full-width', sections: [{ id: 'report', primitive: 'Form', config: {
+      fields: [{ name: 'memo', type: 'text', label: 'Memo' }], submit_label: 'Submit report',
+      submit_action: { label: 'Submit report', action_type: 'submit', href: '/api/modules/premium_reports/generate_report' },
+    } }],
+  } }))
+  await page.goto('/billing')
+  await page.getByLabel('Memo').fill('Draft only')
+  await page.getByRole('button', { name: 'Submit report' }).click()
+  await expect(dialog(page).getByText('Review Pro')).toBeVisible()
+  await dialog(page).getByText('Continue without upgrading').click()
+  await expect(page.getByLabel('Memo')).toHaveValue('Draft only')
+  expect(state.calls).toBe(1)
+  expect(state.checkouts).toHaveLength(0)
+})
+
+test('an ungated action makes no access, catalog or checkout calls', async ({ page }) => {
+  await mockShellAndTheme(page)
+  const billingCalls = []
+  await page.route(/\/api\/(subscriptions|modules\/billing_portal)\//, route => {
+    billingCalls.push(route.request().url())
+    return route.abort()
+  })
+  await page.route('**/api/modules/premium_reports/generate_report', route => route.fulfill({ json: { success: true } }))
+  await page.goto('/gated-feature')
+  await generate(page).click()
+  await expect(page.getByText('Report generated.')).toBeVisible()
+  await expect(dialog(page)).toHaveCount(0)
+  expect(billingCalls).toEqual([])
+})
+
 test('checkout opens once, carries only a nonce and waits for actual access', async ({ page }) => {
   const state = await fixture(page)
   await page.getByLabel('Notes').fill('private report notes')
