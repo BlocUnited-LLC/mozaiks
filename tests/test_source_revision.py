@@ -68,10 +68,12 @@ def _revision_bytes(commit: str = COMMIT, schema: str = "mozaiks.source_revision
 
 def _installed(
     tmp_path: Path, *, revision: bytes | None = None, direct_url: dict | None = None, name: str = "site-packages",
+    assets: dict[str, bytes] | None = None,
 ) -> tuple[Path, importlib.metadata.Distribution]:
     """An installed wheel layout whose RECORD hashes every file it lists."""
     site = tmp_path / name
     files = {"mozaiksai/__init__.py": b"", "factory_app/__init__.py": b"", "mozaiks_cli/__init__.py": b""}
+    files.update(assets or {})
     if revision is not None:
         files["mozaiksai/_build_revision.json"] = revision
     record = []
@@ -165,16 +167,97 @@ def test_installed_sources_must_be_the_files_the_distribution_recorded(tmp_path,
         assert refused.value.code == expected, refused.value.detail
 
 
-def test_installed_outputs_and_non_python_files_do_not_block(tmp_path):
-    # Bytecode, a dependency tree an `npm install` adds inside an installed
-    # package (node-gyp ships .py files) and other files are not Python
-    # sources of the package.
-    site, distribution = _installed(tmp_path, revision=_revision_bytes())
-    for relative in ("mozaiksai/__pycache__/x.cpython-313.pyc", "factory_app/node_modules/gyp/pylib/gyp/x.py",
-                     "mozaiksai/notes.txt"):
+# What a wheel ships beside its Python sources, each of which decides what a
+# build produces or runs (MANIFEST.in and setup.py package-data).
+_PACKAGED_ASSETS = {
+    "factory_app/workflows/AppGenerator/agents.yaml": b"agents: []\n",
+    "factory_app/build_context/mozaikspay/templates/services/integrations/mozaikspay_client.py.j2": b"# client\n",
+    "factory_app/build_context/AppGenerator/templates/ui/page.jsx": b"export default () => null\n",
+    "web_shell/src/main.jsx": b"export const shell = 1\n",
+    "mozaiks_chat_ui/src/app/MozaiksApp.jsx": b"export const app = 1\n",
+    "web_shell/package-lock.json": b"{}\n",
+}
+
+
+@pytest.mark.parametrize("asset", sorted(set(_PACKAGED_ASSETS) - source_revision.INSTALLED_MUTABLE_FILES))
+@pytest.mark.parametrize("change", ["edited", "removed"])
+def test_installed_packaged_assets_must_be_the_files_the_distribution_recorded(tmp_path, asset, change):
+    # Builder YAML, pack templates and shipped frontend sources change what a
+    # build produces as much as Python does: a mismatched RECORD hash means the
+    # running Studio is not the recorded commit.
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), assets=_PACKAGED_ASSETS)
+    assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
+    if change == "edited":
+        (site / asset).write_bytes((site / asset).read_bytes() + b"// patched\n")
+    else:
+        (site / asset).unlink()
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(site, distribution=distribution)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+    assert asset in refused.value.detail
+
+
+@pytest.mark.parametrize("added", [
+    "factory_app/workflows/Injected/agents.yaml",
+    "factory_app/build_context/mozaikspay/templates/services/extra.py.j2",
+    "web_shell/src/injected.jsx",
+    "mozaiks_chat_ui/src/injected.js",
+    "mozaiksai/notes.txt",
+])
+def test_unlisted_file_in_an_installed_package_is_dirty(tmp_path, added):
+    # An added workflow folder, template or component is loaded like a shipped one.
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), assets=_PACKAGED_ASSETS)
+    (site / added).parent.mkdir(parents=True, exist_ok=True)
+    (site / added).write_bytes(b"x\n")
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(site, distribution=distribution)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+    assert added in refused.value.detail
+
+
+def test_installed_mutable_outputs_do_not_block(tmp_path):
+    # What a running installed Studio writes inside its own packages without
+    # changing what any app runs: bytecode, a dependency tree and the lockfile
+    # its `npm install` rewrites in the web shell (node-gyp ships .py files),
+    # run logs and agent outputs beside the logs package, a local env file.
+    site, distribution = _installed(
+        tmp_path, revision=_revision_bytes(), assets={**_PACKAGED_ASSETS, "logs/__init__.py": b""},
+    )
+    record = site / "mozaiks-0.2.0.dist-info" / "RECORD"
+    with record.open("a", encoding="utf-8") as handle:
+        handle.write("mozaiksai/__pycache__/__init__.cpython-311.pyc,,\n")
+    (site / "web_shell/package-lock.json").write_bytes(b'{"lockfileVersion": 3}\n')
+    for relative in ("mozaiksai/__pycache__/__init__.cpython-311.pyc", "mozaiksai/__pycache__/x.cpython-313.pyc",
+                     "factory_app/node_modules/gyp/pylib/gyp/x.py", "web_shell/node_modules/.vite/deps/react.js",
+                     "logs/logs/mozaiks.log", "logs/logs/mozaiks.log.1", "logs/agent_outputs/agent_outputs_c1.jsonl",
+                     "web_shell/.env.local"):
         (site / relative).parent.mkdir(parents=True, exist_ok=True)
         (site / relative).write_bytes(b"\0")
     assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
+
+
+def test_installed_mutable_exclusions_name_only_shipped_mutable_paths():
+    # The exemptions stay narrow: each names a path the package ships or writes,
+    # and none covers a Factory, pack template or frontend source tree.
+    tracked = _git(ROOT, "ls-files", "web_shell/package-lock.json", "logs").splitlines()
+    assert "web_shell/package-lock.json" in tracked
+    assert source_revision.INSTALLED_MUTABLE_DIRS == {"logs/agent_outputs"}
+    assert source_revision.INSTALLED_MUTABLE_FILES == {"web_shell/package-lock.json"}
+    for path in (*source_revision.INSTALLED_MUTABLE_DIRS, *source_revision.INSTALLED_MUTABLE_FILES):
+        assert not path.startswith(("factory_app/", "mozaiksai/", "mozaiks_cli/", "web_shell/src/", "chat-ui/"))
+
+
+def test_no_shipped_file_sits_under_an_installed_output_path():
+    # Output trees are skipped when looking for added files; nothing the wheel
+    # ships may live in one, or an edit there would go unseen.
+    shipped = _git(ROOT, "ls-files", "mozaiksai", "mozaiks", "mozaiks_cli", "factory_app", "logs", "web_shell", "chat-ui/src")
+    for path in shipped.splitlines():
+        if path.startswith(source_revision.RUNTIME_SOURCE_EXCLUDES):
+            continue
+        parts = path.split("/")
+        inside = ["/".join(parts[:index]) for index in range(2, len(parts))]
+        assert not any(source_revision._is_output(folder) for folder in inside), path
+        assert not any(folder in source_revision.INSTALLED_MUTABLE_DIRS for folder in inside), path
 
 
 def test_archive_install_pins_the_commit_in_its_canonical_url(tmp_path):

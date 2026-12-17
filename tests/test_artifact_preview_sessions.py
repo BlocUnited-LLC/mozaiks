@@ -823,6 +823,32 @@ async def test_preview_never_installs_the_bundle_runtime_pin(extra, expected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime,expected", [
+    ("mozaiks[azure] @ {archive}", "mozaiks[azure]\nhttpx\n"),
+    ("mozaiks[gemini, Azure] @ {archive}", "mozaiks[azure,gemini]\nhttpx\n"),
+    # Every runtime line contributes its extras; one bare line asks for them all.
+    ("mozaiks[azure] @ {archive}\nmozaiks[anthropic]==0.2.0", "mozaiks[anthropic,azure]\nhttpx\n"),
+])
+async def test_preview_keeps_the_runtime_extras_without_reinstalling_the_runtime(runtime, expected):
+    # The preview image installs only base Mozaiks. A bare `mozaiks[azure]`
+    # under the image's freeze constraints keeps the installed runtime and adds
+    # the dependencies the extra declares (azure-identity, azure-keyvault-secrets).
+    adapter = FakeSandboxAdapter()
+    manager = _manager(adapter)
+    state = await _create(manager)
+    archive = "https://github.com/BlocUnited-LLC/mozaiks/archive/" + "f" * 40 + ".zip"
+    await _sync_manifest(manager, state, **{"requirements.txt": runtime.format(archive=archive) + "\nhttpx\n"})
+    written = next(data for kind, data in adapter.calls if kind == "write_files")["files"]["requirements.txt"]
+    assert written == expected
+    assert "://" not in written and "@" not in written
+    assert _metadata(await _read(manager, state))[2] is True
+    await manager.start(state.sandbox_id)
+    installs = [data for kind, data in adapter.calls if kind == "run_command" and "pip install" in data["command"]]
+    assert len(installs) == 1
+    assert "-c /opt/mozaiks/preview-constraints.txt" in installs[0]["command"]
+
+
+@pytest.mark.asyncio
 async def test_sync_quotes_deleted_paths_and_updates_snapshot():
     adapter = FakeSandboxAdapter()
     manager = _manager(adapter)

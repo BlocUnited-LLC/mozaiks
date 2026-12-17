@@ -31,8 +31,11 @@ This project follows a practical pre-1.0 changelog format:
   (keeping extras such as `[azure]` that a runtime line asked for) instead of
   `mozaiks==<version>`, and `provenance.yaml` records the commit under a new
   `runtime` block (`revision`, `source`). Studio takes the commit from the
-  installed package's verified revision record, whose installed Python sources
-  must match the package's own file hashes, or from the `HEAD` of the Git
+  installed package's verified revision record, whose installed files
+  (Python sources, Factory YAML, pack templates, web shell and chat UI
+  sources; only caches, logs, dependency trees and the web shell lockfile
+  `npm install` rewrites are exempt) must match the package's own file
+  hashes, or from the `HEAD` of the Git
   checkout it runs from when no packaged file has an uncommitted, hidden
   (assume-unchanged or skip-worktree) or ignored change. Edits outside the
   package, such as `AGENTS.md`, local scripts or the web shell's Playwright
@@ -71,7 +74,8 @@ This project follows a practical pre-1.0 changelog format:
   runs, and repeats a refusal for a minute instead of asking again. Builds
   saved before this change recorded no commit and must be built again.
 - App previews no longer install the bundle's Mozaiks line: the preview image
-  already is the runtime, so only the app's other packages are installed.
+  already is the runtime, so only the app's other packages and the
+  dependencies of extras the line asked for (`mozaiks[azure]`) are installed.
 - The repo image (`infra/docker/Dockerfile`) takes a
   `MOZAIKS_SOURCE_REVISION` build argument that records the commit it is built
   from, so a Studio running in that image can pin the apps it builds. Build it

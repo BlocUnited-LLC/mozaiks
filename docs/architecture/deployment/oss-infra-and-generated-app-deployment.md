@@ -124,8 +124,15 @@ Studio takes the commit from the running Mozaiks, in this order:
 1. the installed package's verified revision record (written by `setup.py`, or
    by the repo image's `MOZAIKS_SOURCE_REVISION` build argument), or the
    archive URL pip recorded when Mozaiks itself was installed from such a pin.
-   The two must agree when both exist, and every installed Python source must
-   match the hash the package recorded for it, with no unlisted Python file;
+   The two must agree when both exist, and every installed file (Python
+   sources, Factory workflow and build-context YAML, pack templates, the web
+   shell and chat UI sources) must match the hash the package recorded for
+   it, with no unlisted file in an installed package. Only mutable outputs are
+   exempt: caches, bytecode, `node_modules` and build trees, run logs
+   (`logs/logs/`), agent outputs (`logs/agent_outputs/`), local `.env` files
+   and the web shell's `package-lock.json`, which the Studio launcher's
+   `npm install` rewrites (`INSTALLED_MUTABLE_FILES` and
+   `INSTALLED_MUTABLE_DIRS` in `mozaiksai/source_revision.py`);
 2. the `HEAD` of the Git checkout it runs from, when no packaged file
    (`mozaiksai`, `mozaiks`, `mozaiks_cli`, `factory_app`, `logs`, `web_shell`,
    `chat-ui`, `pyproject.toml`, `setup.py`, `MANIFEST.in` and the pricing
@@ -178,7 +185,10 @@ commit into a wheel from a local checkout and ships it as
 `vendor/mozaiks-*.whl` (`runtime.source: vendored`).
 
 Previews and validation sandboxes already run the Mozaiks runtime, so they do
-not install the runtime line.
+not install the runtime line. A preview replaces it with the bare name and its
+extras, such as `mozaiks[azure]`: under the preview image's own version
+constraints pip keeps the installed runtime and installs only the packages
+those extras declare.
 
 ## What Generated Apps Do Not Inherit From `infra/`
 

@@ -9,8 +9,11 @@ Evidence for the running commit, in order:
 1. installed distribution metadata, trusted only when its RECORD locates the
    imported ``mozaiksai`` package: the verified ``_build_revision.json`` that
    setup.py writes, then pip's ``direct_url.json`` for an archive install.
-   Every installed Python source must then match its RECORD hash, and no
-   unlisted Python source may sit in the installed packages;
+   Every installed file (Python sources, Factory YAML, pack templates, web
+   shell and chat UI sources) must then match its RECORD hash, and no
+   unlisted file may sit in the installed packages, apart from the named
+   mutable outputs (``INSTALLED_MUTABLE_FILES``, ``INSTALLED_MUTABLE_DIRS``,
+   caches, bytecode, run logs);
 2. a Git checkout whose packaged sources have no uncommitted, hidden or
    ignored change. Git runs without replacement objects and without any
    ``GIT_*`` variable of the calling environment.
@@ -98,6 +101,21 @@ _OUTPUT_PARTS = frozenset({
     ".mypy_cache", ".ruff_cache",
 })
 _OUTPUT_SUFFIXES = (".pyc", ".pyo", ".log")
+# What an installed Mozaiks rewrites or adds inside its own packages without
+# changing what any app runs. Every other file the distribution installed
+# (Python sources, Factory workflow and build-context YAML, pack templates,
+# the web shell and chat UI sources, catalogs) must match its RECORD hash,
+# and no other file may be added to an installed package. Beyond the output
+# trees, bytecode, run logs and local env files above:
+# - ``web_shell/package-lock.json``: the Studio launcher's ``npm install`` in
+#   the installed web shell rewrites it;
+# - ``logs/agent_outputs/``: agent run outputs the ``logs`` package writes
+#   beside itself by default (``logs/logs/`` is already a run-log output).
+# Generated apps (``MOZAIKS_GENERATED_ARTIFACTS_PATH``, default ``generated``)
+# resolve beside the installed packages, never inside one, so they are never
+# read.
+INSTALLED_MUTABLE_FILES = frozenset({"web_shell/package-lock.json"})
+INSTALLED_MUTABLE_DIRS = frozenset({"logs/agent_outputs"})
 
 RuntimeRevisionCode = Literal[
     "RUNTIME_REVISION_UNKNOWN",
@@ -483,13 +501,16 @@ def _installed_revision(distribution: importlib.metadata.Distribution, package_d
 
 
 def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> None:
-    """The installed Python sources are exactly the ones the distribution's RECORD lists.
+    """The installed Mozaiks files are exactly the ones the distribution's RECORD lists.
 
-    Each listed ``.py`` file must match its sha256, and no unlisted ``.py``
-    file may sit in a package the distribution installed (outside dependency
-    and cache trees). Other files are not hashed: a Studio that runs
-    ``npm install`` in its installed web shell rewrites ``package-lock.json``
-    without changing what any app runs.
+    Each listed file must match its sha256: Python sources, and also the
+    packaged assets that decide what a build produces and runs, such as
+    Factory workflow YAML, pack templates and the shipped web shell and chat
+    UI sources. No unlisted file may sit in a package the distribution
+    installed. Only the mutable outputs named by ``INSTALLED_MUTABLE_FILES``,
+    ``INSTALLED_MUTABLE_DIRS`` and :func:`_is_output` (dependency, build and
+    cache trees, bytecode, run logs, local env files) are exempt; bytecode
+    pip records without a hash is skipped.
     """
     # RECORD itself, not ``distribution.files``, which leaves out deleted files.
     try:
@@ -502,17 +523,21 @@ def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> 
     for row in rows:
         name = row[0].replace("\\", "/") if row else ""
         top = name.split("/", 1)[0]
-        if not name.endswith(".py") or "/" not in name or top in ("", "..") or top.endswith((".dist-info", ".data")):
+        if "/" not in name or top in ("", "..") or top.endswith((".dist-info", ".data")):
             continue
+        if name.endswith((".pyc", ".pyo")):
+            continue  # pip lists the bytecode it compiled without a hash.
         mode, _, expected = (row[1] if len(row) > 1 else "").partition("=")
         try:
             located = Path(str(distribution.locate_file(name))).resolve()
         except (OSError, ValueError) as exc:
-            raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "an installed source cannot be located") from exc
-        if mode != "sha256" or not expected:
-            raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", f"the installation record does not hash {name}")
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "an installed file cannot be located") from exc
         listed.add(os.path.normcase(str(located)))
         package_roots.setdefault(top, located.parents[len(name.split("/")) - 2])
+        if name in INSTALLED_MUTABLE_FILES:
+            continue
+        if mode != "sha256" or not expected:
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", f"the installation record does not hash {name}")
         try:
             raw = located.read_bytes()
         except OSError:
@@ -522,16 +547,20 @@ def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> 
             changed.append(name)
     for directory in sorted(package_roots.values()):
         for folder, folders, names in os.walk(directory):
-            folders[:] = [item for item in folders if not _is_output(item)]
             relative = Path(folder).relative_to(directory.parent).as_posix()
+            folders[:] = [
+                item for item in folders
+                if not _is_output(f"{relative}/{item}") and f"{relative}/{item}" not in INSTALLED_MUTABLE_DIRS
+            ]
             changed.extend(
                 f"{relative}/{item}" for item in names
-                if item.endswith(".py") and os.path.normcase(str(Path(folder, item).resolve())) not in listed
+                if not _is_output(f"{relative}/{item}") and f"{relative}/{item}" not in INSTALLED_MUTABLE_FILES
+                and os.path.normcase(str(Path(folder, item).resolve())) not in listed
             )
     if changed:
         shown = ", ".join(sorted(changed)[:5]) + (" and more" if len(changed) > 5 else "")
         raise RuntimeRevisionRefused(
-            "RUNTIME_REVISION_DIRTY", f"installed Python sources differ from their distribution: {shown}",
+            "RUNTIME_REVISION_DIRTY", f"installed Mozaiks files differ from their distribution: {shown}",
         )
 
 
