@@ -11,9 +11,9 @@ Evidence for the running commit, in order:
    setup.py writes, then pip's ``direct_url.json`` for an archive install.
    Every installed file (Python sources, Factory YAML, pack templates, web
    shell and chat UI sources) must then match its RECORD hash, and no
-   unlisted file may sit in the installed packages, apart from the named
-   mutable outputs (``INSTALLED_MUTABLE_FILES``, ``INSTALLED_MUTABLE_DIRS``,
-   caches, bytecode, run logs);
+   unlisted file may sit in the installed packages, apart from the mutable
+   outputs named at their exact locations (``INSTALLED_MUTABLE_FILES``,
+   ``INSTALLED_MUTABLE_DIRS``) and ``.pyc`` files in ``__pycache__`` folders;
 2. a Git checkout whose packaged sources have no uncommitted, hidden or
    ignored change. Git runs without replacement objects and without any
    ``GIT_*`` variable of the calling environment.
@@ -102,20 +102,29 @@ _OUTPUT_PARTS = frozenset({
 })
 _OUTPUT_SUFFIXES = (".pyc", ".pyo", ".log")
 # What an installed Mozaiks rewrites or adds inside its own packages without
-# changing what any app runs. Every other file the distribution installed
-# (Python sources, Factory workflow and build-context YAML, pack templates,
-# the web shell and chat UI sources, catalogs) must match its RECORD hash,
-# and no other file may be added to an installed package. Beyond the output
-# trees, bytecode, run logs and local env files above:
-# - ``web_shell/package-lock.json``: the Studio launcher's ``npm install`` in
-#   the installed web shell rewrites it;
-# - ``logs/agent_outputs/``: agent run outputs the ``logs`` package writes
-#   beside itself by default (``logs/logs/`` is already a run-log output).
+# changing what any app runs, each at its exact location. Every other file the
+# distribution installed (Python sources, Factory workflow and build-context
+# YAML, pack templates, the web shell and chat UI sources, catalogs) must match
+# its RECORD hash, and no other file may be added to an installed package.
+# The checkout's output rules above (``_is_output``) do not apply here: a
+# directory name such as ``build`` or ``dist`` anywhere in a package would
+# hide, for example, an added workflow under ``factory_app/workflows/build/``,
+# which workflow discovery loads like any other.
+# - ``web_shell/package-lock.json`` and ``web_shell/node_modules/``: the
+#   Studio launcher's ``npm install`` in the installed web shell rewrites the
+#   lockfile and adds the dependency tree (Vite keeps its caches inside it);
+# - ``logs/logs/`` and ``logs/agent_outputs/``: run logs and agent outputs the
+#   ``logs`` package writes beside itself by default;
+# - ``.pyc`` files directly inside a ``__pycache__/`` folder of any package:
+#   Python's bytecode cache, which it reads only for a source beside the
+#   folder, and that source is verified. Any other file in such a folder, and
+#   bytecode anywhere else (importable without a source), is refused.
 # Generated apps (``MOZAIKS_GENERATED_ARTIFACTS_PATH``, default ``generated``)
 # resolve beside the installed packages, never inside one, so they are never
 # read.
 INSTALLED_MUTABLE_FILES = frozenset({"web_shell/package-lock.json"})
-INSTALLED_MUTABLE_DIRS = frozenset({"logs/agent_outputs"})
+INSTALLED_MUTABLE_DIRS = frozenset({"web_shell/node_modules", "logs/logs", "logs/agent_outputs"})
+_BYTECODE_CACHE = "__pycache__"
 
 RuntimeRevisionCode = Literal[
     "RUNTIME_REVISION_UNKNOWN",
@@ -507,10 +516,10 @@ def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> 
     packaged assets that decide what a build produces and runs, such as
     Factory workflow YAML, pack templates and the shipped web shell and chat
     UI sources. No unlisted file may sit in a package the distribution
-    installed. Only the mutable outputs named by ``INSTALLED_MUTABLE_FILES``,
-    ``INSTALLED_MUTABLE_DIRS`` and :func:`_is_output` (dependency, build and
-    cache trees, bytecode, run logs, local env files) are exempt; bytecode
-    pip records without a hash is skipped.
+    installed. Only the exact locations in ``INSTALLED_MUTABLE_FILES`` and
+    ``INSTALLED_MUTABLE_DIRS``, and ``.pyc`` files in ``__pycache__``
+    folders, are exempt; the checkout's directory-name output rules
+    (:func:`_is_output`) do not apply inside an installed package.
     """
     # RECORD itself, not ``distribution.files``, which leaves out deleted files.
     try:
@@ -525,7 +534,7 @@ def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> 
         top = name.split("/", 1)[0]
         if "/" not in name or top in ("", "..") or top.endswith((".dist-info", ".data")):
             continue
-        if name.endswith((".pyc", ".pyo")):
+        if _BYTECODE_CACHE in name.split("/")[:-1]:
             continue  # pip lists the bytecode it compiled without a hash.
         mode, _, expected = (row[1] if len(row) > 1 else "").partition("=")
         try:
@@ -548,13 +557,14 @@ def _verify_installed_sources(distribution: importlib.metadata.Distribution) -> 
     for directory in sorted(package_roots.values()):
         for folder, folders, names in os.walk(directory):
             relative = Path(folder).relative_to(directory.parent).as_posix()
-            folders[:] = [
-                item for item in folders
-                if not _is_output(f"{relative}/{item}") and f"{relative}/{item}" not in INSTALLED_MUTABLE_DIRS
-            ]
+            # Only the exact mutable locations are skipped, never a directory
+            # name wherever it appears (see INSTALLED_MUTABLE_DIRS).
+            folders[:] = [item for item in folders if f"{relative}/{item}" not in INSTALLED_MUTABLE_DIRS]
+            in_cache = Path(folder).name == _BYTECODE_CACHE
             changed.extend(
                 f"{relative}/{item}" for item in names
-                if not _is_output(f"{relative}/{item}") and f"{relative}/{item}" not in INSTALLED_MUTABLE_FILES
+                if f"{relative}/{item}" not in INSTALLED_MUTABLE_FILES
+                and not (in_cache and item.endswith(".pyc"))
                 and os.path.normcase(str(Path(folder, item).resolve())) not in listed
             )
     if changed:

@@ -215,11 +215,50 @@ def test_unlisted_file_in_an_installed_package_is_dirty(tmp_path, added):
     assert added in refused.value.detail
 
 
+@pytest.mark.parametrize("folder", ["build", "dist"])
+def test_added_workflow_under_an_output_named_folder_is_dirty(tmp_path, folder):
+    # Workflow discovery loads factory_app/workflows/build/ like any workflow,
+    # so a checkout's output-directory names must not hide it when installed.
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), assets=_PACKAGED_ASSETS)
+    added = f"factory_app/workflows/{folder}/orchestrator.yaml"
+    (site / added).parent.mkdir(parents=True)
+    (site / added).write_text("workflow_name: Injected\n", encoding="utf-8")
+    with pytest.raises(RuntimeRevisionRefused) as refused:
+        _resolve(site, distribution=distribution)
+    assert refused.value.code == "RUNTIME_REVISION_DIRTY"
+    assert added in refused.value.detail
+
+
+@pytest.mark.parametrize("directory", [
+    "factory_app/workflows", "factory_app/build_context/mozaikspay/templates", "mozaiksai/core",
+    "web_shell/src", "mozaiks_chat_ui/src",
+])
+def test_no_output_name_hides_an_added_file_in_an_installed_package(tmp_path, directory):
+    # Every name the checkout check treats as an output (cache, build and
+    # dependency trees, logs, env files, egg-info, bytecode without a source)
+    # is ordinary content inside an installed package, wherever it appears.
+    site, distribution = _installed(tmp_path, revision=_revision_bytes(), assets=_PACKAGED_ASSETS)
+    hidden_by_name = [
+        *(f"{directory}/{part}/orchestrator.yaml" for part in sorted(source_revision._OUTPUT_PARTS)),
+        f"{directory}/x.egg-info/PKG-INFO", f"{directory}/logs/logs/x.yaml", f"{directory}/run.log",
+        f"{directory}/.env", f"{directory}/.env.local", f"{directory}/injected.pyc",
+    ]
+    for added in hidden_by_name:
+        (site / added).parent.mkdir(parents=True, exist_ok=True)
+        (site / added).write_bytes(b"x\n")
+        with pytest.raises(RuntimeRevisionRefused) as refused:
+            _resolve(site, distribution=distribution)
+        assert refused.value.code == "RUNTIME_REVISION_DIRTY", added
+        assert added in refused.value.detail
+        (site / added).unlink()
+    assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
+
+
 def test_installed_mutable_outputs_do_not_block(tmp_path):
     # What a running installed Studio writes inside its own packages without
-    # changing what any app runs: bytecode, a dependency tree and the lockfile
-    # its `npm install` rewrites in the web shell (node-gyp ships .py files),
-    # run logs and agent outputs beside the logs package, a local env file.
+    # changing what any app runs: bytecode caches, the dependency tree and the
+    # lockfile its `npm install` writes in the web shell (Vite caches inside
+    # it), run logs and agent outputs beside the logs package.
     site, distribution = _installed(
         tmp_path, revision=_revision_bytes(), assets={**_PACKAGED_ASSETS, "logs/__init__.py": b""},
     )
@@ -227,36 +266,36 @@ def test_installed_mutable_outputs_do_not_block(tmp_path):
     with record.open("a", encoding="utf-8") as handle:
         handle.write("mozaiksai/__pycache__/__init__.cpython-311.pyc,,\n")
     (site / "web_shell/package-lock.json").write_bytes(b'{"lockfileVersion": 3}\n')
-    for relative in ("mozaiksai/__pycache__/__init__.cpython-311.pyc", "mozaiksai/__pycache__/x.cpython-313.pyc",
-                     "factory_app/node_modules/gyp/pylib/gyp/x.py", "web_shell/node_modules/.vite/deps/react.js",
-                     "logs/logs/mozaiks.log", "logs/logs/mozaiks.log.1", "logs/agent_outputs/agent_outputs_c1.jsonl",
-                     "web_shell/.env.local"):
+    for relative in ("mozaiksai/__pycache__/__init__.cpython-311.pyc", "factory_app/__pycache__/x.cpython-313.pyc",
+                     "web_shell/node_modules/gyp/pylib/gyp/x.py", "web_shell/node_modules/.vite/deps/react.js",
+                     "logs/logs/mozaiks.log", "logs/logs/mozaiks.log.1", "logs/agent_outputs/agent_outputs_c1.jsonl"):
         (site / relative).parent.mkdir(parents=True, exist_ok=True)
         (site / relative).write_bytes(b"\0")
     assert _resolve(site, distribution=distribution) == RuntimeRevision(COMMIT, "installed_revision_file")
 
 
 def test_installed_mutable_exclusions_name_only_shipped_mutable_paths():
-    # The exemptions stay narrow: each names a path the package ships or writes,
-    # and none covers a Factory, pack template or frontend source tree.
+    # The exemptions stay narrow: each is one exact location the running
+    # Studio writes, and none covers a Factory, pack template or frontend
+    # source tree.
     tracked = _git(ROOT, "ls-files", "web_shell/package-lock.json", "logs").splitlines()
     assert "web_shell/package-lock.json" in tracked
-    assert source_revision.INSTALLED_MUTABLE_DIRS == {"logs/agent_outputs"}
+    assert source_revision.INSTALLED_MUTABLE_DIRS == {"web_shell/node_modules", "logs/logs", "logs/agent_outputs"}
     assert source_revision.INSTALLED_MUTABLE_FILES == {"web_shell/package-lock.json"}
     for path in (*source_revision.INSTALLED_MUTABLE_DIRS, *source_revision.INSTALLED_MUTABLE_FILES):
         assert not path.startswith(("factory_app/", "mozaiksai/", "mozaiks_cli/", "web_shell/src/", "chat-ui/"))
 
 
-def test_no_shipped_file_sits_under_an_installed_output_path():
-    # Output trees are skipped when looking for added files; nothing the wheel
-    # ships may live in one, or an edit there would go unseen.
+def test_no_shipped_file_sits_under_an_installed_mutable_path():
+    # Mutable locations are skipped when looking for added files; nothing the
+    # wheel ships may live in one, or an added file beside it would go unseen.
     shipped = _git(ROOT, "ls-files", "mozaiksai", "mozaiks", "mozaiks_cli", "factory_app", "logs", "web_shell", "chat-ui/src")
     for path in shipped.splitlines():
         if path.startswith(source_revision.RUNTIME_SOURCE_EXCLUDES):
             continue
         parts = path.split("/")
         inside = ["/".join(parts[:index]) for index in range(2, len(parts))]
-        assert not any(source_revision._is_output(folder) for folder in inside), path
+        assert "__pycache__" not in parts, path
         assert not any(folder in source_revision.INSTALLED_MUTABLE_DIRS for folder in inside), path
 
 

@@ -127,12 +127,14 @@ Studio takes the commit from the running Mozaiks, in this order:
    The two must agree when both exist, and every installed file (Python
    sources, Factory workflow and build-context YAML, pack templates, the web
    shell and chat UI sources) must match the hash the package recorded for
-   it, with no unlisted file in an installed package. Only mutable outputs are
-   exempt: caches, bytecode, `node_modules` and build trees, run logs
-   (`logs/logs/`), agent outputs (`logs/agent_outputs/`), local `.env` files
-   and the web shell's `package-lock.json`, which the Studio launcher's
-   `npm install` rewrites (`INSTALLED_MUTABLE_FILES` and
-   `INSTALLED_MUTABLE_DIRS` in `mozaiksai/source_revision.py`);
+   it, with no unlisted file in an installed package. Only these exact
+   locations are exempt: the web shell's `package-lock.json` and
+   `node_modules/`, which the Studio launcher's `npm install` writes, run logs
+   (`logs/logs/`), agent outputs (`logs/agent_outputs/`) and `.pyc` files in
+   `__pycache__` folders (`INSTALLED_MUTABLE_FILES` and
+   `INSTALLED_MUTABLE_DIRS` in `mozaiksai/source_revision.py`). A folder
+   named like a checkout output, such as `build` or `dist`, is ordinary
+   content inside an installed package;
 2. the `HEAD` of the Git checkout it runs from, when no packaged file
    (`mozaiksai`, `mozaiks`, `mozaiks_cli`, `factory_app`, `logs`, `web_shell`,
    `chat-ui`, `pyproject.toml`, `setup.py`, `MANIFEST.in` and the pricing

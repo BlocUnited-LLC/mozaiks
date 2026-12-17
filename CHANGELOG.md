@@ -33,8 +33,9 @@ This project follows a practical pre-1.0 changelog format:
   `runtime` block (`revision`, `source`). Studio takes the commit from the
   installed package's verified revision record, whose installed files
   (Python sources, Factory YAML, pack templates, web shell and chat UI
-  sources; only caches, logs, dependency trees and the web shell lockfile
-  `npm install` rewrites are exempt) must match the package's own file
+  sources; only bytecode caches, the run-log folders and the web shell's
+  `node_modules` and lockfile that `npm install` writes are exempt, each at
+  its exact location) must match the package's own file
   hashes, or from the `HEAD` of the Git
   checkout it runs from when no packaged file has an uncommitted, hidden
   (assume-unchanged or skip-worktree) or ignored change. Edits outside the
