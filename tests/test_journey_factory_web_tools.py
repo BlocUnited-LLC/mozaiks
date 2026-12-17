@@ -34,6 +34,15 @@ OUTPUT_LIMIT = 4096
 BRIEF = "The reader wants their book collection to be private."
 FINDINGS = "Supplied interview fact: private book collections. Assumption: a reading reminder may help."
 OVERVIEW = "Save a private shelf and a reading status for each book."
+OPPORTUNITY = {
+    "agent_message": FINDINGS, "industry": "Personal reading", "task": "Save reading progress privately",
+    "decision_focus": "new_app", "switching_reason": "A timely reminder could make digital setup worthwhile.",
+    "peer_question": "If your reading app could do one more thing, what would help?",
+    "peer_hypotheses": ["A reader might want reminders.", "Some readers may prefer a paper bookmark."],
+    "alternatives": [{"name": "Paper bookmark", "feature": "Page marker", "problem_served": "Remember a page",
+                      "limitation": "No automatic reminders", "basis": "hypothesis"}],
+    "unmet_need": "A reader may forget to return to a book.", "next_check": "Compare return rates after a week.",
+}
 
 
 @pytest.fixture
@@ -46,6 +55,7 @@ def concept_store(monkeypatch):
         assert payload["review_id"] == draft["review_id"]
         assert payload["blueprint"]["mvp_scope"]["core_features"] == draft["Blueprint"]["core_features"]
         assert payload["concept_overview"] == draft["ConceptOverview"]
+        assert payload["blueprint"]["opportunity_review"] == OPPORTUNITY
         return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
 
     monkeypatch.setattr("mozaiksai.core.data.persistence.artifact_store.BuilderArtifactStore", lambda: store)
@@ -71,8 +81,11 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
     _, design_models = load_workflow_structured_outputs("DesignDocs")
     blueprint = _payload_for(value_models["GapAnalysisAgent"])
     blueprint.update(app_name="Reading List", concept_overview=OVERVIEW, core_features=["Save books privately"])
+    blueprint.update(comparison={"current_approach": "Paper bookmark", "limitation": "No reminders",
+                                 "proposed_difference": "Private prompts", "outcome_measure": "Return rate",
+                                 "basis": "hypothesis"})
     replies = {
-        None: FINDINGS,
+        "OpportunityReview": json.dumps(OPPORTUNITY),
         "ConceptBlueprint": json.dumps(blueprint),
         "DesignPackSelection": '{"pack_ids":[]}',
         "DesignDocsBundle": json.dumps(_payload_for(design_models["DesignDocsAgent"])),
@@ -93,6 +106,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
         return completed(replies[schema])
 
     context = factory_context({"app_id": "private-books", "chat_id": "concept-chat", "user_id": "reader",
+                               "opportunity_attempts": 0, "opportunity_outcome": "blocked", "opportunity_review": None,
                                "workflow_name": "ValueEngine", "interview_outcome": "ready", "concept_review_attempts": 0})
     context["run_build_binding"]["refinement_model"] = "openai"
     agents_to_close = []
@@ -121,6 +135,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             try:
                 assert value.status is RunStatus.COMPLETED, value.error
                 assert value.context_variables["concept_review_outcome"] == "approved"
+                assert value.context_variables["opportunity_review"] == OPPORTUNITY
                 concept_store.finish_concept_review.assert_awaited_once()
             finally:
                 if value.live_run is not None:
@@ -130,10 +145,11 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             record = concept_store.save_concept.await_args.kwargs["concept_record"]
             approval = concept_store.finish_concept_review.await_args.kwargs
             assert (approval["review_id"], approval["reviewed_by"], approval["status"]) == (record["review_id"], "reader", "approved")
-            assert record["Blueprint"] == blueprint
-            assert [schema for schema, _ in received] == [None, "ConceptBlueprint"]
+            assert record["Blueprint"] == {**blueprint, "opportunity_review": OPPORTUNITY}
+            assert [schema for schema, _ in received] == ["OpportunityReview", "ConceptBlueprint"]
             assert BRIEF in json.dumps(received[0][1]["input"])
             assert FINDINGS in json.dumps(received[1][1]["input"])
+            assert OPPORTUNITY["next_check"] in received[1][1]["instructions"]
             assert "label" in received[0][1]["instructions"].lower() and "assumptions" in received[0][1]["instructions"].lower()
 
             # Read the two real DesignDocs data references through the stored record and target-app binding.
@@ -148,14 +164,14 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 design_context[name] = await variables._load_data_reference_value(
                     name, plan.definitions[name], default_database_name=None, app_id=context["app_id"], context=design_context,
                 )
-            assert design_context["concept_blueprint"] == blueprint and design_context["concept_overview"] == OVERVIEW
+            assert design_context["concept_blueprint"] == record["Blueprint"] and design_context["concept_overview"] == OVERVIEW
             designers = await create_agents("DesignDocs", context_variables=design_context)
             agents_to_close.append(designers)
             design_entry = manager.get_config("DesignDocs")
             assert design_entry["initial_agent"] == "DesignPackSelectionAgent"
             await designers[design_entry["initial_agent"]].ask(design_entry["initial_message"])
             await designers["DesignDocsAgent"].ask("Design the approved concept.")
-            assert [schema for schema, _ in received] == [None, "ConceptBlueprint", "DesignPackSelection", "DesignDocsBundle"]
+            assert [schema for schema, _ in received] == ["OpportunityReview", "ConceptBlueprint", "DesignPackSelection", "DesignDocsBundle"]
             for schema, body in received:
                 assert (body["model"], body["reasoning"], body["store"], body["service_tier"], body["max_output_tokens"]) == (
                     wire.MODEL, {"effort": "medium"}, False, "default", OUTPUT_LIMIT,

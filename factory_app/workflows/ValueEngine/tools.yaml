@@ -18,6 +18,21 @@ tools:
     max_attempts: 10
     retry_on: [needs_input]
 
+- agent: ResearchAgent
+  file: opportunity_review.py
+  function: record_opportunity_review
+  description: Validate one private comparison of alternatives before proposing a concept.
+  tool_type: Agent_Tool
+  auto_tool_call: true
+  bind_to_agent: false
+  outcome:
+    context_key: opportunity_outcome
+    attempts_key: opportunity_attempts
+    result_field: outcome
+    values: [ready, blocked]
+    error_value: blocked
+    max_attempts: 1
+
 # ============================================================================
 # GapAnalysisAgent Tools - Value Manifest & Decomposition
 # ============================================================================

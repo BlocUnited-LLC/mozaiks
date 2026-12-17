@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 from factory_app.app.modules.app_registry.backend.policy import is_generic_app_name
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows.ValueEngine.tools.opportunity_review import validated_opportunity
 from factory_app.workflows.ValueEngine.validation import validate_plan
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
@@ -113,6 +114,7 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "app_name": app_name,
         "concept_overview": concept_overview,
         "comparison": blueprint.get("comparison"),
+        "opportunity_review": blueprint.get("opportunity_review"),
         "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
@@ -163,6 +165,19 @@ async def save_value_manifest(
             "error": "ConceptBlueprint.app_name must be a specific product name before the app registry can be named.",
         }
     value_proposition = structured_output.get("value_proposition", "")
+    # The proposal cannot invent a prior review. Older sessions can still
+    # finish their original approval without a new research turn.
+    opportunity = context_variables.get("opportunity_review")
+    if "opportunity_review" in structured_output or (
+        context_variables.get("opportunity_outcome") == "ready" and opportunity is None
+    ):
+        return {"success": False, "outcome": "blocked", "error": "The original opportunity review is unavailable"}
+    if opportunity is not None:
+        try:
+            opportunity = validated_opportunity(opportunity)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "Invalid opportunity review"}
+        structured_output["opportunity_review"] = opportunity
     comparison = structured_output.get("comparison")
     if "comparison" in structured_output:
         try:
@@ -203,6 +218,7 @@ async def save_value_manifest(
         "app_name": app_name,
         "value_proposition": value_proposition,
         "comparison": comparison,
+        "opportunity_review": opportunity,
         "validation_plan": validation_plan,
         "concept_overview": concept_overview,
         "target_user": target_user,
@@ -266,6 +282,7 @@ async def save_value_manifest(
             "app_name": app_name,
             "value_proposition": value_proposition,
             "comparison": comparison,
+            "opportunity_review": opportunity,
             "validation_plan": validation_plan,
             "core_jobs": core_jobs,
             "target_user": target_user,
