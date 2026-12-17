@@ -1005,24 +1005,22 @@ models:
         - page_bundle
         - refinement_harness
         description: >
-          Explicit build-task type used for downstream execution planning. Persistent
-          app pages use the declarative AppSchemaAgent path. `page_bundle` means a
-          declarative page/schema bundle and must be paired with AppSchemaAgent.
+          Factory assigns the worker from this type. `page_bundle` realizes the
+          approved declarative pages or custom routes.
           No task owns config/subscriptions.yaml: assembly writes it from the
           approved subscription contract.
           `module_contract` emits only module.yaml, contracts/*.yaml, and optional
           runtime_extensions.yaml; it must not own backend/*.py.
-          `data_models` emits modules/{module_id}/backend/schemas.py and must start
-          at ModelAgent.
+          `data_models` emits modules/{module_id}/backend/schemas.py.
           `persistence_contract` serializes the approved data/contract.json only,
-          with initial_agent=DatabaseAgent, surface_id=data_contract,
+          with surface_id=data_contract,
           surface_kind=module, and capability_pack_id=null. It is app-level
           structural work, not an additional module or capability.
           `business_services` emits module backend implementation files such as
-          handler.py, service.py, repo.py, policy.py, and declared hooks; it must
-          start at ServiceAgent and must not own schemas.py in task-batch execution.
+          handler.py, service.py, repo.py, policy.py, and declared hooks. It must
+          not own schemas.py in task-batch execution.
           `data_migrations` emits additive data migration JSON files under
-          data/migrations/. Must start at DatabaseAgent and must declare
+          data/migrations/. Must declare
           capability_pack_id. owned_paths must only contain data/migrations/*.json
           files. Use this for capability-pack-owned collection and alias declarations
           that extend the app data contract (e.g. entitlement_dispatch collections).
@@ -1040,8 +1038,8 @@ models:
           deployment.manifest.json, or .github/workflows/*. Those are emitted by
           the deployment contract renderer during download/export.
           `refinement_harness` is required for surface_kind=refinement tasks and
-          emits an optional app-local `refinement_harness/` bundle. It must start
-          at RefinementHarnessAgent — do NOT use service_foundation, api_surface, or
+          emits an optional app-local `refinement_harness/` bundle.
+          Do NOT use service_foundation, api_surface, or
           module_contract for refinement surfaces.
           surface_kind=external_integration may use `api_surface` for thin
           clients, `service_foundation` for direct app-owned provider adapters under
@@ -1065,7 +1063,7 @@ models:
           and capability_pack_id=null, scoped to approved experience_spec pages.
           This structural scope cannot identify a capability or module task.
           The approved data/contract.json serializer uses surface_id=data_contract only
-          with task_type=persistence_contract, initial_agent=DatabaseAgent,
+          with task_type=persistence_contract,
           surface_kind=module, and capability_pack_id=null. This structural
           identity grants no new module or capability authority.
       surface_kind:
@@ -1080,9 +1078,6 @@ models:
       execution_target:
         type: str
         description: Runtime or generator system responsible for executing the task.
-      initial_agent:
-        type: str
-        description: Agent that should execute this task batch item.
       description:
         type: str
         description: Human-readable summary of the task.

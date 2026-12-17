@@ -323,7 +323,7 @@ def test_appgenerator_prompts_emit_modules_contract_instead_of_removed_operation
     assert "task_type: refinement_harness" in source
     assert "shell_preset_hint" in source
     assert "[SHELL PRESET CONTEXT]" in source
-    assert "`initial_agent: RefinementHarnessAgent`" in source
+    assert "Factory assigns the worker from `task_type`" in source
     assert "config/refinement_policy.yaml" in source
     assert "Output MUST be a valid JSON object matching `RefinementHarnessOutput`" in source
     assert "`current_build_task_type` must equal `refinement_harness`" in source

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from factory_app.workflows.AppGenerator.tools.app_build_plan import _CANONICAL_INITIAL_AGENTS
 from factory_app.workflows.AppGenerator.tools.app_plan_review import (
     review_app_build_plan,
     validate_plan_coverage,
@@ -241,13 +242,16 @@ def test_complete_correct_plan_preserves_structure_and_restates_page_outputs():
         "brand/theme_config.json", "app.json", "ui/pages/dashboard.yaml", "ui/pages/tasks.yaml",
     ]
     plan["build_tasks"] = sorted(plan["build_tasks"], key=lambda task: task["task_id"])
+    workers = {task["task_id"]: task.pop("initial_agent") for task in plan["build_tasks"]}
     model = _load_models()["AppBuildPlan"]
     complete = model.model_validate(plan).model_dump(mode="json", exclude_none=True)
     expected = model.model_validate(complete).model_dump(mode="json")
+    for task in expected["build_tasks"]:
+        task["initial_agent"] = workers[task["task_id"]]
     original = deepcopy(complete)
-    validate_plan_coverage(complete, context)
-    validate_plan_origins(complete, context)
-    validate_plan_dependencies(complete, context)
+    validate_plan_coverage(expected, context)
+    validate_plan_origins(expected, context)
+    validate_plan_dependencies(expected, context)
 
     result = review_app_build_plan(AppBuildPlan=complete, context_variables=context)
 
@@ -329,12 +333,13 @@ def test_missing_or_repeated_task_ids_compose_with_omitted_structure(identity):
         for task in plan["build_tasks"]:
             task["task_id"] = task["task_type"]
     for task in plan["build_tasks"]:
-        task["initial_agent"] = "WrongAgent"
+        task.pop("initial_agent", None)
 
     cached = _assert_complete_review(plan, context)
 
     assert all(task["task_id"] for task in cached["build_tasks"])
-    assert all(task["initial_agent"] != "WrongAgent" for task in cached["build_tasks"])
+    for task in cached["build_tasks"]:
+        assert task["initial_agent"] == _CANONICAL_INITIAL_AGENTS[task["task_type"]]
 
 
 @pytest.mark.parametrize("misuse", ["capability", "module_task", "service_file"])

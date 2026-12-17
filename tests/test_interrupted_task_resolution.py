@@ -1,5 +1,6 @@
 """A missing reply can be replaced locally without re-asking its worker or planner."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -66,6 +67,20 @@ def interrupted():
         workflow_name="AppGenerator", context=ctx, app_id="app", user_id="owner", chat_id="chat",
         channel_id="channel", batch=batch, task_id=last["task_id"], submission=submission, policy=policy,
     )
+
+
+def test_recovery_projects_workers_without_mutating_the_reviewed_plan(interrupted):
+    plan = interrupted["context"]["app_build_plan"]
+    plan["build_tasks"][0]["context_variables"] = {"display": {"accent": "ocean"}}
+    original = deepcopy(plan)
+    wire = json.loads(recovery._plan_reply(plan))["AppBuildPlan"]["build_tasks"]
+    assert all("initial_agent" not in task for task in wire)
+    assert [task["task_id"] for task in wire] == [task["task_id"] for task in original["build_tasks"]]
+    assert json.loads(wire[0]["context_variables"][0]["value"]) == {"accent": "ocean"}
+    assert plan == original
+    plan["build_tasks"][0]["initial_agent"] = "ServiceAgent"
+    with pytest.raises(ValueError, match="conflicting worker"):
+        recovery._plan_reply(plan)
 
 
 def _checkpoint(args):

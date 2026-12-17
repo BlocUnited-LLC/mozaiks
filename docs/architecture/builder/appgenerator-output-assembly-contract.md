@@ -857,6 +857,17 @@ Task-local `context_variables` belong to individual `AppBuildPlan.build_tasks[]`
 entries, not to `AppBuildPlan` itself. The structured-output boundary rejects
 unknown plan-level fields before plan review.
 
+DesignDocs supplies the typed surface map and experience specification.
+The save tool renders the UI YAML and a single Surface Realization Map in
+the backend document. Keep bespoke design prose and code samples outside
+the map section. An incomplete code fence goes back for correction.
+
+AppPlanAgent chooses each task's type, scope, dependencies and instructions.
+The strict planner output omits `initial_agent`. Plan review derives the worker
+from the canonical task-type mapping in `app_build_plan.py` before dispatch.
+Saved plans and batch rows still carry the worker. Re-review rejects a
+conflicting worker and retains the reviewed page context and dependency edges.
+
 The workflow-owned `review_app_build_plan` tool validates the strict AppBuildPlan
 model, registered pack origins, approved app-owned module identities, page
 inventory, and complete genesis task ownership. Capability sources use the
