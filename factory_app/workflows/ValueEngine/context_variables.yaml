@@ -22,6 +22,15 @@ definitions:
       type: runtime
       default: null
 
+  saved_idea:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    description: Owner's saved draft description, supplied only by the authorized app-level launch.
+    source:
+      type: state
+      default: null
+
   app_type:
     type: string
     description: App path for ValueEngine. Greenfield app generation defaults to "greenfield_app".
@@ -445,6 +454,7 @@ definitions:
 agents:
   ValueInterviewAgent:
     variables:
+    - saved_idea
     - platform_user_email
     - app_type
     - app_name
@@ -489,6 +499,7 @@ agents:
     - interview_outcome
   ResearchAgent:
     variables:
+    - saved_idea
     - app_type
     - app_name
     - github_repo
@@ -530,6 +541,7 @@ agents:
     - concept_presented
   GapAnalysisAgent:
     variables:
+    - saved_idea
     - concept_review_feedback
     - app_type
     - app_name

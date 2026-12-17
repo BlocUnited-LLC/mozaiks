@@ -297,9 +297,15 @@ up to an hour after editing, scoped to the verified owner, app, build, chat
 and review. If browser storage is disabled, drafts stay in memory.
 
 Opening this tab only reads saved records. An unfinished session can be
-resumed through the same server-checked action as Project. When there is
-no saved concept, the owner can open Project and choose whether to start
-or continue a build there.
+resumed through the same server-checked action as Project. Before the first
+concept, an owned app draft with a description offers **Start Value Engine**.
+The panel reads `/api/studio/apps/{dashboard_app_id}/value-engine/idea`.
+The standard manual workflow trigger sends the selected dashboard, build
+registry and draft revision. Studio rechecks ownership, uses the saved
+description as the interview brief, and applies the normal model policy.
+Reopening the same draft returns the bound conversation. Another active
+workflow, a changed description, or an unverified saved concept cannot
+start a replacement interview. Project remains available for empty drafts.
 
 ### Host Sections
 

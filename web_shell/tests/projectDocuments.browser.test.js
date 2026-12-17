@@ -182,6 +182,46 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+  await t.test('An app draft starts one Value Engine chat with model choice and reopens it on return', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const idea = { dashboard_app_id: 'selected', target_app_id: 'notes', build_registry_id: 'registry',
+      host_app_id: 'studio-host', description: 'Private shelter staffing brief', revision: 'd'.repeat(64), started: false };
+    const attempts = [];
+    const app = base + '/apps/selected/value-engine';
+    await page.route('**/api/**', route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.headers().authorization !== 'Bearer fixture-token') return route.fulfill({status:403, json:{}});
+      if (path === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'notes', artifact_versions: [] } });
+      if (path === '/api/studio/apps/selected/value-engine/idea') return route.fulfill({ json: idea });
+      if (path === '/api/workflows/trigger') {
+        attempts.push(request.postDataJSON());
+        idea.started = true;
+        return route.fulfill({ json: { app_id: 'studio-host', workflow_id: 'ValueEngine', chat_id: 'exact-first' } });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+    try {
+      await page.goto(app);
+      await expect(page.getByText(idea.description)).toBeVisible();
+      assert.equal(attempts.length, 0);
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Start Value Engine' }));
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0].action_id, 'open_saved_value_idea');
+      assert.deepEqual(attempts[0].trigger_payload, { dashboard_app_id: 'selected', revision: idea.revision });
+      assert.deepEqual(attempts[0].context_variables, {});
+      assert.ok(!JSON.stringify(attempts).includes(idea.description));
+      await page.goto(app);
+      await page.getByRole('button', { name: 'Resume Value Engine' }).evaluate(button => { button.click();button.click(); });
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
+      assert.equal(attempts.length, 2);
+      idea.target_app_id = 'other';
+      await page.goto(app);
+      await expect(page.getByRole('link', { name: 'Open Project' })).toBeVisible();
+      await expect(page.getByText(idea.description)).toHaveCount(0);
+    } finally { await page.close(); }
+  });
   for (const width of [390, 1280]) await t.test('Value Engine reads the owned concept and resumes on click at ' + width + 'px', async () => {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     const url = base + '/apps/selected/value-engine';

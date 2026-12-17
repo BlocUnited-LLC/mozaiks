@@ -1,16 +1,88 @@
 """Owner observations on one exact ValueEngine proposal, independent of approval."""
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
+from factory_app.app.modules.app_registry.backend.service import (
+    owns_value_idea_claim,
+    value_idea_chat_id,
+)
 from factory_app.workflows.ValueEngine.validation import validate_plan
 from mozaiksai.core.artifacts import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.session.build_binding import BuildIdentity, RunBuildBinding
+
+OPEN_VALUE_IDEA = "open_saved_value_idea"
+
+
+class SavedValueIdea(BaseModel):
+    """Owner-authorized draft before the workflow produces a concept artifact."""
+
+    dashboard_app_id: BuildIdentity
+    host_app_id: BuildIdentity
+    target_app_id: BuildIdentity
+    build_registry_id: BuildIdentity
+    description: str
+    revision: str
+    started: bool
+
+    @classmethod
+    def from_record(
+        cls, record: dict[str, Any], *, dashboard_app_id: str, user_id: str,
+        tenant_id: str | None, workspace_id: str | None,
+    ) -> SavedValueIdea | None:
+        description = str(record.get("description") or "").strip()
+        if (not description or record.get("owner_user_id") != user_id or not record.get("chat_app_id")
+                or record.get("genesis_import") or record.get("artifact_version_id") or record.get("bundle_path")
+                or record.get("tenant_id") and record["tenant_id"] != tenant_id
+                or record.get("workspace_id") and record["workspace_id"] != workspace_id):
+            return None
+        chat_id = value_idea_chat_id(record)
+        started = owns_value_idea_claim(record, chat_id)
+        if not started and (record.get("active_chat_id") or record.get("current_build_run")
+                            or record.get("lifecycle_state") != "draft"):
+            return None
+        key = [dashboard_app_id, chat_id, tenant_id, workspace_id, description]
+        return cls(
+            dashboard_app_id=dashboard_app_id, host_app_id=record["chat_app_id"],
+            target_app_id=record["app_id"], build_registry_id=record["build_registry_id"],
+            description=description, revision=hashlib.sha256(json.dumps(key).encode()).hexdigest(), started=started,
+        )
+
+    async def published(self, record: dict[str, Any]) -> bool:
+        """Only the session allocated for this exact draft can satisfy a retry."""
+        from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+        sessions = await _PERSISTENCE_MANAGER._coll()
+        existing = await sessions.find_one({"_id": value_idea_chat_id(record)}, {
+            "app_id": 1, "user_id": 1, "status": 1, "workflow_name": 1, "trigger_meta": 1,
+            "run_build_binding": 1, "saved_idea": 1, "session_router_session_id": 1,
+        })
+        if existing is None:
+            return False
+        meta = existing.get("trigger_meta") or {}
+        changed = HTTPException(409, "The original Value Engine conversation changed. Reopen this app.")
+        if (not self.started or existing.get("app_id") != self.host_app_id
+                or existing.get("user_id") != record["owner_user_id"] or existing.get("status") != 0
+                or existing.get("workflow_name") != "ValueEngine" or existing.get("saved_idea") != self.description
+                or meta.get("action_id") != OPEN_VALUE_IDEA or meta.get("saved_idea_revision") != self.revision):
+            raise changed
+        if not existing.get("run_build_binding"):
+            return False
+        try:
+            binding = RunBuildBinding.model_validate(existing["run_build_binding"])
+        except ValueError as exc:
+            raise changed from exc
+        if (binding.build_registry_id != self.build_registry_id or binding.target_app_id != self.target_app_id
+                or binding.phase != "genesis" or binding.build_id != record["current_build_run"]["build_id"]):
+            raise changed
+        return bool(existing.get("session_router_session_id"))
 
 
 class RecordObservation(BaseModel):

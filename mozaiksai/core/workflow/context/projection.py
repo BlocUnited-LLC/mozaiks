@@ -288,7 +288,7 @@ def _apply_text(agent: Any, marker: str, text: str) -> bool:
         updated_message = current.replace(placeholder, normalized)
     elif previous and previous in current:
         updated_message = current.replace(previous, normalized)
-    elif updated:
+    elif updated and isinstance(sections, list):
         updated_message = _compose_prompt_sections(sections)
     elif normalized in current:
         return True

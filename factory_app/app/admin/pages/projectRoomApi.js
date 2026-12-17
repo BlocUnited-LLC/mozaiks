@@ -109,6 +109,19 @@ export async function fetchValueEngineConcept({ appId, targetAppId, buildRegistr
   return descriptor
 }
 
+export async function fetchSavedValueIdea({ appId, targetAppId, buildRegistryId, signal }) {
+  const path = '/api/studio/apps/' + encodeURIComponent(appId) + '/value-engine/idea'
+  const response = await studioFetch(path, { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not open the saved idea for this account.')
+  const idea = await response.json()
+  if (!idea) return null
+  if (idea.dashboard_app_id !== appId || idea.target_app_id !== targetAppId
+      || idea.build_registry_id !== buildRegistryId || !idea.host_app_id
+      || typeof idea.description !== 'string' || !idea.description.trim()
+      || !/^[a-f0-9]{64}$/.test(idea.revision)) throw new Error('The saved idea changed.')
+  return idea
+}
+
 /** Look up the dashboard from this chat's verified build binding, never from the last active app. */
 export async function fetchConceptEvidence({ appId, targetAppId, buildRegistryId, chatId, artifactVersionId, reviewId }, signal, entry) {
   let dashboard = appId

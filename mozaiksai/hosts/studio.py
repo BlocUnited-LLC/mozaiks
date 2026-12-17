@@ -44,7 +44,10 @@ from pydantic import (
 )
 
 from factory_app.app.modules.app_registry.backend.schemas import GenesisImportClaim
-from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+from factory_app.app.modules.app_registry.backend.service import (
+    AppRegistryService,
+    value_idea_chat_id,
+)
 from factory_app.workflows._shared.artifact_bundle import (
     APP_BUNDLE_MAX_FILE_BYTES,
     APP_BUNDLE_MAX_FILES,
@@ -239,7 +242,9 @@ from mozaiksai.hosts.studio_model_policy import (
     studio_model_options,
 )
 from mozaiksai.hosts.studio_value_engine import (
+    OPEN_VALUE_IDEA,
     RecordObservation,
+    SavedValueIdea,
     ValueEngineConcept,
     authorized_concept,
 )
@@ -2554,6 +2559,32 @@ async def get_project_document(
     record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
     version = await _project_document_version(record, artifact_version_id)
     return await _project_document_descriptor(record, version, dashboard_app_id=dashboard_app_id)
+
+
+async def _saved_value_idea(
+    principal: UserPrincipal, dashboard_app_id: BuildIdentity,
+) -> tuple[dict[str, Any], SavedValueIdea | None]:
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    _, user_id = _dashboard_host_scope(principal)
+    idea = SavedValueIdea.from_record(
+        record, dashboard_app_id=dashboard_app_id, user_id=user_id,
+        tenant_id=principal.tenant_id, workspace_id=principal.workspace_id,
+    )
+    if idea and await get_artifact_store().list_build_records(
+        app_id=idea.target_app_id, build_family="concept", build_key="concept", limit=1,
+    ):
+        return record, None
+    return record, idea
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/value-engine/idea")
+async def get_saved_value_idea(
+    dashboard_app_id: BuildIdentity, principal: UserPrincipal = Depends(require_studio_user),
+) -> SavedValueIdea | None:
+    record, idea = await _saved_value_idea(principal, dashboard_app_id)
+    if idea and idea.started:
+        await idea.published(record)
+    return idea
 
 
 async def resolve_value_engine_concept(
@@ -5378,6 +5409,75 @@ async def update_studio_model_policy(
     return Response(status_code=204)
 
 
+async def _open_saved_value_idea(
+    body: WorkflowTriggerRequest, principal: UserPrincipal, app_id: str, user_id: str,
+) -> dict[str, Any]:
+    from mozaiksai.core.runtime.persistence.distributed_lock import (
+        ChatLeaseLostError,
+        ChatLockAuthorityUnavailableError,
+        LockAcquisitionError,
+        chat_execution_lease,
+    )
+    from mozaiksai.core.session.launcher import validate_context_for_workflow
+
+    if (body.workflow_id != "ValueEngine" or body.trigger_source != "manual" or not body.build_registry_id
+            or body.context_variables or body.retry_failed or body.journey_id or body.source_chat_id
+            or body.artifact_key or body.settings_selection or set(body.trigger_payload) != {"dashboard_app_id", "revision"}):
+        raise HTTPException(400, "Open a saved idea from its selected app.")
+    try:
+        dashboard = TypeAdapter(BuildIdentity).validate_python(body.trigger_payload["dashboard_app_id"])
+    except ValidationError as exc:
+        raise HTTPException(400, "Invalid dashboard selection.") from exc
+    changed = HTTPException(409, "This idea changed. Reopen the app before starting Value Engine.")
+
+    async def selected() -> tuple[dict[str, Any], SavedValueIdea]:
+        record, idea = await _saved_value_idea(principal, dashboard)
+        if (not idea or idea.host_app_id != app_id or record["owner_user_id"] != user_id
+                or idea.build_registry_id != body.build_registry_id or idea.revision != body.trigger_payload["revision"]):
+            raise changed
+        return record, idea
+
+    record, idea = await selected()
+    chat_id = value_idea_chat_id(record)
+    result = {"app_id": app_id, "workflow_id": "ValueEngine", "chat_id": chat_id}
+    if idea.started and await idea.published(record):
+        return result
+    try:
+        async with chat_execution_lease(app_id=app_id, chat_id=chat_id):
+            record, idea = await selected()
+            if await idea.published(record):
+                return result
+            model = await select_studio_model(principal, body.refinement_model)
+            seed = {"saved_idea": idea.description}
+            if validate_context_for_workflow("ValueEngine", seed) != seed:
+                raise HTTPException(409, "The saved brief could not be loaded into this workflow.")
+            with CancelScope(shield=True):
+                launch = await prepare_routed_workflow_launch(
+                    app_id=app_id, user_id=user_id, chat_id=chat_id, workflow_id="ValueEngine",
+                    trigger_source="manual", build_registry_id=idea.build_registry_id,
+                    refinement_model=model, session_router=get_session_router(),
+                    routing_contribution=TriggerRoutingContribution(
+                        workflow_id="ValueEngine", require_exact_route=True, context_seed=seed,
+                    ),
+                    extra_trigger_meta={"action_id": OPEN_VALUE_IDEA, "saved_idea_revision": idea.revision},
+                )
+                record, idea = await selected()
+                binding = _document_session_binding(launch.session_fields, record)
+                if (not idea.started or not binding or binding.build_id != record["current_build_run"]["build_id"]
+                        or binding.phase != "genesis" or launch.workflow_id != "ValueEngine" or launch.chat_id != chat_id
+                        or launch.validated_context.get("saved_idea") != idea.description):
+                    raise changed
+                await launch_prepared_workflow(launch)
+                record, idea = await selected()
+                if not await idea.published(record):
+                    raise changed
+                return result
+    except (ValueError, LockAcquisitionError) as exc:
+        raise changed from exc
+    except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+        raise HTTPException(503, "Unable to reserve the Value Engine conversation. Retry from this app.") from exc
+
+
 @app.post("/api/workflows/trigger")
 async def trigger_workflow(
     body: WorkflowTriggerRequest,
@@ -5385,6 +5485,8 @@ async def trigger_workflow(
 ):
     app_id, user_id = _resolve_studio_scope(principal, app_id=body.app_id, user_id=body.user_id)
     authorize_http_workflow_source_paths(body.context_variables, principal=principal)
+    if body.action_id == OPEN_VALUE_IDEA:
+        return await _open_saved_value_idea(body, principal, app_id, user_id)
     settings_selection = body.settings_selection
     settings_baseline = None
     document_origin = None

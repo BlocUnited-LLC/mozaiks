@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
 import ConceptValidation, { useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
@@ -6,8 +6,9 @@ import ConceptValidation, { useConceptValidation } from '../../../workflows/Valu
 import {
   ActionButton, LinkButton, StatusPill, StudioInlineEmptyState, StudioLoadingState, SurfaceCard,
 } from '../../ui/components/StudioShared.jsx'
+import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 import { ResumeDocument } from './ProjectDocumentWorkspace.jsx'
-import { fetchValueEngineConcept } from './projectRoomApi.js'
+import { fetchSavedValueIdea, fetchValueEngineConcept } from './projectRoomApi.js'
 import { documentContent, projectDocumentPath, versionStatus } from './projectRoomModel.js'
 
 function text(value) {
@@ -88,13 +89,46 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
   )
 }
 
+function FirstInterview({ idea }) {
+  const pending = useRef(null)
+  const { startWorkflow, starting, error, modelPicker, needsModel } = useStudioWorkflowStart(idea.revision)
+  useEffect(() => () => pending.current?.abort(), [])
+  async function open() {
+    if (pending.current) return
+    const controller = new AbortController()
+    pending.current = controller
+    try {
+      await startWorkflow('ValueEngine', {}, {
+        signal: controller.signal, trigger_source: 'manual', action_id: 'open_saved_value_idea',
+        app_id: idea.host_app_id, build_registry_id: idea.build_registry_id,
+        trigger_payload: { dashboard_app_id: idea.dashboard_app_id, revision: idea.revision },
+      })
+    } finally { pending.current = null }
+  }
+  return (
+    <SurfaceCard accent className="space-y-4 [overflow-wrap:anywhere]">
+      <h2 className="text-base font-semibold">Your saved idea</h2>
+      <p className="whitespace-pre-wrap">{idea.description}</p>
+      <p className="text-sm text-muted-foreground">
+        Value Engine uses this brief to suggest a test. You’ll review the concept before anything is built.
+      </p>
+      {modelPicker}
+      <ActionButton onClick={open} disabled={starting || needsModel}>
+        {starting ? 'Opening…' : idea.started ? 'Resume Value Engine' : 'Start Value Engine'}
+      </ActionButton>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    </SurfaceCard>
+  )
+}
+
 export default function AppValueEnginePanel({ appId, app, buildRegistryId, artifactVersionId }) {
   const { auth, user, config } = useChatUI()
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState(null)
   const targetAppId = app?.app_id
   const linked = Boolean(appId && targetAppId && buildRegistryId && app.build_registry_id === buildRegistryId)
-  const authority = JSON.stringify([user?.id, user?.user_id, user?.roles, user?.scopes, config?.appId, config?.app_id])
+  const authority = JSON.stringify([user?.id, user?.user_id, user?.tenant_id, user?.workspace_id,
+    user?.roles, user?.scopes, config?.appId, config?.app_id])
   const appScope = useMemo(() => ({}), [appId, targetAppId, buildRegistryId, linked, auth, user, authority, artifactVersionId])
   const version = selected?.appScope === appScope ? selected.id : artifactVersionId
   const scope = useMemo(() => ({}), [appScope, attempt, version])
@@ -105,7 +139,16 @@ export default function AppValueEnginePanel({ appId, app, buildRegistryId, artif
     let versions = []
     fetchValueEngineConcept({ appId, targetAppId, buildRegistryId, signal: controller.signal,
       artifactVersionId: version, onVersions: available => { versions = available } })
-      .then(descriptor => { if (!controller.signal.aborted) setState({ scope, descriptor, versions }) })
+      .then(async descriptor => {
+        let idea = null
+        let unavailable = false
+        if (!descriptor) {
+          try {
+            idea = await fetchSavedValueIdea({ appId, targetAppId, buildRegistryId, signal: controller.signal })
+          } catch { unavailable = true }
+        }
+        if (!controller.signal.aborted) setState({ scope, descriptor, versions, idea, unavailable })
+      })
       .catch(() => { if (!controller.signal.aborted) setState({ scope, error: true }) })
     return () => controller.abort()
   }, [appId, targetAppId, buildRegistryId, linked, scope, version])
@@ -118,10 +161,14 @@ export default function AppValueEnginePanel({ appId, app, buildRegistryId, artif
       <ActionButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Try again</ActionButton>
     </div>
   )
+  if (state.idea) return <FirstInterview key={state.idea.revision} idea={state.idea} />
   if (!state.descriptor) return (
     <SurfaceCard className="space-y-4">
-      <StudioInlineEmptyState title="No saved concept yet"
-        description="Use Project to start or continue this app’s build. Value Engine helps you describe who needs the app and what they need to accomplish." />
+      {state.unavailable ? <>
+        <p role="alert">Could not confirm a saved idea for this app.</p>
+        <ActionButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Try again</ActionButton>
+      </> : <StudioInlineEmptyState title="No saved concept yet"
+        description="Use Project to start or continue this app’s build. Value Engine helps you describe who needs the app and what they need to accomplish." />}
       <LinkButton to={`/apps/${encodeURIComponent(appId)}/building`}>Open Project</LinkButton>
     </SurfaceCard>
   )

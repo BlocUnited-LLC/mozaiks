@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from mozaiksai.core.session.build_binding import (
     BuildTargetReference,
@@ -30,6 +31,23 @@ def _slugify(value: str) -> str:
 
 def _create_app_id(name: str) -> str:
     return f"{_slugify(name)}-{uuid4().hex[:8]}"
+
+
+def value_idea_chat_id(record: dict[str, Any]) -> str:
+    """A single first interview per registered draft. No private text enters the chat ID."""
+    scope = ["mozaiks/studio/value-idea", record["chat_app_id"], record["owner_user_id"],
+             record["build_registry_id"], record["app_id"]]
+    return str(uuid5(NAMESPACE_URL, json.dumps(scope, separators=(",", ":"))))
+
+
+def owns_value_idea_claim(record: dict[str, Any], chat_id: str) -> bool:
+    run = record.get("current_build_run") or {}
+    return bool(
+        record.get("lifecycle_state") == "building" and run.get("phase") == "genesis"
+        and record.get("active_chat_id") == run.get("active_chat_id") == chat_id == value_idea_chat_id(record)
+        and record.get("active_workflow_id") == run.get("active_workflow_id") == "ValueEngine"
+        and run.get("build_id") and not run.get("artifact_version_id") and not record.get("genesis_import")
+    )
 
 
 class AppRegistryService:
@@ -176,6 +194,11 @@ class AppRegistryService:
                     source = await self.repo.get_owned_chat_binding(
                         app_id=app_id, owner_user_id=owner_user_id, chat_id=active_chat
                     )
+                    if not source and workflow_name == "ValueEngine" and allow_create and owns_value_idea_claim(record, chat_id):
+                        # The app claim precedes the session insert. A retried
+                        # first interview may finish that exact claim only.
+                        source = {"build_registry_id": build_registry_id, "target_app_id": record["app_id"],
+                                  "build_id": record["current_build_run"]["build_id"], "phase": "genesis"}
                     if not source:
                         raise ValueError("Registered app build session is not available")
                     binding = RunBuildBinding.model_validate(source)
