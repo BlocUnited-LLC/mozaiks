@@ -1,4 +1,4 @@
-# ADR 0029. Owner-selected evidence and reviewed subscription changes
+# ADR 0030. Owner-selected evidence and reviewed subscription changes
 
 Proposed for the public runtime, reference Factory and ChatUI.
 
