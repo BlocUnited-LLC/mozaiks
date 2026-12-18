@@ -40,7 +40,10 @@ def admitted():
         if request.task_id == "admin":
             output = {
                 "mode": "app_backend_admin_surface",
-                "app_backend_admin_config": {"schema_version": "mozaiks.admin.app_backend.v1", "panels": []},
+                "app_backend_admin_config": {"schema_version": "mozaiks.admin.app_backend.v1", "panels": [{
+                    "id": "plans", "label": "Plans", "section": "billing",
+                    "renderer": "builtin", "builtin_panel": "subscriptions",
+                }]},
                 "code_files": [{"filename": name, "content": "BROKEN = True"} for name in ADMIN],
             }
         else:
@@ -167,7 +170,9 @@ def test_partial_recovery_keeps_accepted_admin_and_does_not_mutate_evidence(admi
     results["_failed"] = {"custom": {"attempts": 1}}
     del results["_meta"]["accepted_output_digests"]["custom"]
     before = json.dumps(ctx)
-    [(key, projected)] = task_batch_outputs(ctx)
+    sections = set()
+    [(key, projected)] = task_batch_outputs(ctx, admin_sections=sections)
+    assert sections == {"billing"}
     assert key == "admin"
     assert projected["code_files"] == results["admin"]["code_files"]
     assert "app_backend_admin_config" not in projected

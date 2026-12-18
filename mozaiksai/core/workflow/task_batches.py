@@ -1389,6 +1389,7 @@ async def _run_one_task(
         raise ValueError(f"task agent {agent_name!r} declares a network-only tool outcome; use the task-batch failure policy")
     code_owned_output = operator_output if operator_output is not None else _code_owned_task_output(
         task, task_context, workflow_name=workflow_name,
+        initial_dispatch=base_context if app_build_task and not recovery_episode and not prior_failure else None,
     )
     source_candidate = None
     source_offer = None
@@ -1915,10 +1916,71 @@ def _shipping_model_python(
     }
 
 
+def _reviewed_contract_serializer(task: dict[str, Any], context: dict[str, Any]) -> bool:
+    """Only the initial, reviewed single-file assignment has no migration decisions."""
+    from factory_app.workflows._shared.pack_selection import validate_reviewed_pack_choices
+    from factory_app.workflows.AppGenerator.tools.app_plan_review import (
+        _owns_only_approved_data_contract,
+    )
+    from factory_app.workflows.AppGenerator.tools.reviewed_result_module_task import (
+        require_reviewed_build_task,
+    )
+
+    if (
+        not _owns_only_approved_data_contract(task, context)
+        or task.get("surface_id") != "data_contract" or task.get("surface_kind") != "module"
+        or task.get("execution_target") != "AppGenerator"
+        or task.get("context_variables") or task.get("integration_needs")
+        or task.get("pending_schema_migration") is not None
+    ):
+        return False
+    binding = context.get("run_build_binding")
+    if (
+        context.get("build_mode") != "initial" or context.get("workflow_sequence") not in (None, "build")
+        or not isinstance(binding, Mapping) or binding.get("phase") != "genesis"
+        or context.get("revision_scope") or context.get("revision_source_artifact_version_id")
+        or context.get("change_request_id") or context.get("subscription_revision_baseline")
+        or context.get("brownfield_build_path") or context.get("brownfield_registration")
+        or context.get("pending_schema_migration") is not None
+    ):
+        return False
+    plan = context.get("app_build_plan")
+    record = context.get("design_docs_build_artifact")
+    if record is None:
+        record = context.get("design_docs_artifact")
+    if (
+        context.get("app_plan_ready") is not True or context.get("app_plan_outcome") != "ready"
+        or not isinstance(context.get("data_contract"), Mapping)
+        or not isinstance(plan, Mapping) or plan.get("pending_schema_migration") is not None
+        or not isinstance(record, Mapping) or not record.get("_id")
+        or record["_id"] != context.get("design_docs_artifact_version_id")
+    ):
+        return False
+    try:
+        require_reviewed_build_task(task, context)
+        if resolve_design_access_policy(context) is None:
+            return False
+    except ValueError:
+        # Ineligible for local completion. Normal worker admission still checks the design.
+        return False
+    # A worker cannot correct unauthorized sources or a changed pack digest.
+    validate_reviewed_pack_choices(context, plan.get("capability_packs") or [])
+    return True
+
+
 def _code_owned_task_output(
     task: dict[str, Any], task_context: dict[str, Any], *, workflow_name: str,
+    initial_dispatch: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Complete a task directly when its entire assignment has a deterministic source."""
+    if workflow_name == "AppGenerator" and task.get("task_type") == "persistence_contract":
+        # Only the original batch context can authorize a worker-free dispatch.
+        if initial_dispatch is None or not _reviewed_contract_serializer(task, initial_dispatch):
+            return None
+        return {
+            "database_files": [], "pending_schema_migration": None,
+            "agent_message": "Approved data contract ready for deterministic serialization.",
+        }
     if workflow_name == "AppGenerator" and task.get("task_type") == "module_contract":
         return pack_smoke_fixture_task_output(task, task_context)
     if str(task.get("task_type") or "").strip() != "data_models":

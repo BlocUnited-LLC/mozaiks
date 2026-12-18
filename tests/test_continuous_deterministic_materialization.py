@@ -164,7 +164,6 @@ def _plan_payload() -> dict[str, Any]:
                     "surface_id": "reports",
                     "surface_kind": "module",
                     "execution_target": "AppGenerator",
-                    "initial_agent": "ConfigMiddlewareAgent",
                     "description": "Materialize the reports module contract.",
                     "initial_message": "Emit the canonical reports module and event contracts.",
                     "owned_paths": [
@@ -182,7 +181,6 @@ def _plan_payload() -> dict[str, Any]:
                     "surface_id": "reports",
                     "surface_kind": "module",
                     "execution_target": "AppGenerator",
-                    "initial_agent": "ModelAgent",
                     "description": "Materialize typed report schemas.",
                     "initial_message": "Emit the report schema implementation.",
                     "owned_paths": ["modules/reports/backend/schemas.py"],
@@ -196,7 +194,6 @@ def _plan_payload() -> dict[str, Any]:
                     "surface_id": "reports",
                     "surface_kind": "module",
                     "execution_target": "AppGenerator",
-                    "initial_agent": "ServiceAgent",
                     "description": "Materialize report handler and service code.",
                     "initial_message": "Emit contract-bound Python implementations.",
                     "owned_paths": [
@@ -213,7 +210,6 @@ def _plan_payload() -> dict[str, Any]:
                     "surface_id": "reports_page",
                     "surface_kind": "ui_only",
                     "execution_target": "AppGenerator",
-                    "initial_agent": "AppSchemaAgent",
                     "description": "Materialize the schema-native reports route.",
                     "initial_message": "Emit app.json, semantic theme tokens, and the reports page.",
                     "owned_paths": ["app.json", "brand/theme_config.json", "ui/pages/reports.yaml"],

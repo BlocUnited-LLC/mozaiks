@@ -8,12 +8,14 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
     _CANONICAL_INITIAL_AGENTS,
     _construct_task_requirements,
     _ensure_context_selected_capability_packs,
+    _normalize_build_task_identity,
     _normalize_facade_task_dependencies,
     _validate_build_tasks,
 )
 from factory_app.workflows.AppGenerator.tools.app_plan_review import review_app_build_plan
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.task_batches import task_evidence_digest, task_inventory_digest
 from tests.reviewed_pack_fixture import registered_pack_fixture, reviewed_pack_fixture
 from tests.test_app_plan_review import _context, _plan
 from tests.test_continuous_deterministic_materialization import _load_models
@@ -28,21 +30,61 @@ def _factory_models():
 def test_selected_task_worker_is_constructed_from_validator_contract(kind, worker):
     context = ContextVariablesBridge({})
     task = {
-        "task_id": "selected", "task_type": kind, "initial_agent": "WrongAgent",
+        "task_id": "selected", "task_type": kind,
         "execution_target": "AppGenerator", "capability_pack_id": "reports",
         "surface_kind": "module", "owned_paths": [],
     }
     if kind == "page_bundle":
         task["capability_pack_id"] = None
         task["surface_kind"] = "ui_only"
-    plan = {"build_tasks": [task]}
-    assert _construct_task_requirements(plan, context)
+    normalized = _normalize_build_task_identity(task)
+    assert "initial_agent" not in task
+    assert normalized == {**task, "initial_agent": worker}
+    assert _normalize_build_task_identity(normalized) == normalized
+    plan = {"build_tasks": [normalized]}
+    _construct_task_requirements(plan, context)
     _validate_build_tasks(plan["build_tasks"])
-    assert task["initial_agent"] == worker
-    assert task["execution_target"] == "AppGenerator"
     before = deepcopy(plan)
     assert _construct_task_requirements(plan, context) == []
     assert plan == before
+
+
+def test_review_assigns_workers_before_dispatch_without_changing_execution_evidence():
+    plan, context = _plan(), _context()
+    original = deepcopy(plan)
+    assert all("initial_agent" not in task for task in plan["build_tasks"])
+
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+
+    assert result["outcome"] == "ready", result
+    assert plan == original
+    cached = detach(context.get("app_build_plan"))
+    items = detach(context.get("app_task_batch_items"))
+    workers = {task["task_id"]: _CANONICAL_INITIAL_AGENTS[task["task_type"]] for task in cached["build_tasks"]}
+    assert {task["task_id"]: task["initial_agent"] for task in cached["build_tasks"]} == workers
+    assert {item["task_id"]: item["initial_agent"] for item in items} == workers
+    for item in items:
+        assert item["current_build_task"]["initial_agent"] == item["initial_agent"]
+
+    # The same proposal with explicit canonical workers must produce identical evidence.
+    for task in original["build_tasks"]:
+        task["initial_agent"] = workers[task["task_id"]]
+    replay = review_app_build_plan(AppBuildPlan=original, context_variables=context)
+    assert replay["outcome"] == "ready", replay
+    assert task_evidence_digest(detach(context.get("app_build_plan"))) == task_evidence_digest(cached)
+    assert task_inventory_digest(detach(context.get("app_task_batch_items"))) == task_inventory_digest(items)
+
+
+def test_review_rejects_unknown_kind_without_assigning_a_worker():
+    plan, context = _plan(), _context()
+    plan["build_tasks"][0]["task_type"] = "invented_task"
+
+    result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
+
+    assert result["outcome"] == "needs_revision", result
+    assert "task_type" in result["error"]
+    assert not context.get("app_task_batch_items")
+    assert not context.get("app_plan_ready")
 
 
 @pytest.mark.parametrize(
@@ -67,7 +109,7 @@ def test_review_constructs_required_outputs_for_selected_optional_task(kind, sur
     plan["build_tasks"].append({
         "task_id": "selected", "task_type": kind, "surface_id": "selected",
         "surface_kind": surface, "capability_pack_id": None,
-        "initial_agent": "WrongAgent", "execution_target": "AppGenerator",
+        "execution_target": "AppGenerator",
         "owned_paths": paths, "depends_on": [],
         "description": "Apply the approved optional contract.",
         "initial_message": "Implement the approved optional contract.",

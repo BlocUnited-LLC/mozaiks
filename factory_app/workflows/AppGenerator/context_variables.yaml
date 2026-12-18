@@ -1778,13 +1778,21 @@ definitions:
     source:
       type: computed
       default: null
+  admin_page_overrides:
+    type: object
+    description: >
+      Validated new-app page choices staged by save_admin_registry. Assembly
+      resolves defaults against the final module, pack and backend panels.
+    source:
+      type: computed
+      default: null
   admin_registry:
     type: object
     description: >
-      AdminRegistry dict persisted by save_admin_registry after AdminRegistryAgent runs.
+      Complete AdminRegistry after assembly or a registry repair.
       Contains schema_version and pages[] (id, label, path, icon, order, enabled, scope).
       Used by the module contract quality gate to validate that every admin.yaml panel
-      `page` field references a declared page id. Null until AdminRegistryAgent completes.
+      `page` field references a declared page id.
     source:
       type: computed
       default: null
@@ -2163,12 +2171,14 @@ agents:
     - dependency_task_outputs
   AdminRegistryAgent:
     variables:
+    - build_mode
+    - workflow_sequence
+    - revision_first_generation
     - bundle_repair_request
     - bundle_repair_errors
     - app_build_plan
     - capability_packs
     - admin_registry
-    - app_task_batch_results
     - generated_files
     - code_files
   ModuleContractQualityAgent:

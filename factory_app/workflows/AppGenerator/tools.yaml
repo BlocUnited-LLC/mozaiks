@@ -120,8 +120,8 @@ tools:
   file: save_admin_registry.py
   function: save_admin_registry
   description: >
-    Persist AdminRegistryOutput to context. Saves admin_registry for downstream
-    page-ref validation and writes admin/admin_registry.yaml into the accumulated bundle. Called automatically after AdminRegistryAgent speaks.
+    Stage new-app page overrides for assembly, or save the complete registry
+    for an existing app or repair. Called automatically after AdminRegistryAgent speaks.
   tool_type: Agent_Tool
   auto_tool_call: true
   bind_to_agent: false
