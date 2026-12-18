@@ -905,3 +905,28 @@ async def test_capability_retired_model_cannot_be_submitted(model, responses, ov
         wallet.check_or_raise.assert_not_awaited()
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("config", "extra"), [
+    ({"use_responses_api": True}, {"tools": [{"type": "web_search"}]}),
+    ({"use_responses_api": True}, {"tools": [{"type": "web_search_preview"}]}),
+    ({"use_responses_api": True}, {"tools": [{"type": "web_search_preview_2025_03_11"}]}),
+    ({}, {"web_search_options": {}}),
+    ({}, {"model": "gpt-5-search-api"}),
+    ({"model": "gpt-5-search-api-2025-10-14"}, {}),
+])
+async def test_direct_web_search_fails_before_http(config, extra, monkeypatch):
+    monkeypatch.setenv("MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH", "1")
+    service = SimpleLLMCapabilityService()
+    await service._client.aclose()
+    service._client = _FakeClient({})
+    service._select_provider = _fake_select_provider
+
+    with pytest.raises(ValueError, match="web search"):
+        await service.generate_chat_completion(
+            messages=[{"role": "user", "content": "Hello"}], app_id=None, user_id=None,
+            llm_config=config, extra_payload=extra,
+        )
+    assert service._client.calls == []
+    await service.aclose()
