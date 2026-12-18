@@ -85,7 +85,13 @@ require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
 Assembly closes each module manifest again together with its authored
 `contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
-same proof at assembly. Assembly reads the fixtures and never rewrites them.
+same proof at assembly. When a versioned mutation takes its record from a
+generator-owned create or update in the same module, closure qualifies a
+bare record ID and its matching timestamp under the declared `item` field.
+This applies to setup calls and final inputs. A checkpoint keeps the original
+worker output. The emitted companion contains the closed paths. Authored
+responses, foreign modules and inherited manifests keep their own contracts.
+The runtime validates every path exactly and never searches for missing fields.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain

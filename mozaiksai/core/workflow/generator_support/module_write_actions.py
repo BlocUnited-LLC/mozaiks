@@ -800,7 +800,7 @@ def _require_declared_design_actions(module_id: str, manifest: dict[str, Any], d
 
 def _close_record_versions(
     module_id: str, bundle: dict[str, Any], collections: list[dict[str, Any]],
-    design_surface_map: Any, excluded: set[str],
+    design_surface_map: Any, excluded: set[str], write_shapes: list[dict[str, Any]],
 ) -> None:
     """Bind a reviewed custom mutation to the version its caller actually saw."""
     if not collections:
@@ -852,7 +852,12 @@ def _close_record_versions(
     if selectors and bundle.get(_FIXTURES_KEY) is not None:
         from .module_smoke_fixtures import bind_record_versions
 
-        bundle[_FIXTURES_KEY] = bind_record_versions(module_id, bundle[_FIXTURES_KEY], selectors)
+        # Only writes implemented by the generator guarantee the item envelope.
+        item_actions = {
+            canonical_write_action_id(shape["entity"], op): shape["id_field"]
+            for shape in write_shapes for op in shape["operations"] if op in {"create", "update"}
+        }
+        bundle[_FIXTURES_KEY] = bind_record_versions(module_id, bundle[_FIXTURES_KEY], selectors, item_actions)
 
 
 def _companions_from_files(module_id: str, files: Mapping[str, str]) -> dict[str, Any]:
@@ -1206,10 +1211,13 @@ def close_module_actions(
     _check_handler_dependency(module_id, closed["module_yaml"], plan)
     _require_declared_design_actions(module_id, closed["module_yaml"], design_surface_map)
     _close_user_data_scope(module_id, closed["module_yaml"], plan, contract)
+    write_shapes = _built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions)
     if validate_generated_permissions:
         assert_generated_action_permissions(module_id, closed["module_yaml"], plan, granted)
         if admit_record_versions:
-            _close_record_versions(module_id, closed, collections, design_surface_map, set(grants) | set(receiver_schemas))
+            _close_record_versions(
+                module_id, closed, collections, design_surface_map, set(grants) | set(receiver_schemas), write_shapes,
+            )
     validate_module_fixture_record_identities(
         module_id, closed.get("fixtures_yaml"), data_contract=contract, manifest=closed["module_yaml"],
     )
@@ -1217,7 +1225,7 @@ def close_module_actions(
     events = close_module_events(
         module_id, closed["module_yaml"], closed.get("events_yaml"),
         {key: closed[key] for key in _COMPANION_PATHS if isinstance(closed.get(key), dict)},
-        shapes=_built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions),
+        shapes=write_shapes,
         aliases=canonical_write_event_aliases(contract), design_surface_map=design_surface_map,
     )
     close_read_grant_events(grants, closed["module_yaml"]["actions"], events)

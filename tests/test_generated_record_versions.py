@@ -105,6 +105,55 @@ def test_version_closes_typed_and_materialized_inputs_once_and_binds_real_respon
         ) == {"task_id": "a", VERSION: version}
 
 
+@pytest.mark.parametrize("saved_version", [False, True])
+def test_generated_item_paths_close_setup_and_target_without_wrapping_custom_rows(saved_version):
+    context = _context("revise", "approve")
+    source = _sample()
+    _actions(source)["revise"]["output_schema"] = _inputs("task_id", "updated_at")
+    document = source["module_contract"]["fixtures_yaml"]
+    approve = document["fixtures"][0]
+    first, change = approve["setup"]
+    change["params"][0]["response_path"] = ["task_id"]
+    if saved_version:
+        change["params"].append({**_ref(VERSION, "first"), "response_path": ["updated_at"]})
+    approve["params"][0]["response_path"] = ["task_id"]
+    document["fixtures"].insert(0, {
+        "action": "revise", "roles": [], "setup": [deepcopy(first)], "params": deepcopy(change["params"]),
+    })
+    before = deepcopy(source)
+    closed = close_module_actions(source, **context)
+    assert source == before
+    assert close_module_actions(closed, **context) == closed
+    fixtures = closed["module_contract"]["fixtures_yaml"]["fixtures"]
+    assert fixtures[0]["params"] == fixtures[1]["setup"][1]["params"] == [
+        _ref("task_id", "first"), _ref(VERSION, "first"),
+    ]
+    assert [p["response_path"] for p in fixtures[1]["params"]] == [["task_id"], ["updated_at"]]
+    # A saved plan goes through assembly again with the original fixture bytes.
+    files = extract_code_file_map_from_payload(closed)
+    files[FIXTURES] = yaml.safe_dump(document, sort_keys=False)
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    changes = materialize_module_actions(files, **context)
+    assert set(changes) == {FIXTURES}
+    files.update(changes)
+    assert materialize_module_actions(files, **context) == {}
+    assert len(load_module_smoke_fixtures(files)) == 2
+
+
+def test_flat_binding_cannot_redirect_a_foreign_step_or_substitute_a_timestamp():
+    source = _sample()
+    first, change = source["module_contract"]["fixtures_yaml"]["fixtures"][0]["setup"]
+    change["params"][0]["response_path"] = ["task_id"]
+    first["module"] = "external"
+    closed = close_module_actions(source, **_context("revise", "approve"))
+    params = closed["module_contract"]["fixtures_yaml"]["fixtures"][0]["setup"][1]["params"]
+    assert [p["response_path"] for p in params] == [["task_id"], ["updated_at"]]
+    first["module"] = MODULE
+    change["params"].append({**_ref(VERSION, "other"), "response_path": ["updated_at"]})
+    with pytest.raises(ValueError, match="same record"):
+        close_module_actions(source, **_context("revise", "approve"))
+
+
 def test_manifest_and_fixture_are_materialized_together_without_dropping_other_files():
     context = _context("revise", "approve")
     files = extract_code_file_map_from_payload(_sample())

@@ -169,11 +169,13 @@ def parse_module_smoke_fixtures(payload: Any) -> ModuleSmokeFixtures:
     return ModuleSmokeFixtures.model_validate(payload)
 
 
-def bind_record_versions(module: str, payload: Any, selectors: Mapping[str, str]) -> dict[str, Any]:
+def bind_record_versions(
+    module: str, payload: Any, selectors: Mapping[str, str], item_actions: Mapping[str, str],
+) -> dict[str, Any]:
     """Take the precondition from exactly the response or record that supplied the id."""
     document = parse_module_smoke_fixtures(payload)
     for fixture in document.fixtures:
-        earlier: set[str] = set()
+        earlier: dict[str, SmokeFixtureSetup] = {}
         steps: list[SmokeFixtureSetup | ModuleSmokeFixture] = [*fixture.setup, fixture]
         for step in steps:
             key = selectors.get(step.action)
@@ -181,8 +183,18 @@ def bind_record_versions(module: str, payload: Any, selectors: Mapping[str, str]
                 params = {param.field: param for param in step.params}
                 identity = params.get(key)
                 field = EXPECTED_UPDATED_AT
-                if (identity and identity.source == "response" and identity.step_id in earlier
+                if (identity and identity.source == "response" and identity.step_id and identity.step_id in earlier
                         and identity.response_path and identity.response_path[-1] == key):
+                    producer = earlier[identity.step_id]
+                    if (producer.module == module and item_actions.get(producer.action) == key
+                            and identity.response_path == [key]):
+                        # A saved task may already contain the flat version derived
+                        # from this exact ID. Move only the matching pair together.
+                        identity.response_path = ["item", key]
+                        version = params.get(field)
+                        if (version and version.source == "response" and version.step_id == identity.step_id
+                                and version.response_path == ["updated_at"]):
+                            version.response_path = ["item", "updated_at"]
                     binding = SmokeFixtureParam(
                         field=field, source="response", step_id=identity.step_id,
                         response_path=[*identity.response_path[:-1], "updated_at"],
@@ -197,7 +209,7 @@ def bind_record_versions(module: str, payload: Any, selectors: Mapping[str, str]
                 elif params[field] != binding:
                     raise ValueError(f"{module}/{step.action}: bind {field} to the same record as {key}")
             if isinstance(step, SmokeFixtureSetup):
-                earlier.add(step.id)
+                earlier[step.id] = step
     return document.model_dump(mode="json", exclude_unset=True)
 
 
