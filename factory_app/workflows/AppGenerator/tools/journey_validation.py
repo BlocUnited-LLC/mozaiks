@@ -1,0 +1,306 @@
+"""Advisory journey evidence from host-installed checks in disposable Factory previews."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from importlib.metadata import entry_points
+from typing import Any
+from urllib.parse import urlsplit
+
+import yaml
+
+from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.revision_app_source import (
+    read_revision_source,
+    revision_app_source_id,
+)
+from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from mozaiksai.core.app_context import (
+    AppJourneyCatalog,
+    JourneyActionCoverage,
+    build_graph_snapshot_identity,
+    index_file_map,
+    report_journey_impact,
+)
+from mozaiksai.core.app_context.indexer import AppContextIndex
+from mozaiksai.core.runtime.app.page_schema import validate_page_schema
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_name
+from mozaiksai.core.semantics.archive import archive_digest
+
+
+@dataclass
+class JourneyProbe:
+    """Use field() for all Form interactions, including read-only assertions."""
+
+    page: Any
+    observer: Any
+    archive_sha256: str
+    _fields: frozenset[tuple[str, str]]
+    origin = browser._ORIGIN
+    _sections: set[str] = field(default_factory=set, init=False)
+
+    async def field(self, section: str, name: str) -> Any:
+        if (section, name) not in self._fields:
+            raise ValueError("Unsupported form identity")
+        locator = self.page.locator(f'form [id="{section}-{name}"]')
+        await locator.wait_for(state="visible")
+        self._sections.add(section)
+        return locator
+
+
+_Check = Callable[[JourneyProbe], Awaitable[bool]]
+
+
+def _checks(catalog: AppJourneyCatalog) -> Mapping[str, _Check]:
+    # The archive supplies no import path, executable test, or evidence.
+    installed = entry_points(group="mozaiks.factory.journey_checks", name=catalog.catalog_sha256)
+    if len(installed) != 1:
+        return {}
+    checks = next(iter(installed)).load()
+    if (not isinstance(checks, Mapping) or set(checks) != {row.journey_id for row in catalog.journeys}
+            or not all(callable(check) for check in checks.values())):
+        return {}
+    return dict(checks)
+
+
+async def _run_check(
+    browser_instance: Any, check: _Check, archive_sha256: str, fields: frozenset[tuple[str, str]],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    context = await browser_instance.new_context(service_workers="block", accept_downloads=False)
+    try:
+        async def restrict(route):
+            if route.request.url.startswith(browser._ORIGIN + "/") and route.request.method in ("GET", "POST"):
+                await route.continue_()
+            else:
+                await route.abort()
+
+        await context.route("**/*", restrict)
+        probe = JourneyProbe(await context.new_page(), await context.new_page(), archive_sha256, fields)
+        pending: dict[Any, bool | None] = {}
+        cancelled_reads: set[Any] = set()
+        paths: set[str] = set()
+        invalid = False
+
+        def requested(request):
+            nonlocal invalid
+            path = urlsplit(request.url).path
+            if path == "/api/modules" or path.startswith("/api/modules/"):
+                if (not request.url.startswith(browser._ORIGIN + "/")
+                        or not re.fullmatch(r"/api/modules/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", path)
+                        or len(path) > 512 or len(paths) >= 128 or len(pending) >= 128):
+                    invalid = True
+                else:
+                    paths.add(path)
+                    pending[request] = None
+
+        def responded(response):
+            if response.request in pending:
+                pending[response.request] = 200 <= response.status < 300
+
+        def failed(request):
+            if (request in pending and pending[request] is None and request.method == "GET"
+                    and request.failure == "net::ERR_ABORTED"):
+                cancelled_reads.add(request)
+
+        def finished(request):
+            nonlocal invalid
+            if request not in pending:
+                return
+            if not pending[request]:
+                invalid = True
+            elif request.method == "GET" and cancelled_reads:
+                # A React remount can abort the first load. Only a later,
+                # completed copy of the exact GET (including query) covers it.
+                for earlier in tuple(pending):
+                    if earlier is request:
+                        break
+                    if earlier in cancelled_reads and earlier.url == request.url:
+                        cancelled_reads.remove(earlier)
+                        del pending[earlier]
+            del pending[request]
+
+        # Setup and persisted-state reads run in the other page.
+        probe.page.on("request", requested)
+        probe.page.on("response", responded)
+        # Headers alone do not establish success.
+        probe.page.on("requestfailed", failed)
+        probe.page.on("requestfinished", finished)
+        if await check(probe) is not True:
+            raise AssertionError("Journey did not confirm its postcondition")
+        if invalid or pending or not paths:
+            raise ValueError("Incomplete UI action evidence")
+        return tuple(sorted(paths)), tuple(sorted(probe._sections))
+    finally:
+        await context.close()
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    data: bytes
+    index: AppContextIndex
+    graph_digest: str
+    build_id: str
+    fields: frozenset[tuple[str, str]]
+    record_id: str | None = None
+
+
+def _form_fields(files: dict[str, str | bytes]) -> frozenset[tuple[str, str]]:
+    """Reject ambiguous section-field pairs, including the renderer's ID normalization."""
+    identities: dict[str, tuple[str, str]] = {}
+
+    def visit(section: dict[str, Any]) -> None:
+        config = section["config"]
+        if section["primitive"] in {"Grid", "Modal"}:
+            for child in config.get("children") or ():
+                visit(child)
+        if section["primitive"] == "Form":
+            for item in config["fields"]:
+                key = (section.get("id") or "", item["name"])
+                dom_id = "-".join(key)
+                if (not all(browser._NAME.fullmatch(part) for part in key)
+                        or identities.setdefault(dom_id, key) != key):
+                    raise ValueError("Ambiguous Form identity")
+
+    for path, source in files.items():
+        if name := page_schema_name(path):
+            page = validate_page_schema(yaml.safe_load(source), expected_name=name)
+            for section in page.sections:
+                visit(section.model_dump(mode="json", exclude_none=True))
+    return frozenset(identities.values())
+
+
+def _snapshot(
+    files: dict[str, str | bytes], catalog: AppJourneyCatalog, build_id: str, record_id: str | None = None,
+) -> _Snapshot:
+    manifest = json.loads(files["app.json"])
+    if (not build_id or manifest.get("authRequired") is not False or manifest.get("appId") != catalog.app_id
+            or AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog):
+        raise ValueError("Ineligible journey source")
+    data = browser.preview_archive(files)
+    index = index_file_map(
+        app_id=catalog.app_id, artifact_version_id=archive_digest(data),
+        file_map={path: value for path, value in files.items() if isinstance(value, str)},
+    )
+    identity = build_graph_snapshot_identity(index.app_context_graph)
+    return _Snapshot(data, index, identity.identity_digest, build_id, _form_fields(files), record_id)
+
+
+async def _collect(
+    snapshot: _Snapshot, catalog: AppJourneyCatalog, checks: Mapping[str, _Check], image: str, context: Any,
+) -> tuple[dict[str, Any], JourneyActionCoverage | None]:
+    actions, forms = {}, {}
+    failed, unverified = [], []
+    version = snapshot.index.artifact_version_id
+    for row in catalog.journeys:
+        key = row.journey_id
+        try:
+            async with browser.sealed_preview(snapshot.data, image, context) as session:
+                async with asyncio.timeout(90), browser.preview_browser(session) as instance:
+                    paths, sections = await _run_check(instance, checks[key], version, snapshot.fields)
+            actions[key], forms[key] = paths, sections
+        except AssertionError:
+            failed.append(key)
+        except Exception:
+            # Never include browser errors, page content or fixture values in a workflow result.
+            unverified.append(key)
+    result = {
+        "status": "failed" if failed else "unverified" if unverified else "passed",
+        "passed": list(actions), "failed": failed, "unverified": unverified,
+    }
+    if failed or unverified:
+        return result, None
+    coverage = JourneyActionCoverage(
+        app_id=catalog.app_id, artifact_version_id=version, graph_digest=snapshot.graph_digest,
+        catalog_sha256=catalog.catalog_sha256, independent=True, passing_journey_ids=tuple(actions),
+        action_paths_by_journey=actions, form_section_ids_by_journey=forms,
+    )
+    if len(coverage.model_dump_json().encode()) > 16384:
+        return {**result, "status": "unverified"}, None
+    return result, coverage
+
+
+# Worker-local only. Never deserialize observations from a workflow variable or generated bundle.
+_observed: OrderedDict[tuple[Any, ...], JourneyActionCoverage] = OrderedDict()
+
+
+def _key(context: Any, image: str, snapshot: _Snapshot, catalog: AppJourneyCatalog) -> tuple[Any, ...]:
+    return (
+        context.get("app_id"), context.get("user_id"), require_build_binding(context).build_registry_id,
+        catalog.app_id, snapshot.build_id, image, snapshot.index.artifact_version_id,
+        snapshot.graph_digest, catalog.catalog_sha256,
+    )
+
+
+def _remember(key: tuple[Any, ...], coverage: JourneyActionCoverage | None) -> None:
+    _observed.pop(key, None)
+    if coverage is not None:
+        _observed[key] = coverage
+        if len(_observed) > 32:
+            _observed.popitem(last=False)
+
+
+async def _baseline(
+    context: Any, image: str, catalog: AppJourneyCatalog, checks: Mapping[str, _Check],
+) -> tuple[_Snapshot | None, JourneyActionCoverage | None, str]:
+    if require_build_binding(context).phase != "refinement":
+        return None, None, "none"
+    try:
+        record, files = await read_revision_source(
+            context, revision_app_source_id(context), include_binary=True, require_accepted=True,
+        )
+        if record.canonical_inputs_version.get("workflow_bundle"):
+            return None, None, "unavailable"
+        before = _snapshot(files, catalog, record.commit_metadata.metadata["build_id"], record.id)
+        provisional = _key(context, image, before, catalog)
+        key = (*provisional, record.id)
+        # The record is allocated after validation. Bind a matching local candidate once.
+        if coverage := _observed.pop(provisional, None):
+            _remember(key, coverage)
+        if coverage := _observed.get(key):
+            return before, coverage, "reused"
+        _, observed = await _collect(before, catalog, checks, image, context)
+        _remember(key, observed)
+        return before, observed, "collected" if observed else "incomplete"
+    except Exception:
+        return None, None, "unavailable"
+
+
+async def observe_journeys(
+    files: dict[str, str | bytes], image: str, context: Any, acceptance: dict[str, Any],
+) -> dict[str, Any]:
+    """Observe all checks. A narrower recommendation never schedules or skips a gate."""
+    catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH])
+    binding = require_build_binding(context)
+    if catalog.app_id != binding.target_app_id or len(catalog.journeys) > 16:
+        return {"status": "unavailable"}
+    all_ids = [row.journey_id for row in catalog.journeys]
+    fallback = {"status": "unavailable", "selection": {"journey_ids": all_ids, "reason": "baseline"}}
+    workflow = (acceptance.get("workflow_integration") or {}).get("metadata") or {}
+    if (context.get("workflow_bundle_artifact_version_id") or workflow.get("source_artifact_version_id")
+            or not (checks := _checks(catalog))):
+        return fallback
+    files = browser.bind_preview_target(files, binding.target_app_id)
+    candidate = _snapshot(files, catalog, binding.build_id)
+    before, observed, source = await _baseline(context, image, catalog, checks)
+    report = report_journey_impact(
+        catalog, candidate=candidate.index, baseline=before.index if before and observed else None,
+        baseline_coverage=observed,
+    )
+    baseline: dict[str, Any] = {"source": source}
+    if before:
+        baseline.update(record_id=before.record_id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
+                        graph_digest=before.graph_digest)
+    result, coverage = await _collect(candidate, catalog, checks, image, context)
+    _remember(_key(context, image, candidate, catalog), coverage)
+    result.update(
+        selection=report.selection.model_dump(mode="json"), baseline=baseline,
+        build_id=binding.build_id, archive_sha256=candidate.index.artifact_version_id,
+    )
+    if coverage:
+        result["coverage"] = coverage.model_dump(mode="json")
+    return result
