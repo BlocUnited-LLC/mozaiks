@@ -24,6 +24,60 @@ tools:
     max_attempts: 10
     retry_on: [needs_input]
 
+- agent: ResearchAgent
+  file: opportunity_review.py
+  function: record_opportunity_review
+  description: Validate one private comparison of alternatives before proposing a concept.
+  tool_type: UI_Tool
+  auto_tool_call: true
+  bind_to_agent: false
+  outcome:
+    context_key: opportunity_outcome
+    attempts_key: opportunity_attempts
+    result_field: outcome
+    values: [ready, blocked]
+    error_value: blocked
+    max_attempts: 1
+  ui:
+    component: MarketDiscovery
+    mode: inline
+    workflow_primitive: choice_picker
+    realization: workflow_wrapper
+  ui_contract:
+    surface_kind: agent_tool
+    payload_schema:
+      type: object
+      required: [chat_id, review_id, opportunity_review]
+      properties:
+        chat_id: {type: string}
+        review_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        opportunity_review: {type: object}
+        tenant_id: {type: string}
+        workspace_id: {type: string}
+      additionalProperties: false
+    actions_schema:
+    - id: continue
+      label: Continue without a report
+      variant: secondary
+      payload_schema:
+        type: object
+        required: [action, review_id]
+        properties:
+          action: {type: string, enum: [continue]}
+          review_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        additionalProperties: false
+    - id: use_evidence
+      label: Use this report
+      variant: primary
+      payload_schema:
+        type: object
+        required: [action, review_id, report_id]
+        properties:
+          action: {type: string, enum: [use_evidence]}
+          review_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+          report_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        additionalProperties: false
+
 # ============================================================================
 # GapAnalysisAgent Tools - Value Manifest & Decomposition
 # ============================================================================
@@ -54,6 +108,10 @@ tools:
       required: [review_id, blueprint]
       properties:
         review_id: {type: string}
+        chat_id: {type: string}
+        app_id: {type: string}
+        artifact_version_id: {type: string}
+        build_registry_id: {type: string}
         blueprint: {type: object}
       additionalProperties: true
     actions_schema:

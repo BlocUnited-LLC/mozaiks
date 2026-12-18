@@ -27,19 +27,53 @@ test('Project opens exact historical versions, revises or resumes, and preserves
   const bundle = await build({
     stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{BrowserRouter,Routes,Route,useParams}from'react-router-dom';
       import Project from ${JSON.stringify(path.join(pages, 'AppProjectPanel.jsx'))};
+      import ValueEngine from ${JSON.stringify(path.join(pages, 'AppValueEnginePanel.jsx'))};
+      import PeerQuestion from ${JSON.stringify(path.join(pages, 'ValuePeerReviewPage.jsx'))};
+      import WorkflowUIRouter from '@mozaiks/chat-ui/core/WorkflowUIRouter.js';
+      import {registerComponent} from '@mozaiks/chat-ui/registry/componentRegistry.js';
+      import ConceptBlueprint from ${JSON.stringify(path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBlueprint.js'))};
+      registerComponent('ValueEngine:ConceptBlueprint', ConceptBlueprint);
+      if (window.testExtension) registerComponent('ValueEngineExtension', React.lazy(async () => ({
+        default: function Extension(props) {
+          const [added, setAdded] = React.useState(false);
+          window.extension = props;
+          return <div>
+            <button onClick={() => props.openChat ? props.openChat() : setAdded(true)}>Explore idea</button>
+            {added && <p>Evidence for {props.validationPlan.audience}</p>}
+          </div>
+        }
+      })));
+      function Conversation() {
+        const [turn, setTurn] = React.useState(0);
+        window.reconnect = () => setTurn(value => value + 1);
+        return <><p>Keep my idea private</p>
+          <WorkflowUIRouter payload={{...window.testBlueprint}} toolName="save_value_manifest" toolCallId="event-in-review"
+            onResponse={value => window.decisions.push(value)} />
+          <span>Reconnects {turn}</span></>
+      }
       import BuildsInProgress from ${JSON.stringify(path.join(pages, 'BuildsInProgress.jsx'))};
       function Selected(){const{appId}=useParams();return <Project appId={appId} buildRegistryId="registry" dataMode="live" app={{build_registry_id:'registry',app_id:'notes',status:'active'}}/>;}
-      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes><Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/><Route path="/apps/:appId/building" element={<Selected/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
+      createRoot(document.getElementById('root')).render(<BrowserRouter><Routes>
+        <Route path="/peer-review" element={<PeerQuestion/>}/>
+        <Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/>
+        <Route path="/apps/:appId/value-engine" element={<ValueEngine appId="selected" buildRegistryId="registry" app={{build_registry_id:"registry",app_id:"notes"}}/>}/>
+        <Route path="/apps/:appId/building" element={<Selected/>}/>
+        <Route path="/chat" element={window.testBlueprint ? <Conversation/> : <h1>Saved workflow session</h1>}/>
+      </Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')], alias: {
       react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom'),
       'react-router-dom': path.join(shell, 'node_modules/react-router-dom'), 'react-icons': path.join(shell, 'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
+      '@mozaiks/chat-ui': path.join(root, 'chat-ui/src'),
       '@mozaiks/chat-ui/admin/appStudioModel.js': path.join(root, 'chat-ui/src/admin/appStudioModel.js'),
       '@mozaiks/chat-ui/hooks/useWorkflowStart.js': path.join(root, 'chat-ui/src/hooks/useWorkflowStart.js'),
     },
     plugins: [{ name: 'host-context', setup(builder) {
+      builder.onResolve({filter:/^\.\/ui\/index\.js$/}, args => args.importer.endsWith('WorkflowUIRouter.js')
+        ? {path:'core',namespace:'fallback'} : undefined);
+      builder.onLoad({filter:/.*/,namespace:'fallback'}, () => ({contents:'export default {}'}));
       builder.onResolve({ filter: /ChatUIContext$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `import {useSyncExternalStore} from 'react';
         let context={user:{id:'owner',app_id:'studio-host'},config:{appId:'studio-host'},auth:{getAccessToken:()=> 'fixture-token'}};
@@ -150,6 +184,275 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+  await t.test('An app draft starts one Value Engine chat with model choice and reopens it on return', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const idea = { dashboard_app_id: 'selected', target_app_id: 'notes', build_registry_id: 'registry',
+      host_app_id: 'studio-host', description: 'Private shelter staffing brief', revision: 'd'.repeat(64), started: false };
+    const attempts = [];
+    const app = base + '/apps/selected/value-engine';
+    await page.route('**/api/**', route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.headers().authorization !== 'Bearer fixture-token') return route.fulfill({status:403, json:{}});
+      if (path === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'notes', artifact_versions: [] } });
+      if (path === '/api/studio/apps/selected/value-engine/idea') return route.fulfill({ json: idea });
+      if (path === '/api/workflows/trigger') {
+        attempts.push(request.postDataJSON());
+        idea.started = true;
+        return route.fulfill({ json: { app_id: 'studio-host', workflow_id: 'ValueEngine', chat_id: 'exact-first' } });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+    try {
+      await page.goto(app);
+      await expect(page.getByText(idea.description)).toBeVisible();
+      assert.equal(attempts.length, 0);
+      await page.getByText(/Already asked potential users/).click();
+      await page.getByLabel(/Notes from real conversations/).fill('The weekend shift is hardest to fill.');
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Start Value Engine' }));
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0].action_id, 'open_saved_value_idea');
+      assert.deepEqual(attempts[0].trigger_payload, { dashboard_app_id: 'selected', revision: idea.revision,
+        peer_notes:'The weekend shift is hardest to fill.' });
+      assert.deepEqual(attempts[0].context_variables, {});
+      assert.ok(!JSON.stringify(attempts).includes(idea.description));
+      await page.goto(app);
+      await page.getByRole('button', { name: 'Resume Value Engine' }).evaluate(button => { button.click();button.click(); });
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
+      assert.equal(attempts.length, 2);
+      idea.target_app_id = 'other';
+      await page.goto(app);
+      await expect(page.getByRole('link', { name: 'Open Project' })).toBeVisible();
+      await expect(page.getByText(idea.description)).toHaveCount(0);
+    } finally { await page.close(); }
+  });
+  for (const width of [390, 1280]) await t.test('Value Engine reads the owned concept and resumes on click at ' + width + 'px', async () => {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const url = base + '/apps/selected/value-engine';
+    const concept = { id: 'concept-v2', app_id: 'notes', build_family: 'concept', build_key: 'concept',
+      version_number: 2, lifecycle_status: 'current', validation_status: 'skipped',
+      commit_metadata: { metadata: { summary_payload: {
+        app_id: 'notes', value_proposition: 'Find the right volunteer before the next shift.',
+        target_user: 'Shelter coordinators', core_jobs: ['Fill a shift'], approved_scope: ['Invite volunteers'],
+        status: 'approved',
+      } } } };
+    const resume = { chat_id: 'concept-chat', workflow_id: 'ValueEngine', app_id: 'studio-host' };
+    const records = [concept];
+    const requests = [];
+    await page.route('**/api/**', route => {
+      const request = route.request();
+      const path = new URL(request.url());
+      requests.push([request.method(), path.pathname + path.search]);
+      if (path.pathname === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'notes', artifact_versions: records } });
+      if (request.headers().authorization !== 'Bearer fixture-token') return route.fulfill({ status: 403, json: {} });
+      if (path.pathname === '/api/studio/apps/selected/documents/concept-v2') {
+        return route.fulfill({ json: { dashboard_app_id: 'selected', artifact_version: concept,
+          resume: concept.commit_metadata.metadata.summary_payload.status === 'draft' ? resume : null } });
+      }
+      if (path.pathname === '/api/studio/apps/selected/documents/concept-v2/resume') return route.fulfill({ json: resume });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    try {
+      await page.goto(url);
+      await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+      await expect(page.getByText('Shelter coordinators')).toBeVisible();
+      await expect(page.getByText('Find the right volunteer before the next shift.')).toBeVisible();
+      await expect(page.getByText('Invite volunteers')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Open concept in Project' })).toHaveAttribute('href', '/apps/selected/building?document=concept-v2');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+      assert.deepEqual(requests, [
+        ['GET', '/api/studio/build/history?build_registry_id=registry&build_family=concept&build_key=concept&limit=25'],
+        ['GET', '/api/studio/apps/selected/documents/concept-v2'],
+      ]);
+      await page.evaluate(() => window.switchDocumentActor());
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(page.getByText('Shelter coordinators')).toHaveCount(0);
+      records.length = 0;
+      await page.goto(url);
+      await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/selected/building');
+      records.push(concept);
+      concept.commit_metadata.metadata.summary_payload.status = 'draft';
+      await page.goto(url);
+      await expect(page.getByText('Awaiting review')).toBeVisible();
+      await expect(page.getByText('Invite volunteers')).toHaveCount(0);
+      assert.ok(requests.every(([method]) => method === 'GET'));
+      await page.getByRole('button', { name: 'Resume workflow' }).click();
+      await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=concept-chat&app_id=studio-host/);
+      assert.deepEqual(requests.filter(([method]) => method === 'POST'), [
+        ['POST', '/api/studio/apps/selected/documents/concept-v2/resume'],
+      ]);
+    } finally { await page.close(); }
+  });
+  await t.test('A peer only sees the reviewed question and sends one reply', async () => {
+    const page = await browser.newPage({viewport:{width:390,height:844}})
+    const token = 'Q'.repeat(43)
+    const sent = []
+    await page.route('**/api/**', route => {
+      const request = route.request()
+      assert.equal(request.method(),'POST')
+      assert.equal(request.url().includes(token),false)
+      const data = request.postDataJSON()
+      if (request.url().endsWith('/peer-review')) {
+        assert.deepEqual(data,{token})
+        return route.fulfill({json:{question:'What would you add to your current roster?'}})
+      }
+      assert.ok(request.url().endsWith('/peer-reply'))
+      sent.push(data)
+      return route.fulfill({json:{success:true}})
+    })
+    try {
+      await page.goto(base + '/peer-review#' + token)
+      await expect(page.getByText('What would you add to your current roster?')).toBeVisible()
+      await page.getByLabel('Your response').fill('Find qualified cover.')
+      await page.getByRole('button',{name:'Send response'}).evaluate(button=>{button.click();button.click()})
+      await expect(page.getByText(/response has been shared/)).toBeVisible()
+      assert.deepEqual(sent,[{token,reply:'Find qualified cover.'}])
+    } finally { await page.close() }
+  })
+  await t.test('Value Engine keeps validation, edits and an optional extension in the same registered artifact', async () => {
+    const plan = {audience: 'Coordinators', assumption: 'They lose time on shift cover.', experiment: 'Try five simulated shifts.',
+      success_criteria: 'Four covered in a minute.', reconsideration_criteria: 'Three remain uncovered.'};
+    const concept = {app_id:'notes', review_id:'review-two', status:'draft', value_proposition:'Find a shift replacement',
+      validation_plan: plan, target_user: 'Shelter coordinators',
+      market_evidence: {report_id:'c'.repeat(64), summary:'Test both workflows.\nRoster · Coverage reminder. https://example.test/roster'},
+      opportunity_review: {decision_focus:'feature', industry:'Community services',task:'Replace a volunteer',
+        switching_reason:'Avoid losing coverage during a handover.',peer_question:'What would you change about the roster?',
+        peer_hypotheses:['A coordinator might prefer text.'],alternatives:[{name:'Group message',feature:'Broadcast',
+          problem_served:'Find a volunteer quickly.',limitation:'No substitution checks.',basis:'hypothesis'}]},
+      comparison: {current_approach:'Text everyone on the roster.', limitation:'Replies miss handover.',
+        proposed_difference:'Check availability before asking.', outcome_measure:'Time to confirm coverage.', basis:'hypothesis'}};
+    const selected = {id:'concept-two', app_id:'notes', build_family:'concept', build_key:'concept', version_number:2,
+      lifecycle_status:'current', source_chat_id:'chat-two', source_workflow:'ValueEngine',
+      commit_metadata:{metadata:{summary_payload:concept}}};
+    const earlier = {...selected, id:'concept-one', version_number:1, lifecycle_status:'superseded',source_chat_id:'chat-one',
+      commit_metadata:{metadata:{summary_payload:{...concept, review_id:'review-one',value_proposition:'Another idea'}}}};
+    const payload = {workflow_name:'ValueEngine', component_type:'ConceptBlueprint', app_id:'notes', review_id:'review-two',
+      artifact_version_id:'concept-two', chat_id:'chat-two',build_registry_id:'registry', blueprint:concept,
+      actions:[{id:'approve',label:'Approve Concept',approved:true},{id:'request_changes',label:'Request Changes',approved:false}]};
+    const notes = []
+    const writes = []
+    let wrongChat = false
+    for (const extension of [false, true]) {
+      const page = await browser.newPage({viewport:{width:390,height:844}});
+      const errors = []
+      page.on('pageerror', err => errors.push(err.message))
+      page.setDefaultTimeout(5000);
+      await page.addInitScript(({payload,extension}) => {
+        window.testBlueprint = payload; window.decisions = []; window.testExtension = extension;
+      }, {payload, extension});
+      await page.route('**/api/**', async route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.pathname === '/api/studio/build/history') return route.fulfill({json:{app_id:'notes',artifact_versions:[earlier,selected]}})
+        if (url.pathname === '/api/studio/build/dashboard-link') {
+          assert.equal(url.searchParams.get('chat_id'),'chat-two')
+          return route.fulfill({json:{path:'/apps/selected/overview'}})
+        }
+        const version = url.pathname.includes('concept-one') ? earlier : selected
+        const current = version === selected
+        if (url.pathname.endsWith('/peer-invites')) {
+          assert.equal(request.postDataJSON().question,'What would you add to your current roster?')
+          return route.fulfill({json:{token:'Q'.repeat(43),expires_at:'2027-01-01T00:00:00Z'}})
+        }
+        if (url.pathname.endsWith('/peer-invites/revoke')) {
+          assert.deepEqual(request.postDataJSON(),{token:'Q'.repeat(43)})
+          return route.fulfill({json:{success:true}})
+        }
+        if (url.pathname.endsWith('/observations')) {
+          if (request.method() === 'POST') {
+            const entry = request.postDataJSON()
+            writes.push(entry)
+            notes.push({...entry, artifact_version_id:version.id,recorded_at:'2026-12-01T14:00:00Z'})
+          }
+          return route.fulfill({json:{dashboard_app_id:'selected',host_app_id:'studio-host',target_app_id:'notes',build_registry_id:'registry',
+            build_id:'build',owner_user_id:'owner',chat_id:wrongChat?'unrelated':version.source_chat_id,artifact_version_id:version.id,
+            review_id:version.commit_metadata.metadata.summary_payload.review_id,concept:version.commit_metadata.metadata.summary_payload,
+            can_record:current,observations:current?notes:[],next_step:notes.length?'reconsider':'run_test'}})
+        }
+        if (url.pathname.endsWith('/'+version.id)) return route.fulfill({json:{dashboard_app_id:'selected',artifact_version:version}})
+        throw Error('Unexpected request '+url.pathname)
+      })
+      try {
+        const panel = base + '/apps/selected/value-engine'
+        await page.goto(panel)
+        const observation = page.getByLabel('What did you observe?')
+        await expect(observation).toBeVisible()
+        await expect(page.getByRole('region',{name:'Compare existing solutions'})).toContainText('Time to confirm coverage.')
+        await page.getByText('Market research used for this draft').click()
+        await expect(page.getByText('Test both workflows.')).toBeVisible()
+        await expect(page.getByRole('link',{name:'example.test'})).toHaveAttribute('href', 'https://example.test/roster')
+        const explore = page.getByRole('button', {name:'Explore idea'})
+        if (!extension) {
+          await expect(explore).toHaveCount(0)
+          await expect(page.getByRole('heading',{name:'Would this feature improve the current experience?'})).toBeVisible()
+          await page.getByText('Simulated peer perspectives').click()
+          await expect(page.getByText('A coordinator might prefer text.')).toBeVisible()
+          await page.getByText('Similar apps and workarounds').click()
+          await expect(page.getByText('Find a volunteer quickly.')).toBeVisible()
+          await page.getByText('Ask a real peer').click()
+          await page.getByLabel('Question for a peer').fill('What would you add to your current roster?')
+          await page.getByRole('button',{name:'Create one-time link'}).click()
+          await expect(page.getByLabel('Private response link')).toHaveValue(base+'/peer-review#'+'Q'.repeat(43))
+          await page.getByRole('button',{name:'Close link'}).click()
+          await expect(page.getByText('Link closed.')).toBeVisible()
+          notes.push({kind:'peer_reply',question:'What would you add?',id:'peer-a',observation:'Find qualified cover.'})
+          await page.getByRole('button',{name:'Check for replies'}).click()
+          await expect(page.getByRole('region',{name:'Peer responses'})).toContainText('Find qualified cover.')
+          notes.pop()
+          await page.getByRole('button',{name:'Check for replies'}).click()
+          await expect(page.getByRole('region',{name:'Peer responses'})).toHaveCount(0)
+          await expect(page.getByText(/Try the same task both ways/)).toBeVisible()
+          await page.getByLabel('How did it compare?', { exact: false }).selectOption('reconsider')
+          await observation.fill('Three out of five finished.')
+          await page.getByRole('button',{name:'Save observation'}).evaluate(button=>{button.click();button.click()})
+          await expect(observation).toHaveValue('')
+          await page.reload()
+          await expect(page.getByText('Three out of five finished.')).toBeVisible()
+          assert.equal(writes.length,1)
+          assert.equal(writes[0].review_id,'review-two')
+          assert.equal(writes[0].assessment,'reconsider')
+          await expect(page.getByText(/Keep the current approach/)).toBeVisible()
+          await expect(page.getByText(/Your assessment · The current approach/)).toBeVisible()
+          continue
+        }
+        await page.getByLabel('Saved concepts').selectOption('concept-one')
+        await expect(page.getByText('Another idea')).toBeVisible()
+        await expect(page.getByText('Three out of five finished.')).toHaveCount(0)
+        await expect(observation).toHaveCount(0)
+        await page.getByLabel('Saved concepts').selectOption('concept-two')
+        await observation.fill('One changed their mind.')
+        await explore.click()
+        await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=chat-two&app_id=studio-host/)
+        await expect(observation).toHaveValue('One changed their mind.')
+        await page.getByText('Request changes',{exact:true}).click()
+        const feedback = page.getByLabel('Requested changes')
+        await feedback.fill('Try the weekend shift.')
+        await page.evaluate(()=>{window.originalArtifact=document.querySelector('article')})
+        await explore.focus()
+        await page.keyboard.press('Enter')
+        await expect(page.getByText('Evidence for Coordinators')).toBeVisible()
+        await page.evaluate(()=>window.reconnect())
+        await expect(page.getByText('Keep my idea private')).toBeVisible()
+        assert.deepEqual(await page.evaluate(()=>[window.originalArtifact===document.querySelector('article'),window.extension.surface,
+          window.extension.chatId,window.extension.artifactVersionId,window.extension.reviewDraft,window.extension.observationDraft,
+          window.extension.observations.length,window.decisions.length]),
+        [true,'artifact','chat-two','concept-two','Try the weekend shift.','One changed their mind.',1,0])
+        await page.reload()
+        await expect(feedback).toBeVisible()
+        await expect(feedback).toHaveValue('Try the weekend shift.')
+        await expect(observation).toHaveValue('One changed their mind.')
+        wrongChat = true
+        await page.reload()
+        await expect(page.getByRole('alert')).toBeVisible()
+        await expect(explore).toHaveCount(0)
+        await expect(observation).toHaveCount(0)
+        await expect(feedback).toHaveValue('')
+        assert.equal(writes.length,1)
+        assert.deepEqual(errors,[])
+      } finally { await page.close() }
+    }
+  })
   await t.test('My Apps starts its registered draft only after an explicit model choice', async () => {
     const page = await browser.newPage();
     try {

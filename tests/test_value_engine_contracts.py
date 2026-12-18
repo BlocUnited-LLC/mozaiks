@@ -89,6 +89,11 @@ def test_value_engine_affirmation_does_not_authorise_an_invented_direction() -> 
     assert "Return outcome: ready only if a concrete app direction actually exists" in agents_text
     assert "an affirmation is not an answer" in agents_text
     assert "Agreement is never permission to pick the product for them." in agents_text
+    interview = next(agent for agent in yaml.safe_load(agents_text)["agents"] if agent["name"] == "ValueInterviewAgent")
+    rules = next(section["content"] for section in interview["prompt_sections"] if section["id"] == "hard_rules")
+    assert "owner's brief or saved_idea" in rules
+    assert "affirmation or delegation still needs_input" in rules
+    assert "return outcome: ready" not in rules
 
 
 def test_value_engine_interview_agent_must_recommend_when_user_delegates_choice() -> None:

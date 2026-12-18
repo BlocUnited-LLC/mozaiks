@@ -100,7 +100,7 @@ task_contracts:
         Simulated reviewers record observations in their study, outside end-user response counts. For feedback on a workflow result, use the outcome_feedback workflow primitive.
       - Custom route error handling must use err.error_code (and err.code) from the caught error object to branch on backend states. The generated moduleApi.js preserves structured error fields on thrown errors. Do not parse raw response text or HTTP status codes to infer error state.
       - Custom routes that launch LLM-backed or token-metered actions/workflows must detect INSUFFICIENT_TOKENS with isInsufficientTokensError(err), call insufficientTokensRecoveryPath(err), and navigate only when it returns a route. If it returns null, stay on the current page with inline administrator-contact guidance. Return without automatically retrying; never navigate to null.
-      - Custom routes that call entitlement-gated module actions must detect ENTITLEMENT_REQUIRED with isEntitlementRequiredError(err), navigate to entitlementUpgradePath(err), and return without retrying automatically. Both helpers are exported from ui/lib/moduleApi.js.
+      - "Explicit user attempts use moduleAction with { upgradePrompt: true } as the fifth argument. Keep drafts and the current route intact when isEntitlementRequiredError(err) is true. ChatUI offers the matching plans. Never redirect or retry automatically."
 
   module_contract:
     owner_agent: ConfigMiddlewareAgent

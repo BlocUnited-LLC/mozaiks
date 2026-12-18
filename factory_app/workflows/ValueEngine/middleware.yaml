@@ -8,3 +8,9 @@ prompt_middleware:
 - agent: ValueInterviewAgent
   filename: tools/hook_buildable_menu_context.py
   function: inject_buildable_menu_context
+- agent: ValueInterviewAgent
+  function: mozaiksai.core.workflow.context.projection.inject_build_context_projections
+- agent: ResearchAgent
+  function: mozaiksai.core.workflow.context.projection.inject_build_context_projections
+- agent: GapAnalysisAgent
+  function: mozaiksai.core.workflow.context.projection.inject_build_context_projections

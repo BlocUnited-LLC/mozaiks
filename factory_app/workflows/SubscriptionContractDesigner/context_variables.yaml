@@ -1,4 +1,12 @@
 definitions:
+  customer_plans_edit:
+    type: object
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Owner-selected live terms and pending draft for a standalone catalog edit. Cannot authorize publication.
+    source: {type: state, default: null}
   app_contract_concept:
     type: object
     authority_class: closed_writer_routing_state

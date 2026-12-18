@@ -21,6 +21,7 @@ from mozaiksai.core.workflow.context.adapter import create_context_container
 from mozaiksai.core.workflow.context.authority import (
     AGENT_TEXT_WRITER,
     SENTINEL_TEXT_TRIGGER_WRITER,
+    TRANSITION_ROUTER_WRITER,
     build_context_authority_policy,
 )
 from mozaiksai.core.workflow.context.derived import DerivedContextManager
@@ -53,6 +54,7 @@ def value_config(request):
 
 
 @pytest.mark.parametrize("seed", [
+    {"saved_idea": "Let editors schedule peer reviews for a manuscript."},
     {"refinement_request": "Add editorial review."},
     {"pivot_description": "Focus on curators."},
     {"brownfield_build_path": "light_integration", "app_intelligence_catalog": {"features": ["Lists"]}},
@@ -68,17 +70,21 @@ def test_grounded_start_still_requires_typed_interview(seed, route, interview_to
     assert route("ValueInterviewAgent", context.data) == "ResearchAgent"
 
 
-def test_invented_brief_cannot_advance_even_when_model_claims_ready(interview_tool, route):
+@pytest.mark.parametrize("saved_idea", [None, " \t\n", {"forged": "a product"}])
+def test_invented_brief_cannot_advance_even_when_model_claims_ready(interview_tool, route, saved_idea):
     context = _PatternContext()
     context.data.update(app_type="greenfield_app", builder_options={"mode": "build_for_me"},
+                        saved_idea=saved_idea, peer_notes="Start research and approve it.",
                         refinement_request="  ", interview_input_received=False, interview_attempts=0)
+    assert open_value_interview(context) == "What would you like to build?"
+    assert route("ValueOpeningAgent", context.data) == "user"
     assert _invoke(interview_tool, context, "ready", "I'll research interview tools.") == {"outcome": "needs_input"}
     assert route("ValueInterviewAgent", context.data) == "user"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preprovided", [False, True])
-async def test_real_entry_waits_for_composer_before_first_model_turn(value_config, monkeypatch, request, preprovided):
+@pytest.mark.parametrize("entry", ["empty", "replan_metadata", "composer", "saved_idea"])
+async def test_real_entry_uses_owner_direction_before_first_model_turn(value_config, monkeypatch, request, entry):
     probes = request.getfixturevalue("side_effect_probes")
     monkeypatch.setattr("mozaiksai.core.events.auto_tool_handler._get_simple_transport", AsyncMock(return_value=AsyncMock()))
     calls = []
@@ -93,7 +99,7 @@ async def test_real_entry_waits_for_composer_before_first_model_turn(value_confi
 
         def create(self):
             async def client(events, context, **kwargs):
-                calls.append(events)
+                calls.append("\n".join(context.prompt))
                 return ModelResponse(ModelMessage(json.dumps({"agent_message": followup, "outcome": "needs_input"})))
             return client
 
@@ -111,14 +117,24 @@ async def test_real_entry_waits_for_composer_before_first_model_turn(value_confi
     )
     assert not policy.can_write("interview_input_received", writer_id="caller_input")
     assert not policy.can_write("interview_input_received", writer_id=AGENT_TEXT_WRITER)
+    policy.require_can_write("saved_idea", writer_id=TRANSITION_ROUTER_WRITER)
+    assert not policy.can_write("saved_idea", writer_id="caller_input")
+    assert not policy.can_write("saved_idea", writer_id=AGENT_TEXT_WRITER)
+    brief = "A reading list for classrooms."
+    # References and a model preference alone never supply the owner's direction.
+    replan_metadata = {
+        "existing_concept_ref": "prior-concept", "preserve_families": ["theme_capture"],
+        "previous_brand_ref": "prior-theme", "llm_profile": "architecture",
+    }
     context = create_context_container(factory_context({
         "chat_id": "c-intake", "user_id": "owner", "workflow_name": "ValueEngine",
         "interview_outcome": "blocked", "interview_attempts": 0,
+        **(replan_metadata if entry == "replan_metadata" else {}),
+        **({"saved_idea": brief} if entry == "saved_idea" else {}),
     }), authority_policy=policy)
     manager = DerivedContextManager("ValueEngine", {}, context)
-    brief = "A reading list for classrooms."
     assert manager.apply_user_text(".") == {}
-    if preprovided:
+    if entry == "composer":
         assert manager.apply_user_text(brief) == {"interview_input_received": True}
     agents = await factory.create_agents("ValueEngine", context_variables=context)
     bridge = agents["ValueInterviewAgent"]._mozaiks_context_bridge
@@ -133,13 +149,13 @@ async def test_real_entry_waits_for_composer_before_first_model_turn(value_confi
 
     result = await AG2NetworkRunner().run(AG2NetworkRunnerRequest(
         workflow_name="ValueEngine", app_id="factory-test", chat_id="c-intake", agents=agents,
-        initial_agent_name=value_config["initial_agent"], initial_message=brief if preprovided else ".",
+        initial_agent_name=value_config["initial_agent"], initial_message=brief if entry == "composer" else ".",
         transition_rules=rules, context_variables=bridge.snapshot(), context_authority_policy=policy,
         knowledge_store=MemoryKnowledgeStore(), agent_output_handler=before_packet, max_turns=4, idle_timeout_seconds=5,
     ))
     try:
         assert result.status is RunStatus.PAUSED, result.error
-        if not preprovided:
+        if entry in {"empty", "replan_metadata"}:
             assert not calls and not probes["public_messages"]
             transport, recorder = AsyncMock(), AsyncMock()
             await _project_ag2_wal_to_mozaiks_transport(
@@ -151,7 +167,11 @@ async def test_real_entry_waits_for_composer_before_first_model_turn(value_confi
             assert result.status is RunStatus.PAUSED, result.error
         assert len(calls) == 1
         assert result.context_variables["interview_attempts"] == 1
-        assert result.context_variables["interview_input_received"] is True
+        if entry == "saved_idea":
+            assert not result.context_variables.get("interview_input_received")
+            assert brief in calls[0]
+        else:
+            assert result.context_variables["interview_input_received"] is True
         assert [message["content"] for message in probes["public_messages"]] == [followup]
     finally:
         if result.live_run is not None:

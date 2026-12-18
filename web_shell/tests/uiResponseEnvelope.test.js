@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
+import { reactAlias } from './artifactPreviewFixture.js';
 import { submitToolCallResponse } from '../../chat-ui/src/adapters/uiToolResponse.js';
 import { applyChatProgressEvent, emptyChatStatusProgress } from '../../chat-ui/src/pages/chatStatusProgress.js';
 
@@ -116,7 +117,7 @@ test('chat metadata restores pending transitions from enveloped and flat websock
   }
 });
 
-test('ChatPage caches pending canvas reviews for rereading and excludes inline tools', async () => {
+async function loadServerReviewFixture() {
   const root = path.resolve(shell,'../chat-ui/src');
   const start = chatPage.indexOf('  const cacheServerLastArtifact =');
   const callback = chatPage.slice(start,chatPage.indexOf('  const handleMissingBackendArtifact =',start));
@@ -126,14 +127,20 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
     import {projectSavedArtifact} from ${JSON.stringify(path.join(root,'components/chat/inlineSurfaces.js'))};
     import {isCanvasDisplay} from ${JSON.stringify(path.join(root,'state/uiSurfaceReducer.js'))};
     import {scheduleArtifactRestore} from ${JSON.stringify(path.join(root,'session/artifactRestore.js'))};
-    export function restore(snapshot, race = null) {
-      let stored, messages=[], writes=0;
+    export function restore(snapshot, {prior=[], race, send} = {}) {
+      let stored, messages=prior, writes=0;
       const currentChatId='chat-a', currentWorkflowName='Review';
+      const currentChatIdRef={current:currentChatId}, currentArtifactMessagesRef={current:prior};
+      const currentAppId='sample', currentUserId='owner', api={}, getAccessToken=()=>null;
+      const calls=[], submitToolCallResponse=send || ((id,answer)=>calls.push({id,answer}));
       const useCallback=value=>value;
       const getStoredArtifactPanelOpen=()=>false,readStoredCurrentArtifact=()=>null,readStoredLastArtifact=()=>null;
       const writeStoredLastArtifact=(chat,record)=>{ stored={chat,record};writes++; };
       const writeStoredCurrentArtifact=()=>{};
-      const setCurrentArtifactMessages=update=>{messages=typeof update==='function'?update(messages):update;};
+      const setCurrentArtifactMessages=update=>{
+        messages=typeof update==='function'?update(messages):update;
+        currentArtifactMessagesRef.current=messages;
+      };
       const artifactRevisionRef={current:0},reviewContinuationRef={current:null},artifactCacheValidRef={},lastArtifactEventRef={},
         artifactAutoClearRef={},artifactRestoredOnceRef={};
       const setLayoutMode=()=>{},setIsSidePanelOpen=()=>{};
@@ -149,11 +156,18 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
         flush();
         return messages[0]?.toolCall;
       }
-      const restored=cacheServerLastArtifact(snapshot);
-      return {restored,messages,stored,writes};
+      const refresh=record=>cacheServerLastArtifact(record,{workflowName:currentWorkflowName});
+      const restored=refresh(snapshot);
+      return {restored,messages,stored,writes,calls,currentChatIdRef,refresh};
     }
   `},bundle:true,write:false,format:'esm',platform:'node'});
   const {restore} = await import('data:text/javascript;base64,'+Buffer.from(fixture.outputFiles[0].text).toString('base64'));
+  return restore;
+}
+
+const restore = await loadServerReviewFixture();
+
+test('ChatPage only binds a decision to the active server review in this chat', () => {
   const saved = {tool_name:'show_review',component_type:'DecisionSheet',tool_call_id:'decision-1',response_available:true,
     payload:{artifact_id:'sheet-original',interaction_type:'ui_tool',choices:['Retry','Continue']}};
   for (const display of ['artifact','view','fullscreen']) {
@@ -161,13 +175,40 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
     assert.equal(result.restored,true);
     assert.equal(result.stored.chat,'chat-a');
     assert.deepEqual(result.stored.record.payload,saved.payload);
-    assert.deepEqual(result.messages[0].toolCall,{...saved,display,workflow_name:'Review',onResponse:null,restored:true});
+    const {onResponse,...tool} = result.messages[0].toolCall;
+    assert.deepEqual(tool,{...saved,display,workflow_name:'Review',restored:true});
+    assert.deepEqual(result.calls,[]);
+    onResponse({action:'confirm'});
+    assert.deepEqual(result.calls,[{id:'decision-1',answer:{action:'confirm'}}]);
+    result.currentChatIdRef.current = 'other-chat';
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    result.currentChatIdRef.current = 'chat-a';
+    result.refresh({...saved,display,response_available:false});
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    result.refresh({...saved,display,tool_call_id:'replacement'});
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    assert.equal(result.calls.length,1);
   }
+  for (const patch of [{chat_id:'another'}, {app_id:'another'}, {user_id:'another'}]) {
+    assert.equal(restore({...saved,...patch}).writes,0);
+  }
+  for (const patch of [{response_available:false},{response_available:undefined},{tool_call_id:null},{workflow_name:'Prior'}]) {
+    const inactive = restore({...saved,...patch}).messages[0].toolCall;
+    assert.equal(inactive.response_available,false);
+    assert.equal(inactive.onResponse,null);
+  }
+  const live = {toolCall:{...saved,tool_call_id:'newer',payload:{title:'Latest live edit'}}};
+  const late = restore(saved,{prior:[live]});
+  assert.deepEqual(late.messages,[live]);
+  assert.equal(late.writes,0);
+  const revoked = restore({...saved,tool_call_id:'newer',response_available:false},{prior:[live]});
+  assert.equal(revoked.messages[0].toolCall.response_available,false);
+  assert.deepEqual(revoked.messages[0].toolCall.payload,live.toolCall.payload);
   const plan = {...saved,display:'artifact',component_type:'WorkflowPlanReview'};
-  const liveCall = restore(plan,'approval');
+  const liveCall = restore(plan,{race:'approval'});
   assert.equal(liveCall.response_available,true);
   assert.equal(liveCall.onResponse(),true);
-  assert.equal(restore(plan,'denial').response_available,false);
+  assert.equal(restore(plan,{race:'denial'}).response_available,false);
   const inline = restore({...saved,display:'inline'});
   assert.equal(inline.restored,false);
   assert.equal(inline.writes,0);
@@ -760,25 +801,26 @@ for (const eventType of ['tool_call', 'ui.render']) {
 
 for (const outcome of ['accepted', 'rejected', 'missing event']) {
   test(`reopened artifact panel requires acknowledgement (${outcome})`, async () => {
-    const start = chatPage.indexOf('artifactMsg.toolCall.onResponse =');
-    const callback = chatPage.slice(start, chatPage.indexOf('};', start) + 2);
-    const artifactMsg = { toolCall: { tool_call_id: outcome === 'missing event' ? null : 'cached-event' } };
     let requests = 0;
-    vm.runInNewContext(callback, {
-      artifactMsg, console: { warn() {} }, getAccessToken: () => 'current-test-token',
-      api: { getHttpBaseUrl: () => '' },
-      submitToolCallResponse: (id, data, options) => submitToolCallResponse(id, data, {
-        ...options, fetchImpl: async () => {
-          requests += 1;
-          return Response.json({ status: outcome === 'accepted' ? 'success' : 'rejected' });
-        },
-      }),
-    });
-    const submitted = artifactMsg.toolCall.onResponse({ action: 'continue' });
+    const review = {tool_name:'review', tool_call_id:outcome === 'missing event' ? null : 'active-event',
+      display:'artifact',response_available:true,payload:{interaction_type:'ui_tool'}};
+    const {messages} = restore(review, {send:(id, data, options) => submitToolCallResponse(id, data, {
+      ...options, fetchImpl: async () => {
+        requests += 1;
+        return Response.json({ status: outcome === 'accepted' ? 'success' : 'rejected' });
+      },
+    })});
+    const {onResponse} = messages[0].toolCall;
+    if (outcome === 'missing event') {
+      assert.equal(onResponse, null);
+      assert.equal(requests, 0);
+      return;
+    }
+    const submitted = onResponse({ action: 'continue' });
     assert.ok(submitted instanceof Promise);
     if (outcome === 'accepted') assert.equal(await submitted, true);
     else await assert.rejects(submitted, /no longer active|not confirm/);
-    assert.equal(requests, outcome === 'missing event' ? 0 : 1);
+    assert.equal(requests, 1);
   });
 }
 
@@ -1028,6 +1070,8 @@ test('WorkflowPlanReview revalidates the same chat on Ask return without replay'
         const [conversationMode,setConversationMode]=useState('workflow');
         const [currentArtifactMessages,setCurrentArtifactMessages]=useState([{toolCall:{...snapshot,
           onResponse:r=>submitToolCallResponse(snapshot.tool_call_id,r)}}]);
+        const currentArtifactMessagesRef=useRef(currentArtifactMessages);
+        currentArtifactMessagesRef.current=currentArtifactMessages;
         const currentChatIdRef=useRef(currentChatId),artifactRevisionRef=useRef(1),reviewContinuationRef=useRef(null),
           artifactCacheValidRef=useRef(true),lastArtifactEventRef=useRef('plan-1'),artifactAutoClearRef=useRef(false),
           artifactRestoredOnceRef=useRef(true),chatMetaHydrationInFlightRef=useRef(new Map()),
@@ -1059,7 +1103,7 @@ test('WorkflowPlanReview revalidates the same chat on Ask return without replay'
       createRoot(document.getElementById('root')).render(<App/>);
     `},bundle:true,write:false,format:'iife',jsx:'automatic',loader:{'.js':'jsx','.css':'empty','.png':'dataurl'},
     nodePaths:[path.join(shell,'node_modules')],
-    alias:{react:path.join(shell,'node_modules/react'),'react-dom':path.join(shell,'node_modules/react-dom')},
+    alias:reactAlias, define:{'import.meta':'{}'},
     plugins:[{name:'isolated-workflow-surface',setup(builder){
       builder.onResolve({filter:/^@mozaiks\/chat-ui$|ChatUIContext$|PrimitiveRenderer$|utils\/resolveWorkflow$/},
         args=>({path:args.path,namespace:'fixture'}));

@@ -56,3 +56,6 @@ export { default as OnboardingTour } from './components/OnboardingTour.jsx';
 export { parseOnboardingConfigSource } from './lib/onboardingConfig.js';
 
 export { InAppFeedback } from './components/InAppFeedback.jsx';
+export { CustomerPlansEditor } from './components/CustomerPlansEditor.jsx';
+export { installSubscriptionUpgrade } from './components/SubscriptionUpgrade.jsx';
+export { PricingCatalog } from './primitives/PricingCatalog.jsx';

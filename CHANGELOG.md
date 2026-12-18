@@ -126,6 +126,9 @@ This project follows a practical pre-1.0 changelog format:
   host without declaring it cannot be fully detected statically. `mozaiks init`
   no longer scaffolds a `services/adapters/payments/` folder. MozaiksPay pack
   0.1.14 and Mozaiks Cloud pack 0.1.3 declare their integration categories.
+- MozaiksPay pack `0.1.15` keeps the `payments` integration and adds subscriber
+  review and decision actions to the generated billing portal. Renew the pack
+  selection in design review to use the updated billing contract.
 
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.

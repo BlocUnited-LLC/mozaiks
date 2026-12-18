@@ -666,7 +666,9 @@ agents:
           recovery metadata, include `billing_portal` as the app-owned facade module
           with actions such as `list_plans`, `get_token_status`,
           `start_subscription_checkout`, `start_token_top_up`, and
-          `open_billing_portal` as applicable. When the selected pack's templates provide
+          `open_billing_portal` as applicable. Preserve the managed pack's
+          subscriber_controls on Billing and its review_subscription_change
+          and decide_subscription_change actions. When the selected pack's templates provide
           `billing_portal` (its `required_outputs` declare the module), plan no task for it.
           Otherwise the module must read
           `config/subscriptions.yaml` for plans, token wallets, recovery metadata,
@@ -1035,7 +1037,7 @@ agents:
         - Workflow/tool UI surfaces must use `useChatUI()` / shipped adapters instead of hardcoded API base URLs; app custom route pages must use the generated `moduleAction` helper above
         - handle module action errors by catching `err.error_code` to branch on specific backend states (e.g. `RECORD_NOT_FOUND`, `VALIDATION_FAILED`, `ALREADY_EXISTS`) — the generated moduleApi.js preserves structured error fields on thrown errors so catch blocks can inspect them without parsing raw response text
         - for LLM-backed or token-metered actions/workflows, handle `INSUFFICIENT_TOKENS` by importing `isInsufficientTokensError` and `insufficientTokensRecoveryPath` from `../../lib/moduleApi.js`; when `isInsufficientTokensError(err)` is true, call `insufficientTokensRecoveryPath(err)` and navigate only when it returns a route. If it returns null, stay on the current page and show inline guidance to contact an administrator. In both cases return without automatically retrying the failed action or workflow; never navigate to null.
-        - for entitlement-gated module actions, import `isEntitlementRequiredError` and `entitlementUpgradePath` from `../../lib/moduleApi.js`; when `isEntitlementRequiredError(err)` is true, navigate to `entitlementUpgradePath(err)` (defaults to `/pricing`) and return without retrying — do not show a generic error to the user
+        - for entitlement-gated module actions, use moduleAction with { upgradePrompt: true } as the fifth argument for explicit user attempts only. Use { upgradePrompt: false } on background reads. ChatUI automatically presents eligible plans in the shared upgrade overlay. Keep drafts mounted and never redirect, create another dialog, infer plans, or retry mutations.
         - import shared UI primitives from `@mozaiks/chat-ui/ui` for buttons, status pills, cards/panels, metrics/summary strips, collection search, resource lists, loading/error states, and inline empty states
         - compose thin domain wrappers over shared primitives when needed, but never define local visual clones such as `StatusPill`, `MetricTile`, `StatCard`, or `Badge`
         - avoid shell/header/footer ownership, package manifests, and global side effects
@@ -1068,7 +1070,7 @@ agents:
              - DataTable and ResourceTable own mutually exclusive loading, error, empty, and populated states. Customize recoverable error copy with config.empty.error_title, config.empty.error_message, and config.empty.retry_label. Keep create actions in config.actions with requires_selection: false when they must remain available after rows load.
              - The quality gate rejects top-level InlineEmptyState, LoadingState, or ErrorState companions on record_list and analytics_dashboard pages with a live table. These sections are unconditional, not visibility rules. Dedicated static status pages and intentional Modal children remain supported; do not invent a condition or visibility field. Use the declared custom React lane when whole-page async branching is required.
              - Use `PermissionState` as a section when the page — or a named section within it — is expected to be visible to multiple roles but its data is gated to a subset. Emit `PermissionState` after the section it guards so the guard message appears in context. Do NOT use `PermissionState` as a route-level gate; use `meta.routeAuth` for that.
-             - For custom route pages that call module actions: always include loading and error branches in the React source. Show `LoadingState` while awaiting the initial fetch; show `ErrorState` with a retry action on failure; show permission-specific copy when `err.error_code` is `PERMISSION_DENIED`; for `ENTITLEMENT_REQUIRED` use `isEntitlementRequiredError(err)` (imported from `../../lib/moduleApi.js`) and navigate to `entitlementUpgradePath(err)` — do not retry the action.
+             - For custom route pages that call module actions: always include loading and error branches in the React source. Show `LoadingState` while awaiting the initial fetch; show `ErrorState` with a retry action on failure; show permission-specific copy when `err.error_code` is `PERMISSION_DENIED`; when isEntitlementRequiredError(err) from ../../lib/moduleApi.js is true, clear loading and return. The shared upgrade overlay handles plan denial.
           d. Set `shell_mode` using the semantic chrome mode rules above. Prefer `workspace` for module/profile/admin-like work surfaces and `conversation` for DM/chat thread surfaces. Use `focused` for wizard/onboarding pages.
           e. Set `roles` to null unless the plan restricts page access.
           f. Set `navigation` when the page should appear in shell or module navigation. Use `scope: global` for primary app routes, `scope: local` for page/workspace subsections, `scope: profile` for account destinations, and `null` for routes that should be reachable only by direct links or in-page actions.

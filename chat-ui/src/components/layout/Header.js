@@ -147,6 +147,47 @@ const ActionIcon = ({ icon, className = "h-4 w-4" }) => {
   );
 };
 
+function SubscriptionNotices({ api, onReview }) {
+  const [notices, setNotices] = useState([]);
+  useEffect(() => {
+    if (!api?.get) return undefined;
+    let active = true;
+    async function refresh() {
+      try {
+        const result = await api.get('/api/notifications?status=unread&kind=subscription');
+        if (active) setNotices(Array.isArray(result?.notifications) ? result.notifications : []);
+      } catch { if (active) setNotices([]); }
+    }
+    refresh();
+    const interval = window.setInterval(refresh, 15000);
+    window.addEventListener('mozaiks:subscription-updated', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('mozaiks:subscription-updated', refresh);
+    };
+  }, [api]);
+  if (!notices.length) return null;
+  return (
+    <div className="max-h-[45dvh] space-y-3 overflow-y-auto px-4 pb-3 text-sm text-white [overflow-wrap:anywhere]">
+      {notices.map(({ notification_id, title, body, context }) => {
+        const review = context?.stage === 'price_change' && !context?.superseded && /^[a-f0-9]{64}$/.test(context.review_id);
+        return (
+          <article key={notification_id} className="space-y-2">
+            <h3 className="font-semibold">{title}</h3>
+            <p className="whitespace-pre-wrap">{body}</p>
+            {review && (
+              <button type="button" className="text-left font-medium underline" onClick={() => onReview(context.review_id)}>
+                Change plan or cancel subscription
+              </button>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 const Header = ({
   user = null,
   chatTheme = null,
@@ -591,6 +632,16 @@ const Header = ({
                   <div className="p-4 text-sm text-[rgba(226,232,240,0.82)] transmission-typing-font">
                     {notificationCount > 0 ? "Unread alerts are available." : notificationsConfig.emptyText || "No notifications"}
                   </div>
+                  {notificationCount > 0 && (
+                    <SubscriptionNotices
+                      key={JSON.stringify([currentUser.id, currentUser.user_id, currentUser.app_id, currentUser.tenant_id, currentUser.workspace_id])}
+                      api={api}
+                      onReview={reviewId => {
+                        handleNavigationItem({ path: '/billing?review_id=' + reviewId });
+                        setIsNotificationsOpen(false);
+                      }}
+                    />
+                  )}
                   <div className="mx-3 mb-3 flex flex-col gap-2">
                     {notificationsPath && (
                       <button

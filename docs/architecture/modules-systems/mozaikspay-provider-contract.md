@@ -111,6 +111,9 @@ factory_app/build_context/mozaikspay/provider_api_contract.yaml
 The current public endpoints consumed by generated apps are:
 
 - `GET /api/mozaikspay/v1/subscription/status`
+- `POST /api/mozaikspay/v1/subscription/catalog`
+- `POST /api/mozaikspay/v1/subscription/review`
+- `POST /api/mozaikspay/v1/subscription/decision`
 - `POST /api/mozaikspay/v1/billing-portal/session`
 - `POST /api/mozaikspay/v1/subscription/checkout-session`
 - `POST /api/mozaikspay/v1/tokens/top-up-session`
@@ -120,6 +123,18 @@ The generated client authenticates with a MozaiksPay API key when configured, or
 with the compatibility client-credentials headers described in
 `provider_api_contract.yaml`.
 
+For subscription review and decisions the generated billing service also
+signs the exact request with the active deployment key. It derives user,
+tenant and workspace from the authenticated session and verified host
+membership. A requested scope that differs from that identity is rejected
+before provider access. Decisions also require the authenticated subscriber's
+POST through the module route. A workflow cannot consent, switch plans or
+cancel on the subscriber's behalf. The receiver verifies
+`X-Mozaiks-Subscriber-Proof` against the registered app, operation, payload
+and a 90-second clock window. Only the proof crosses the network. Merchant
+credentials alone cannot authorize a subscriber decision. The review
+version and recorded decision still control retries and duplicate effects.
+
 Runtime usage status is read from the app runtime through `MOZAIKS_APP_URL`; it
 is not a hosted-provider ledger API.
 
@@ -128,6 +143,8 @@ is not a hosted-provider ledger API.
 The generated `billing_portal` module exposes the app-facing actions:
 
 - `get_subscription_status`
+- `review_subscription_change`
+- `decide_subscription_change`
 - `get_usage_status`
 - `get_token_status`
 - `list_plans`
@@ -135,8 +152,26 @@ The generated `billing_portal` module exposes the app-facing actions:
 - `start_token_top_up`
 - `open_billing_portal`
 
-Read actions require `billing_portal.read`. Checkout, top-up, and billing portal
-actions require `billing_portal.manage`.
+The public catalog is read-only. Private reads require `billing_portal.read`.
+Checkout, top-up, billing portal and subscriber decisions require
+`billing_portal.manage`.
+
+On the authenticated billing page, `PricingCatalog` with
+`subscriber_controls: true` loads renewal notices using the current account.
+`/billing?review_id=<64 lowercase hex characters>` limits the read to one
+review. Opening a link never confirms a decision. The generated facade sends
+only the authenticated scope and approved review fields to the provider.
+The provider must verify subscription ownership, review version, eligible
+alternatives, notice and consent state and effective dates again before
+applying any decision. A decision carries `review_id`, `version` and one of
+`consent`, `cancel` or `switch`. Only a switch includes `plan_id`.
+Providers must confirm execution before reporting success. Uncertain writes
+are never replayed by the generated client. A cancellation ends renewal at
+the paid-through date and keeps current access until then.
+
+Existing generated apps can adopt this by updating the billing pack templates
+and compatible ChatUI runtime together. An older provider must implement the
+review and decision endpoints before enabling subscriber controls.
 
 ## Entitlement And Fulfillment Boundary
 

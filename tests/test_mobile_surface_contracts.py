@@ -252,6 +252,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "AppRevenuePage": "app revenue route stays responsive across desktop and mobile widths",
         "AppUsersPage": "app users analytics route stays responsive across desktop and mobile widths",
         "DashboardPortalPage": "app project route stays responsive across desktop and mobile widths",
+        "ValuePeerReviewPage": "peer review route stays responsive across desktop and mobile widths",
         "AppHealthPage": "app health route stays responsive across desktop and mobile widths",
         "AppUsagePage": "app usage route stays responsive across desktop and mobile widths",
         "AppIntegrationsPage": "app integrations route stays responsive across desktop and mobile widths",
@@ -292,6 +293,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "GenesisImportReview",
         # Project page parts (DashboardPortalPage) and My Apps' builds in progress (AppsPage)
         "AppProjectPanel",
+        "AppValueEnginePanel",
         "ProjectDocumentWorkspace",
         "ProjectBuildButton",
         "SavedBuildRecovery",
@@ -342,6 +344,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/GenesisImportReview.jsx",
         # Project page parts and My Apps' builds in progress
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
+        "factory_app/app/admin/pages/AppValueEnginePanel.jsx",
         "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
         "factory_app/app/admin/pages/SavedBuildRecovery.jsx",
@@ -355,6 +358,9 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceProgressCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/RepoAccessRecoveryCard.jsx",
+        # ValueEngine inline comparison and the saved concept's validation panel
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx",
         # AppReview workflow-owned browser artifacts — summary and preview workspace
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewSummary.jsx",
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewWorkspace.jsx",

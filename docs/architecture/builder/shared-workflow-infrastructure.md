@@ -73,6 +73,24 @@ structured output, and not separately exposed as an agent-callable tool. One
 `ConceptBlueprint` component displays the draft and collects its review; it
 does not emit a second display-only surface.
 
+The required `ConceptBlueprint.validation_plan` carries `audience`,
+`assumption`, `experiment`, `success_criteria` and `reconsideration_criteria`.
+The basic workflow uses supplied evidence and labels assumptions. It has no
+public search tools. ValueInterviewAgent consumes the existing buildable
+menu and optional workspace catalog projections declared in build contexts.
+Repeated injections replace the previous block for the same marker.
+
+Studio exposes `GET` and `POST` on
+`/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations`.
+`resolve_value_engine_concept` verifies the owned app, source session, run
+binding, version, author and summary integrity. POST supplies `id`,
+`observation`, `review_id`, `chat_id`, `target_app_id` and `build_registry_id`.
+Only the active proposal or its approved snapshot accepts a result.
+`BuilderConceptObservations` stores the origin version and deduplicates
+retries by review and observation ID. Reusing an ID with different content
+or a different origin returns a conflict. This operation leaves the concept,
+approval state and refinement routing unchanged.
+
 Concept endpoint hints are advisory. For ordinary module-backed capabilities,
 `ConceptBlueprint.api_endpoints` is empty; `core_features` and
 `surface_candidate_hints` describe the intended behavior. Downstream declared

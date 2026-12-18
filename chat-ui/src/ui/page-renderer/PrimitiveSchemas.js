@@ -245,6 +245,7 @@ export const PRIMITIVE_SCHEMAS = {
   PricingCatalog: {
     type: 'object',
     properties: {
+      subscriber_controls: { type: 'boolean', description: 'Show authenticated renewal decisions in the billing_portal catalog.' },
       title:               { type: 'string' },
       subtitle:            { type: 'string' },
       api_endpoint:        { type: 'string', description: 'Optional endpoint returning plans, pricing_catalog, and add-on data.' },

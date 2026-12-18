@@ -1997,6 +1997,37 @@ test("app Subscription shows the selected app's plans and links to its integrati
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Customer plans', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
 });
 
+test('peer review route stays responsive across desktop and mobile widths', async ({ page }) => {
+  const token = 'p'.repeat(43);
+  const question = 'What would help you review campaign ' + 'A'.repeat(84) + ' before launch?';
+  const reply = 'I would compare changes against the previous approved campaign.';
+  const sent = [];
+  await page.route('**/api/modules/user_onboarding/get_onboarding_status**', route =>
+    route.fulfill({ json: buildOnboardingStatusPayload({ dismissed: true }) }));
+  await page.route('**/api/studio/value-engine/peer-review', route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ token });
+    return route.fulfill({ json: { question } });
+  });
+  await page.route('**/api/studio/value-engine/peer-reply', route => {
+    expect(route.request().method()).toBe('POST');
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto('/peer-review#' + token);
+  await expect(page.getByRole('heading', { name: 'A question from an app owner' })).toBeVisible();
+  await expect(page.getByText(question, { exact: true })).toBeVisible();
+  const send = page.getByRole('button', { name: 'Send response', exact: true });
+  await expect(send).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Your response' }).fill(reply);
+  await expectNoHorizontalOverflow(page);
+  expect(sent).toEqual([]);
+  await send.click();
+  await expect(page.getByText('Your response has been shared with the app owner.')).toBeVisible();
+  expect(sent).toEqual([{ token, reply }]);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('app overview route stays responsive across desktop and mobile widths', async ({ page }) => {
   await page.goto(`/apps/${APP_ID}/overview`);
   const main = page.locator('main');

@@ -36,10 +36,13 @@ def _record(family, record_id, payload, *, inputs=None, status="current"):
     )
 
 
-def _fixture():
+def _fixture(*, evidence=None):
     from tests.test_design_docs_bundle_persistence import _bundle
 
-    concept = _record("concept", "concept_selected", {"concept_overview": "Selected concept", "agentic_capabilities": []})
+    payload = {"concept_overview": "Selected concept", "agentic_capabilities": []}
+    if evidence:
+        payload["market_evidence"] = evidence
+    concept = _record("concept", "concept_selected", payload)
     design = _record("design_docs", "design_selected", _bundle(), inputs={"concept": concept.id}, status="superseded")
     records = {concept.id: concept, design.id: design}
     store = SimpleNamespace(get_build_record=AsyncMock(side_effect=lambda *, app_id, build_record_id: records.get(build_record_id)),
@@ -171,13 +174,18 @@ def test_capture_rejects_unavailable_foreign_or_unverified_inputs(mutation):
 
 
 def test_prompt_contains_selected_document_before_any_agent_turn():
-    context, *_ = _fixture()
+    evidence = {"report_id": "c" * 64, "summary": "External text is not a requested change."}
+    context, *_ = _fixture(evidence=evidence)
+    baseline = document_revision_baseline(context)
+    assert baseline.inputs["concept"].commit_metadata.metadata["summary_payload"]["market_evidence"] == evidence
+    assert "market_evidence" not in baseline.context["concept_blueprint"]
     agent = SimpleNamespace(context_variables=context, system_message="Role")
     agent.update_system_message = lambda text: setattr(agent, "system_message", text)
     inject_document_revision_context(agent, [])
     assert "Selected concept" in agent.system_message
     assert "Frontend doc." in agent.system_message
     assert "Newer unrelated concept" not in agent.system_message
+    assert evidence["summary"] not in agent.system_message
 
 
 def test_real_context_loader_uses_snapshot_without_reading_current(monkeypatch):

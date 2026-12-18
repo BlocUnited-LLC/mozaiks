@@ -878,12 +878,7 @@ const ChatPage = () => {
             payload: cachedPayload,
             tool_call_id: cached.tool_call_id || cachedToolCall.tool_call_id || null,
             workflow_name: cached.workflow_name || cachedToolCall.workflow_name || fallbackWorkflowName || currentWorkflowName,
-            onResponse: async (response) => {
-              const toolCallId = cached.tool_call_id || cachedToolCall.tool_call_id;
-              return submitToolCallResponse(toolCallId, response, {
-                baseUrl: api?.getHttpBaseUrl?.(), token: getAccessToken(),
-              });
-            },
+            onResponse: null,
             display: cachedDisplay,
             component_type: cached.component_type || cachedToolCall.component_type || cachedPayload.component_type || cachedToolName,
             response_available: passive ? undefined : false,
@@ -920,7 +915,7 @@ const ChatPage = () => {
       console.warn('💾 [RESTORE] Failed to restore artifact from stored session:', e);
       return false;
     }
-  }, [api, currentWorkflowName, dispatchSurfaceEvent, setIsSidePanelOpen, setLayoutMode]);
+  }, [currentWorkflowName, dispatchSurfaceEvent, setIsSidePanelOpen, setLayoutMode]);
 
   useEffect(() => {
     if (typeof setCurrentArtifactContext !== 'function') {
@@ -2167,6 +2162,10 @@ const ChatPage = () => {
     if (!targetChatId || !lastArtifact?.tool_name || !isCanvasDisplay(lastArtifact.display || 'artifact')) {
       return false;
     }
+    if (targetChatId !== currentChatIdRef.current
+        || (lastArtifact.chat_id && lastArtifact.chat_id !== targetChatId)
+        || (lastArtifact.app_id && lastArtifact.app_id !== currentAppId)
+        || (lastArtifact.user_id && lastArtifact.user_id !== currentUserId)) return false;
     // Don't restore an artifact that was emitted by a different workflow — unless
     // this is a same-session workflow continuation (e.g. via "Continue Build").
     // In that case the previous workflow's artifact is valid to show until the
@@ -2181,8 +2180,38 @@ const ChatPage = () => {
     }
 
     const { cachedArtifact, restoredArtifactMessage } = projectSavedArtifact(lastArtifact, targetWorkflowName);
+    const tool = restoredArtifactMessage.toolCall;
+    const artifactPayload = tool.payload;
+    const continuation = reviewContinuationRef.current;
+    const isContinuation = continuation?.chat_id === targetChatId
+      && continuation.target_app_id === artifactPayload.target_app_id
+      && continuation.build_registry_id === artifactPayload.build_registry_id
+      && continuation.artifact_version_id === artifactPayload.artifact_version_id;
+    // Metadata for another review cannot replace a newer live event or its saved copy.
+    if (!isContinuation && currentArtifactMessagesRef.current.some(message =>
+      !message.toolCall?.restored && message.toolCall?.tool_call_id !== tool.tool_call_id
+    )) return false;
+
     artifactRevisionRef.current += 1;
-    const artifactPayload = restoredArtifactMessage.toolCall.payload;
+    if (tool.response_available === true) {
+      // A previous step may remain visible, but cannot accept this step's decision.
+      if (!tool.tool_call_id || (lastArtifactWorkflow && lastArtifactWorkflow !== targetWorkflowName)) {
+        tool.response_available = false;
+        cachedArtifact.response_available = false;
+      } else if (artifactPayload.awaiting_response !== false) {
+        const revision = artifactRevisionRef.current;
+        tool.onResponse = response => {
+          const active = currentArtifactMessagesRef.current.some(message =>
+            message.toolCall?.tool_call_id === tool.tool_call_id && message.toolCall.response_available === true);
+          if (!active || currentChatIdRef.current !== targetChatId || artifactRevisionRef.current !== revision) {
+            throw new Error('This saved review is not active.');
+          }
+          return submitToolCallResponse(tool.tool_call_id, response, {
+            baseUrl: api?.getHttpBaseUrl?.(), token: getAccessToken(),
+          });
+        };
+      }
+    }
 
     let storedPanelOpen = null;
     let hadStoredArtifact = false;
@@ -2206,16 +2235,12 @@ const ChatPage = () => {
     }
 
     setCurrentArtifactMessages((prev) => {
-      const continuation = reviewContinuationRef.current;
-      if (continuation?.chat_id === targetChatId
-          && continuation.target_app_id === artifactPayload.target_app_id
-          && continuation.build_registry_id === artifactPayload.build_registry_id
-          && continuation.artifact_version_id === artifactPayload.artifact_version_id) {
-        return [restoredArtifactMessage];
-      }
-      if (Array.isArray(prev) && prev.length > 0) {
-        return prev.map(message => message?.toolCall?.tool_call_id === cachedArtifact.tool_call_id
-          ? {...message, toolCall: {...message.toolCall, response_available: cachedArtifact.response_available}}
+      // Server metadata supersedes a cached snapshot, including a replaced
+      // review ID. Preserve newer live events and their in-session edits.
+      if (!isContinuation && prev?.some(message => !message.toolCall?.restored)) {
+        return prev.map(message => cachedArtifact.response_available === false
+          && message?.toolCall?.tool_call_id === cachedArtifact.tool_call_id
+          ? {...message, toolCall: {...message.toolCall, response_available: false}}
           : message);
       }
       return [restoredArtifactMessage];
@@ -2232,7 +2257,7 @@ const ChatPage = () => {
     }
 
     return true;
-  }, [currentChatId, currentWorkflowName, setIsSidePanelOpen, setLayoutMode]);
+  }, [api, currentAppId, currentUserId, currentChatId, currentWorkflowName, setIsSidePanelOpen, setLayoutMode]);
 
   const handleMissingBackendArtifact = useCallback((chatId, workflowName = null) => {
     // Transport reconnects in Ask must not dispatch ui.render for a cached workflow.
@@ -2273,6 +2298,50 @@ const ChatPage = () => {
   const chatMetaHydratedRef = useRef(new Set());
   const chatMetaHydrationInFlightRef = useRef(new Map());
   const chatMetaHydrationMissedAtRef = useRef(new Map());
+  const withdrawArtifactReview = useCallback((eventId, dismiss) => {
+    const chatId = currentChatIdRef.current;
+    const visibleId = lastArtifactEventRef.current;
+    if (eventId && visibleId && eventId !== visibleId) {
+      // A pending read can still refer to the withdrawn decision. Keep
+      // the unrelated visible review and its response permission intact.
+      for (const read of chatMetaHydrationInFlightRef.current.values()) {
+        if (read.chatId === chatId) read.withdrawn.add(eventId);
+      }
+      return;
+    }
+    // Withdrawal can beat both the first render and the delayed cache read.
+    artifactRevisionRef.current += 1;
+    if (!visibleId) return;
+    if (!dismiss) {
+      setCurrentArtifactMessages(previous => previous.map(message => {
+        const tool = message.toolCall;
+        if (tool?.tool_call_id !== eventId || tool.payload?.interaction_type === 'ui_surface'
+            || tool.payload?.awaiting_response === false) return message;
+        return {...message, toolCall: {...tool, response_available: false, onResponse: null}};
+      }));
+      return;
+    }
+    setIsSidePanelOpen(false);
+    lastArtifactEventRef.current = null;
+    artifactAutoClearRef.current = true;
+    artifactCacheValidRef.current = false;
+    setCurrentArtifactMessages([]);
+    if (chatId) clearStoredArtifactState(chatId);
+  }, [setIsSidePanelOpen]);
+
+  const dismissToolCall = useCallback(eventId => {
+    if (eventId) {
+      setMessagesWithLogging(previous => previous.filter(message =>
+        message?.metadata?.toolCallId !== eventId || !(
+          message.metadata.type === 'tool_call_agent_message'
+          || message.metadata.type === 'composer_tool_call'
+          || message.metadata.hideInTranscript
+        )
+      ));
+    }
+    withdrawArtifactReview(eventId, true);
+  }, [setMessagesWithLogging, withdrawArtifactReview]);
+
   const hydrateServerArtifactForChat = useCallback(async (options = {}) => {
     if (!api || typeof api.get !== 'function') {
       return false;
@@ -2306,7 +2375,7 @@ const ChatPage = () => {
     const encodedWorkflow = encodeURIComponent(targetWorkflowName);
     const encodedChatId = encodeURIComponent(targetChatId);
 
-    const requestId = {};
+    const requestId = {chatId: targetChatId, withdrawn: new Set()};
     const requestedRevision = artifactRevisionRef.current;
     chatMetaHydrationInFlightRef.current.set(metaKey, requestId);
     logChatPersistence('server_artifact_hydrate_requested', {
@@ -2357,6 +2426,10 @@ const ChatPage = () => {
       // A socket decision (including a denial) can arrive while metadata is in flight.
       if (requestedRevision !== artifactRevisionRef.current) return false;
       if (meta.last_artifact?.tool_name) {
+        if (requestId.withdrawn.has(meta.last_artifact.tool_call_id)
+            || (meta.chat_id && meta.chat_id !== targetChatId)
+            || (meta.app_id && meta.app_id !== currentAppId)
+            || (meta.user_id && meta.user_id !== currentUserId)) return false;
         const cached = cacheServerLastArtifact(meta.last_artifact, {
           chatId: targetChatId,
           workflowName: targetWorkflowName,
@@ -2534,6 +2607,8 @@ const ChatPage = () => {
     if (data.type === 'chat_meta' || data.type === 'chat.chat_meta') {
       // Initial metadata handshake from backend
       const metaData = data.data && typeof data.data === 'object' ? data.data : data;
+      if ((metaData.app_id && metaData.app_id !== currentAppId)
+          || (metaData.user_id && metaData.user_id !== currentUserId)) return;
       const { chatId: metaChatId, workflowName: metaWorkflowName } = applyWorkflowSessionMeta(metaData);
       applySessionStatePendingHarnessDecision(metaData.session_state);
       applySessionStatePendingTransition(metaData.session_state);
@@ -2545,6 +2620,7 @@ const ChatPage = () => {
       }
       if (metaData.chat_exists === false && reviewContinuationRef.current?.chat_id !== metaChatId) {
         // Backend indicates this chat_id had no persisted session (fresh after client-side reuse)
+        artifactRevisionRef.current += 1;
         setChatExists(false);
         clearStoredArtifactState(metaChatId);
         // Reset any prior artifact state
@@ -2572,48 +2648,13 @@ const ChatPage = () => {
     // Detect and unwrap once so downstream logic always works with a flat object.
     // Do this BEFORE checking for chat. prefix so we can unwrap "unknown" events that contain chat events.
     try {
-      if (typeof data.content === 'string' && data.content.startsWith('{') && data.content.includes('"type":"')) {
+      if (data.type === 'unknown' && typeof data.content === 'string' && data.content.startsWith('{') && data.content.includes('"type":"')) {
         const inner = JSON.parse(data.content);
-        if (inner && inner.type) {
-          if (debugFlag('mozaiks.debug_pipeline')) {
-          }
-          // If this is chat_meta, handle it directly
-          if (inner.type === 'chat_meta') {
-            const metaData = inner.data || {};
-            const { chatId: metaChatId, workflowName: metaWorkflowName } = applyWorkflowSessionMeta(metaData);
-            applySessionStatePendingHarnessDecision(metaData.session_state);
-            applySessionStatePendingTransition(metaData.session_state);
-            if (metaData.cache_seed !== undefined && metaData.cache_seed !== null) {
-              setCacheSeed(metaData.cache_seed);
-              if (metaChatId) {
-                setStoredChatCacheSeed(metaChatId, metaData.cache_seed);
-              }
-            }
-            if (metaData.chat_exists === false && reviewContinuationRef.current?.chat_id !== metaChatId) {
-              setChatExists(false);
-              clearStoredArtifactState(metaChatId);
-              setCurrentArtifactMessages([]);
-              lastArtifactEventRef.current = null;
-              artifactRestoredOnceRef.current = true;
-              artifactCacheValidRef.current = false;
-            } else if (metaData.chat_exists === true) {
-              setChatExists(true);
-              if (!metaData.last_artifact || !metaData.last_artifact.tool_name) {
-                handleMissingBackendArtifact(metaChatId, metaWorkflowName);
-              }
-              if (metaData.last_artifact && metaData.last_artifact.tool_name) {
-                cacheServerLastArtifact(metaData.last_artifact, {
-                  chatId: metaChatId,
-                  workflowName: metaWorkflowName,
-                });
-              }
-            }
-            return;
-          }
-          // For other events, unwrap and continue processing
+        // Nested text can supply display content only. Control events must arrive
+        // as typed frames, even when a message quotes a recognized event name.
+        if (['chat.text', 'chat.print', 'chat.stream_chunk', 'chat.stream_end'].includes(inner?.type)) {
           const innerData = inner.data || {};
-          data.type = inner.type; // Use the inner type (could be chat.*, unknown, etc.)
-          if (['chat.input_ack', 'chat.error', 'error'].includes(inner.type)) data.data = innerData;
+          data.type = inner.type;
           if (typeof innerData.content === 'string') data.content = innerData.content;
           if (innerData.agent) data.agent = innerData.agent;
           if (innerData.agent_name) data.agent_name = innerData.agent_name;
@@ -3435,37 +3476,6 @@ const ChatPage = () => {
         return;
       }
 
-      case 'ui.dismiss': {
-        // Tear down a rendered component — same logic as tool_call_dismiss.
-        const inner = data.data || {};
-        const dismissedId = inner.tool_call_id || null;
-        if (dismissedId) {
-          setMessagesWithLogging((prev) =>
-            prev.filter(
-              (msg) => !(
-                msg?.metadata?.toolCallId === dismissedId
-                && (
-                  msg?.metadata?.type === 'tool_call_agent_message'
-                  || msg?.metadata?.type === 'composer_tool_call'
-                  || msg?.metadata?.hideInTranscript
-                )
-              )
-            )
-          );
-        }
-        if (lastArtifactEventRef.current && (!dismissedId || dismissedId === lastArtifactEventRef.current)) {
-          setIsSidePanelOpen(false);
-          artifactRevisionRef.current += 1;
-          lastArtifactEventRef.current = null;
-          artifactAutoClearRef.current = true;
-          artifactCacheValidRef.current = false;
-          setCurrentArtifactMessages([]);
-          if (currentChatId) clearStoredArtifactState(currentChatId);
-        }
-        return;
-      }
-      // ── end ui.* ────────────────────────────────────────────────────────
-
       case 'tool_call_complete':
       case 'chat.tool_call_complete': {
         const envelope = data || {};
@@ -3476,6 +3486,7 @@ const ChatPage = () => {
         
 
         if (completedId) {
+          withdrawArtifactReview(completedId, false);
           // Mark matching tool-call messages complete so composer requests do not
           // remain pending after the user has already answered them.
           setMessagesWithLogging((prev) =>
@@ -3510,39 +3521,10 @@ const ChatPage = () => {
         }
         return;
       }
+      case 'ui.dismiss':
       case 'tool_call_dismiss':
       case 'chat.tool_call_dismiss': {
-        const envelope = data || {};
-        const detail = envelope.data || {};
-        const dismissedId = detail.tool_call_id || envelope.tool_call_id || null;
-        const dismissedTool = detail.tool_name || envelope.tool_name || null;
-
-        if (dismissedId) {
-          setMessagesWithLogging((prev) =>
-            prev.filter(
-              (msg) => !(
-                msg?.metadata?.toolCallId === dismissedId
-                && (
-                  msg?.metadata?.type === 'tool_call_agent_message'
-                  || msg?.metadata?.type === 'composer_tool_call'
-                  || msg?.metadata?.hideInTranscript
-                )
-              )
-            )
-          );
-        }
-
-        if (lastArtifactEventRef.current && (!dismissedId || dismissedId === lastArtifactEventRef.current)) {
-          setIsSidePanelOpen(false);
-          artifactRevisionRef.current += 1;
-          lastArtifactEventRef.current = null;
-          artifactAutoClearRef.current = true;
-          artifactCacheValidRef.current = false;
-          setCurrentArtifactMessages([]);
-          if (currentChatId) {
-            clearStoredArtifactState(currentChatId);
-          }
-        }
+        dismissToolCall(data.data?.tool_call_id || data.tool_call_id || null);
         return;
       }
       case 'artifact.action.started': {
@@ -4106,7 +4088,7 @@ const ChatPage = () => {
       default:
         return;
     }
-  }, [confirmWorkflowMessage, handleAdmission, settleFailure, adoptJourneyChat, adoptInlineRefinement, findRevisionArtifact, activeChatId, activeWorkflowName, appId, auth, config, user, currentChatId, currentWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, sanitizeVisibleWorkflowMessages, setMessagesWithLogging, setWorkflowMessages, persistWorkflowTranscriptSnapshot, cacheWorkflowTranscriptMessage, extractAgentName, isSidePanelOpen, showInitSpinner, setLayoutMode, isMobileView, mobileDrawerState, setConversationMode, setActiveGeneralChatId, setGeneralChatSummary, hydrateGeneralTranscript, refreshGeneralSessions, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, applyArtifactUpdateForAction, updateArtifactPayload, applySessionStatePendingHarnessDecision, applySessionStatePendingTransition, buildPendingHarnessDecision, cacheServerLastArtifact, handleMissingBackendArtifact, urlWorkflowName, observeSessionMeta, hydrateServerArtifactForChat]);
+  }, [dismissToolCall, withdrawArtifactReview, confirmWorkflowMessage, handleAdmission, settleFailure, adoptJourneyChat, adoptInlineRefinement, findRevisionArtifact, activeChatId, activeWorkflowName, appId, auth, config, user, currentChatId, currentWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, sanitizeVisibleWorkflowMessages, setMessagesWithLogging, setWorkflowMessages, persistWorkflowTranscriptSnapshot, cacheWorkflowTranscriptMessage, extractAgentName, isSidePanelOpen, showInitSpinner, setLayoutMode, isMobileView, mobileDrawerState, setConversationMode, setActiveGeneralChatId, setGeneralChatSummary, hydrateGeneralTranscript, refreshGeneralSessions, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, applyArtifactUpdateForAction, updateArtifactPayload, applySessionStatePendingHarnessDecision, applySessionStatePendingTransition, buildPendingHarnessDecision, cacheServerLastArtifact, handleMissingBackendArtifact, urlWorkflowName, observeSessionMeta, hydrateServerArtifactForChat]);
   useEffect(() => {
     handleIncomingRef.current = handleIncoming;
   }, [handleIncoming]);
@@ -5029,30 +5011,8 @@ const ChatPage = () => {
           return;
         }
 
-        // ui.dismiss — remove rendered component
         if (update.type === 'ui.dismiss') {
-          const { tool_call_id: dismissId } = update;
-          if (dismissId) {
-            setMessagesWithLogging(prev => prev.filter(
-              msg => !(
-                msg?.metadata?.toolCallId === dismissId
-                && (
-                  msg?.metadata?.type === 'tool_call_agent_message'
-                  || msg?.metadata?.type === 'composer_tool_call'
-                  || msg?.metadata?.hideInTranscript
-                )
-              )
-            ));
-            if (lastArtifactEventRef.current === dismissId) {
-              setIsSidePanelOpen(false);
-              artifactRevisionRef.current += 1;
-              lastArtifactEventRef.current = null;
-              artifactAutoClearRef.current = true;
-              artifactCacheValidRef.current = false;
-              setCurrentArtifactMessages([]);
-              if (currentChatId) clearStoredArtifactState(currentChatId);
-            }
-          }
+          dismissToolCall(update.tool_call_id);
           return;
         }
 
@@ -5379,6 +5339,7 @@ const ChatPage = () => {
       cacheWorkflowTranscriptMessage,
       currentChatId,
       currentWorkflowName,
+      dismissToolCall,
       setMessagesWithLogging,
     ]);
 
@@ -6179,29 +6140,7 @@ const ChatPage = () => {
       }
       
       if (next && currentArtifactMessages.length === 0 && artifactCacheValidRef.current) {
-        // Panel opening and no current artifact - try to restore from cache
-        try {
-          const artifactMsg = readStoredCurrentArtifact(currentChatId);
-          if (artifactMsg) {
-            if (artifactMsg.toolCall && !artifactMsg.toolCall.onResponse) {
-              artifactMsg.toolCall.onResponse = (response) => {
-                return submitToolCallResponse(artifactMsg.toolCall.tool_call_id, response, {
-                  baseUrl: api?.getHttpBaseUrl?.(), token: getAccessToken(),
-                });
-              };
-            }
-
-            setCurrentArtifactMessages([artifactMsg]);
-            lastArtifactEventRef.current = artifactMsg.toolCall?.tool_call_id || 'cached';
-          } else {
-            artifactCacheValidRef.current = false;
-          }
-        } catch (e) {
-          artifactCacheValidRef.current = false;
-          console.warn('💾 Failed to restore artifact from cache', e);
-        }
-      } else if (next && currentArtifactMessages.length === 0) {
-        artifactCacheValidRef.current = false;
+        artifactCacheValidRef.current = restoreStoredArtifactForChat(currentChatId, currentWorkflowName);
       }
       
       return next;

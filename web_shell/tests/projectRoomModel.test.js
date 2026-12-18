@@ -310,6 +310,39 @@ test("a retry after a failed app version reopens the running build, not the fail
   assert.equal(projectStatus({ versions: rebuild, app: quiet }).kind, "failed");
 });
 
+test("Value Engine verifies the registry target, dashboard document and saved concept independently", async () => {
+  const { fetchValueEngineConcept } = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
+  const selected = { appId: "dashboard", buildRegistryId: "registry", targetAppId: "draft-app-1" };
+  const current = row("concept", 2, "current", "skipped");
+  current.commit_metadata.metadata.summary_payload.app_id = selected.targetAppId;
+  const response = { dashboard_app_id: "dashboard", artifact_version: current };
+  const history = { app_id: selected.targetAppId, artifact_versions: [row("concept", 3, "draft", "skipped"), current] };
+  const originalFetch = globalThis.fetch;
+  let document = response;
+  try {
+    globalThis.fetch = async url => {
+      if (url.startsWith("/api/studio/build/history?")) return { ok: true, json: async () => history };
+      assert.equal(url, "/api/studio/apps/dashboard/documents/av_concept_2");
+      return { ok: true, json: async () => document };
+    };
+    assert.equal(await fetchValueEngineConcept(selected), response);
+    for (const invalid of [
+      { ...response, dashboard_app_id: "foreign" },
+      { ...response, artifact_version: { ...current, id: "another-version" } },
+      { ...response, artifact_version: { ...current, app_id: "foreign" } },
+      { ...response, artifact_version: { ...current, build_family: "design_docs" } },
+      { ...response, artifact_version: { ...current, commit_metadata: { metadata: { summary_payload: { app_id: "foreign" } } } } },
+    ]) {
+      document = invalid;
+      await assert.rejects(fetchValueEngineConcept(selected), /does not match/);
+    }
+    history.app_id = "foreign";
+    await assert.rejects(fetchValueEngineConcept(selected), /history does not match/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("request counts: one history read per visit unless a full page hides documents", async () => {
   const api = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
   const requests = [];

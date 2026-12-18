@@ -585,7 +585,7 @@ class TestApplySelectedPackFiles:
         assert {page["route"] for page in pages} == {"/billing", "/usage"}
         assert tasks == []
 
-    def test_sparse_registry_preserves_reviewed_facade_and_approved_ownership(self):
+    def test_sparse_registry_preserves_reviewed_facade_and_approved_ownership(self, projected_descriptor_unit):
         facade = {
             "module_id": "billing_portal",
             "provider_module": "mozaikspay",

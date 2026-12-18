@@ -76,6 +76,9 @@ def _field_matches(actual: Any, condition: Any) -> bool:
             elif operator == "$regex":
                 if not (isinstance(actual, str) and re.search(operand, actual)):
                     return False
+            elif operator == "$ne":
+                if _field_matches(actual, operand):
+                    return False
             elif operator == "$in":
                 values = actual if isinstance(actual, list) else [actual]
                 if not any(value in operand for value in values):

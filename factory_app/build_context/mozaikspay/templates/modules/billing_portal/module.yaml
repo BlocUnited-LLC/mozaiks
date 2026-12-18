@@ -41,6 +41,42 @@ actions:
         on_free_plan: {type: boolean}
     permissions: [billing_portal.read]
 
+  - id: review_subscription_change
+    description: Read the current subscriber's renewal notices and eligible alternatives.
+    handler_method: review_subscription_change
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        review_id: { type: string }
+    output_schema:
+      type: object
+      required: [success, reviews]
+      properties:
+        success: { type: boolean }
+        reviews: { type: array, items: { type: object } }
+    permissions: [billing_portal.read]
+
+  - id: decide_subscription_change
+    description: Confirm a reviewed change, alternative plan or end-of-period cancellation.
+    handler_method: decide_subscription_change
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [review_id, version, action]
+      properties:
+        review_id: { type: string }
+        version: { type: integer }
+        action: { type: string, enum: [consent, switch, cancel] }
+        plan_id: { type: string }
+    output_schema:
+      type: object
+      required: [success, reviews]
+      properties:
+        success: { type: boolean }
+        reviews: { type: array, items: { type: object } }
+    permissions: [billing_portal.manage]
+
   - id: get_usage_status
     description: >
       Return runtime AI token usage through MozaiksPayClient. Plan limit
@@ -109,6 +145,8 @@ actions:
       required: [success]
       properties:
         success: {type: boolean}
+        revision: {type: integer}
+        default_plan_id: {type: string}
         plans:
           type: array
           items:
@@ -118,8 +156,17 @@ actions:
               label: {type: string}
               description: {type: string}
               price_display: {type: string}
+              price:
+                type: object
+                required: [amount_cents, currency, interval]
+                additionalProperties: false
+                properties:
+                  amount_cents: {type: integer, minimum: 1}
+                  currency: {type: string}
+                  interval: {type: string, enum: [day, week, month, year]}
+                  display: {type: string}
               capabilities: {type: array, items: {type: string}}
-              usage_limits: {type: object}
+              usage_limits: {type: array}
               token_allowances: {type: array}
         top_up_products: {type: array}
         pricing_catalog: {type: object}
@@ -136,6 +183,7 @@ actions:
       required: [plan_id, success_url, cancel_url]
       properties:
         plan_id: {type: string}
+        revision: {type: integer}
         success_url: {type: string}
         cancel_url: {type: string}
         # customer_email — optional; omit when unknown.

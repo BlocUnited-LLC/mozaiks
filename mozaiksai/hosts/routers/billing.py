@@ -20,6 +20,12 @@ from mozaiksai.core.billing import (
     BillingFulfillmentPendingError,
     BillingFulfillmentService,
 )
+from mozaiksai.core.billing.subscriber_notices import (
+    NoticeUnavailable,
+    StaleNotice,
+    SubscriberNotice,
+    deliver_subscriber_notice,
+)
 from mozaiksai.core.events.unified_event_dispatcher import get_event_dispatcher
 
 router = APIRouter(tags=["billing"])
@@ -116,6 +122,9 @@ def _fulfillment_service(request: Request) -> BillingFulfillmentService:
         return cast(BillingFulfillmentService, factory(request))
     return BillingFulfillmentService(
         config=getattr(request.app.state, "subscriptions_config", None),
+        # Only the deployment credential may deliver a managed plan snapshot.
+        # An authenticated billing admin can supply the same source and revision.
+        managed_app_id=getattr(request.app.state, "loaded_app_id", None) if _valid_internal_api_key(request) else None,
         command_store=_command_store(request),
         event_sink=_emit_billing_event,
     )
@@ -185,6 +194,29 @@ async def apply_billing_fulfillment(
         replayed=result.replayed,
     )
     return result.model_dump(mode="json")
+
+
+@router.post("/api/billing/fulfillment/notice")
+async def receive_subscriber_notice(command: SubscriberNotice, request: Request) -> dict[str, Any]:
+    """Internal delivery only. Even a signed-in app admin cannot select recipients."""
+    if not _valid_internal_api_key(request):
+        raise HTTPException(status_code=401, detail="Internal delivery authentication required")
+    state = request.app.state
+    if command.app_id != getattr(state, "loaded_app_id", None):
+        raise HTTPException(status_code=403, detail="The app does not match the loaded subscription app")
+    router = getattr(state, "module_event_router", None)
+    if not router or getattr(state, "subscriptions_config", None) is None:
+        raise HTTPException(status_code=503, detail="This app is missing its subscription notification contract")
+    from mozaiksai.core.core_config import get_mongo_client
+
+    try:
+        return await deliver_subscriber_notice(
+            command, client=get_mongo_client(), router=router, root=getattr(state, "loaded_app_root", None),
+        )
+    except StaleNotice as exc:
+        raise HTTPException(status_code=409, detail="Recheck the recipient, subscription and revision") from exc
+    except NoticeUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Subscriber notification delivery could not be confirmed") from exc
 
 
 @router.get("/api/admin/billing/fulfillment", status_code=200)

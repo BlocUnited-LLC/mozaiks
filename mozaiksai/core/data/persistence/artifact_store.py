@@ -17,6 +17,11 @@ from .persistence_manager import AG2PersistenceManager
 IndexSpec = tuple[Sequence[tuple[str, int]], dict[str, Any]]
 
 
+def concept_build_input(concept: dict[str, Any]) -> dict[str, Any]:
+    """A report can inform the proposal. Its external text is never a build instruction."""
+    return {key: value for key, value in concept.items() if key != "market_evidence"}
+
+
 class BuilderArtifactStore:
     """Artifact-centric persistence wrapper for factory_app and related runtime flows."""
 
@@ -59,9 +64,16 @@ class BuilderArtifactStore:
             [((("app_id", 1),), {"unique": True, "name": "concept_app"})],
         )
         coll = await self._collection(BuilderCollections.CONCEPTS)
+        fields = dict(concept_record)
+        blueprint = fields.get("Blueprint")
+        if isinstance(blueprint, dict):
+            # Factory data references read Blueprint directly. Store the selected
+            # report beside it, replacing both atomically even on a fresh draft.
+            fields["Blueprint"] = concept_build_input(blueprint)
+            fields["market_evidence"] = blueprint.get("market_evidence")
         await coll.update_one(
             {"app_id": str(app_id)},
-            {"$set": dict(concept_record), "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
+            {"$set": fields, "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
             upsert=True,
         )
 
@@ -71,6 +83,9 @@ class BuilderArtifactStore:
         if not isinstance(doc, dict):
             return None
         doc.pop("_id", None)
+        evidence = doc.pop("market_evidence", None)
+        if evidence is not None:
+            doc["Blueprint"] = {**doc["Blueprint"], "market_evidence": evidence}
         return doc
 
     async def finish_concept_review(
@@ -88,6 +103,45 @@ class BuilderArtifactStore:
                       "reviewed_at": datetime.now(UTC).isoformat()}},
         )
         return bool(result.matched_count == 1)
+
+    async def concept_peer_invites(self):
+        """Short-lived invitations are private and never part of the owner's evidence projection."""
+        return await self._collection(BuilderCollections.CONCEPT_PEER_INVITES)
+
+    async def list_concept_observations(self, *, scope: dict[str, str]) -> list[dict[str, Any]]:
+        """Keep owner evidence separate from concept snapshots and generation inputs."""
+        coll = await self._collection(BuilderCollections.CONCEPT_OBSERVATIONS)
+        projection = {"_id": 0, "id": 1, "observation": 1, "assessment": 1, "recorded_at": 1,
+                      "artifact_version_id": 1, "kind": 1, "question": 1}
+        cursor = coll.find(scope, projection).sort([("recorded_at", 1), ("_id", 1)])
+        rows: list[dict[str, Any]] = await cursor.to_list(length=None)
+        return rows
+
+    async def record_concept_observation(
+        self, *, scope: dict[str, str], observation_id: str, observation: str, artifact_version_id: str,
+        assessment: str | None = None, kind: str | None = None, question: str | None = None,
+    ) -> bool:
+        """Reserve a per-review idempotency key. A retry cannot change its content or origin."""
+        from pymongo.errors import DuplicateKeyError
+
+        coll = await self._collection(BuilderCollections.CONCEPT_OBSERVATIONS)
+        await coll.create_index([("app_id", 1), ("review_id", 1)], name="concept_review_observations")
+        key = {"_id": f"{scope['review_id']}:{observation_id}"}
+        row = {**scope, "id": observation_id, "artifact_version_id": artifact_version_id, "observation": observation}
+        if kind is not None or question is not None:
+            if kind != "peer_reply" or not question or not question.strip() or assessment is not None:
+                raise ValueError("Peer replies require a question and cannot assess a concept.")
+            row.update(kind=kind, question=question)
+        if assessment is not None:
+            row["assessment"] = assessment
+        try:
+            await coll.update_one(key, {"$setOnInsert": {**row, "recorded_at": datetime.now(UTC).isoformat()}}, upsert=True)
+        except DuplicateKeyError:
+            # A concurrent identical upsert can win between match and insert.
+            pass
+        # A null equality also matches earlier notes lacking the field. A
+        # retry omitting a previously supplied assessment must still conflict.
+        return await coll.find_one({**key, **row, "assessment": assessment, "kind": kind}, {"_id": 1}) is not None
 
     async def ensure_design_doc_indexes(self) -> None:
         await self._ensure_indexes(
@@ -382,5 +436,5 @@ class BuilderArtifactStore:
         return doc
 
 
-__all__ = ["BuilderArtifactStore"]
+__all__ = ["BuilderArtifactStore", "concept_build_input"]
 

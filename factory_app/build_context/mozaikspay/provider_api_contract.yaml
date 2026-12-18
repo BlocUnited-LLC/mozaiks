@@ -63,6 +63,63 @@ endpoints:
         ready: { type: boolean, value: false }
         error_code: { type: string }
 
+  - id: subscription_catalog
+    method: POST
+    path: /api/mozaikspay/v1/subscription/catalog
+    description: >
+      Read the active provider-neutral subscriptions contract for the app
+      verified by the credential. Revision zero may use the installed contract.
+      Never return pending terms, owner data or seller references.
+    request_body: {}
+    response:
+      success_shape:
+        success: { type: boolean, value: true }
+        app_id: { type: string }
+        revision: { type: integer }
+        live: { type: object, nullable: true }
+      error_shape:
+        success: { type: boolean, value: false }
+        error_code: { type: string }
+
+  - id: subscription_review
+    method: POST
+    path: /api/mozaikspay/v1/subscription/review
+    required_headers: [X-Mozaiks-Subscriber-Proof]
+    description: Read only the authenticated subscriber's pending changes and eligible alternatives.
+    request_body:
+      user_id: { type: string, required: true }
+      tenant_id: { type: string, required: false }
+      workspace_id: { type: string, required: false }
+      review_id: { type: string, required: false, pattern: "^[0-9a-f]{64}$" }
+    response:
+      success_shape:
+        success: { type: boolean, value: true }
+        reviews: { type: array }
+      error_shape:
+        success: { type: boolean, value: false }
+        error_code: { type: string }
+
+  - id: subscription_decision
+    method: POST
+    path: /api/mozaikspay/v1/subscription/decision
+    required_headers: [X-Mozaiks-Subscriber-Proof]
+    description: Recheck the authenticated subscriber, affected subscription, revision and eligible terms before a confirmed action.
+    request_body:
+      user_id: { type: string, required: true }
+      tenant_id: { type: string, required: false }
+      workspace_id: { type: string, required: false }
+      review_id: { type: string, required: true, pattern: "^[0-9a-f]{64}$" }
+      version: { type: integer, required: true }
+      action: { type: string, required: true, enum: [cancel, switch, consent] }
+      plan_id: { type: string, required: false, description: Required for switch only. }
+    response:
+      success_shape:
+        success: { type: boolean, value: true }
+        reviews: { type: array }
+      error_shape:
+        success: { type: boolean, value: false }
+        error_code: { type: string }
+
   - id: subscription_status
     method: GET
     path: /api/mozaikspay/v1/subscription/status
@@ -152,6 +209,7 @@ endpoints:
       provider after the payment provider confirms the subscription.
     request_body:
       plan_id: { type: string, required: true }
+      revision: { type: integer, required: false, description: Expected live catalog revision. Omission means revision zero. }
       success_url: { type: string, format: https_url, required: true }
       cancel_url: { type: string, format: https_url, required: true }
       customer_email: { type: string, required: false }

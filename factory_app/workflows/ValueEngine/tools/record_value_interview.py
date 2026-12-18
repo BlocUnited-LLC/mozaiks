@@ -9,7 +9,7 @@ from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_
 def _has_direction(context: Any) -> bool:
     if context.get("interview_input_received") is True:
         return True
-    for key in ("refinement_request", "pivot_description"):
+    for key in ("saved_idea", "refinement_request", "pivot_description"):
         text = context.get(key)
         if isinstance(text, str) and text.strip():
             return True

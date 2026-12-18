@@ -205,7 +205,12 @@ test('subscription review keeps a no-billing decision compact and preserves paid
             forbidden_outputs: ['Do not add billing facades or token wallets.']}}
             onResponse={value => {
               window.submissions.push(value);
+              if (query.has('delayed')) return new Promise((resolve, reject) => {
+                window.accept = () => resolve(true);
+                window.refuse = () => reject(new Error('Inactive review'));
+              });
               if (value.customer_ai_usage_choice === 'included') render(undefined, 1);
+              return true;
             }} />
         </main>
       );
@@ -291,6 +296,26 @@ test('subscription review keeps a no-billing decision compact and preserves paid
     assert.deepEqual(await page.evaluate(() => window.submissions), [
       {action: 'confirm', approved: true, status: 'approved'},
     ]);
+    await expect(changes).toBeDisabled();
+    await page.goto(`${url}?paid&delayed`);
+    await page.getByLabel('Requested changes').fill('Keep the free plan');
+    await page.getByTestId('confirm-subscription-contract-checkbox').check();
+    await expect(changes).toBeEnabled();
+    await confirm.click();
+    await expect(confirm).toBeDisabled();
+    await expect(changes).toBeDisabled();
+    await expect(confirm).not.toHaveText('Confirmed');
+    await page.evaluate(() => window.refuse());
+    await expect(page.getByRole('alert')).toContainText('could not confirm');
+    await expect(page.getByLabel('Requested changes')).toHaveValue('Keep the free plan');
+    await expect(confirm).toBeEnabled();
+    await changes.click();
+    await expect(confirm).toBeDisabled();
+    await expect(changes).toBeDisabled();
+    await page.evaluate(() => window.accept());
+    await expect(changes).toHaveText('Changes Requested');
+    await expect(confirm).toBeDisabled();
+    assert.deepEqual(await page.evaluate(() => window.submissions.map(item => item.action)), ['confirm', 'request_changes']);
     await page.goto(`${url}?metered`);
     await expect(page.getByRole('heading', {name: 'Customer AI usage', exact: true})).toBeVisible();
     await page.getByTestId('confirm-subscription-contract-checkbox').check();

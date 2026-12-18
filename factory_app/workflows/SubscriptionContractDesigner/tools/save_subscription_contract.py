@@ -713,6 +713,7 @@ async def save_subscription_contract(
     app_id = binding.target_app_id
     chat_id = _cv_get(context_variables, "chat_id")
     workflow_name = _cv_get(context_variables, "workflow_name") or "SubscriptionContractDesigner"
+    catalog_edit = _cv_get(context_variables, "customer_plans_edit")
 
     if not app_id:
         return {"success": False, "review_status": "blocked", "error": "app_id required in context or output"}
@@ -766,7 +767,9 @@ async def save_subscription_contract(
             source="included_usage_preservation",
         )
 
-    customer_ai_usage = _customer_ai_usage_wallet(normalized) if binding.phase == "genesis" else None
+    if catalog_edit and (not chat_id or not normalized["contract_required"]):
+        return {"success": False, "review_status": "blocked", "error": "A customer plan draft needs an owner session and subscription plans."}
+    customer_ai_usage = _customer_ai_usage_wallet(normalized) if binding.phase == "genesis" and not catalog_edit else None
     plans = (normalized.get("subscription_config_file") or {}).get("plans", [])
     if not chat_id and (
         included_usage_baseline is not None
@@ -804,6 +807,12 @@ async def save_subscription_contract(
         )
         if customer_ai_usage:
             payload["customer_ai_usage"] = customer_ai_usage
+        if catalog_edit:
+            payload["customer_plans_draft"] = True
+            payload["review_boundary"] = {
+                "confirmation_label": "Save draft to Customer plans", "change_label": "Request changes",
+                "summary": "Review subscriber impact and publish in Customer plans. Saving here leaves current terms unchanged.",
+            }
         try:
             response = await use_ui_tool(
                 "save_subscription_contract",
@@ -848,6 +857,18 @@ async def save_subscription_contract(
                     source="review_ui",
                 )
             review_status = "confirmed"
+
+    if catalog_edit:
+        from factory_app.workflows._shared.customer_plans_chat import stage_subscription_chat
+
+        try:
+            await stage_subscription_chat(context_variables, normalized["subscription_config_file"])
+        except (ValueError, RuntimeError, PermissionError) as exc:
+            _cv_set(context_variables, "subscription_contract_review_status", "blocked")
+            return {"success": False, "review_status": "blocked", "error": str(exc)}
+        _cv_set(context_variables, "subscription_contract_review_status", "confirmed")
+        return {"success": True, "contract_required": True, "review_status": "confirmed", "file_count": 0,
+                "app_id": app_id, "message": "Draft saved. Review impact and publish in Customer plans."}
 
     return await _save_contract(
         context_variables,

@@ -18,6 +18,7 @@ import { emitAppEvent, useAppEvent } from '../hooks/useAppEventBus.js';
 import { cn } from '../lib/cn.js';
 import { useWorkflowStart } from '../../hooks/useWorkflowStart.js';
 import { authFetch } from '../../adapters/api.js';
+import { SubscriptionReview } from '../components/SubscriptionReview.jsx';
 
 function UnknownPrimitive({ type }) {
   return (
@@ -424,8 +425,22 @@ export function SectionRenderer({
           request.body = JSON.stringify(body);
         }
 
+        const href = window.location.href;
+        const trigger = document.activeElement;
         const response = await authFetch(target, request);
         if (!response.ok) {
+          if (response.status === 402 && href === window.location.href) {
+            const body = await response.json().catch(() => null);
+            const denial = body?.detail ?? body;
+            if (denial?.error_code === 'ENTITLEMENT_REQUIRED' && denial.capability_id && denial.scope_key &&
+                target === '/api/modules/' + denial.module + '/' + denial.action) {
+              window.dispatchEvent(new CustomEvent('mozaiks:entitlement-required', {
+                detail: { href, trigger, moduleName: denial.module, actionName: denial.action,
+                  capabilityId: denial.capability_id, scopeKey: denial.scope_key, scope: {} },
+              }));
+              return null;
+            }
+          }
           throw new Error(`${response.status} ${response.statusText}`);
         }
 
@@ -788,6 +803,8 @@ export function SectionRenderer({
 
   return (
     <div className={cn('w-full', className)}>
+      {section.primitive === 'PricingCatalog' && config.subscriber_controls === true &&
+        config.api_endpoint === '/api/modules/billing_portal/list_plans' && <SubscriptionReview />}
       {section.title && (
         <h2 className="mb-3 text-sm font-black uppercase tracking-widest text-muted-foreground">
           {section.title}

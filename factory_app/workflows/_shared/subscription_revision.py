@@ -171,6 +171,13 @@ def subscription_revision_baseline(context: Any) -> SubscriptionRevisionBaseline
         return None
     baseline = _validate_baseline(raw)
     current = RunBuildBinding.model_validate(data.get("run_build_binding"))
+    edit = data.get("customer_plans_edit")
+    if edit is not None:
+        if (not isinstance(edit, dict) or current != baseline.app_binding or data.get("workflow_sequence")
+                or data.get("user_id") != baseline.owner_user_id or edit.get("build_id") != baseline.app_bundle_id
+                or edit.get("app_id") != current.target_app_id or type(edit.get("version")) is not int):
+            raise ValueError("The customer plan editor is outside this app or selected build.")
+        return baseline
     if (current.phase != "refinement" or current.target_app_id != baseline.app_binding.target_app_id
             or current.build_registry_id != baseline.app_binding.build_registry_id
             or data.get("user_id") != baseline.owner_user_id
@@ -214,6 +221,15 @@ def subscription_revision_prompt(context: Any) -> str | None:
     baseline = subscription_revision_baseline(context)
     if baseline is None:
         return None
+    edit = context_to_dict(context).get("customer_plans_edit")
+    if edit:
+        return "\n".join([
+            "This is a Customer plans draft. Apply refinement_request to the pending draft if present, otherwise to live plans.",
+            "Use the selected catalog for unchanged contract fields. Select only approved module features listed in editable_features.",
+            "Preserve the default plan, limits, allowances, currencies and unrequested terms. Never invent prices or grant workflow access.",
+            "The review saves a draft in Customer plans. Only the owner can publish it there. This chat cannot start a build.",
+            json.dumps({"selected_catalog": baseline.catalog, **edit}, ensure_ascii=False, sort_keys=True),
+        ])
     return "\n".join([
         "Revise the selected saved contract below using refinement_request. Preserve every unrequested plan, price, quota, gate, and provider-neutral setting.",
         "The catalog is the actual subscriptions.yaml from the selected app bundle. Its reviewed design inventory is the only source of allowed features.",

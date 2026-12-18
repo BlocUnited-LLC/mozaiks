@@ -21,9 +21,59 @@ In generated apps, SubscriptionContractDesigner selects approved
 `plans[].capabilities` written to this runtime file; the designer does not
 author free-text capability IDs. Only approved module actions are selectable;
 workflow features cannot be sold until launch enforces plan grants
-([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)). A feature included in every plan gets no
-action gate. Pricing groups and usage limits are display-only; usage limits do
+([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)). Initially shared actions omit a static
+manifest gate. The configured runtime also checks every compiled module feature
+against the live plans. Pricing groups and usage limits are display-only. Usage limits do
 not currently enforce quotas ([#770](https://github.com/BlocUnited-LLC/mozaiks/issues/770)).
+
+## Customer plans
+
+For an accepted single-product app, open Customer plans at
+`/apps/:appId/billing` in Studio. The matrix and the standalone
+`SubscriptionContractDesigner` chat edit the same versioned draft. Saving a
+chat review never runs a generator or publishes terms. Preview shows subscriber
+impact before the owner confirms publication. Restoring an earlier revision
+also produces a draft. Stale requests require a reload. Use app refinement for
+new features, usage limits, protected grants, and multi-product contracts.
+
+The accepted configuration seeds `CustomerPlanCatalogs` in the app data database.
+A single compare-and-swap update makes the approved revision visible to pricing,
+checkout and module authorization. Owner, workspace, accepted build, and seller
+come from the host. Regeneration preserves live terms when the implemented
+feature inventory and each plan's protected grants, limits and allowances
+stay compatible. Changes to those terms require explicit contract review.
+New paid plans appear in the default pricing group or the first group that
+accepts plans if the default group only lists add-ons.
+Keep Studio and a self-hosted app on the same app data database. An app with
+an authorized billing connector instead reads its provider's active catalog
+over the authenticated `POST /api/mozaikspay/v1/subscription/catalog` contract.
+The provider returns only the app ID, active revision and provider-neutral
+catalog. A provider outage blocks affected actions and checkout.
+
+The public billing facade projects the recurring amount, currency and interval.
+Checkout must present the revision shown during review. A stale selection
+requires a new quote. Managed publishers implement `CatalogPublisher` and
+must verify subscriber scope, retain previous terms and reconcile partial
+provider writes under the same idempotency key before reporting sync success.
+Only a managed publisher can offer transitions at renewal. Existing active
+subscriptions keep their pinned grants, limits and allowances, even if the
+plan retires. Pin older assignments before publishing. A cancellation ends
+that entitlement at its paid-through date. A new subscription uses the
+then-current offer. Trials, discounts and seat changes require provider
+support and separate review before a transition.
+
+Managed fulfillment checks the installed app ID even on cancellations and
+updates without a grant list. An omitted grant list uses installed grants.
+An explicit empty list requests no editable features. Old revisioned receipts
+that omitted the list were hashed as an empty list. Retrying such a command
+after an upgrade can return a content conflict. Reconcile the original
+receipt before issuing any new command.
+
+Older apps need one upgrade to the runtime and generated billing facade,
+including the matching API client, action schemas and pricing UI. Verify the
+accepted bundle retains its reviewed contract and the plan capability list
+includes initially shared features. Regenerate once when those inputs are
+missing. Subsequent eligible plan edits require no new bundle.
 
 ## Contract Shape
 
@@ -157,10 +207,15 @@ When a chat UI is available, the workflow presents the normalized output as a
 `SubscriptionContractReview` artifact before downstream generators consume it.
 The review surface shows the subscription plans, token wallets, token
 allowances, add-on products, derived gated module actions, metering
-declarations, generated file preview, and guardrails. The user must confirm
-that the subscription plan contract matches what they want; requesting changes
-leaves downstream `subscription_contract` context empty until the agent revises
-the contract.
+declarations, generated file preview, and guardrails. The owner must confirm
+the plan. Requesting changes leaves downstream `subscription_contract` context
+empty until the agent revises the contract.
+
+On return to the chat, a cached review is read-only until the server identifies
+the current review and confirms it still accepts responses. Switching views
+never submits a choice. The card waits for the server to acknowledge a decision
+before showing success, and keeps the owner's requested changes if the response
+fails.
 
 `AppGenerator` and `AgentGenerator` consume the saved contract. They may choose
 different UI primitive variants for the pricing surface, but the data source
@@ -170,6 +225,57 @@ or an entitlement gate; managed checkout stays behind the provider client.
 Subscription page requirements use routes already approved in
 `experience_spec.pages`, including the pricing surface designed before the
 subscription contract.
+
+## Upgrading from a locked action
+
+The web shell installs one subscription overlay. A schema submit/delete or a
+direct button call to the generated `moduleAction` opens it only for a verified
+HTTP 402 `ENTITLEMENT_REQUIRED` denial that identifies the module, action,
+capability and signed-in scope. Token depletion, permissions, generic payment
+errors and background reads stay separate. Pages, chat tools, inline controls
+and artifacts share the same helper. For a click handler that awaits other work
+before calling the module, pass `{ upgradePrompt: true }` as argument five.
+Use `{ upgradePrompt: false }` for background loads. Keep the original view
+mounted when handling the thrown error.
+
+The default adapter uses the app's live `billing_portal` catalog, subscription
+status and version-checked checkout. Hosted products can supply their own
+commercial policy via `installSubscriptionUpgrade(adapter)` from
+`@mozaiks/chat-ui/ui`. Each offer must include the requested capability.
+An optional `Information` component can show billing help for older events
+without a scoped denial. Those events cannot start checkout or resume work.
+The original tab retains its route and draft during provider checkout. By
+default the return URL carries a random nonce. When the server fixes the
+return route, the adapter can instead store that nonce in the checkout tab
+(the fourth argument to `checkout`) and match it on return. Its
+`checkoutReturn()` then supplies `{ id, cancelled }`. A 30-minute tab-local
+bookmark stores identifiers and a route digest. A return signal asks the
+original tab to recheck the same gate. The server resolves the current scope
+and verifies the permission and entitlement through
+`POST /api/subscriptions/access/{module}/{action}`, without running the action.
+
+For automatic return to a specific draft use
+`{ upgradePrompt: { resumeKey } }` and subscribe in the owning view with
+`registerUpgradeResume(resumeKey, refreshView)`. Use a lowercase SHA-256 digest
+of the scoped view and record IDs. Unsubscribe on unmount. Registering again
+on the original route with the same key rechecks a pending checkout against
+current server access, including after switching views in the same tab. The view owns its
+normal draft persistence and revision checks across reloads. The callback can
+refresh the same view after a verified grant. It must never submit a mutation
+or treat payment as approval. Existing apps must update their shell, runtime,
+module helper and billing facade together. No offer is created for a free app.
+
+## Managed single-product receipts
+
+For a managed v1 plan, a revision delivered with the deployment credential
+for the loaded app can carry the purchased feature list, including an empty
+list. Only features in the editable inventory may differ from an installed
+plan. New generated plan IDs require an explicit, verified list and cannot
+introduce usage limits or token allowances. The assignment stores those grants so reusing a plan ID for new sales
+preserves a previous customer's terms. A receipt without a list uses the
+installed grants. An ordinary billing administrator cannot assert a managed
+revision by filling in the same fields. When a generated subscription ends,
+the current default plan determines which shared features remain available.
 
 ## Boundary
 

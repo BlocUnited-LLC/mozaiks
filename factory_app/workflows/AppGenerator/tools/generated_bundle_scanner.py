@@ -1237,6 +1237,13 @@ def _scan_mozaikspay_saas_contract(
             "list_plans",
             "open_billing_portal",
         }
+        billing_page, _ = _load_yaml_mapping_from_file(normalized_files, "ui/pages/billing.yaml")
+        if isinstance(billing_page, dict) and any(
+            isinstance(section, dict) and isinstance(section.get("config"), dict)
+            and section["config"].get("subscriber_controls") is True
+            for section in (billing_page.get("sections") or [])
+        ):
+            required_actions.update(("review_subscription_change", "decide_subscription_change"))
         missing_actions = sorted(required_actions - actions)
         if missing_actions:
             errors.append(

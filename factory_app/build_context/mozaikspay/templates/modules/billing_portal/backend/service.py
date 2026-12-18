@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -7,9 +8,15 @@ from urllib.parse import urlparse
 from pydantic import ValidationError
 from services.integrations.mozaikspay_client import MozaiksPayClient
 
-from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef
+from mozaiksai.core.runtime.app.live_catalog import live_catalog_snapshot
+from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef, SubscriptionsConfig
 
-from .schemas import SubscriptionStatus, safe_checkout_response, safe_portal_response
+from .schemas import (
+    SubscriptionStatus,
+    safe_checkout_response,
+    safe_portal_response,
+    safe_review_response,
+)
 
 
 def _auth_token_from_ctx(ctx: Any) -> str | None:
@@ -31,6 +38,15 @@ def _ctx_scope(ctx: Any) -> dict[str, str | None]:
         "tenant_id": getattr(ctx, "tenant_id", None),
         "workspace_id": getattr(ctx, "workspace_id", None),
     }
+
+
+def _subscriber_scope(ctx: Any) -> dict[str, str | None] | None:
+    """Only sign claims bound to the authenticated actor or verified host membership."""
+    principal = getattr(getattr(ctx, "persistence", None), "principal", None)
+    if getattr(principal, "source", None) != "authenticated" or not principal.user_id:
+        return None
+    verified = _ctx_scope(principal)
+    return verified if verified == _ctx_scope(ctx) else None
 
 
 def _subscriptions_config() -> dict[str, Any]:
@@ -70,6 +86,20 @@ def _subscriptions_config() -> dict[str, Any]:
     return {}
 
 
+async def subscription_catalog_source(app_id: str) -> dict[str, Any] | None:
+    return await MozaiksPayClient(app_id=app_id).subscription_catalog()
+
+
+async def _catalog(ctx: Any) -> tuple[dict[str, Any], int]:
+    raw = _subscriptions_config()
+    if ctx is None:
+        return raw, 0
+    catalog, revision = await live_catalog_snapshot(
+        ctx.app_id, SubscriptionsConfig.model_validate(raw), source=subscription_catalog_source,
+    )
+    return catalog.model_dump(mode="json", exclude_none=True), revision
+
+
 def _safe_https_url(value: str) -> bool:
     parsed = urlparse(value)
     return parsed.scheme == "https" and bool(parsed.netloc)
@@ -88,7 +118,7 @@ def _safe_plan(plan: dict[str, Any]) -> dict[str, Any]:
         "label": plan.get("label", ""),
         "description": plan.get("description", ""),
         "capabilities": plan.get("capabilities", []),
-        "usage_limits": plan.get("usage_limits", {}),
+        "usage_limits": plan.get("usage_limits", []),
         "token_allowances": plan.get("token_allowances", []),
     }
     if plan.get("price") is None:
@@ -97,6 +127,7 @@ def _safe_plan(plan: dict[str, Any]) -> dict[str, Any]:
         price = PlanPriceDef.model_validate(plan["price"])
     except ValidationError:
         return public_plan
+    public_plan["price"] = price.model_dump(exclude_none=True)
     if price.display:
         public_plan["price_display"] = price.display
     else:
@@ -152,6 +183,48 @@ class BillingPortalService:
         raw = await self._client(ctx).get_subscription_status_for_scope(**_ctx_scope(ctx))
         return SubscriptionStatus.from_hosted(raw).to_dict()
 
+    async def review_subscription_change(self, ctx: Any, *, review_id: str | None = None) -> dict[str, Any]:
+        scope = _subscriber_scope(ctx)
+        if scope is None or (
+            review_id is not None and (not isinstance(review_id, str) or not re.fullmatch("[0-9a-f]{64}", review_id))
+        ):
+            return {"success": False, "reviews": []}
+        raw = await self._client(ctx).subscription_review(review_id=review_id, **scope)
+        return safe_review_response(raw, review_id)
+
+    async def decide_subscription_change(
+        self, ctx: Any, *, review_id: str, version: int, action: str, plan_id: str | None = None,
+    ) -> dict[str, Any]:
+        refused = {"success": False, "reviews": []}
+        # The authenticated module route enforces POST. A workflow, event or
+        # trusted internal dispatch cannot give consent on the subscriber's behalf.
+        authority = getattr(ctx, "dispatch_authority", None)
+        if (getattr(getattr(ctx, "dispatch_provenance", None), "surface", None) != "http_module_dispatch"
+                or getattr(authority, "kind", None) != "authenticated_user"
+                or authority.permission_mode != "enforce" or authority.actor_id != ctx.user_id):
+            return refused
+        if (not review_id or type(version) is not int or version < 0
+                or action not in ("consent", "cancel", "switch")
+                or (plan_id is not None and (not isinstance(plan_id, str) or not plan_id.strip()))
+                or (action == "switch") != (plan_id is not None)):
+            return refused
+        current = await self.review_subscription_change(ctx, review_id=review_id)
+        if not current["reviews"]:
+            return refused
+        review = current["reviews"][0]
+        if review["version"] != version or not review[f"can_{action}"]:
+            return refused
+        decision = {"action": action, "version": version}
+        if action == "switch":
+            if not any(plan["plan_id"] == plan_id for plan in review["alternatives"]):
+                return refused
+            decision["plan_id"] = plan_id
+        scope = _subscriber_scope(ctx)
+        if scope is None:
+            return refused
+        raw = await self._client(ctx).subscription_review(review_id=review_id, decision=decision, **scope)
+        return safe_review_response(raw, review_id)
+
     async def get_usage_status(
         self,
         ctx: Any,
@@ -195,11 +268,13 @@ class BillingPortalService:
         }
 
     async def list_plans(self, ctx: Any) -> dict[str, Any]:
-        raw = _subscriptions_config()
+        raw, revision = await _catalog(ctx)
         plans = raw.get("plans", [])
         top_up_products = raw.get("top_up_products", [])
         return {
             "success": True,
+            "revision": revision,
+            "default_plan_id": raw.get("default_plan_id") or "",
             "plans": [_safe_plan(plan) for plan in plans if isinstance(plan, dict)],
             "top_up_products": [
                 _safe_top_up_product(product)
@@ -216,10 +291,11 @@ class BillingPortalService:
         plan_id: str,
         success_url: str,
         cancel_url: str,
+        revision: int | None = None,
         customer_email: str | None = None,
         **_: Any,
     ) -> dict[str, Any]:
-        if not plan_id:
+        if not isinstance(plan_id, str) or not plan_id.strip():
             return {"success": False, "error_code": "INVALID_INPUT", "detail": "plan_id is required"}
         if not _safe_https_url(success_url) or not _safe_https_url(cancel_url):
             return {
@@ -227,8 +303,17 @@ class BillingPortalService:
                 "error_code": "INVALID_INPUT",
                 "detail": "success_url and cancel_url must be https URLs",
             }
+        stale = {"success": False, "error_code": "CATALOG_CHANGED", "detail": "Review the current plan prices."}
+        if revision is not None and (type(revision) is not int or revision < 0):
+            return stale
+        catalog, current = await _catalog(ctx)
+        if (revision or 0) != current:
+            return stale
+        if not any(plan["plan_id"] == plan_id and plan.get("price") for plan in catalog.get("plans", [])):
+            return {"success": False, "error_code": "PLAN_UNAVAILABLE", "detail": "Choose a current paid plan."}
         raw = await self._client(ctx).create_subscription_checkout_session(
             plan_id=plan_id,
+            **({"revision": current} if current else {}),
             success_url=success_url,
             cancel_url=cancel_url,
             customer_email=customer_email,

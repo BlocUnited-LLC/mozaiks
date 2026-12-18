@@ -1,7 +1,54 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+
+class AlternativePrice(BaseModel):
+    amount_cents: int = Field(ge=0)
+    currency: str = Field(pattern=r"^[A-Za-z]{3}$")
+    interval: Literal["day", "week", "month", "year"]
+
+
+class AlternativePlan(BaseModel):
+    plan_id: str
+    label: str
+    price: AlternativePrice
+    effective_at: str
+
+
+class RenewalReview(BaseModel):
+    """Public subscriber projection. Never forward provider or account identifiers."""
+
+    review_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version: int = Field(ge=0)
+    subject: str
+    body: str
+    status: str
+    renewal_at: str
+    deadline: str
+    first_charge_at: str | None = None
+    can_cancel: bool = False
+    can_consent: bool = False
+    can_switch: bool = False
+    alternatives: list[AlternativePlan] = Field(default_factory=list)
+
+
+def safe_review_response(raw: dict[str, Any], review_id: str | None) -> dict[str, Any]:
+    refused = {"success": False, "reviews": []}
+    if raw.get("success") is not True or not isinstance(raw.get("reviews"), list):
+        return refused
+    try:
+        reviews = [RenewalReview.model_validate(item, strict=True) for item in raw["reviews"]]
+    except ValidationError:
+        return refused
+    if review_id and any(review.review_id != review_id for review in reviews):
+        return refused
+    if len({r.review_id for r in reviews}) != len(reviews):
+        return refused
+    return {"success": True, "reviews": [r.model_dump() for r in reviews]}
 
 
 @dataclass(frozen=True)

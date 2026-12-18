@@ -7,15 +7,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from .service import BillingPortalService
+from .service import BillingPortalService, subscription_catalog_source
 
 
 class BillingPortalBaseHandler:
+    subscription_catalog_source = staticmethod(subscription_catalog_source)
+
     def __init__(self, service: BillingPortalService | None = None) -> None:
         self._service = service or BillingPortalService()
 
     async def get_subscription_status(self, ctx: Any, **params: Any) -> dict[str, Any]:
         return await self._service.get_subscription_status(ctx)
+
+    async def review_subscription_change(self, ctx: Any, **params: Any) -> dict[str, Any]:
+        return await self._service.review_subscription_change(ctx, **params)
+
+    async def decide_subscription_change(self, ctx: Any, **params: Any) -> dict[str, Any]:
+        return await self._service.decide_subscription_change(ctx, **params)
 
     async def get_usage_status(self, ctx: Any, **params: Any) -> dict[str, Any]:
         return await self._service.get_usage_status(ctx, **params)

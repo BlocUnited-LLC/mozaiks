@@ -156,7 +156,7 @@ class TestModuleApiTemplateModule:
         "web_shell/playwright/fixtures/generated-app/app/ui/lib/moduleApi.js",
     ],
 )
-def test_token_denial_takes_precedence_over_http_402_entitlement_fallback(source_path):
+def test_subscription_denials_require_a_matching_error_code(source_path):
     """Execute the generated helper and its mirrors against both denial types."""
     node = shutil.which("node")
     if node is None:
@@ -188,12 +188,12 @@ def test_token_denial_takes_precedence_over_http_402_entitlement_fallback(source
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout) == (
         [[True, False]] * 7
-        + [[False, True]] * 3
-        + [[False, False]]
+        + [[False, True]] * 2
+        + [[False, False]] * 2
     )
 
 
-def test_module_action_preserves_fastapi_token_metadata_and_bodyless_402_fallback():
+def test_module_action_preserves_fastapi_token_metadata_and_rejects_bodyless_402():
     """The actual fetch path must unwrap detail while retaining recovery metadata."""
     node = shutil.which("node")
     if node is None:
@@ -248,7 +248,7 @@ console.log(JSON.stringify({ tokenDenial, bodylessDenial }))
             "code": None,
             "recoveryAction": None,
             "token": False,
-            "entitlement": True,
+            "entitlement": False,
         },
     }
 
@@ -414,14 +414,11 @@ class TestModuleApiStructuredErrors:
         assert "body.detail" in js, "template must inspect the FastAPI 'detail' envelope"
         assert "const payload" in js, "template must bind an unwrapped payload"
 
-    def test_entitlement_detector_accepts_http_402(self):
-        """402 is the canonical denial signal and must be recognised on status
-        alone, so a reshaped or unreadable body still routes to the upgrade
-        path."""
+    def test_upgrade_requires_server_metadata(self):
         js = _template_js()
-        assert "err?.status === 402" in js, (
-            "isEntitlementRequiredError must treat HTTP 402 as a denial"
-        )
+        assert 'denial?.capability_id' in js
+        assert 'denial?.scope_key' in js
+        assert "mozaiks:entitlement-required" in js
 
     def test_no_secret_shaped_named_attrs(self):
         """Template does not propagate secret-shaped fields as named error attributes."""
@@ -537,6 +534,15 @@ console.log(JSON.stringify({requests, socket: moduleWebSocketUrl('/socket', {roo
 # ---------------------------------------------------------------------------
 
 class TestAgentsYamlModuleApiGuidance:
+
+    def test_custom_routes_keep_one_heading_and_only_prompt_on_user_actions(self):
+        guidance = _app_schema_agent_section(_agents_text())
+        assert "render one page heading" in guidance
+        assert "PageHeader" in guidance and "PageFrame" in guidance
+        assert "{ upgradePrompt: true } as the fifth argument for explicit user attempts only" in guidance
+        assert "{ upgradePrompt: false } on background reads" in guidance
+        assert "entitlementUpgradePath(err)" not in guidance
+        assert "{ upgradePrompt: true }" in _page_bundle_section(_file_contracts_text())
 
     def test_agents_yaml_instructs_import_from_moduleApi(self):
         """agents.yaml instructs custom routes to import moduleAction from moduleApi.js."""

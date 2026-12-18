@@ -80,6 +80,22 @@ async def test_matching_genesis_retry_restores_approved_concept_only(recovery):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("relay", [True, False])
+async def test_theme_preload_keeps_the_approved_manifest_without_raw_external_text(recovery, relay):
+    module, state = recovery
+    report = {"report_id": "b" * 64, "summary": "External text is not a design constraint."}
+    approved = state.source["value_manifest"]
+    approved["market_evidence"] = report
+    state.record.commit_metadata.metadata["summary_payload"]["market_evidence"] = report
+    if relay:
+        state.context["value_manifest"] = approved
+    await module.collect_prechat_theme_context(state.context)
+    assert state.context["value_manifest"] == {key: value for key, value in approved.items() if key != "market_evidence"}
+    assert approved["market_evidence"] == state.record.commit_metadata.metadata["summary_payload"]["market_evidence"] == report
+    assert len(state.queries) == (0 if relay else 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["draft", "changes_requested", "cancelled"])
 async def test_current_nonapproved_concept_never_searches_for_older_approval(recovery, status):
     module, state = recovery

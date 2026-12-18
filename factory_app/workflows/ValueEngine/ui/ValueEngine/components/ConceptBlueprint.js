@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Check, ChevronDown, PencilLine, X } from 'lucide-react';
 import { workflowSurfaceStyles } from '@mozaiks/chat-ui/platform/workflowSurfaceStyles.js';
 import { normalizePrimitiveActions } from '@mozaiks/chat-ui/core/ui/workflowPrimitiveUtils.js';
+import ConceptValidation, { ConceptComparison, useConceptValidation } from './ConceptValidation.jsx';
 
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
 const asArray = (value) => (Array.isArray(value) ? value : []);
@@ -35,7 +36,11 @@ const ConceptDetails = ({ title, children }) => (
 );
 
 const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceWorkflowName, generatedWorkflowName }) => {
-  const [feedback, setFeedback] = useState('');
+  const validation = useConceptValidation({
+    targetAppId: payload.app_id, buildRegistryId: payload.build_registry_id,
+    chatId: payload.chat_id, artifactVersionId: payload.artifact_version_id, reviewId: payload.review_id,
+  });
+  const feedback = validation.draft.feedback || '';
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState('');
   const [reviewError, setReviewError] = useState('');
@@ -55,6 +60,7 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
         rationale: feedback.trim(),
       });
       setSubmitted(action.id);
+      validation.update({ feedback: '', reviewOpen: false });
     } catch (error) {
       const message = error?.message;
       // The response adapter supplies these user-facing messages without server/provider details.
@@ -108,7 +114,8 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
             <>
               <div className="flex flex-wrap gap-2">{reviewActions.filter((action) => action.id !== 'request_changes').map(reviewButton)}</div>
               {reviewError && <p role="alert" className="text-sm text-destructive">{reviewError}</p>}
-              <details className="group">
+              <details className="group" open={Boolean(validation.draft.reviewOpen)}
+                onToggle={(event) => validation.update({ reviewOpen: event.currentTarget.open })}>
                 <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-1 text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
                   {changeActions.length ? 'Request changes' : 'Add a note'}
                   <ChevronDown aria-hidden="true" className="h-4 w-4 group-open:rotate-180" />
@@ -116,7 +123,7 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
                 <div className="space-y-3 pt-3">
                   <label className="block space-y-2">
                     <span className="text-sm font-medium">Requested changes</span>
-                    <textarea value={feedback} onChange={(event) => setFeedback(event.target.value)}
+                    <textarea value={feedback} onChange={(event) => validation.update({ feedback: event.target.value })}
                       maxLength={4000} rows={3} disabled={submitting}
                       placeholder="Tell us what you would like to change."
                       className="block w-full rounded-lg border border-border bg-background p-3 font-sans text-sm text-foreground" />
@@ -128,6 +135,10 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
           )}
         </section>
       )}
+
+      <div className="px-5">
+        <ConceptComparison comparison={blueprint?.comparison} suggestions={differentiators} opportunity={blueprint?.opportunity_review} marketEvidence={blueprint?.market_evidence} />
+      </div>
 
       <section aria-label="Core features" className="space-y-2 px-5 py-5">
         <h3 className="font-sans text-sm font-medium">Core features</h3>
@@ -144,6 +155,10 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
         {coreFeatures.length > 3 && <p className="text-xs text-muted-foreground">{coreFeatures.length - 3} more in Product details below.</p>}
       </section>
 
+      <div className="px-5">
+        <ConceptValidation state={validation} plan={blueprint?.validation_plan}
+          reviewStatus={({ approve: 'approved', request_changes: 'changes_requested', cancel: 'cancelled' })[submitted]} />
+      </div>
       <ConceptDetails title="Product details">
         {valueProp && <DetailField title="Benefit"><p className="break-words">{valueProp}</p></DetailField>}
         <DetailField title="Overview"><p className="whitespace-pre-wrap break-words">{conceptOverview || 'Not specified.'}</p></DetailField>
@@ -198,5 +213,8 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
   );
 };
 
-const ConceptBlueprint = (props) => <ConceptBlueprintContent key={props.payload?.review_id} {...props} />;
+const ConceptBlueprint = (props) => {
+  const { app_id, build_registry_id, chat_id, review_id, artifact_version_id } = props.payload || {};
+  return <ConceptBlueprintContent key={JSON.stringify([app_id, build_registry_id, chat_id, review_id, artifact_version_id])} {...props} />;
+};
 export default ConceptBlueprint;

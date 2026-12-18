@@ -708,7 +708,7 @@ def test_bundle_positional_order_is_stable():
         "schema_version", "on_startup", "chat_prereqs", "chat_session_fields", "module_permission_resolver",
         "module_scope_resolver", "notification_scope_resolver", "workflow_ordering", "workflow_name_resolver",
         "before_module_execution", "module_dispatch_audit", "module_reaction_audit", "ask_context",
-        "chat_input_authority",
+        "chat_input_authority", "workflow_evidence",
     ]
 
 

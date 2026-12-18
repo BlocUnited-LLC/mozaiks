@@ -33,6 +33,8 @@ tools:
             type: string
           contract_required:
             type: boolean
+          customer_plans_draft:
+            type: boolean
           plans:
             type: array
           selected_features_by_plan:
@@ -48,7 +50,7 @@ tools:
         additionalProperties: true
       actions_schema:
         - id: confirm
-          description: Confirm this provider-neutral subscription contract for downstream generation.
+          description: Save a Customer plans draft for owner review or confirm a build contract for downstream generation.
           label: Confirm Subscription Plan Contract
           variant: primary
           approved: true

@@ -148,6 +148,22 @@ def test_builder_artifact_store_round_trips_concept() -> None:
     assert concept["ConceptOverview"] == "Test concept"
 
 
+def test_report_stays_on_owner_review_and_cannot_carry_into_a_redraft() -> None:
+    pm = _FakePersistenceManager()
+    store = BuilderArtifactStore(pm=pm)
+    collection = pm.client["mozaiksai"]["BuilderConcepts"]
+    proposal = {"core_features": ["Track reading progress"]}
+    evidence = {"report_id": "a" * 64, "summary": "External reference text"}
+    for blueprint in ({**proposal, "market_evidence": evidence}, proposal):
+        asyncio.run(store.save_concept(
+            app_id="app_1", concept_record={"app_id": "app_1", "Blueprint": blueprint},
+            created_at="2026-01-01T00:00:00+00:00",
+        ))
+        assert asyncio.run(store.get_concept(app_id="app_1"))["Blueprint"] == blueprint
+        assert len(collection.docs) == 1 and collection.docs[0]["Blueprint"] == proposal
+        assert collection.docs[0]["market_evidence"] == blueprint.get("market_evidence")
+
+
 def test_builder_artifact_store_records_workflow_exports_and_returns_latest() -> None:
     pm = _FakePersistenceManager()
     store = BuilderArtifactStore(pm=pm)

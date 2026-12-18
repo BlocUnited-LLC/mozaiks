@@ -884,10 +884,24 @@ async def test_mozaikspay_replay_uses_templates_and_passes_runtime_acceptance(
     assert wallet.depleted_balance is not None
     assert wallet.depleted_balance.billing_route == "/billing"
 
+    # Replay the installed catalog without reading a developer's connector,
+    # live plan overrides, or provider credentials.
+    async def absent_connector(_store, *, scope, scope_id, service):
+        assert (scope, scope_id, service) == ("app", "mozaikspay-replay", "mozaikspay")
+        return None
+
+    monkeypatch.setattr("mozaiksai.core.data.persistence.connector_store.ConnectorStore.get", absent_connector)
+    for field in ("API_BASE", "API_KEY", "CLIENT_ID", "CLIENT_SECRET"):
+        monkeypatch.delenv(f"MOZAIKSPAY_{field}", raising=False)
+    catalogs = _Collection([])
+    monkeypatch.setattr("mozaiksai.core.runtime.app.live_catalog._collection", lambda: catalogs)
+    billing = next(module.handler for module in loaded.modules if module.name == "billing_portal")
     assignments = _Collection([])
     adapter = ConfiguredEntitlementAdapter(
         config=loaded.subscriptions_config,
         collection_resolver=lambda alias: assignments,
+        live=True,
+        catalog_source=billing.subscription_catalog_source,
     )
     executor = ModuleExecutor(entitlement_checker=adapter)
     monkeypatch.setattr(
@@ -935,6 +949,7 @@ async def test_mozaikspay_replay_uses_templates_and_passes_runtime_acceptance(
         )
     )
     assert plan_catalog.success is True
+    assert plan_catalog.data["revision"] == 0
     assert [plan["plan_id"] for plan in plan_catalog.data["plans"]] == ["free", "pro"]
     assert plan_catalog.data["top_up_products"][0]["product_id"] == "ai_tokens_10k"
 

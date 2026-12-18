@@ -100,6 +100,19 @@ app:
       icon: hammer
       order: 10
 
+    - id: value_engine
+      label: Value Engine
+      route: /apps/:appId/value-engine
+      icon: lightbulb
+      order: 14
+      description: Review who this app serves, what changes for them and the scope you agreed to build.
+      panels:
+        - id: concept
+          type: custom_component
+          source: custom
+          component: AppValueEnginePanel
+          title: Value Engine
+
     - id: integrations
       label: Integrations
       route: /apps/:appId/integrations

@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { Button } from './Button.jsx';
 import { StatusPill } from './Surface.jsx';
 import { cn } from '../lib/cn.js';
+import { featureName } from '../lib/subscriptionFeatures.js';
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -57,7 +58,11 @@ function usageLabel(plan) {
 function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onAction }) {
   const isCurrent = plan.plan_id && plan.plan_id === currentPlanId;
   const isHighlighted = plan.plan_id && plan.plan_id === highlightedPlanId;
+  const features = (Array.isArray(plan.capabilities) ? plan.capabilities : [])
+    .filter(key => typeof key === 'string' && /^feature\.module\.[^.]+\.[^.]+$/.test(key))
+    .map(featureName);
   const highlights = Array.isArray(plan.highlights) ? plan.highlights.slice(0, 4) : [];
+  const benefits = [...new Set([...highlights, ...features])];
   const label = actionLabel || plan.cta_label || (isCurrent ? 'Current plan' : `Choose ${plan.label}`);
 
   return (
@@ -78,7 +83,7 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
       </div>
 
       <div className="mt-5 flex items-end gap-1">
-        <span className="text-4xl font-bold text-foreground">{formatPrice(plan)}</span>
+        <span className="break-words text-2xl font-bold text-foreground">{formatPrice(plan)}</span>
         {formatInterval(plan) ? (
           <span className="pb-1 text-sm text-muted-foreground">{formatInterval(plan)}</span>
         ) : null}
@@ -90,12 +95,12 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
         </div>
       ) : null}
 
-      {highlights.length > 0 ? (
+      {benefits.length > 0 ? (
         <ul className="mt-5 space-y-2">
-          {highlights.map((highlight) => (
+          {benefits.map((highlight) => (
             <li key={highlight} className="flex items-start gap-2 text-sm leading-5 text-muted-foreground">
               <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/80" />
-              <span>{highlight}</span>
+              <span className="min-w-0 break-words">{highlight}</span>
             </li>
           ))}
         </ul>
@@ -103,9 +108,9 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
 
       {onAction ? (
         <Button
-          className="mt-auto w-full"
+          className="mt-auto h-auto w-full whitespace-normal"
           variant={isHighlighted ? 'primary' : 'secondary'}
-          disabled={isCurrent}
+          disabled={isCurrent || plan.disabled === true}
           onClick={() => onAction(plan)}
         >
           {label}
@@ -226,7 +231,7 @@ export function PricingCatalog({
       ) : null}
 
       {visiblePlans.length > 0 ? (
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
           {visiblePlans.map((plan) => (
             <PlanCard
               key={plan.plan_id}

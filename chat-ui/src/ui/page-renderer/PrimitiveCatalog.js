@@ -50,7 +50,7 @@ export const PRIMITIVE_CATALOG = {
   },
   PricingCatalog: {
     tier: 'default',
-    use: 'Use for public pricing pages that render subscription plans or add-ons from app/config/subscriptions.yaml and pricing catalog groups.',
+    use: 'Render live plans and add-ons via billing_portal.list_plans. Use subscriber_controls on the authenticated billing page to review renewal changes.',
     avoid: 'Do not use for payment-provider setup, invoices, settlement logic, or pages with hardcoded plan data when a subscription config exists.',
   },
   Panel: {

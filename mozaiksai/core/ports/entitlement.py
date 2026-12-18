@@ -15,8 +15,8 @@
 #              app data-contract alias.
 #
 #              The module.yaml ActionDef.entitlement_gate field names the
-#              capability_id to check. Actions without entitlement_gate are
-#              never checked, regardless of which adapter is wired.
+#              capability_id to check. Generated module features initially
+#              shared by all plans are also checked against the live catalog.
 # ==============================================================================
 """EntitlementPort — generic contract for module action entitlement checks."""
 

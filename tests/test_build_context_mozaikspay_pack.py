@@ -23,8 +23,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from shutil import copytree
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from jsonschema import validate
@@ -87,10 +89,18 @@ def test_mozaikspay_context_declares_six_capabilities() -> None:
     }
 
 
-def test_mozaikspay_context_declares_billing_portal_facade() -> None:
+def test_mozaikspay_descriptors_agree_on_payments_and_subscriber_actions() -> None:
     context = _read_yaml(MOZAIKSPAY / "context.yaml")
-    facade_ids = {f["module_id"] for f in (context.get("facades") or [])}
-    assert "billing_portal" in facade_ids
+    contract = _read_yaml(MOZAIKSPAY / "contract.yaml")
+    actions = {"start_subscription_checkout", "review_subscription_change", "decide_subscription_change"}
+    for requirements in (context["pack"]["required_integrations"], contract["required_integrations"]):
+        payment = next(item for item in requirements if item["service"] == "mozaikspay")
+        assert (payment["category"], payment["provider"]) == ("payments", "mozaiks_pay")
+    for descriptor in (context, contract):
+        portal = next(item for item in descriptor["facades"] if item["module_id"] == "billing_portal")
+        assert actions <= set(portal["provider_actions"])
+        billing = next(page for page in portal["pages"] if page["route"] == "/billing")
+        assert actions <= set(billing["primary_actions"])
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +214,9 @@ def test_mozaikspay_provider_api_contract_declares_required_response_fields() ->
 
     # provider_api_contract.yaml must have endpoints that cover the subscription_status shape
     endpoint_ids = {ep["id"] for ep in (api.get("endpoints") or [])}
+    connector = contract["runtime_connector_contract"]
+    assert {"subscription_catalog", "subscription_review", "subscription_decision"} <= set(connector["operations"])
+    assert set(connector["operations"]) <= endpoint_ids
     assert "subscription_status" in endpoint_ids
     assert "billing_portal_session" in endpoint_ids
 
@@ -235,6 +248,8 @@ def test_billing_portal_module_declares_expected_actions() -> None:
 
     assert _action_ids(module_yaml) == {
         "get_subscription_status",
+        "review_subscription_change",
+        "decide_subscription_change",
         "get_usage_status",
         "get_token_status",
         "list_plans",
@@ -263,7 +278,7 @@ def test_billing_portal_read_actions_require_read_permission() -> None:
     module_yaml = _read_yaml(TEMPLATES / "modules" / "billing_portal" / "module.yaml")
     # list_plans is excluded: it is the anonymous public catalog behind /pricing
     # (api_surface public_readonly, no permissions).
-    read_actions = {"get_subscription_status", "get_usage_status", "get_token_status"}
+    read_actions = {"get_subscription_status", "review_subscription_change", "get_usage_status", "get_token_status"}
     for action in (module_yaml.get("actions") or []):
         if action["id"] in read_actions:
             assert "billing_portal.read" in action.get("permissions", []), (
@@ -279,7 +294,7 @@ def test_billing_portal_list_plans_is_public_catalog() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_plans_publishes_only_the_display_label_for_valid_prices(tmp_path, monkeypatch):
+async def test_list_plans_publishes_only_normalized_recurring_prices_and_display_labels(tmp_path, monkeypatch):
     prices = {
         "member": {"amount_cents": 1800, "display": "$18 per month"},
         "annual": {"amount_cents": 12045, "currency": " EUR ", "interval": "year"},
@@ -308,8 +323,136 @@ async def test_list_plans_publishes_only_the_display_label_for_valid_prices(tmp_
         "annual": "EUR 120.45/year",
         "monthly": "USD 18.00/month",
     }
-    assert all("price" not in row for row in rows)
+    assert rows[1]["price"] == {"amount_cents": 12045, "currency": "eur", "interval": "year"}
+    assert all("price" not in row for row in rows[3:])
     assert "private-price" not in str(catalog)
+
+
+@pytest.mark.asyncio
+async def test_renewal_review_rechecks_scope_version_and_options_before_one_decision(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from mozaiksai.core.billing.subscriber_authority import verify_subscriber_proof
+    from mozaiksai.core.runtime.persistence.adapter import PersistencePrincipal
+
+    monkeypatch.setenv("INTERNAL_API_KEY", "fixture-only")
+    app = copytree(TEMPLATES, tmp_path / "app")
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.syspath_prepend(str(app))
+    billing = ModuleLoader(str(app)).load("billing_portal")
+    from services.integrations.mozaikspay_client import MozaiksPayClient, MozaiksPayHTTPError
+
+    handler = billing.handler
+    connector = AsyncMock(return_value=None)
+    handler._service._mozaikspay_client = MozaiksPayClient(
+        api_base="https://billing.invalid", api_key="test", app_id="example", connector_settings_loader=connector,
+    )
+    scope = dict(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
+    member = PersistencePrincipal(user_id="subscriber").with_host_scope({
+        "_verified_tenant_id": "tenant", "_verified_workspace_id": "workspace",
+    })
+    dispatch = dict(
+        dispatch_authority=SimpleNamespace(kind="authenticated_user", permission_mode="enforce", actor_id="subscriber"),
+        dispatch_provenance=SimpleNamespace(surface="http_module_dispatch"),
+    )
+    ctx = SimpleNamespace(**scope, **dispatch, persistence=SimpleNamespace(principal=member))
+    key = "b" * 64
+    date = "2027-02-28T16:30:00+00:00"
+    review = {
+        "review_id": key, "version": 2, "status": "consent_required",
+        "subject": "Upcoming change", "body": "New subscription terms",
+        "renewal_at": date, "deadline": date, "first_charge_at": date,
+        "can_consent": False, "can_cancel": True, "can_switch": True,
+        "subscription_id": "sensitive", "alternatives": [{
+            "plan_id": "other", "label": "Other", "effective_at": date,
+            "price": {"currency": "usd", "amount_cents": 1500, "interval": "month"},
+            "price_id": "sensitive",
+        }],
+    }
+    decisions = []
+
+    async def request(_client, method, url, *, json, params, headers):
+        assert method == "POST" and url.startswith("https://billing.invalid/api/mozaikspay/v1/subscription/")
+        assert headers["Authorization"] == "Bearer test"
+        assert {field: json[field] for field in scope} == scope
+        if url.endswith("/checkout-session"):
+            assert "X-Mozaiks-Subscriber-Proof" not in headers
+            decisions.append(json)
+            raise httpx.ReadTimeout("uncertain")
+        assert verify_subscriber_proof(
+            headers["X-Mozaiks-Subscriber-Proof"], key="fixture-only", app_id="example",
+            operation=url.rsplit("/", 1)[1], payload=json,
+        )
+        if url.endswith("/decision"):
+            decisions.append(json)
+            if json["action"] == "cancel":
+                raise httpx.ReadTimeout("uncertain")
+        else:
+            assert url.endswith("/review") and not set(json).intersection({"action", "plan_id", "version"})
+        return httpx.Response(200, json={"success": True, "reviews": [review]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    for principal in (
+        None, PersistencePrincipal(**scope, source="development"),
+        PersistencePrincipal(user_id="subscriber"),
+        *(PersistencePrincipal(**{**scope, field: "different"}) for field in scope),
+    ):
+        unverified = SimpleNamespace(**scope, **dispatch, persistence=SimpleNamespace(principal=principal))
+        assert not (await handler.review_subscription_change(unverified))["success"]
+        assert not (await handler.decide_subscription_change(
+            unverified, review_id=key, version=2, action="cancel",
+        ))["success"]
+    for overrides in (
+        {"dispatch_provenance": SimpleNamespace(surface="workflow_tool")},
+        {"dispatch_authority": SimpleNamespace(kind="authenticated_user", permission_mode="enforce", actor_id="other")},
+        {"dispatch_authority": None},
+    ):
+        indirect = SimpleNamespace(**{**vars(ctx), **overrides})
+        assert not (await handler.decide_subscription_change(
+            indirect, review_id=key, version=2, action="cancel",
+        ))["success"]
+    connector.assert_not_awaited()
+    # The closed action schema expresses types. Reject invalid values before resolving a connector.
+    for invalid in ("", "f" * 63, "z" * 64, 1):
+        assert not (await handler.review_subscription_change(ctx, review_id=invalid))["success"]
+    for invalid in (-1, True):
+        assert not (await handler.decide_subscription_change(
+            ctx, review_id=key, version=invalid, action="cancel",
+        ))["success"]
+        checkout = await handler.start_subscription_checkout(
+            ctx, plan_id="starter", revision=invalid,
+            success_url="https://app.invalid/success", cancel_url="https://app.invalid/back",
+        )
+        assert checkout["error_code"] == "CATALOG_CHANGED"
+    for invalid in ("", "  "):
+        assert not (await handler.decide_subscription_change(
+            ctx, review_id=key, version=2, action="switch", plan_id=invalid,
+        ))["success"]
+    connector.assert_not_awaited()
+    result = await handler.review_subscription_change(ctx)
+    connector.assert_awaited_once_with("example")
+    assert result["success"] and "sensitive" not in str(result)
+    assert not (await handler.review_subscription_change(ctx, review_id="a" * 64))["success"]
+    assert not (await handler.review_subscription_change(None))["success"]
+    for values in [
+        {"action": "switch", "plan_id": "orphan"}, {"action": "switch"}, {"action": "consent"},
+        {"action": "cancel", "version": 1}, {"action": "cancel", "plan_id": "other"},
+    ]:
+        denied = await handler.decide_subscription_change(ctx, review_id=key, **{"version": 2, **values})
+        assert not denied["success"]
+    assert not decisions
+    choice = {"review_id": key, "version": 2, "action": "switch", "plan_id": "other"}
+    assert (await handler.decide_subscription_change(ctx, **choice))["success"]
+    assert decisions == [{**scope, **choice}]
+    with pytest.raises(MozaiksPayHTTPError):
+        await handler.decide_subscription_change(ctx, review_id=key, version=2, action="cancel")
+    assert len(decisions) == 2
+    with pytest.raises(MozaiksPayHTTPError):
+        await handler._service._mozaikspay_client.create_subscription_checkout_session(
+            plan_id="starter", success_url="https://app.invalid/success", cancel_url="https://app.invalid/back",
+            **scope,
+        )
+    assert len(decisions) == 3
 
 
 def test_plan_price_contract_example_is_a_canonical_plan() -> None:
@@ -322,7 +465,9 @@ def test_plan_price_contract_example_is_a_canonical_plan() -> None:
 
 def test_billing_portal_manage_actions_require_manage_permission() -> None:
     module_yaml = _read_yaml(TEMPLATES / "modules" / "billing_portal" / "module.yaml")
-    manage_actions = {"start_subscription_checkout", "start_token_top_up", "open_billing_portal"}
+    manage_actions = {
+        "start_subscription_checkout", "decide_subscription_change", "start_token_top_up", "open_billing_portal",
+    }
     for action in (module_yaml.get("actions") or []):
         if action["id"] in manage_actions:
             assert "billing_portal.manage" in action.get("permissions", []), (

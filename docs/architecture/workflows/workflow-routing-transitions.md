@@ -545,6 +545,12 @@ or `full_migration`) becomes downstream scope context.
 
 ### Concept intake readiness
 
+`ValueOpeningAgent` asks what to build on an empty launch before any model
+turn. A nonblank `saved_idea` from the authorized app launch supplies the
+owner's starting point, so the interview can ask only for missing details.
+Peer feedback alone cannot start research. A saved brief still goes through
+the same interview, market comparison and owner review as a typed brief.
+
 ValueEngine intake returns a strict `ValueInterviewResult` with `agent_message`
 and `outcome: needs_input | ready`. Its workflow-local `record_value_interview`
 auto tool validates the output before the existing outcome wrapper records
@@ -557,6 +563,10 @@ without another confirmation or implementation vocabulary in the chat.
 Readiness starts concept research only. The separate structured concept review
 still requires owner approval before downstream generation. No sequence,
 entrypoint, or app authorization boundary changes with this intake contract.
+
+The owner can still see the selected market report on the concept. Factory
+stores the report alongside the blueprint and leaves external report text
+out of theme, design and subsequent revision prompts.
 
 Concept review `request_changes` requires nonblank feedback. The review tool
 persists it as `concept_review_feedback` and returns `changes_requested`, which

@@ -47,7 +47,7 @@ SPLIT_MODULES: tuple[tuple[str, str], ...] = (
     ("support", "support"),
 )
 
-EXPECTED_ACTION_COUNT = 68
+EXPECTED_ACTION_COUNT = 70
 
 
 def _module_yaml(pack: str, module: str) -> dict[str, Any]:

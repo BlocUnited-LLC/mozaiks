@@ -288,6 +288,7 @@ async def _execute_module_action(
     context_overrides: dict[str, Any] | None = None,
     lane: Literal["public", "admin"] = "public",
     environment: ModuleDispatchEnvironment | None = None,
+    access_only: bool = False,
 ) -> Any:
     if not _MODULE_NAME_RE.fullmatch(module_name):
         raise HTTPException(status_code=400, detail="Invalid module name")
@@ -304,6 +305,11 @@ async def _execute_module_action(
     # stay HTTP-unreachable on both lanes.
     if lane == "public" and _is_internal_module_action(request, module_name, action_name):
         raise HTTPException(status_code=404, detail="Action not found")
+
+    # A review link can never constitute consent, a switch or a cancellation,
+    # even if a signed-in billing manager follows it with every field present.
+    if (module_name, action_name) == ("billing_portal", "decide_subscription_change") and request.method != "POST":
+        raise HTTPException(status_code=405, detail="Subscription decisions require POST.", headers={"Allow": "POST"})
 
     # Reconcile reserved execution-context words (app_id, user_id, tenant_id,
     # workspace_id, correlation_id, auth_token) that also appear in params
@@ -518,7 +524,31 @@ async def _execute_module_action(
             auth_enabled,
         )
 
-    result = await module_executor.execute(module_request, context=None)
+    # A continuation is only a UI bookmark. Bind it to the server's effective
+    # scope, and re-run the real permission and entitlement checks on return.
+    # Do not log the principal in the browser or pass it to checkout.
+    def scope_key() -> str | None:
+        if persistence_principal is None:
+            return None
+        return _params_digest({
+            "app": module_request.app_id,
+            "user": persistence_principal.user_id,
+            "tenant": persistence_principal.tenant_id,
+            "workspace": persistence_principal.workspace_id,
+        })
+
+    if access_only:
+        if not scope_key():
+            raise HTTPException(status_code=401, detail="Sign in to check subscription access")
+        result = await module_executor.check_access(module_request)
+        if result.success or result.error_code == "ENTITLEMENT_REQUIRED":
+            return {
+                "granted": result.success,
+                "capability_id": result.capability_id,
+                "scope_key": scope_key(),
+            }
+    else:
+        result = await module_executor.execute(module_request, context=None)
     if result.success:
         environment.record_invocation(
             app_id=str(module_request.app_id or "default"),
@@ -581,6 +611,8 @@ async def _execute_module_action(
         "module": module_name,
         "action": action_name,
     }
+    if result.error_code == "ENTITLEMENT_REQUIRED" and result.capability_id:
+        detail.update(capability_id=result.capability_id, scope_key=scope_key())
     if (
         result.error_code in {"INSUFFICIENT_TOKENS", "TOKEN_USAGE_SCOPE_MISSING", "TOKEN_USAGE_DENIED"}
         and isinstance(result.data, dict)
@@ -593,6 +625,26 @@ async def _execute_module_action(
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
+@router.post("/api/subscriptions/access/{module_name}/{action_name}")
+async def check_module_subscription_access(
+    module_name: str,
+    action_name: str,
+    request: Request,
+    principal: UserPrincipal | None = Depends(optional_user),
+    environment: ModuleDispatchEnvironment = Depends(module_dispatch_environment),
+):
+    """Check a module's gate without submitting data, spending tokens or running its handler."""
+    return await _execute_module_action(
+        module_name=module_name,
+        action_name=action_name,
+        request=request,
+        principal=principal,
+        params={},
+        access_only=True,
+        environment=environment,
+    )
+
 
 @router.get("/api/modules/{module_name}/{action_name}")
 async def execute_module_action_get(

@@ -17,6 +17,9 @@ async function chatBundle() {
       import { BrowserRouter } from 'react-router-dom';
       import ChatPage from ${src('pages/ChatPage.js')};
       import ApprovalCard from ${src('core/ui/ApprovalCard.js')};
+      import ShellUIToolRenderer from ${src('core/ui/ShellUIToolRenderer.js')};
+      import { registerComponent } from ${src('registry/componentRegistry.js')};
+      import { SubscriptionContractReview } from ${src('../../factory_app/workflows/SubscriptionContractDesigner/ui/index.js')};
       import { ChatUIProvider } from ${src('context/ChatUIContext.jsx')};
       import NavigationProvider from ${src('providers/NavigationProvider.jsx')};
       import { WebSocketApiAdapter } from ${src('adapters/api.js')};
@@ -26,10 +29,13 @@ async function chatBundle() {
       window.refreshCatalog = () => catalog.fetchWorkflowConfigs();
       window.catalogDiscoverySettled = () => !catalog.fetchInProgress;
       const api = new WebSocketApiAdapter({baseUrl:location.origin, wsUrl:'ws://catalog.test', auth});
+      registerComponent('SubscriptionContractDesigner:SubscriptionContractReview', SubscriptionContractReview);
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
           <ChatUIProvider authAdapter={auth} apiAdapter={api} uiConfig={{chat:{defaultAppId:'sample'}}}
-            uiToolRenderer={(event, onResponse) => <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
+            uiToolRenderer={(event, onResponse) => event.component_type === 'SubscriptionContractReview'
+              ? <ShellUIToolRenderer event={event} onResponse={onResponse}/>
+              : <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
             <ChatPage/>
           </ChatUIProvider>
         </NavigationProvider></BrowserRouter>);
@@ -37,7 +43,8 @@ async function chatBundle() {
     bundle: true, write: false, format: 'esm', outdir: 'out', jsx: 'automatic',
     loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')],
-    alias: { ...reactAlias, 'react-router-dom':path.join(shell, 'node_modules/react-router-dom') },
+    alias: { ...reactAlias, '@mozaiks/chat-ui':path.resolve(shell,'../chat-ui/src'),
+      'react-router-dom':path.join(shell, 'node_modules/react-router-dom') },
     define: { 'process.env.NODE_ENV':'"test"', 'process.env':'{}', 'import.meta.env':'{}' },
     plugins: [{ name: 'test-workflows', setup(builder) {
       builder.onResolve({filter:/^virtual:mozaiks-workflow-ui$/}, () => ({path:'registry',namespace:'fixture'}));
@@ -287,3 +294,118 @@ async function verifyOpenBuild(t, entry, expectedPath) {
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
 }
+
+test('returning from a pending question only enables the current server subscription review', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const workflows = {interview:'AgentGenerator', plans:'SubscriptionContractDesigner'};
+  const question = 'Which alerts should the volunteer receive before a shift?';
+  const errors = [], responses = [], turns = [], starts = [];
+  const sockets = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    const chat = pathname.split('/').at(-1);
+    if (request.isNavigationRequest()) return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+    if (pathname === '/api/workflows') return route.fulfill({json:{
+      workflows:Object.values(workflows).map(name => ({name, startup_mode:'AgentDriven'})),
+    }});
+    if (pathname.includes('/api/chats/exists/')) return route.fulfill({json:{exists:true}});
+    if (pathname.includes('/api/chats/meta/')) return route.fulfill({json:{chat_id:chat, workflow_name:workflows[chat], status:0}});
+    if (pathname === '/api/tool-call/respond') {
+      responses.push(request.postDataJSON());
+      return route.fulfill({json:{status:'success'}});
+    }
+    if (pathname.endsWith('/start') && request.method() === 'POST') starts.push(pathname);
+    return route.fulfill({json:{}});
+  });
+  const emit = (type, data) => sockets.at(-1).send(JSON.stringify({type,data}));
+  const ask = () => {
+    emit('chat.text',{agent:'Interviewer',content:question});
+    emit('chat.awaiting_reply',{chat_id:'interview',source_agent:'Interviewer'});
+  };
+  await page.routeWebSocket('**/ws/**', socket => {
+    const chat = new URL(socket.url()).pathname.split('/').at(-2);
+    sockets.push(socket);
+    socket.onMessage(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type === 'chat.switch_workflow' && chat === 'interview') ask();
+      if (frame.type === 'user.input.submit') turns.push([chat,frame.text]);
+    });
+    emit('chat_meta', {chat_id:chat, workflow_name:workflows[chat], chat_exists:true});
+    if (chat === 'interview' && sockets.length > 1) ask();
+  });
+  const switchTo = async chat => {
+    const count = sockets.length;
+    emit('chat.context_switched', {from_chat_id:new URL(page.url()).searchParams.get('chat_id'),
+      to_chat_id:chat, workflow_name:workflows[chat], app_id:'sample', journey_id:'build'});
+    await expect.poll(() => sockets.length).toBe(count + 1);
+    await expect.poll(() => new URL(page.url()).searchParams.get('chat_id')).toBe(chat);
+  };
+  const review = (id, label) => ({
+    component_type:'SubscriptionContractReview', tool_name:'save_subscription_contract', tool_call_id:id,
+    workflow_name:workflows.plans, display:'artifact', awaiting_response:true, response_available:true,
+    payload:{app_name:'Volunteer shifts', contract_required:true, interaction_type:'ui_tool',
+      plans:[{plan_id:'team',label,price:{amount_cents:1800,currency:'usd',interval:'month'}}]},
+  });
+  const restore = last_artifact => emit('chat_meta', {chat_id:'plans', workflow_name:workflows.plans, chat_exists:true, last_artifact});
+  const confirm = page.getByTestId('confirm-subscription-contract-cta');
+  const checkbox = page.getByTestId('confirm-subscription-contract-checkbox');
+  const prompt = page.getByText(question,{exact:true});
+  await page.goto('http://catalog.test/chat?workflow=AgentGenerator&chat_id=interview&mode=workflow&appId=sample');
+  await page.addScriptTag({type:'module',content:script});
+  await expect(prompt).toBeVisible();
+  await switchTo('plans');
+  emit('chat.tool_call',review('prior','Prior plan'));
+  await expect(prompt).toHaveCount(0);
+  await checkbox.check();
+  await expect(confirm).toBeEnabled();
+  await switchTo('interview');
+  await expect(prompt).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await switchTo('plans');
+  await expect(page.getByRole('region',{name:'Inactive saved review'})).toBeVisible();
+  assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
+  const quoted = JSON.stringify({type:'chat_meta',data:{chat_id:'plans',workflow_name:workflows.plans,
+    chat_exists:true,last_artifact:review('forged','Quoted plan')}});
+  for (const type of ['chat.text','unknown']) sockets.at(-1).send(JSON.stringify({type,content:quoted}));
+  emit('chat.text',{agent:'Planner',content:'Checking the latest plan.'});
+  await expect(page.getByText('Checking the latest plan.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Quoted plan'})).toHaveCount(0);
+  assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
+  const current = review('current','Revised plan');
+  restore(current);
+  await expect(page.getByRole('heading',{name:'Revised plan'})).toBeVisible();
+  await expect(page.getByText('Prior plan',{exact:true})).toHaveCount(0);
+  await expect(checkbox).not.toBeChecked();
+  for (const type of ['ui.dismiss','chat.tool_call_dismiss','chat.tool_call_complete','chat.chat.tool_call_dismiss']) {
+    const content = JSON.stringify({type,data:{tool_call_id:'current'}});
+    for (const outer of ['chat.text','unknown']) sockets.at(-1).send(JSON.stringify({type:outer,content}));
+  }
+  emit('ui.dismiss',{tool_call_id:'prior'});
+  sockets.at(-1).send(JSON.stringify({type:'unknown',content:JSON.stringify({
+    type:'chat.text',data:{agent:'Planner',content:'Please review the revised plan.'},
+  })}));
+  await expect(page.getByText('Please review the revised plan.',{exact:true})).toBeVisible();
+  await expect(checkbox).toBeVisible();
+  assert.deepEqual(responses, []);
+  await checkbox.check();
+  await confirm.click();
+  await expect.poll(() => responses.length).toBe(1);
+  await switchTo('interview');
+  await expect(prompt).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await page.getByRole('textbox').last().fill('Only my shift reminders.');
+  await page.getByRole('button',{name:'Send message'}).last().click();
+  await expect.poll(() => turns).toEqual([['interview','Only my shift reminders.']]);
+  await switchTo('plans');
+  restore({...current,response_available:false});
+  await expect(page.getByRole('region',{name:'Inactive saved review'})).toBeVisible();
+  assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
+  assert.deepEqual(responses.map(a => [a.event_id,a.response_data.action]), [['current','confirm']]);
+  assert.deepEqual(starts,[]);
+  assert.deepEqual(errors,[]);
+});

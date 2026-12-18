@@ -245,10 +245,13 @@ def _matching_projections(agent: Any) -> list[tuple[Path, dict[str, Any]]]:
     agent_name = str(getattr(agent, "name", "") or "").strip()
     if not agent_name:
         return []
+    workflow = _context_data(agent).get("workflow_name")
     matches: list[tuple[Path, dict[str, Any]]] = []
     for root in _candidate_build_context_roots(agent):
         for context_path in discover_build_context_files(root):
             config = load_build_context(context_path)
+            if workflow and workflow not in config.get("applies_to_workflows", []):
+                continue
             for asset in iter_context_assets(config, kind="catalog"):
                 catalog_path = resolve_context_asset_path(context_path.parent, asset)
                 for projection in _asset_projections(asset):
@@ -263,29 +266,32 @@ def _apply_text(agent: Any, marker: str, text: str) -> bool:
         return False
 
     placeholder = f"{{{{{marker}}}}}" if marker and not marker.startswith("{{") else marker
+    # A reused prompt target no longer has the original marker. Replace only
+    # this projection's prior block, preserving unrelated middleware sections.
+    prior = getattr(agent, "_mozaiks_projection_blocks", {})
+    previous = prior.get(marker)
+    agent._mozaiks_projection_blocks = {**prior, marker: normalized}
     sections = getattr(agent, "_mozaiks_prompt_sections", None)
+    updated = False
     if isinstance(sections, list):
-        updated = False
         for section in sections:
             if not isinstance(section, dict):
                 continue
             content = str(section.get("content") or "")
-            if placeholder and placeholder in content:
-                section["content"] = content.replace(placeholder, normalized)
+            token = placeholder if placeholder in content else previous
+            if token and token in content:
+                section["content"] = content.replace(token, normalized)
                 updated = True
-        if updated:
-            recomposed = _compose_prompt_sections(sections)
-            if hasattr(agent, "update_system_message"):
-                agent.update_system_message(recomposed)
-            elif hasattr(agent, "_system_message"):
-                agent._system_message = recomposed
-            agent._mozaiks_prompt_sections = sections
-            agent._mozaiks_base_system_message = recomposed
-            return True
 
     current = getattr(agent, "_system_message", None) or getattr(agent, "system_message", "") or ""
     if placeholder and placeholder in current:
         updated_message = current.replace(placeholder, normalized)
+    elif previous and previous in current:
+        updated_message = current.replace(previous, normalized)
+    elif updated and isinstance(sections, list):
+        updated_message = _compose_prompt_sections(sections)
+    elif normalized in current:
+        return True
     else:
         updated_message = f"{current}\n\n{normalized}".strip()
     if hasattr(agent, "update_system_message"):
