@@ -2300,6 +2300,7 @@ const ChatPage = () => {
     const encodedChatId = encodeURIComponent(targetChatId);
 
     const requestId = {};
+    const requestedRevision = artifactRevisionRef.current;
     chatMetaHydrationInFlightRef.current.set(metaKey, requestId);
     logChatPersistence('server_artifact_hydrate_requested', {
       reason: options?.reason || null,
@@ -2346,6 +2347,8 @@ const ChatPage = () => {
         setChatExists(true);
       }
 
+      // A socket decision (including a denial) can arrive while metadata is in flight.
+      if (requestedRevision !== artifactRevisionRef.current) return false;
       if (meta.last_artifact?.tool_name) {
         const cached = cacheServerLastArtifact(meta.last_artifact, {
           chatId: targetChatId,

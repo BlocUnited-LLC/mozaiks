@@ -586,11 +586,13 @@ export function useConversationModeController({
         scheduleArtifactRestore(artifactRevisionRef, () => {
           if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
-          if (!restored && typeof hydrateServerArtifactForChat === 'function') {
+          // A serialized decision is read-only. On an Ask return there is no
+          // socket replay to restore the live waiter, even on a cache hit.
+          if ((!restored || !replayOnSwitch) && typeof hydrateServerArtifactForChat === 'function') {
             Promise.resolve(hydrateServerArtifactForChat({
               chatId: targetChatId,
               workflowName: resolvedWorkflow,
-              reason: 'resume_workflow_session_artifact_restore_miss',
+              reason: restored ? 'revalidate_workflow_artifact' : 'resume_workflow_session_artifact_restore_miss',
               force: true,
             }));
           }
