@@ -7,9 +7,8 @@ owning module, collection and scalar fields from the pinned workflow bundle.
 The module declares the workflow capability. Its custom page imports
 `RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
 saved row, literal field names and workflow name. The literal `recordKeyField`
-names the collection's canonical record key. The component uses its value only
-to reset the conversation when the selection changes, including between two
-records with identical content. The key stays out of the workflow inputs.
+names the collection's canonical record key. It distinguishes two records
+with identical content and stays out of the workflow inputs.
 
 Every projected field must be available for the action. An optional or
 nullable business field can make the action conditional. If a value is
@@ -17,11 +16,22 @@ absent or null, the button names the missing fields in a visible, accessible
 hint and starts no request. Zero and false are valid. Use required, non-null
 business fields for actions that must work on every saved record.
 
-The component opens a fresh
-conversation on click, sends just those fields, and shows the responding
-agent. Changing the selection closes the old conversation. The host supplies
-identity. Treat record values as untrusted caller input, never as authority.
-Persisted results still require a separate approved write contract.
+The primary button starts a fresh conversation and sends only the projected
+fields. After a completed visual answer, **View last answer** can reopen
+the reply after a refresh in the same tab. Changing the selection closes the
+old conversation. This feature requires Web Crypto and session storage. The
+tab keeps an opaque chat ID and an answer digest under a hash of the app,
+user, workflow, record key, saved timestamp when present and projected inputs.
+It stores no record text or answer body.
+
+The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
+requires a matching owner, app, workflow and completed run. It checks the
+hex SHA-256 of the trimmed visible UTF-8 answer supplied in
+`X-Mozaiks-Answer-SHA256` against the persisted visual projection. The digest
+supplements the host identity check. A failed lookup never opens a socket or
+starts a run. A local anonymous app still shares one development identity.
+Writing workflow results to business records requires a separate approved
+write contract.
 
 App validation resolves the route through the component registry and checks
 the launch in that source file. A missing binding names the page or manifest
