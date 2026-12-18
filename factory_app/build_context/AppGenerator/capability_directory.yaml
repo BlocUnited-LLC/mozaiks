@@ -6,7 +6,7 @@ description: >
   from build_context/packs descriptors or explicit user intent.
 global_rules:
   - Recommend packs only for capability intent present in the product brief or upstream plan.
-  - Do not force a provider when the user names a different provider, except for payments: MozaiksPay is the only payment provider. When the user names another payment processor, keep MozaiksPay and say truthfully that it is the built-in, supported payment path.
+  - "Do not force a provider when the user names a different provider, except for payments: MozaiksPay is the only payment provider. When the user names another payment processor, keep MozaiksPay and say truthfully that it is the built-in, supported payment path."
   - If a recommended pack is selected, use app-owned facade modules and thin service clients.
   - Runtime primitives such as auth, account profile, subscriptions, entitlement gates, token usage measurement, and token wallet accounting are platform-provided; generated app modules wire product-specific SaaS behavior on top of them.
 app_agnostic_rules:
@@ -200,7 +200,7 @@ capabilities:
       - Select social_pack only for apps where social graph or feed behavior is part of the product concept.
       - The social pack owns friends, follows/invites, user posts, reactions, comments, and feed records.
       - Use messaging_pack for DMs only when the app also needs private conversations.
-      - Do not make governance features first-class here. Threads with voting, proposals, quorum, treasury, moderation policy, or member governance are app-specific — build them as app-owned modules, not as packs.
+      - Do not make governance features first-class here. Threads with voting, proposals, quorum, treasury, moderation policy, or member governance are app-specific â€” build them as app-owned modules, not as packs.
       - Dummy friend/post examples may be used in demo UI fallbacks, but persisted user social data must come from module actions.
     capabilities_provided:
       - social.friends.list
@@ -283,9 +283,9 @@ capabilities:
     generator_notes:
       - Select onboarding_pack only when the app has a meaningful navigation surface and targets users who benefit from guided first use.
       - Do not select for single-page tools, admin-only dashboards, developer tools, or operator-facing surfaces.
-      - The primary generated output is app/config/onboarding.yaml — a declarative list of tour steps. This file's presence enables the tour; its absence disables it entirely.
+      - The primary generated output is app/config/onboarding.yaml â€” a declarative list of tour steps. This file's presence enables the tour; its absence disables it entirely.
       - Scaffold step selectors from the app's declared shell.json nav items and app/ui/pages/*.yaml routes. Use href-based selectors (e.g. a[href="/dashboard"]).
-      - Limit to 3–5 steps covering the most important entry points visible to a new user on the free plan.
+      - Limit to 3â€“5 steps covering the most important entry points visible to a new user on the free plan.
       - The OSS runtime provides installTour() and the tour overlay. Do not generate a custom React tour component or a separate /welcome page.
       - The user_onboarding state module follows the standard archetype. Step ids in its complete_step enum must match config/onboarding.yaml step ids exactly.
     capabilities_provided:
@@ -375,8 +375,8 @@ capabilities:
       - external notifications
     generator_notes:
       - Generate the notification_settings facade module for user preferences and the configured SMTP email adapter under services/adapters/notifications/. The pack has no push or SMS delivery. Do not generate an adapter for them, and tell the user they are not included; plan an app-owned external adapter only when the user names a provider.
-      - Do not re-implement in-app notification storage or websocket delivery — the runtime handles those via contracts/notifications.yaml on event-producing modules.
-      - Do not embed provider SDK calls in module service.py — delivery mechanics belong in services/adapters/notifications/{channel}.py.
+      - Do not re-implement in-app notification storage or websocket delivery â€” the runtime handles those via contracts/notifications.yaml on event-producing modules.
+      - Do not embed provider SDK calls in module service.py â€” delivery mechanics belong in services/adapters/notifications/{channel}.py.
       - Generated adapters must not include credential values. SMTP uses SMTP_HOST, SMTP_FROM, SMTP_PORT, SMTP_SECURITY and optional paired SMTP_USER/SMTP_PASSWORD handles. The same code serves self-hosted and managed hosting; only deployment configuration differs.
     alternatives:
       - id: managed_notification_platform
@@ -384,4 +384,4 @@ capabilities:
         use_when: User brings a managed notification platform (Courier, Knock, Novu) with its own delivery API.
         generator_notes:
           - Generate a thin services/integrations/{platform}_client.py and a notification_settings facade module only.
-          - Do not generate provider adapter stubs — the managed platform owns delivery.
+          - Do not generate provider adapter stubs â€” the managed platform owns delivery.

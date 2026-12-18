@@ -390,3 +390,44 @@ def test_appgenerator_guidance_declares_generic_integration_requests() -> None:
     assert "email_provider" in structured_outputs
     assert "analytics_provider" in structured_outputs
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("service", "category"), [("acme_mail", "email"), ("mozaikspay", "payments")])
+async def test_tool_only_need_reaches_generated_config(service, category):
+    from factory_app.workflows.AppGenerator.tools.materialize_app_config_contracts import (
+        _materialize_integrations_yaml,
+    )
+
+    context = _Context({})
+    result = await connector_request.record_integration_need(service=service, category=category, context_variables=context)
+    assert result["status"] == "recorded"
+    assert [n["service"] for n in connector_request.collect_integration_needs(context)] == [service]
+    assert service in _materialize_integrations_yaml(app_id="sample", context_variables=context)
+
+
+@pytest.mark.asyncio
+async def test_payment_provider_checked_before_record_merge_or_prompt(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    context = _Context({})
+    rejected = await connector_request.record_integration_need(
+        service="acme_checkout", category="payments", context_variables=context,
+    )
+    assert rejected["status"] == "rejected"
+    assert not context.get("integration_needs")
+    prompt, inventory = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(connector_request, "request_connector_bundle", prompt)
+    monkeypatch.setattr(connector_request, "get_connector_inventory", inventory)
+    context.set("app_build_plan", {"external_integrations": [
+        {"service": "acme_checkout", "kind": "payments", "required_at": "build_time"},
+    ]})
+    with pytest.raises(ValueError, match="MozaiksPay"):
+        await connector_request.collect_missing_connector_needs(context_variables=context, target_app_id="sample", prompt=True)
+    prompt.assert_not_awaited()
+    inventory.assert_not_awaited()
+    with pytest.raises(ValueError, match="MozaiksPay"):
+        connector_request.dedupe_integration_needs([
+            {"service": "mozaikspay", "category": "payments"},
+            {"service": "mozaikspay", "category": "payments", "provider": "other"},
+        ])

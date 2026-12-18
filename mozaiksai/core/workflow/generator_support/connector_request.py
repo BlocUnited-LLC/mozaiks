@@ -323,6 +323,19 @@ def _extract_needs_from_nested(value: Any, *, source: str) -> list[dict[str, Any
     return needs
 
 
+def _unsupported_payment(need: dict[str, Any]) -> bool:
+    if "payments" not in (normalize_integration_category(need.get("category")), str(need.get("kind") or "").strip().lower()):
+        return False
+    service = normalize_service(need.get("service") or need.get("name"))
+    allowed = {"mozaikspay", "mozaiks_pay"}
+    return service not in allowed or normalize_service(need.get("provider") or service) not in allowed
+
+
+def _check_payment_provider(need: dict[str, Any]) -> None:
+    if _unsupported_payment(need):
+        raise ValueError("Payments integrations must use MozaiksPay.")
+
+
 def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     by_service: dict[str, dict[str, Any]] = {}
     for need in needs:
@@ -331,6 +344,7 @@ def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, 
         service = normalize_service(need.get("service") or need.get("name"))
         if not service:
             continue
+        _check_payment_provider(need)
         existing = by_service.get(service)
         if existing is None:
             lanes = normalize_setup_lanes(need)
@@ -409,7 +423,10 @@ def collect_integration_needs(context_variables: Any = None) -> list[dict[str, A
     collected.extend(_extract_needs_from_plan(_context_get(context_variables, "app_build_plan")))
     collected.extend(_extract_needs_from_nested(_context_get(context_variables, "current_build_task"), source="current_build_task"))
     collected.extend(_extract_needs_from_nested(_context_get(context_variables, "app_task_batch_results"), source="app_task_batch_results"))
-    collected.extend(_extract_needs_from_nested(_context_get(context_variables, "integration_needs"), source="context.integration_needs"))
+    collected.extend(_extract_needs_from_nested(
+        {"integration_needs": _context_get(context_variables, "integration_needs")},
+        source="context.integration_needs",
+    ))
     return dedupe_integration_needs(collected)
 
 
@@ -465,6 +482,9 @@ async def record_integration_need(
         managed_default=managed_default,
         category=category,
     )
+    if any(_unsupported_payment(need) for need in needs if isinstance(need, dict)):
+        return {"status": "rejected", "error_code": "UNSUPPORTED_PAYMENT_PROVIDER",
+                "error": "Payments integrations must use MozaiksPay."}
     deduped = dedupe_integration_needs(needs)
     _context_set(context_variables, "integration_needs", deduped)
     return {"status": "recorded", "integration_needs": deduped}
@@ -566,6 +586,8 @@ async def request_connector_bundle(
     context_variables: Any = None,
     target_app_id: BuildIdentity | None = None,
 ) -> dict[str, Any]:
+    for candidate in _iter_dicts(services):
+        _check_payment_provider(candidate)
     if not services:
         return {"status": "no_services", "services": [], "collected": [], "missing_required": []}
 
