@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -29,7 +30,11 @@ from mozaiksai.core.app_context import (
 )
 from mozaiksai.core.app_context.indexer import AppContextIndex
 from mozaiksai.core.runtime.app.page_schema import validate_page_schema
-from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_name
+from mozaiksai.core.runtime.app.paths import (
+    APP_JOURNEY_CATALOG_PATH,
+    app_bundle_workspace_path,
+    page_schema_name,
+)
 from mozaiksai.core.semantics.archive import archive_digest
 
 
@@ -146,6 +151,7 @@ class _Snapshot:
     graph_digest: str
     build_id: str
     fields: frozenset[tuple[str, str]]
+    support_digest: bytes
     record_id: str | None = None
 
 
@@ -182,12 +188,18 @@ def _snapshot(
             or AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog):
         raise ValueError("Ineligible journey source")
     data = browser.preview_archive(files)
-    index = index_file_map(
-        app_id=catalog.app_id, artifact_version_id=archive_digest(data),
-        file_map={path: value for path, value in files.items() if isinstance(value, str)},
-    )
+    # Graph health applies to app source. Compare deployment scaffolding,
+    # runtime pins and opaque assets separately so no change is hidden.
+    source, support = {}, {}
+    for path, value in files.items():
+        if isinstance(value, str) and app_bundle_workspace_path(path).startswith(("app/", "workflows/")):
+            source[path] = value
+        else:
+            support[path] = hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+    index = index_file_map(app_id=catalog.app_id, artifact_version_id=archive_digest(data), file_map=source)
     identity = build_graph_snapshot_identity(index.app_context_graph)
-    return _Snapshot(data, index, identity.identity_digest, build_id, _form_fields(files), record_id)
+    return _Snapshot(data, index, identity.identity_digest, build_id, _form_fields(files),
+                     hashlib.sha256(json.dumps(support, sort_keys=True).encode()).digest(), record_id)
 
 
 async def _collect(
@@ -232,7 +244,7 @@ def _key(context: Any, image: str, snapshot: _Snapshot, catalog: AppJourneyCatal
     return (
         context.get("app_id"), context.get("user_id"), require_build_binding(context).build_registry_id,
         catalog.app_id, snapshot.build_id, image, snapshot.index.artifact_version_id,
-        snapshot.graph_digest, catalog.catalog_sha256,
+        snapshot.graph_digest, catalog.catalog_sha256, snapshot.support_digest,
     )
 
 
@@ -245,7 +257,7 @@ def _remember(key: tuple[Any, ...], coverage: JourneyActionCoverage | None) -> N
 
 
 async def _baseline(
-    context: Any, image: str, catalog: AppJourneyCatalog, checks: Mapping[str, _Check],
+    context: Any, image: str, catalog: AppJourneyCatalog, checks: Mapping[str, _Check], candidate: _Snapshot,
 ) -> tuple[_Snapshot | None, JourneyActionCoverage | None, str]:
     if require_build_binding(context).phase != "refinement":
         return None, None, "none"
@@ -256,6 +268,8 @@ async def _baseline(
         if record.canonical_inputs_version.get("workflow_bundle"):
             return None, None, "unavailable"
         before = _snapshot(files, catalog, record.commit_metadata.metadata["build_id"], record.id)
+        if before.support_digest != candidate.support_digest:
+            return before, None, "support_changed"
         provisional = _key(context, image, before, catalog)
         key = (*provisional, record.id)
         # The record is allocated after validation. Bind a matching local candidate once.
@@ -286,7 +300,7 @@ async def observe_journeys(
         return fallback
     files = browser.bind_preview_target(files, binding.target_app_id)
     candidate = _snapshot(files, catalog, binding.build_id)
-    before, observed, source = await _baseline(context, image, catalog, checks)
+    before, observed, source = await _baseline(context, image, catalog, checks, candidate)
     report = report_journey_impact(
         catalog, candidate=candidate.index, baseline=before.index if before and observed else None,
         baseline_coverage=observed,

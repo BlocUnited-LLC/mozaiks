@@ -307,7 +307,10 @@ On refinement, Factory reads the pinned accepted record again with its
 owner and registry checks. A worker can reuse its own evidence for that
 record, build, sealed archive, image, graph and catalog. The artifact
 version in the comparison identifies the deterministic preview archive.
-The accepted record ID identifies the original stored build. After a
+The accepted record ID identifies the original stored build. Unchanged
+export scaffolding such as `requirements.txt` and `.env.example` is compared
+separately from indexed app source. Changes to these files or to a binary
+asset keep the full selection. Source scan warnings still apply. After a
 worker restart or cache eviction, Factory exercises the verified baseline
 again before comparing it to the candidate. It never loads observations
 from a bundle or a caller-provided validation result.

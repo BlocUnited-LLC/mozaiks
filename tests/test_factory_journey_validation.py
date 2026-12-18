@@ -134,6 +134,25 @@ async def test_studio_cold_collects_then_reuses_only_the_exact_accepted_baseline
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [None, "requirements.txt", ".env.example", "brand/logo.png", "ui/extra.txt"])
+async def test_export_scaffolding_does_not_hide_or_fabricate_app_changes(host, changed):
+    support = {"requirements.txt": "runtime==1", ".env.example": "VITE_APP_ID=demo", "brand/logo.png": b"logo"}
+    if changed == "ui/extra.txt":
+        # A skipped application file still makes the graph incomplete.
+        support[changed] = "unchanged"
+    host.source.return_value = (host.record, {**FILES, **support})
+    files = {**EDIT, **support}
+    if changed and changed != "ui/extra.txt":
+        files[changed] = b"new" if changed.endswith(".png") else "changed"
+    context = _context({key: value for key, value in files.items() if isinstance(value, str)})
+    result = await validation.observe_journeys(files, IMAGE, context, {})
+    assert result["selection"]["journey_ids"] == (IDS if changed else ["alpha"])
+    assert result["passed"] == IDS and "VITE_APP_ID" not in json.dumps(result)
+    if changed in {"requirements.txt", ".env.example", "brand/logo.png"}:
+        assert result["baseline"]["source"] == "support_changed" and len(host.sessions) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["none", "build", "owner", "image", "source"])
 async def test_genesis_receipt_requires_fresh_owner_verified_source_and_same_identity(host, change):
     first = await _validate(_context(FILES, build="original"))
