@@ -43,14 +43,20 @@ class _Form:
     allowed: frozenset[str] | None
 
 
+def public_preview_page(page: AppPageSchema) -> bool:
+    return bool(
+        not page.roles and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", page.route)
+        and page.meta and page.meta.requiresAuth is False and not page.meta.requiresRole and not page.meta.routeAuth
+    )
+
+
 def _forms(files: dict[str, str | bytes]):
     for path in sorted(files):
         match = re.fullmatch(r"ui/pages/([A-Za-z0-9_-]+)\.ya?ml", path)
         if not match:
             continue
         page = AppPageSchema.model_validate(yaml.safe_load(files[path]))
-        if (page.name != match[1] or page.roles or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", page.route)
-                or not page.meta or page.meta.requiresAuth is not False or page.meta.requiresRole or page.meta.routeAuth):
+        if page.name != match[1] or not public_preview_page(page):
             continue
         for section in page.sections:
             if section.primitive != "Form" or section.roles or not _NAME.fullmatch(section.id):

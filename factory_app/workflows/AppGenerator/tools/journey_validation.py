@@ -1,4 +1,4 @@
-"""Advisory journey evidence from host-installed checks in disposable Factory previews."""
+"""Advisory journey evidence from host-owned checks in disposable Factory previews."""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ from factory_app.workflows._shared.revision_app_source import (
     revision_app_source_id,
 )
 from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from factory_app.workflows.AppGenerator.tools.record_checks import (
+    RecordChecks,
+    compile_record_checks,
+)
 from mozaiksai.core.app_context import (
     AppJourneyCatalog,
     JourneyActionCoverage,
@@ -153,6 +157,7 @@ class _Snapshot:
     fields: frozenset[tuple[str, str]]
     support_digest: bytes
     record_id: str | None = None
+    generated: RecordChecks | None = None
 
 
 def _form_fields(files: dict[str, str | bytes]) -> frozenset[tuple[str, str]]:
@@ -181,11 +186,12 @@ def _form_fields(files: dict[str, str | bytes]) -> frozenset[tuple[str, str]]:
 
 
 def _snapshot(
-    files: dict[str, str | bytes], catalog: AppJourneyCatalog, build_id: str, record_id: str | None = None,
+    files: dict[str, str | bytes], app_id: str, build_id: str, catalog: AppJourneyCatalog | None,
+    record_id: str | None = None,
 ) -> _Snapshot:
     manifest = json.loads(files["app.json"])
-    if (not build_id or manifest.get("authRequired") is not False or manifest.get("appId") != catalog.app_id
-            or AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog):
+    if (not build_id or manifest.get("authRequired") is not False or manifest.get("appId") != app_id
+            or (catalog and AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog)):
         raise ValueError("Ineligible journey source")
     data = browser.preview_archive(files)
     # Graph health applies to app source. Compare deployment scaffolding,
@@ -196,10 +202,11 @@ def _snapshot(
             source[path] = value
         else:
             support[path] = hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
-    index = index_file_map(app_id=catalog.app_id, artifact_version_id=archive_digest(data), file_map=source)
+    index = index_file_map(app_id=app_id, artifact_version_id=archive_digest(data), file_map=source)
     identity = build_graph_snapshot_identity(index.app_context_graph)
     return _Snapshot(data, index, identity.identity_digest, build_id, _form_fields(files),
-                     hashlib.sha256(json.dumps(support, sort_keys=True).encode()).digest(), record_id)
+                     hashlib.sha256(json.dumps(support, sort_keys=True).encode()).digest(), record_id,
+                     None if catalog else compile_record_checks(files, index))
 
 
 async def _collect(
@@ -244,7 +251,7 @@ def _key(context: Any, image: str, snapshot: _Snapshot, catalog: AppJourneyCatal
     return (
         context.get("app_id"), context.get("user_id"), require_build_binding(context).build_registry_id,
         catalog.app_id, snapshot.build_id, image, snapshot.index.artifact_version_id,
-        snapshot.graph_digest, catalog.catalog_sha256, snapshot.support_digest,
+        snapshot.graph_digest, catalog.catalog_sha256, snapshot.support_digest, snapshot.generated is not None,
     )
 
 
@@ -267,7 +274,12 @@ async def _baseline(
         )
         if record.canonical_inputs_version.get("workflow_bundle"):
             return None, None, "unavailable"
-        before = _snapshot(files, catalog, record.commit_metadata.metadata["build_id"], record.id)
+        before = _snapshot(files, catalog.app_id, record.commit_metadata.metadata["build_id"],
+                           None if candidate.generated else catalog, record.id)
+        if candidate.generated:
+            if not before.generated or before.generated.catalog != catalog:
+                return before, None, "catalog_changed"
+            checks = before.generated.checks()
         if before.support_digest != candidate.support_digest:
             return before, None, "support_changed"
         provisional = _key(context, image, before, catalog)
@@ -288,19 +300,33 @@ async def observe_journeys(
     files: dict[str, str | bytes], image: str, context: Any, acceptance: dict[str, Any],
 ) -> dict[str, Any]:
     """Observe all checks. A narrower recommendation never schedules or skips a gate."""
-    catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH])
     binding = require_build_binding(context)
-    if catalog.app_id != binding.target_app_id or len(catalog.journeys) > 16:
-        return {"status": "unavailable"}
-    all_ids = [row.journey_id for row in catalog.journeys]
-    fallback = {"status": "unavailable", "selection": {"journey_ids": all_ids, "reason": "baseline"}}
+    authored = APP_JOURNEY_CATALOG_PATH in files
+    catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) if authored else None
+    fallback: dict[str, Any] = {"status": "unavailable"}
+    if catalog:
+        if catalog.app_id != binding.target_app_id or len(catalog.journeys) > 16:
+            return fallback
+        fallback["selection"] = {"journey_ids": [row.journey_id for row in catalog.journeys], "reason": "baseline"}
     workflow = (acceptance.get("workflow_integration") or {}).get("metadata") or {}
-    if (context.get("workflow_bundle_artifact_version_id") or workflow.get("source_artifact_version_id")
-            or not (checks := _checks(catalog))):
+    if context.get("workflow_bundle_artifact_version_id") or workflow.get("source_artifact_version_id"):
         return fallback
+    checks = _checks(catalog) if catalog else {}
     files = browser.bind_preview_target(files, binding.target_app_id)
-    candidate = _snapshot(files, catalog, binding.build_id)
+    candidate = _snapshot(files, binding.target_app_id, binding.build_id, catalog if checks else None)
+    if not checks:
+        if not candidate.generated:
+            return fallback
+        catalog = candidate.generated.catalog
+    assert catalog is not None
     before, observed, source = await _baseline(context, image, catalog, checks, candidate)
+    reusable = True
+    if candidate.generated:
+        seed = before.generated if before and observed else None
+        checks = candidate.generated.checks(seed)
+        # A future cold run will seed from this build alone.
+        if seed:
+            reusable = {p.name: p.defaults for p in seed.pages} == {p.name: p.defaults for p in candidate.generated.pages}
     report = report_journey_impact(
         catalog, candidate=candidate.index, baseline=before.index if before and observed else None,
         baseline_coverage=observed,
@@ -310,11 +336,16 @@ async def observe_journeys(
         baseline.update(record_id=before.record_id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
                         graph_digest=before.graph_digest)
     result, coverage = await _collect(candidate, catalog, checks, image, context)
-    _remember(_key(context, image, candidate, catalog), coverage)
+    _remember(_key(context, image, candidate, catalog), coverage if reusable else None)
     result.update(
         selection=report.selection.model_dump(mode="json"), baseline=baseline,
         build_id=binding.build_id, archive_sha256=candidate.index.artifact_version_id,
     )
     if coverage:
         result["coverage"] = coverage.model_dump(mode="json")
+    if candidate.generated:
+        result["check_source"] = "generated"
+        # Mechanical checks never certify the author's custom goals.
+        if authored:
+            return {**fallback, "generated": result}
     return result

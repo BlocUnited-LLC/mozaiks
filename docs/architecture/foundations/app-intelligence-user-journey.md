@@ -269,11 +269,48 @@ runner and promotion gates continue to require their normal validation.
 With `MOZAIKS_APP_BROWSER_CHECKS=1`, AppGenerator checks the accepted
 materialization in a sealed local Docker preview. The existing payload check
 aborts submissions. It cannot establish that an action saved a record.
-After that check passes or has no applicable forms, Studio looks for a
-trusted Playwright suite for the exact public app catalog. The same path
-runs when export changes the validated snapshot.
+After that check passes or has no applicable forms, Studio runs an installed
+suite for the exact public app catalog when one is available. Otherwise it
+can derive Playwright checks directly from the validated bundle. The same
+path runs when export changes the validated snapshot.
 
-The host operator installs the suite in the Studio Python environment.
+#### Automatic record checks
+
+A new app needs no journey file or per-app test package for these checks.
+The Studio host still needs its browser validation dependencies, including
+Docker and Playwright. Factory builds a temporary catalog in memory from
+the indexed page route, page schema, module actions and data contract.
+It leaves the sealed app files untouched. It neither loads app-supplied
+test code nor asks a model to interpret user goals.
+
+The supported page is a public `record_list` with one text create form
+and one server-paged table showing that field. The table must read the
+same app-wide collection through its public list action. The form must
+submit to the canonical create action. Other create values can be fixed
+string enum members. Factory checks create and list, then adds these
+checks when their bindings resolve:
+
+- A single-selection table opening a prefilled edit form with a canonical
+  update action gets one check per editable text or enum field.
+- A searchable table whose collection searches the text field gets a
+  partial-match and clear check.
+
+For example, a `books` page can yield `books-create`, `books-list`,
+`books-edit-name`, `books-edit-stage` and `books-search`. Tests compare two
+synthetic records, selected and untouched IDs, saved values and rows after
+reload. The list, search and edit checks seed records separately from the
+create form. A broken submit can therefore fail its own check without
+hiding the results of the other checks. Private and ambiguous bindings
+are outside this scope.
+
+Look for `check_source: generated` in the journey result. If an app declares
+custom journeys without a matching installed suite, those goals remain
+unavailable. The automatic report lives separately under `journeys.generated`,
+even when a custom goal and an automatic check share an ID.
+
+#### Custom journeys
+
+For domain-specific goals, the host operator installs a suite in the Studio Python environment.
 Register one package entry point in the `mozaiks.factory.journey_checks`
 group. Set its name to the full lowercase `catalog.catalog_sha256` and
 its value to a Python mapping such as `project_qa.checks:CHECKS`.
@@ -297,7 +334,7 @@ executable test code outside generated artifacts.
 
 Each check gets a new sealed preview with fresh state. Factory records
 completed successful UI module requests without query strings. It excludes
-observer traffic. Every candidate runs the entire installed suite. See
+observer traffic. Every candidate runs the entire applicable suite. See
 `app_validation_result.generated_ui_browser.journeys` for the advisory
 `selection`, actual `passed`, `failed` and `unverified` IDs and, for a
 complete pass, `coverage`. The nested status cannot grant promotion,
@@ -305,7 +342,7 @@ skip a check or select a repair task.
 
 On refinement, Factory reads the pinned accepted record again with its
 owner and registry checks. A worker can reuse its own evidence for that
-record, build, sealed archive, image, graph and catalog. The artifact
+record, build, sealed archive, image, graph, check source and catalog. The artifact
 version in the comparison identifies the deterministic preview archive.
 The accepted record ID identifies the original stored build. Unchanged
 export scaffolding such as `requirements.txt` and `.env.example` is compared
