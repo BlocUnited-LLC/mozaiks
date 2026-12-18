@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { scheduleArtifactRestore } from '../session/artifactRestore';
 
 import {
   clearStoredArtifactState,
@@ -21,6 +22,7 @@ import {
 } from '../session/workflowChatResolution';
 
 export function useChatStartupEffects({
+  artifactRevisionRef,
   currentChatIdRef,
   api,
   currentAppId,
@@ -195,7 +197,7 @@ export function useChatStartupEffects({
       }
 
       if (snapshot?.messages?.length > 0 || snapshot?.isOpen) {
-        setTimeout(() => {
+        scheduleArtifactRestore(artifactRevisionRef, () => {
           if (currentChatIdRef?.current && currentChatIdRef.current !== restoreChatId) return;
           if (snapshot?.messages?.length > 0) {
             setCurrentArtifactMessages(snapshot.messages);
@@ -215,7 +217,7 @@ export function useChatStartupEffects({
             setIsSidePanelOpen(false);
             if (setLayoutMode) setLayoutMode('full');
           }
-        }, 100);
+        });
       } else {
         if (snapshot?.messages?.length > 0) {
           artifactWorkspaceSnapshotRef.current = { isOpen: false, messages: [], layoutMode: 'split' };
@@ -270,6 +272,7 @@ export function useChatStartupEffects({
     conversationBootstrapRef,
     conversationMode,
     currentChatId,
+    artifactRevisionRef,
     currentChatIdRef,
     currentWorkflowName,
     generalMessagesCacheRef,

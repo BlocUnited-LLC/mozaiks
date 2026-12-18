@@ -161,12 +161,16 @@ async def test_canonical_update_invalidates_custom_approval_even_when_clock_move
 
 
 @pytest.mark.asyncio
-async def test_action_without_app_persistence_keeps_its_business_parameter(monkeypatch):
+@pytest.mark.parametrize("unrelated", [False, True])
+async def test_action_without_owned_storage_keeps_its_business_parameter(monkeypatch, unrelated):
     class Business:
         async def schedule(self, ctx, task_id, expected_updated_at):
             return {"when": expected_updated_at}
 
-    executor = ModuleExecutor()
+    contract = _contract()
+    contract["surfaces"][0]["surface_id"] = "other"
+    contract["surfaces"][0]["collections"][0]["ownership"]["surface_id"] = "other"
+    executor = ModuleExecutor(data_contract=contract if unrelated else None)
     monkeypatch.setattr(executor, "_emit_dispatch_audit", AsyncMock())
     executor.register(MODULE, Business(), action_method_map={"schedule": "schedule"},
                       action_schemas={"schedule": {"input": SCHEMA}})

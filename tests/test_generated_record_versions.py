@@ -106,14 +106,16 @@ def test_version_closes_typed_and_materialized_inputs_once_and_binds_real_respon
 
 
 @pytest.mark.parametrize("saved_version", [False, True])
-def test_generated_item_paths_close_setup_and_target_without_wrapping_custom_rows(saved_version):
+@pytest.mark.parametrize("nested_id", [False, True])
+def test_generated_item_paths_close_setup_and_target_without_wrapping_custom_rows(saved_version, nested_id):
     context = _context("revise", "approve")
     source = _sample()
     _actions(source)["revise"]["output_schema"] = _inputs("task_id", "updated_at")
     document = source["module_contract"]["fixtures_yaml"]
     approve = document["fixtures"][0]
     first, change = approve["setup"]
-    change["params"][0]["response_path"] = ["task_id"]
+    if not nested_id:
+        change["params"][0]["response_path"] = ["task_id"]
     if saved_version:
         change["params"].append({**_ref(VERSION, "first"), "response_path": ["updated_at"]})
     approve["params"][0]["response_path"] = ["task_id"]
@@ -271,3 +273,25 @@ def test_unversioned_or_nonselecting_actions_and_packs_remain_unchanged(skip):
     result = materialize_module_actions(files, **context)
     actual = next(a for a in yaml.safe_load(result[MANIFEST])["actions"] if a["id"] == "revise")
     assert actual["input_schema"] == action["input_schema"]
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_fixture_load_rejects_version_from_another_create_step(foreign):
+    context = _context("revise", "approve")
+    files = extract_code_file_map_from_payload(close_module_actions(_sample(), **context))
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    document = yaml.safe_load(files.pop(FIXTURES))
+    path = FIXTURES
+    if foreign:
+        manifest = yaml.safe_load(files[MANIFEST])
+        manifest["module"]["id"] = "observer"
+        files["modules/observer/module.yaml"] = yaml.safe_dump(manifest)
+        path = "modules/observer/contracts/fixtures.yaml"
+    setup = document["fixtures"][0]["setup"]
+    setup.insert(1, {**deepcopy(setup[0]), "id": "second"})
+    files[path] = yaml.safe_dump(document)
+    load_module_smoke_fixtures(files)
+    setup[-1]["params"][-1]["step_id"] = "second"
+    files[path] = yaml.safe_dump(document)
+    with pytest.raises(ValueError, match="same record"):
+        load_module_smoke_fixtures(files)

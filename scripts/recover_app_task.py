@@ -50,7 +50,10 @@ WORKFLOW = "AppGenerator"
 
 def _plan_reply(plan: dict[str, Any]) -> str:
     """Project the persisted, normalized plan back to the declared planner wire type."""
+    from factory_app.workflows.AppGenerator.tools.app_plan_review import strip_reviewed_plan_fields
+
     wire = deepcopy(plan)
+    strip_reviewed_plan_fields(wire)
     for item in wire["build_tasks"]:
         variables = item.get("context_variables")
         if isinstance(variables, dict):

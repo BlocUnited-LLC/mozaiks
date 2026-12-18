@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { scheduleArtifactRestore } from '../session/artifactRestore';
 
 import resolveWorkflow from '../utils/resolveWorkflow';
 import {
@@ -70,6 +71,7 @@ export function useConversationModeController({
   setIsSidePanelOpen,
   setCurrentArtifactMessages,
   currentChatId,
+  artifactRevisionRef,
   currentChatIdRef,
   setCurrentChatId,
   activeChatId,
@@ -581,7 +583,7 @@ export function useConversationModeController({
         workflowMessagesCacheRef.current = [];
       }
       if (typeof restoreStoredArtifactForChat === 'function') {
-        setTimeout(() => {
+        scheduleArtifactRestore(artifactRevisionRef, () => {
           if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
           if (!restored && typeof hydrateServerArtifactForChat === 'function') {
@@ -592,7 +594,7 @@ export function useConversationModeController({
               force: true,
             }));
           }
-        }, 100);
+        });
       }
       return true;
     }
@@ -615,6 +617,7 @@ export function useConversationModeController({
     setMessagesWithLogging,
     rememberWorkflowChat,
     selectBestWorkflowTranscriptMessages,
+    artifactRevisionRef,
     currentChatIdRef,
     restoreStoredArtifactForChat,
     readStoredWorkflowTranscriptSnapshot,

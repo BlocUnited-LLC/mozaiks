@@ -340,6 +340,8 @@ const ChatPage = () => {
   const viewArtifactSnapshotRef = useRef(null);
   // Track the most recent artifact-mode UI event id to manage auto-collapse
   const lastArtifactEventRef = useRef(null);
+  // The same tool_call_id can receive a new response permission.
+  const artifactRevisionRef = useRef(0);
   const artifactAutoClearRef = useRef(true);
   // Prevent duplicate restores per connection
   const artifactRestoredOnceRef = useRef(false);
@@ -2179,6 +2181,7 @@ const ChatPage = () => {
     }
 
     const { cachedArtifact, restoredArtifactMessage } = projectSavedArtifact(lastArtifact, targetWorkflowName);
+    artifactRevisionRef.current += 1;
     const artifactPayload = restoredArtifactMessage.toolCall.payload;
 
     let storedPanelOpen = null;
@@ -5218,6 +5221,7 @@ const ChatPage = () => {
                 isStreaming: false,
                 toolCall: { tool_name: toolName, payload: artifactPayload, tool_call_id: toolCallId, workflow_name, onResponse, display: displayMode, component_type: componentType, response_available: update.response_available }
               };
+              artifactRevisionRef.current += 1;
               setCurrentArtifactMessages([artifactMsg]);
               artifactCacheValidRef.current = true;
               logChatPersistence('artifact_message_set', {
@@ -5756,6 +5760,7 @@ const ChatPage = () => {
     handleSelectWorkflowSession,
     handleConversationModeChange,
   } = useConversationModeController({
+    artifactRevisionRef,
     currentChatIdRef,
     activeGeneralChatId,
     conversationMode,
@@ -5828,6 +5833,7 @@ const ChatPage = () => {
   });
 
   useChatStartupEffects({
+    artifactRevisionRef,
     api,
     currentChatIdRef,
     currentAppId,

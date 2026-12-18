@@ -89,6 +89,7 @@ from mozaiksai.core.runtime.persistence.collection_writes import (
     EXPECTED_UPDATED_AT,
     RecordConflictError,
     RecordVersion,
+    record_id_field,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.request_scope import (
@@ -780,12 +781,18 @@ class ModuleExecutor:
                     EXPECTED_UPDATED_AT in required and self._data_contract is not None
                     and not isinstance(context, WorkflowResultActionContext)
                 ):
+                    # An unrelated collection must not reserve a business parameter.
+                    # Keep ambiguous targets and invalid timestamps on the fail-closed path.
+                    collections = [
+                        collection for owner, kind, collection in iter_data_contract_collections(self._data_contract)
+                        if owner == request.module and kind == "module" and collection.get("entity")
+                        and record_id_field(collection, [f["name"] for f in collection.get("fields") or []]) in required
+                    ]
+                else:
+                    collections = []
+                if collections:
                     if not isinstance(context.persistence, MongoPersistenceContext):
                         raise ModuleInputValidationError("A versioned action requires record storage.")
-                    collections = (
-                        collection for owner, kind, collection in iter_data_contract_collections(self._data_contract)
-                        if owner == request.module and kind == "module"
-                    )
                     try:
                         version = RecordVersion.from_request(request.module, collections, required, params)
                         context.persistence.require_record_version(version)

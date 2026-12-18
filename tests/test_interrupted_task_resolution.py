@@ -46,7 +46,11 @@ def interrupted():
     first["depends_on"] = []
     last.update(owned_paths=["modules/reports/backend/service.py"], depends_on=[first["task_id"]], context_variables={})
     plan.update(build_tasks=[first, last], capability_packs=[], pending_schema_migration=None, readiness_profile="none")
+    from factory_app.workflows.AppGenerator.tools.app_build_plan import _apply_reviewed_page_writes
+
     plan["pages"][0]["ui_surface"] = "declarative_page"
+    _apply_reviewed_page_writes(plan["pages"], {})
+    assert plan["pages"][0]["required_write_actions"] == []
     ctx = dict(load_trusted_build_context(policy))
     ctx.update(
         app_id="app", chat_id="chat", user_id="owner", workflow_name="AppGenerator",

@@ -120,21 +120,35 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
   const root = path.resolve(shell,'../chat-ui/src');
   const start = chatPage.indexOf('  const cacheServerLastArtifact =');
   const callback = chatPage.slice(start,chatPage.indexOf('  const handleMissingBackendArtifact =',start));
+  const liveStart = chatPage.indexOf('const artifactMsg = {',chatPage.indexOf("'artifact_payload_prepared'"));
+  const live = chatPage.slice(liveStart,chatPage.indexOf('artifactCacheValidRef.current = true;',liveStart));
   const fixture = await build({stdin:{resolveDir:shell,contents:`
     import {projectSavedArtifact} from ${JSON.stringify(path.join(root,'components/chat/inlineSurfaces.js'))};
     import {isCanvasDisplay} from ${JSON.stringify(path.join(root,'state/uiSurfaceReducer.js'))};
-    export function restore(snapshot) {
+    import {scheduleArtifactRestore} from ${JSON.stringify(path.join(root,'session/artifactRestore.js'))};
+    export function restore(snapshot, race = null) {
       let stored, messages=[], writes=0;
       const currentChatId='chat-a', currentWorkflowName='Review';
       const useCallback=value=>value;
       const getStoredArtifactPanelOpen=()=>false,readStoredCurrentArtifact=()=>null,readStoredLastArtifact=()=>null;
       const writeStoredLastArtifact=(chat,record)=>{ stored={chat,record};writes++; };
       const writeStoredCurrentArtifact=()=>{};
-      const setCurrentArtifactMessages=update=>{messages=update(messages);};
-      const reviewContinuationRef={current:null},artifactCacheValidRef={},lastArtifactEventRef={},
+      const setCurrentArtifactMessages=update=>{messages=typeof update==='function'?update(messages):update;};
+      const artifactRevisionRef={current:0},reviewContinuationRef={current:null},artifactCacheValidRef={},lastArtifactEventRef={},
         artifactAutoClearRef={},artifactRestoredOnceRef={};
       const setLayoutMode=()=>{},setIsSidePanelOpen=()=>{};
       ${callback}
+      if (race) {
+        let flush;
+        scheduleArtifactRestore(artifactRevisionRef,()=>{messages=[];},fn=>{flush=fn;});
+        const {tool_call_id:toolCallId,tool_name:toolName,component_type:componentType,payload:artifactPayload}=snapshot;
+        const displayMode='artifact',workflow_name='Review',resolvedAgentName='AgentGenerator';
+        const onResponse=()=>true,update={response_available:true};
+        ${live}
+        if (race==='denial') cacheServerLastArtifact({...snapshot,response_available:false});
+        flush();
+        return messages[0]?.toolCall;
+      }
       const restored=cacheServerLastArtifact(snapshot);
       return {restored,messages,stored,writes};
     }
@@ -149,6 +163,11 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
     assert.deepEqual(result.stored.record.payload,saved.payload);
     assert.deepEqual(result.messages[0].toolCall,{...saved,display,workflow_name:'Review',onResponse:null,restored:true});
   }
+  const plan = {...saved,display:'artifact',component_type:'WorkflowPlanReview'};
+  const liveCall = restore(plan,'approval');
+  assert.equal(liveCall.response_available,true);
+  assert.equal(liveCall.onResponse(),true);
+  assert.equal(restore(plan,'denial').response_available,false);
   const inline = restore({...saved,display:'inline'});
   assert.equal(inline.restored,false);
   assert.equal(inline.writes,0);

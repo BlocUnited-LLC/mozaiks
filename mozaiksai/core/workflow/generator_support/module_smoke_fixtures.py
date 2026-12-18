@@ -187,7 +187,7 @@ def bind_record_versions(
                         and identity.response_path and identity.response_path[-1] == key):
                     producer = earlier[identity.step_id]
                     if (producer.module == module and item_actions.get(producer.action) == key
-                            and identity.response_path == [key]):
+                            and identity.response_path in ([key], ["item", key])):
                         # A saved task may already contain the flat version derived
                         # from this exact ID. Move only the matching pair together.
                         identity.response_path = ["item", key]
@@ -470,10 +470,32 @@ def validate_module_fixture_record_identities(
         raise ValueError("\n".join(failures))
 
 
+def _validate_version_source(
+    params: list[SmokeFixtureParam], owner: str, action: Mapping[str, Any],
+    keys: Mapping[tuple[str, str], str] | None,
+) -> None:
+    if not keys or EXPECTED_UPDATED_AT not in (action.get("input_schema", {}).get("required") or ()):
+        return
+    key = keys.get((owner, action["id"]))
+    if key is None:
+        return
+    fields = {p.field: p for p in params}
+    identity, stamp = fields.get(key), fields.get(EXPECTED_UPDATED_AT)
+    if identity and stamp and identity.source == stamp.source:
+        if (identity.source == "record" and identity.record_field == key and stamp.record_field == "updated_at"):
+            return
+        path = identity.response_path
+        if (identity.source == "response" and identity.step_id == stamp.step_id and path and path[-1] == key
+                and stamp.response_path == [*path[:-1], "updated_at"]):
+            return
+    raise ValueError(f"{owner}/{action['id']}: bind {EXPECTED_UPDATED_AT} to the same record as {key}")
+
+
 def _validate_fixture(
     module: str, fixture: ModuleSmokeFixture, modules: Mapping[str, Mapping[str, Any]],
     grants: Mapping[str, set[str]], scopes: set[str], record_target: _RecordTarget | None,
     version_keys: Mapping[tuple[str, str], str] | None = None,
+    mutation_keys: Mapping[tuple[str, str], str] | None = None,
 ) -> None:
     target = _action(modules, module, fixture.action)
     _validate_roles(fixture.roles, target, grants, scopes)
@@ -483,10 +505,12 @@ def _validate_fixture(
         action = _action(modules, step.module, step.action)
         _validate_roles(step.roles, action, grants, scopes)
         _validate_params(step.params, action.get("input_schema", {}), responses, setup_fields)
+        _validate_version_source(step.params, step.module, action, mutation_keys)
         output = action.get("output_schema", {})
         Draft7Validator.check_schema(output)
         responses[step.id] = output, (version_keys or {}).get((step.module, step.action))
     _validate_params(fixture.params, target.get("input_schema", {}), responses, record_target[0] if record_target else {})
+    _validate_version_source(fixture.params, module, target, mutation_keys)
     if record_target:
         fixture_record_identity(fixture, collection=record_target[1], operation=record_target[2])
 
@@ -583,6 +607,7 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         grants = {role.id: set(role.permissions) for role in auth.authorization.roles}
         scopes = set(auth.frontend.default_scopes)
     records = _record_targets(json.loads(files["data/contract.json"])) if "data/contract.json" in files else {}
+    mutation_keys: dict[tuple[str, str], str] = {}
     version_keys: dict[tuple[str, str], str] = {}
     for (module, read), (_, collection, operation) in records.items():
         if operation != "get" or not collection.get("entity"):
@@ -594,6 +619,13 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         version_keys[module, read] = key
         for op in ("create", "update"):
             version_keys[module, canonical_write_action_id(collection["entity"], op)] = key
+        for action in modules.get(module, {}).get("actions", []):
+            required = action.get("input_schema", {}).get("required") or ()
+            if key in required and EXPECTED_UPDATED_AT in required:
+                identity = module, action["id"]
+                if identity in mutation_keys and mutation_keys[identity] != key:
+                    raise ValueError(f"{module}/{action['id']}: ambiguous record version target")
+                mutation_keys[identity] = key
     result = {}
     for path in sorted(paths):
         content = files[path]
@@ -604,7 +636,9 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         document = parse_module_smoke_fixtures(yaml.safe_load(content))
         module = path.split("/")[1]
         for fixture in document.fixtures:
-            _validate_fixture(module, fixture, modules, grants, scopes, records.get((module, fixture.action)), version_keys)
+            _validate_fixture(
+                module, fixture, modules, grants, scopes, records.get((module, fixture.action)), version_keys, mutation_keys,
+            )
             result[module, fixture.action] = fixture
     if len(result) > 256 or sum(len(fixture.setup) for fixture in result.values()) > 512:
         raise ValueError("app smoke fixtures exceed the total execution bound")
