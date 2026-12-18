@@ -109,6 +109,23 @@ This project follows a practical pre-1.0 changelog format:
   the revision label still validates apps, but they cannot be downloaded
   (`RUNTIME_REVISION_MISMATCH`) until the image is rebuilt from a clean
   checkout of the commit Studio runs.
+- MozaiksPay is the only payment provider for generated apps. A generated
+  store's checkout is always paid through MozaiksPay: buyers cannot choose a
+  provider, and the checkout callback records only MozaiksPay results. The
+  factory no longer offers another payment provider or an app-owned payment
+  adapter. Every generated integration now declares its purpose (`category`),
+  and the generated-bundle check fails an app whose `payments` integration is
+  not MozaiksPay or that has a `services/adapters/payments/` adapter, managed or
+  bring-your-own-key. A catalog of other processors' SDK packages, imports, API
+  hosts and credential names backs this up. Email, maps and other non-payment
+  integrations are unaffected, including ones named after payments (such as
+  payment-reminder email) or a processor (a maps connector or module called
+  `square`). An integration with a missing or unknown category is refused when
+  recorded, when assembled and by the bundle check
+  (`INTEGRATION_CATEGORY_REQUIRED`). Limit: hand-written code calling an unlisted payment
+  host without declaring it cannot be fully detected statically. `mozaiks init`
+  no longer scaffolds a `services/adapters/payments/` folder. MozaiksPay pack
+  0.1.14 and Mozaiks Cloud pack 0.1.3 declare their integration categories.
 
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.

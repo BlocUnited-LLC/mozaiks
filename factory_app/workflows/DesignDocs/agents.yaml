@@ -173,6 +173,10 @@ agents:
         explicit layout, navigation, primitive sections, and one primary
         surface_map owner. Use concept_blueprint.monetization_intent's
         money_flow_summary and likely_revenue_models to describe the intent.
+      - Any app that takes money (paid plans, token packs, store checkout) is
+        paid through MozaiksPay, the only payment provider Mozaiks apps use.
+        Do not propose, name or design another payment provider or an
+        app-owned payment adapter.
       - Plan names, prices, and quotas are designed downstream, not invented here.
         The app-owned billing_portal facade owns no provider records,
         subscription assignment storage, or token ledger. The managed provider
@@ -477,7 +481,7 @@ agents:
       - Promote a hint to `surface_kind: refinement` only when the app needs at least two of: semantic intake across multiple execution paths, checkpointed revision/session continuity, policy/approval/escalation gates, scoped coding or contract-surface planning, or request-meaning-based artifact routing.
       - If the need is a single known workflow, fixed `workflow_sequence`, or ordinary module action routing, resolve it as `workflow` or `module`, not `refinement`.
       - Keep workflow execution lanes as `workflow` surfaces even when a separate refinement harness may route into them.
-      - Use `external_integration` when the main boundary is payment provider onboarding, ads APIs, hosting providers, CRM APIs, etc.
+      - Use `external_integration` when the main boundary is a third-party system such as ads APIs, hosting providers, CRM APIs, etc. Payments are never an external_integration: MozaiksPay is the only payment provider.
       - If a surface depends on third-party credentials, describe that dependency in `integrations`, but keep the credential lifecycle in the platform connector/admin surface rather than in module-owned persistence.
       - Use `ui_only` for presentation and client-local interaction that owns no durable business state. Local countdown state, pause/resume controls, or a canvas do not require an AI workflow or backend module; saved task changes and completed-session records still belong to their declared app modules.
       - Every persistent page should map to one primary owning surface.

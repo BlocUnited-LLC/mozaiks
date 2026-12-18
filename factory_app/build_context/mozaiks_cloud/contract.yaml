@@ -36,6 +36,7 @@ recommended_domains:
 
 required_integrations:
   - service: mozaiks_cloud
+    category: hosting
     provider: mozaiks_cloud
     display_name: Mozaiks Cloud
     kind: api_key

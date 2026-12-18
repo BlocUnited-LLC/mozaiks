@@ -823,7 +823,7 @@ admitted unchecked.
 The bundle scanner resolves the selection the same way (the build context's
 selection when it has one, else the caller's rows) and passes only the resolved
 rows to every pack-aware check: declared outputs and layout extensions,
-managed-capability boundaries and `forbidden_outputs`, the managed setup lane,
+managed-capability boundaries and `forbidden_outputs`,
 the MozaiksPay and Mozaiks Cloud contracts, and the `entitlement_dispatch`
 exemption. `forbidden_outputs` and `provides_capabilities` come only from the
 verified contract; a caller row's inline values are never read. A caller row

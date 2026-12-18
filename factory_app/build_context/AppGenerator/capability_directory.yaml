@@ -6,14 +6,14 @@ description: >
   from build_context/packs descriptors or explicit user intent.
 global_rules:
   - Recommend packs only for capability intent present in the product brief or upstream plan.
-  - Do not force a provider when the user names a different provider.
+  - "Do not force a provider when the user names a different provider, except for payments: MozaiksPay is the only payment provider. When the user names another payment processor, keep MozaiksPay and say truthfully that it is the built-in, supported payment path."
   - If a recommended pack is selected, use app-owned facade modules and thin service clients.
   - Runtime primitives such as auth, account profile, subscriptions, entitlement gates, token usage measurement, and token wallet accounting are platform-provided; generated app modules wire product-specific SaaS behavior on top of them.
 app_agnostic_rules:
   - Default managed adapters must remain replaceable and must not become runtime requirements.
   - A selected managed adapter must cross runtime state changes through provider-neutral commands, events, or configured records.
   - Generated app pages must call app-owned facade modules; they must not call hosted product internals or payment provider SDKs directly.
-  - Any default managed adapter must declare an external_adapter replacement path so user-selected providers can satisfy the same app-facing contract.
+  - Any default managed adapter except MozaiksPay must declare an external_adapter replacement path so user-selected providers can satisfy the same app-facing contract. MozaiksPay has no payment-provider replacement; generated apps never contain another payment provider's client, adapter, webhook, SDK or credentials.
 capabilities:
   - id: outcome_feedback
     label: Workflow Outcome Feedback
@@ -37,7 +37,8 @@ capabilities:
       role: default_managed_adapter
       app_facing_facades:
         - billing_portal
-      replacement_kind: external_adapter
+      # MozaiksPay is the only payment provider: no external payment adapter replaces it.
+      replacement_kind: none
       runtime_effect_boundary: BillingFulfillmentCommand
       runtime_read_boundary: EntitlementPort
       canonical_runtime_state:
@@ -68,13 +69,6 @@ capabilities:
       - Do not generate custom token metering or balance storage; read measured runtime usage from /api/me/usage or /api/admin/usage and use the OSS token wallet ledger for balances.
       - Canonical subscription assembly writes app/config/subscriptions.yaml when the approved SaaS contract needs plan quotas, usage limits, token_wallets, or token_allowances; do not plan a model-authored copy.
       - Pages must bind through app-owned facade modules, not directly to the hosted MozaiksPay API or any external billing endpoint.
-    alternatives:
-      - id: custom_payments_provider
-        capability_kind: external_adapter
-        use_when: User brings a custom payment processor, wallet rail, or billing service outside the first-class subscription assignment providers.
-        generator_notes:
-          - Generate strict app-owned facade contracts and adapter stubs only.
-          - Keep provider-specific mechanics under app/services/adapters/payments/.
 
   - id: mozaiks_cloud
     label: Mozaiks Cloud Deployment and Domain Management
@@ -234,7 +228,7 @@ capabilities:
       - App sells products, digital goods, merch, tickets, bookings, or one-time purchasable items.
       - App needs a product catalog, storefront, cart, checkout request flow, order history, or inventory tracking.
       - Product spec mentions ecommerce, e-commerce, online store, shop, storefront, cart, checkout, orders, or inventory.
-      - App needs a generated commerce module that can pair with a managed payment capability or a bring-your-own payment adapter.
+      - App needs a generated commerce module whose checkout is paid through MozaiksPay.
     selection_aliases:
       - commerce
       - commerce_pack
@@ -252,7 +246,7 @@ capabilities:
       - Select commerce_pack when the generated app needs product selling, cart, checkout request, orders, or inventory.
       - The commerce module owns catalog, cart, checkout request, order, and fulfillment state.
       - Use the generated module templates from build_context/commerce; do not invent modules/ecommerce, modules/shop, modules/marketplace, managed payment provider modules, or provider-specific payment modules.
-      - Payment processor mechanics remain outside commerce. Pair with a selected managed payment pack for the default managed checkout path, or create an app-owned services/adapters/payments integration only when the user explicitly brings a provider.
+      - Every commerce checkout is paid through MozaiksPay, the only payment provider Mozaiks apps use. Never create a services/adapters/payments integration or another payment provider's client, webhook or SDK, even when the user names another processor or brings a key.
       - Use commerce as a single-merchant pack. Do not add seller onboarding, seller payouts, commissions, disputes, or multi-vendor dashboards unless a future commerce_marketplace overlay pack is selected.
       - Product detail routes that require route-param API binding or post-payment confirmation routes that poll provider state should use custom_route_bundle until declarative page schemas support those runtime needs.
     capabilities_provided:

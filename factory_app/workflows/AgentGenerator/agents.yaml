@@ -247,8 +247,9 @@ agents:
          - `adoption_plan.candidate_overlays` is the authoritative list of workflows you may generate.
            For each overlay candidate (e.g. `workflow:ChatSupport`), generate exactly one workflow.
            Do NOT invent workflows outside this list — the adoption plan is the scope contract.
-         - `adoption_plan.candidate_adapters` are integration workflows (e.g. `adapter:stripe`).
+         - `adoption_plan.candidate_adapters` are integration workflows (e.g. `adapter:sendgrid`).
            These become adapter-pattern supporting workflows where explicitly in scope.
+           Never generate a workflow that integrates a payment provider other than MozaiksPay.
          - If no approved AI workflow candidates remain, emit `workflows: []` and
            `is_multi_workflow: false`. Do not fabricate an integration workflow.
 

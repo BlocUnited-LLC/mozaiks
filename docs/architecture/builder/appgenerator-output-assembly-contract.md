@@ -1459,12 +1459,26 @@ binding to provider internals, facade handlers accepting synthetic payload
 wrappers, missing app-level service packages, invalid companion manifests, or
 template files that cannot be imported by the runtime loader.
 
-When `config/integrations.yaml` declares a managed setup lane, the same scanner
-also rejects raw payment-provider env handles, provider webhook/checkout routes,
-and direct provider SDK mechanics anywhere in the generated bundle. Managed
-setup is a contract boundary: provider callbacks and processor mechanics stay
-with the managed/hosted product, while the generated app uses the managed
-capability client and app-owned facade.
+The same scanner rejects every payment provider other than MozaiksPay, in
+every generated bundle and for managed and bring-your-own-key connectors
+alike. The primary rule is declared: each `config/integrations.yaml`
+requirement carries a valid `category` (otherwise `INTEGRATION_CATEGORY_REQUIRED`,
+which `record_integration_need` and assembly also refuse), a `payments`
+requirement must name provider `mozaikspay`, and nothing may live under
+`services/adapters/payments/`. A requirement declared for another purpose is
+never rejected on its name. The backstop catalog
+`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`
+(declared in that context's `assets[]`) lists precise identifiers of other
+processors. Strong evidence is rejected everywhere: SDK packages in
+`requirements*.txt` or `package.json`, Python or JS imports, env handles,
+webhook signature headers, SDK calls and API hosts. A processor-named
+`services/integrations` client, `services/adapters` file or webhook route
+counts only with that evidence or a payments-declared integration naming the
+processor; module directories are never matched by name. Hand-written code that calls an unlisted payment host without declaring it
+cannot be fully detected statically; enforcement is the declared contract, the
+generator prompts and this backstop together.
+Provider callbacks and processor mechanics stay with the hosted MozaiksPay
+product, while the generated app uses the MozaiksPay client and app-owned facade.
 
 ### Route/component registration drift
 

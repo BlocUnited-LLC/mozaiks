@@ -32,6 +32,11 @@ from .schemas import (
 )
 
 
+# Every commerce checkout is paid through MozaiksPay. Buyers never choose the
+# payment provider, and record_checkout_result refuses results from any other.
+CHECKOUT_PROVIDER = "mozaikspay"
+
+
 def _clean_text(value: Any, *, max_length: int, default: str = "") -> str:
     text = str(value or default).strip()
     return text[:max_length]
@@ -356,7 +361,6 @@ class CommerceService:
         self,
         ctx,
         *,
-        payment_provider: str = "mozaikspay",
         success_url: str = "",
         cancel_url: str = "",
     ) -> dict[str, Any]:
@@ -375,7 +379,7 @@ class CommerceService:
         now = timestamp_now()
         order_id = str(uuid4())
         checkout_id = str(uuid4())
-        provider = _clean_text(payment_provider, max_length=80, default="mozaikspay") or "mozaikspay"
+        provider = CHECKOUT_PROVIDER
         currency = normalize_currency(cart.get("currency"))
         total_amount = int(cart.get("subtotal_amount") or 0)
         order = {
@@ -448,6 +452,8 @@ class CommerceService:
             )
         except ValueError as exc:
             return {"success": False, "error": str(exc), "order": None}
+        if provider and provider != CHECKOUT_PROVIDER:
+            return {"success": False, "error": "unsupported checkout provider", "order": None}
 
         existing_by_reference = await self.orders.find_by_provider_reference(
             ctx, provider_reference=provider_reference
@@ -479,7 +485,7 @@ class CommerceService:
         payment = dict(order.get("payment") or {})
         payment.update(
             {
-                "provider": _clean_text(provider, max_length=80) or payment.get("provider"),
+                "provider": CHECKOUT_PROVIDER,
                 "status": result_status,
                 "provider_reference": _clean_text(provider_reference, max_length=160) or payment.get("provider_reference"),
                 "updated_at": now,
