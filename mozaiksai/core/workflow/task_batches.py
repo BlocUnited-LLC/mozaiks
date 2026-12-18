@@ -754,24 +754,12 @@ def _restore_batch_for_recovery(
     tasks = {str(item["task_id"]): item for item in task_items}
     if set(completed_ids) & set(failed) or set(completed_ids) | set(failed) != set(tasks):
         raise ValueError("original execution evidence does not cover the complete task inventory")
-    completed = {}
     for task_id, record in failed.items():
         if task_id not in tasks or record.get("worker_agent") != str(tasks[task_id].get(batch.worker.agent_field) or ""):
             raise ValueError(f"original failed task ownership is invalid for {task_id}")
         if record.get("failure_kind") == "dependency_blocked" and record.get("attempts") != 0:
             raise ValueError(f"blocked task {task_id} has inconsistent execution evidence")
-    for task_id in completed_ids:
-        output = previous.get(task_id)
-        if not isinstance(output, dict) or (meta.get("accepted_output_digests") or {}).get(task_id) != task_evidence_digest(output):
-            raise ValueError(f"accepted output evidence is missing or changed for {task_id}")
-        if output.get("_task_id") != task_id:
-            raise ValueError(f"accepted output identity is invalid for {task_id}")
-        _reject_task_output_identity_drift(tasks[task_id], output)
-        _validate_task_output_ownership(batch, tasks[task_id], output)
-        _validate_exclusive_task_paths(tasks[task_id], output, task_items)
-        if any(dep not in completed_ids for dep in _task_dependencies(tasks[task_id], batch.execution.dependency_field)):
-            raise ValueError(f"accepted task {task_id} has an unaccepted prerequisite")
-        completed[task_id] = copy.deepcopy(output)
+    completed = _verified_task_outputs(batch, task_items, previous)
     roots = set(request.root_task_ids)
     if len(roots) != len(request.root_task_ids):
         raise ValueError("duplicate recovery roots")
@@ -803,6 +791,99 @@ def _restore_batch_for_recovery(
             break
         resumed = expanded
     return completed, failed, meta, resumed
+
+
+def _verified_task_outputs(
+    batch: TaskBatchSpec, task_items: list[dict[str, Any]], previous: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    meta = previous["_meta"]
+    completed_ids = meta.get("completed_tasks") or []
+    tasks = {item["task_id"]: item for item in task_items}
+    completed = {}
+    for task_id in completed_ids:
+        output = previous.get(task_id)
+        if not isinstance(output, dict) or (meta.get("accepted_output_digests") or {}).get(task_id) != task_evidence_digest(output):
+            raise ValueError(f"accepted output evidence is missing or changed for {task_id}")
+        if output.get("_task_id") != task_id:
+            raise ValueError(f"accepted output identity is invalid for {task_id}")
+        _reject_task_output_identity_drift(tasks[task_id], output)
+        _validate_task_output_ownership(batch, tasks[task_id], output)
+        _validate_exclusive_task_paths(tasks[task_id], output, task_items)
+        if any(dep not in completed_ids for dep in _task_dependencies(tasks[task_id], batch.execution.dependency_field)):
+            raise ValueError(f"accepted task {task_id} has an unaccepted prerequisite")
+        completed[task_id] = copy.deepcopy(output)
+    return completed
+
+
+async def complete_interrupted_task(
+    *, workflow_name: str, batch: TaskBatchSpec, context: dict[str, Any],
+    chat_id: str, app_id: str, user_id: str, channel_id: str, task_id: str,
+    submission: dict[str, Any], policy: ContextAuthorityPolicy,
+) -> dict[str, Any]:
+    """Admit a local replacement for the sole outstanding first attempt. Never retry it."""
+    from .outputs.runtime_validation import validate_agent_structured_output
+
+    previous = context[batch.result.context_key]
+    meta = copy.deepcopy(previous["_meta"])
+    tasks = _normalize_task_items(resolve_path_value(context, batch.source.path))
+    by_id = {item["task_id"]: item for item in tasks}
+    completed_ids = meta["completed_tasks"]
+    attempts = meta["task_attempts"]
+    if (
+        not batch.recovery or not channel_id or not task_id or task_id not in by_id
+        or not batch.result.require_owned_paths or len(by_id) != len(tasks)
+        or meta.get("evidence_version") != 1 or meta.get("batch_id") != batch.id
+        or meta.get("parent_channel_id") != channel_id or meta.get("result_context_key") != batch.result.context_key
+        or context.get(batch.result.status_key) != "running" or meta.get("status") != "running"
+        or meta.get("task_count") != len(tasks) or len(completed_ids) != len(tasks) - 1
+        or set(completed_ids) != set(by_id) - {task_id} or set(previous) != {*completed_ids, "_meta"}
+        or set(meta["accepted_output_digests"]) != set(completed_ids) or meta.get("failed_tasks") != []
+        or meta.get("pending_tasks") != [task_id] or meta.get("recovery_request_ids") != []
+        or meta.get("recovery_attempted_tasks") != [] or meta.get("failure_history") != {}
+        or meta.get("in_flight") != {task_id: {"attempt": 1, "request_id": None}}
+        or type(meta["in_flight"][task_id]["attempt"]) is not int
+        or set(attempts) != set(by_id) or attempts[task_id] != 1
+        or any(type(n) is not int or not 1 <= n <= batch.execution.retry_limit + 1 for n in attempts.values())
+    ):
+        raise ValueError("expected one interrupted final task and an otherwise accepted batch")
+    if (
+        meta["task_inventory_digest"] != task_inventory_digest(tasks)
+        or meta["input_digests"] != {k: task_evidence_digest(context.get(k)) for k in batch.recovery.input_keys}
+        or meta["input_fingerprint"] != _batch_input_fingerprint(
+            workflow_name=workflow_name, batch=batch, context_variables=context, task_items=tasks,
+            chat_id=chat_id, app_id=app_id, parent_channel_id=channel_id,
+        )
+    ):
+        raise ValueError("interrupted task inventory, contract or input changed")
+    _validate_batch_owned_paths(batch, tasks)
+    completed = _verified_task_outputs(batch, tasks, previous)
+    task = by_id[task_id]
+    if not set(_task_dependencies(task, batch.execution.dependency_field)) <= set(completed):
+        raise ValueError("missing accepted prerequisite")
+    agent_name = task[batch.worker.agent_field]
+    validation = validate_agent_structured_output(
+        agent_name=agent_name, reply=submission,
+        structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+    )
+    if validation is None or not validation.validation_passed or validation.structured_data is None:
+        raise ValueError("replacement must satisfy the assigned worker's structured output")
+    output = await _run_one_task(
+        workflow_name=workflow_name, batch=batch, task=task, all_task_items=tasks,
+        base_context=context, completed_task_outputs=completed, current_batch_outputs=previous,
+        agents={}, chat_id=chat_id, app_id=app_id, user_id=user_id, semaphore=asyncio.Semaphore(1),
+        fresh_agents_per_task=False, agents_factory=None, context_authority_policy=policy,
+        operator_output=validation.structured_data,
+    )
+    completed[task_id] = output
+    meta["operator_resolution"] = {
+        "task_id": task_id, "interrupted": meta["in_flight"].pop(task_id),
+        "previous_outcome": "unknown", "submission_digest": task_evidence_digest(submission),
+    }
+    meta["pending_tasks"] = []
+    meta["accepted_output_digests"][task_id] = task_evidence_digest(output)
+    return _build_batch_outputs(
+        batch=batch, completed=completed, failed={}, task_count=len(tasks), status="completed", metadata=meta,
+    )
 
 
 async def _execute_one_batch(
@@ -1199,6 +1280,7 @@ async def _run_one_task(
     prior_failure: dict[str, Any] | None = None,
     recovery_episode: bool = False,
     owned_http_clients: list[Any] | None = None,
+    operator_output: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     agent_name = str(task.get(batch.worker.agent_field) or "").strip()
     prompt = str(task.get(batch.worker.prompt_field) or "").strip()
@@ -1269,7 +1351,13 @@ async def _run_one_task(
         ):
             retained_service_module = module_id
 
-    if fresh_agents_per_task:
+    if operator_output is not None:
+        # Only the trusted offline recovery entry point supplies this argument.
+        # A missing or rejected submission must never fall through to an agent.
+        if agents or agents_factory or fresh_agents_per_task or before_attempt or prior_failure:
+            raise ValueError("offline recovery cannot dispatch workers")
+        agent = None
+    elif fresh_agents_per_task:
         if agents_factory is None:
             from .agents import create_agents
 
@@ -1295,11 +1383,13 @@ async def _run_one_task(
     else:
         agent = agents.get(agent_name)
 
-    if agent is None:
+    if agent is None and operator_output is None:
         raise ValueError(f"task {task.get('task_id')!r} references unknown agent {agent_name!r}")
     if getattr(agent, "_mozaiks_tool_outcome", None) is not None:
         raise ValueError(f"task agent {agent_name!r} declares a network-only tool outcome; use the task-batch failure policy")
-    code_owned_output = _code_owned_task_output(task, task_context, workflow_name=workflow_name)
+    code_owned_output = operator_output if operator_output is not None else _code_owned_task_output(
+        task, task_context, workflow_name=workflow_name,
+    )
     source_candidate = None
     source_offer = None
     run_source_choice = None
@@ -1406,7 +1496,7 @@ async def _run_one_task(
             )
 
             scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
-        stop_at = min(attempts, spent + 1) if prior_failure else attempts
+        stop_at = min(attempts, spent + 1) if prior_failure or operator_output is not None else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
             read_repair = retained_read_repair(
@@ -1446,15 +1536,12 @@ async def _run_one_task(
             if before_attempt:
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:
-                # Every owned path is rendered from the contract: there is nothing for the
-                # worker to author, so the task completes without an AG2 turn.
-                logger.info(
-                    "TASK_CODE_OWNED: task=%s agent=%s skipped; owned paths are rendered from verified contracts",
-                    task.get("task_id"), agent_name,
-                )
+                # Both paths use normal file admission below without a worker turn.
+                source = "operator_supplied" if operator_output is not None else "code_owned"
+                logger.info("TASK_LOCAL_OUTPUT: task=%s agent=%s source=%s", task.get("task_id"), agent_name, source)
                 runner_result = AG2TaskBatchRunnerResult(
                     status=RunStatus.COMPLETED, output=copy.deepcopy(code_owned_output),
-                    task_id=str(task["task_id"]), lifecycle_status="code_owned",
+                    task_id=str(task["task_id"]), lifecycle_status=source,
                 )
             else:
                 request = AG2TaskBatchRunnerRequest(

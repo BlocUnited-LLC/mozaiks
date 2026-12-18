@@ -808,7 +808,7 @@ the same AG2 batch, within the original four-call ceiling. Dependencies continue
 to drain when a prerequisite fails. Successful outputs and original failure
 history remain authoritative; assembly writes a separate summary. Eligible
 prerequisites and blocked descendants resume without replaying successful tasks.
-Missing evidence, stale inputs, and uncertain interrupted attempts remain blocked.
+Missing evidence, stale inputs, and uncertain interrupted attempts block automatic dispatch.
 See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 
 AppPlanAgent clears stale plan/task state before validating a replacement.
@@ -2206,6 +2206,39 @@ action contracts require repair by their owner, and failed saves remain visible
 with a retry action. These are generation instructions, not proof that emitted
 code complies: browser/runtime acceptance must verify the actual controls,
 failure recovery, and persistence behavior without weakening the approved scope.
+
+## Interrupted final service task
+
+If the process stops after dispatch but before receiving a usable result, the
+provider may already have charged for that attempt. Studio pauses the parent
+turn with `TASK_BATCH_RECOVERY_REQUIRED`. Reopening the chat cannot authorize
+another attempt. Keep the original usage reservation until separately reconciled.
+
+For a local genesis build, an operator with access to the Studio database can
+provide a replacement when the only remaining task is a first-attempt
+`business_services` task. Stop the Studio worker and use the original checkout,
+Factory workflow root and Mongo configuration. Preserve a database snapshot.
+Review the source in the local `ServiceOutput` JSON file before admitting it.
+Only the interrupted task's declared Python files are eligible. Never use
+an untrusted submission or expose this command as a web endpoint.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --task-id <task-id> --submission <service-output.json>
+```
+
+The default operation validates the replacement and prints an approval digest
+without advancing the channel. Inspect the preserved tasks, file list, next
+agent and build identity. To commit, repeat the same command with
+`--approve <digest>`. Both operations acquire the distributed chat lease,
+hydrate the active AG2 channel, and check the owner, active build, plan,
+inventory, dependency graph, contract fingerprint and accepted file hashes.
+An approval binds one checkpoint and one normalized result.
+
+One AG2 packet records the operator-supplied output and advances the original
+turn to the declared successor. The original attempt count and unknown outcome
+are retained. A second submission is rejected. No provider client is started.
+Subsequent Studio continuation may call downstream agents. The completed
+batch still requires normal assembly, validation and app acceptance.
 
 
 

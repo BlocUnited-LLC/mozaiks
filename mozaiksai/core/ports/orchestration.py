@@ -110,6 +110,8 @@ class RunResult:
     # Token / cost accounting.
     usage: dict[str, Any] | None = None
     error: str | None = None
+    # A coded pause reports a blocked workflow rather than a request for input.
+    error_code: str | None = None
 
 
 # ---------------------------------------------------------------------------
