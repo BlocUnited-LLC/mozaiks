@@ -2164,3 +2164,13 @@ def test_mutation_missing_api_endpoint_module_caught_early() -> None:
     )
     errors = scan_generated_bundle(bundle)
     assert any("module 'ghost_module' which is not declared" in e for e in errors)
+
+
+def test_payment_provider_id_cannot_replace_connector_service():
+    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (
+        _scan_payment_provider_leaks,
+    )
+
+    wrong_key = _MOZAIKSPAY_REQUIREMENT.replace("service: mozaikspay", "service: mozaiks_pay")
+    errors = _scan_payment_provider_leaks({"config/integrations.yaml": wrong_key})
+    assert any("must use service 'mozaikspay'" in error for error in errors)

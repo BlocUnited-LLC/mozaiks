@@ -328,12 +328,12 @@ def _unsupported_payment(need: dict[str, Any]) -> bool:
         return False
     service = normalize_service(need.get("service") or need.get("name"))
     allowed = {"mozaikspay", "mozaiks_pay"}
-    return service not in allowed or normalize_service(need.get("provider") or service) not in allowed
+    return service != "mozaikspay" or normalize_service(need.get("provider") or service) not in allowed
 
 
 def _check_payment_provider(need: dict[str, Any]) -> None:
     if _unsupported_payment(need):
-        raise ValueError("Payments integrations must use MozaiksPay.")
+        raise ValueError("Payments integrations must use MozaiksPay with service 'mozaikspay'.")
 
 
 def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -484,7 +484,7 @@ async def record_integration_need(
     )
     if any(_unsupported_payment(need) for need in needs if isinstance(need, dict)):
         return {"status": "rejected", "error_code": "UNSUPPORTED_PAYMENT_PROVIDER",
-                "error": "Payments integrations must use MozaiksPay."}
+                "error": "Payments integrations must use MozaiksPay with service 'mozaikspay'."}
     deduped = dedupe_integration_needs(needs)
     _context_set(context_variables, "integration_needs", deduped)
     return {"status": "recorded", "integration_needs": deduped}

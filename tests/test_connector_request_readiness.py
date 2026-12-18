@@ -431,3 +431,20 @@ async def test_payment_provider_checked_before_record_merge_or_prompt(monkeypatc
             {"service": "mozaikspay", "category": "payments"},
             {"service": "mozaikspay", "category": "payments", "provider": "other"},
         ])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_pack", [False, True])
+async def test_provider_id_cannot_create_a_second_connector(with_pack):
+    import yaml
+
+    pack_path = REPO_ROOT / "factory_app/build_context/mozaikspay/context.yaml"
+    pack = yaml.safe_load(pack_path.read_text(encoding="utf-8"))["pack"]
+    context = _Context({"app_build_plan": {"capability_packs": [pack] if with_pack else []}})
+    result = await connector_request.record_integration_need(
+        service="mozaiks_pay", provider="mozaiks_pay", category="payments", context_variables=context,
+    )
+    assert result["status"] == "rejected"
+    assert not context.get("integration_needs")
+    needs = connector_request.collect_integration_needs(context)
+    assert [(n["service"], n["provider"]) for n in needs] == ([("mozaikspay", "mozaiks_pay")] if with_pack else [])

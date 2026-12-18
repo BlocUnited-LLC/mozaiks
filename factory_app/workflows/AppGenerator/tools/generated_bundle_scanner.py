@@ -762,7 +762,7 @@ def _load_payment_backstop(path: Path) -> _PaymentBackstop:
     hosts = []
     for host in sorted(values["api_hosts"]):
         domain = host.lstrip(".")
-        hosts.append(f"(?:[a-z0-9-]+\.)*{re.escape(domain)}" if host.startswith(".") else re.escape(host))
+        hosts.append(rf"(?:[a-z0-9-]+\.)*{re.escape(domain)}" if host.startswith(".") else re.escape(host))
     route_names = _alternation({name for item in values["ids"] for name in (item.lower(), item.lower().replace("_", "-"))})
     env_prefixes = _alternation(values["env_prefixes"])
     headers = _alternation(values["signature_headers"])
@@ -842,6 +842,10 @@ def _payment_requirement_errors(requirements: list[dict[str, Any]], backstop: _P
             _normalized_identifier(requirement.get(key)) for key in ("integration_id", "service", "provider")
         } - {""}
         provider = _normalized_identifier(requirement.get("provider") or requirement.get("service"))
+        if requirement.get("service") != "mozaikspay":
+            errors.append(
+                f"config/integrations.yaml: payments requirement {label!r} must use service 'mozaikspay'."
+            )
         if provider not in backstop.allowed_ids or identifiers & backstop.ids:
             errors.append(
                 f"config/integrations.yaml: requirement {label!r} is declared for payments with a provider "
