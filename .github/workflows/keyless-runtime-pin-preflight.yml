@@ -1,0 +1,66 @@
+name: Keyless runtime pin preflight
+on:
+  push:
+    branches: [ci/keyless-runtime-pin-5bc4f95b]
+    paths: [.github/workflows/keyless-runtime-pin-preflight.yml]
+permissions: {}
+concurrency:
+  group: keyless-runtime-pin-preflight
+  cancel-in-progress: false
+jobs:
+  public-runtime-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOURCE_REVISION: 5bc4f95ba125daf2f3990b5bbebe19656a6453c9
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHON_DOTENV_DISABLED: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - name: Fetch the reviewed harness and immutable public source anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$GITHUB_REPOSITORY" == BlocUnited-LLC/mozaiks ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          root="$(mktemp -d "$RUNNER_TEMP/mozaiks-keyless.XXXXXXXX")"
+          echo "PREFLIGHT_ROOT=$root" >> "$GITHUB_ENV"
+          for entry in harness source; do
+            git init --quiet "$root/$entry"
+            git -C "$root/$entry" remote add origin https://github.com/BlocUnited-LLC/mozaiks.git
+          done
+          git -C "$root/harness" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$root/harness" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$root/harness" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git -C "$root/source" fetch --quiet --depth=1 origin "$SOURCE_REVISION"
+          git -C "$root/source" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$root/source" rev-parse HEAD)" == "$SOURCE_REVISION" ]]
+          python3 -c 'import sys; assert sys.version_info >= (3,11)'
+          python3 "$root/harness/scripts/ci/keyless_runtime_pin_preflight.py" init --root "$root"
+      - name: Install only the pinned source and its declared test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$PREFLIGHT_ROOT/venv"
+          "$PREFLIGHT_ROOT/venv/bin/python" -m pip install -e "$PREFLIGHT_ROOT/source[dev]"
+      - name: Build and verify the immutable source-labelled preview image
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PREFLIGHT_ROOT/venv/bin/python" "$PREFLIGHT_ROOT/harness/scripts/ci/keyless_runtime_pin_preflight.py" preview --root "$PREFLIGHT_ROOT"
+      - name: Boot the existing generated fixture with the exact public archive pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PREFLIGHT_ROOT/venv/bin/python" "$PREFLIGHT_ROOT/harness/scripts/ci/keyless_runtime_pin_preflight.py" smoke --root "$PREFLIGHT_ROOT"
+      - name: Remove only registered owned resources and verify absence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${PREFLIGHT_ROOT:-}" ]]; then
+            echo '{"cleanup":"no_resources_registered"}'
+            exit 0
+          fi
+          python3 "$PREFLIGHT_ROOT/harness/scripts/ci/keyless_runtime_pin_preflight.py" cleanup --root "$PREFLIGHT_ROOT"
