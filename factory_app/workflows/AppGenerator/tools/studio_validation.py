@@ -1,5 +1,6 @@
 """AppGenerator's auto-tool. Feed trusted build and UI evidence into the same repair policy."""
 
+import asyncio
 import os
 from typing import Any
 
@@ -8,6 +9,7 @@ from factory_app.workflows.AppGenerator.tools import app_validation as gate
 from factory_app.workflows.AppGenerator.tools.build_diagnostics import build_failure_diagnostics
 from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
 
 
 def browser_checks_enabled() -> bool:
@@ -46,7 +48,10 @@ async def verified_bundle_assets(context: Any, files: dict[str, str]) -> dict[st
     return assets
 
 
-async def _observe_ui(context: Any, files: dict[str, str], image: str | None, digest: str | None) -> dict[str, Any]:
+async def _observe_ui(
+    context: Any, files: dict[str, str], image: str | None, acceptance: dict[str, Any],
+) -> dict[str, Any]:
+    digest = acceptance.get("snapshot_digest")
     if image and _matches_snapshot(context, digest):
         try:
             from factory_app.workflows.AppGenerator.tools.browser_validation import (
@@ -54,7 +59,21 @@ async def _observe_ui(context: Any, files: dict[str, str], image: str | None, di
             )
 
             assets = await verified_bundle_assets(context, files)
-            observation = await check_generated_ui(files={**files, **assets}, image_id=image, context_variables=context)
+            bundle: dict[str, str | bytes] = {**files, **assets}
+            observation = await check_generated_ui(files=bundle, image_id=image, context_variables=context)
+            if (observation["status"] in {"passed", "not_applicable"}
+                    and APP_JOURNEY_CATALOG_PATH in bundle and _matches_snapshot(context, digest)):
+                try:
+                    from factory_app.workflows.AppGenerator.tools.journey_validation import (
+                        observe_journeys,
+                    )
+
+                    # Bound the complete cold run including preview startup. Advisory
+                    # instrumentation must never turn a passing gate into a repair.
+                    async with asyncio.timeout(900):
+                        observation["journeys"] = await observe_journeys(bundle, image, context, acceptance)
+                except Exception:
+                    observation["journeys"] = {"status": "unverified"}
             if _matches_snapshot(context, digest):
                 return {**observation, "snapshot_digest": digest, "image_id": image}
         except Exception:
@@ -77,7 +96,7 @@ async def verify_export_snapshot(context: Any, files: dict[str, str], acceptance
         or receipt.get("snapshot_digest") == digest
     ):
         return
-    validation["generated_ui_browser"] = await _observe_ui(context, files, validation.get("sandbox_image_id"), digest)
+    validation["generated_ui_browser"] = await _observe_ui(context, files, validation.get("sandbox_image_id"), acceptance)
     gate._persist_validation_context(context_variables=context, result=validation)
 
 
@@ -99,7 +118,7 @@ async def finish_studio_validation(result: dict[str, Any], context: Any) -> dict
         gate._context_set(context, "integration_tests_passed", False)
         gate._context_set(context, "app_validation_status", "pending")
         image = validation.get("sandbox_image_id")
-        browser = await _observe_ui(context, files, image, digest)
+        browser = await _observe_ui(context, files, image, acceptance)
         validation["generated_ui_browser"] = browser
         if browser["status"] in {"passed", "not_applicable"}:
             gate._persist_validation_context(context_variables=context, result=validation)

@@ -1,0 +1,259 @@
+"""Factory validation collects its own evidence, never trusts input traces and never skips a check."""
+
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from factory_app.workflows.AppGenerator.tools import journey_validation as validation
+from factory_app.workflows.AppGenerator.tools import studio_validation as studio
+from mozaiksai.core.app_context import JourneyActionCoverage
+from mozaiksai.core.app_context.journeys import journey_page_bindings
+from tests.test_form_journey_impact import CREATE, MANIFEST, PAGE, UPDATE
+from tests.test_journey_impact_report import catalog, index, journey
+
+IMAGE = "sha256:" + "f" * 64
+MODULE = "modules/task_registry/module.yaml"
+TASKS = "ui/pages/tasks.yaml"
+CATALOG = "config/journeys.json"
+FILES = {MODULE: MANIFEST, TASKS: PAGE, "app.json": '{"authRequired":false,"appId":"demo"}'}
+NODE = journey_page_bindings(index(FILES))["/tasks"]
+GOALS = catalog(*(journey(key, NODE).model_copy(update={"start_route": "/tasks"}) for key in ("alpha", "beta")))
+FILES[CATALOG] = GOALS.to_document()
+EDIT = {**FILES, TASKS: PAGE.replace("Add task", "Create")}
+IDS = ["alpha", "beta"]
+
+
+class Context(dict):
+    set = dict.__setitem__
+
+
+def _context(files, *, build="next", owner="owner"):
+    return Context(
+        app_id="factory", user_id=owner, generated_files=files.copy(),
+        run_build_binding={
+            "target_app_id": "demo", "build_id": build, "build_registry_id": "registry",
+            "phase": "genesis" if build == "original" else "refinement",
+        },
+        revision_source_artifact_version_id="av_selected" if build != "original" else None,
+    )
+
+
+@pytest.fixture
+def host(monkeypatch):
+    validation._observed.clear()
+    monkeypatch.setenv("MOZAIKS_APP_BROWSER_CHECKS", "1")
+    gate = AsyncMock(return_value={"status": "passed", "checks": 1})
+    monkeypatch.setattr(browser, "check_generated_ui", gate)
+    record = SimpleNamespace(
+        id="av_selected", canonical_inputs_version={}, commit_metadata=SimpleNamespace(metadata={"build_id": "original"}),
+    )
+    source = AsyncMock(return_value=(record, FILES))
+    monkeypatch.setattr(validation, "read_revision_source", source)
+    checks = {key: AsyncMock() for key in IDS}
+    installed = Mock(return_value=[SimpleNamespace(load=lambda: checks)])
+    monkeypatch.setattr(validation, "entry_points", installed)
+    sessions, closed = [], []
+
+    @asynccontextmanager
+    async def preview(data, image, context):
+        session = len(sessions)
+        sessions.append((data, image))
+        try:
+            yield session
+        finally:
+            closed.append(session)
+
+    @asynccontextmanager
+    async def instance(session):
+        yield session
+
+    async def run(session, check, digest, fields):
+        assert fields == {('new-task', 'title'), ('update', 'title')}
+        assert digest == validation.archive_digest(sessions[session][0])
+        if check is checks["alpha"]:
+            return (CREATE,), ("new-task",)
+        assert check is checks["beta"]
+        return (UPDATE,), ("update",)
+
+    monkeypatch.setattr(browser, "sealed_preview", preview)
+    monkeypatch.setattr(browser, "preview_browser", instance)
+    runner = AsyncMock(side_effect=run)
+    monkeypatch.setattr(validation, "_run_check", runner)
+    yield SimpleNamespace(
+        source=source, sessions=sessions, runner=runner, gate=gate, installed=installed, checks=checks, record=record,
+    )
+    validation._observed.clear()
+    assert closed == list(range(len(sessions)))
+
+
+async def _validate(context, image=IMAGE, *, integration=None):
+    result = {
+        "status": "success",
+        "app_bundle_acceptance_result": {
+            "passed": True, "snapshot_digest": studio.artifact_snapshot_digest(context, context["generated_files"]),
+            "workflow_integration": integration,
+        },
+        "app_validation_result": {"validation_status": "passed", "sandbox_image_id": image},
+    }
+    await studio.finish_studio_validation(result, context)
+    assert context["integration_tests_passed"] and context["app_validation_status"] == "passed"
+    receipt = context["app_validation_result"]["generated_ui_browser"]
+    assert receipt["status"] == "passed" and receipt["checks"] == 1
+    return receipt.get("journeys")
+
+
+@pytest.mark.asyncio
+async def test_studio_cold_collects_then_reuses_only_the_exact_accepted_baseline(host):
+    context = _context(EDIT)
+    context["baseline_coverage"] = {"independent": True}
+    result = await _validate(context)
+    host.installed.assert_called_once_with(group="mozaiks.factory.journey_checks", name=GOALS.catalog_sha256)
+    host.source.assert_awaited_once_with(context, "av_selected", include_binary=True, require_accepted=True)
+    assert result["baseline"]["source"] == "collected"
+    assert result["selection"]["journey_ids"] == ["alpha"]
+    assert result["passed"] == IDS
+    assert len(host.sessions) == 4
+    assert "Private task text" not in json.dumps(result)
+    coverage = JourneyActionCoverage.model_validate(result["coverage"])
+    assert coverage.matches(GOALS, result["archive_sha256"], result["selection"]["graph_digest"])
+    assert coverage.form_section_ids_by_journey == {"alpha": ("new-task",), "beta": ("update",)}
+    assert coverage.action_paths_by_journey == {"alpha": (CREATE,), "beta": (UPDATE,)}
+
+    other = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")}, build="other")
+    again = await _validate(other)
+    assert host.source.await_count == 2
+    assert again["baseline"]["source"] == "reused"
+    assert again["selection"]["journey_ids"] == ["beta"]
+    assert again["passed"] == IDS and len(host.sessions) == 6
+    shared = await _validate(_context({**FILES, TASKS: PAGE.replace("My tasks", "Team tasks")}))
+    assert shared["selection"]["journey_ids"] == IDS and len(host.sessions) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [None, "requirements.txt", ".env.example", "brand/logo.png", "ui/extra.txt"])
+async def test_export_scaffolding_does_not_hide_or_fabricate_app_changes(host, changed):
+    support = {"requirements.txt": "runtime==1", ".env.example": "VITE_APP_ID=demo", "brand/logo.png": b"logo"}
+    if changed == "ui/extra.txt":
+        # A skipped application file still makes the graph incomplete.
+        support[changed] = "unchanged"
+    host.source.return_value = (host.record, {**FILES, **support})
+    files = {**EDIT, **support}
+    if changed and changed != "ui/extra.txt":
+        files[changed] = b"new" if changed.endswith(".png") else "changed"
+    context = _context({key: value for key, value in files.items() if isinstance(value, str)})
+    result = await validation.observe_journeys(files, IMAGE, context, {})
+    assert result["selection"]["journey_ids"] == (IDS if changed else ["alpha"])
+    assert result["passed"] == IDS and "VITE_APP_ID" not in json.dumps(result)
+    if changed in {"requirements.txt", ".env.example", "brand/logo.png"}:
+        assert result["baseline"]["source"] == "support_changed" and len(host.sessions) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "build", "owner", "image", "source"])
+async def test_genesis_receipt_requires_fresh_owner_verified_source_and_same_identity(host, change):
+    first = await _validate(_context(FILES, build="original"))
+    assert first["selection"]["journey_ids"] == IDS
+    host.source.assert_not_awaited()
+    first["coverage"]["action_paths_by_journey"].clear()
+    if change == "build":
+        host.record.commit_metadata.metadata["build_id"] = "other"
+    if change == "source":
+        host.source.return_value = (host.record, {**FILES, TASKS: PAGE.replace("Add task", "New")})
+    second = await _validate(
+        _context(EDIT, owner="another" if change == "owner" else "owner"),
+        image="sha256:" + "d" * 64 if change == "image" else IMAGE,
+    )
+    assert second["baseline"]["source"] == ("reused" if change == "none" else "collected")
+    assert second["selection"]["journey_ids"] == ["alpha"]
+    assert len(host.sessions) == (4 if change == "none" else 6)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["ownership", "workflow", "catalog", "failed", "unverified"])
+async def test_unusable_accepted_evidence_keeps_all_journeys_and_runs_entire_candidate(host, problem):
+    if problem == "ownership":
+        host.source.side_effect = ValueError("secret")
+    elif problem == "workflow":
+        host.record.canonical_inputs_version["workflow_bundle"] = "av_workflow"
+    elif problem == "catalog":
+        host.source.return_value = (host.record, {**FILES, CATALOG: GOALS.to_document().replace("Ready", "Reset")})
+    else:
+        error = AssertionError if problem == "failed" else RuntimeError
+        host.runner.side_effect = [error("secret"), ((UPDATE,), ("update",)),
+                                   ((CREATE,), ("new-task",)), ((UPDATE,), ("update",))]
+    result = await _validate(_context(EDIT))
+    assert result["baseline"]["source"] in {"incomplete", "unavailable"}
+    assert result["selection"]["journey_ids"] == IDS and result["passed"] == IDS
+    assert "secret" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_failed_candidate_does_not_become_baseline_or_hide_unselected_failure(host):
+    host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
+                               ((CREATE,), ("new-task",)), AssertionError("secret")]
+    result = await _validate(_context(EDIT))
+    assert result["selection"]["journey_ids"] == ["alpha"]
+    assert result["failed"] == ["beta"] and result["status"] == "failed"
+    assert "coverage" not in result and "secret" not in json.dumps(result)
+    assert len(validation._observed) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("issue", ["partial", "absent", "ambiguous", "pinned", "mounted"])
+async def test_no_exact_host_suite_cannot_launch_any_executable_from_bundle(host, issue):
+    context = _context(EDIT)
+    integration = None
+    if issue == "mounted":
+        integration = {"metadata": {"source_artifact_version_id": "av_pinned"}}
+    elif issue == "partial":
+        host.checks.pop("alpha")
+    elif issue == "pinned":
+        context["workflow_bundle_artifact_version_id"] = "av_pinned"
+    else:
+        host.installed.return_value *= 0 if issue == "absent" else 2
+    result = await _validate(context, integration=integration)
+    assert result["status"] == "unavailable" and result["selection"]["journey_ids"] == IDS
+    assert not host.sessions
+
+
+@pytest.mark.asyncio
+async def test_browser_opt_out_and_unsettled_materialization_do_not_collect(host, monkeypatch):
+    monkeypatch.delenv("MOZAIKS_APP_BROWSER_CHECKS")
+    await studio.finish_studio_validation(
+        {"status": "success", "app_bundle_acceptance_result": {"passed": True}}, _context(EDIT),
+    )
+    monkeypatch.setenv("MOZAIKS_APP_BROWSER_CHECKS", "1")
+    await studio.finish_studio_validation({"app_bundle_acceptance_result": {"passed": False}}, _context(EDIT))
+    host.gate.assert_not_awaited()
+    host.installed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reuse_cannot_cross_an_accepted_record_boundary(host):
+    first = await _validate(_context(EDIT))
+    assert first["baseline"]["record_id"] == "av_selected"
+    host.record.id = "av_other"
+    other = _context(EDIT)
+    other["revision_source_artifact_version_id"] = "av_other"
+    second = await _validate(other)
+    assert second["baseline"]["source"] == "collected"
+    assert second["baseline"]["record_id"] == "av_other"
+    assert len(host.sessions) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exception", [TimeoutError, ImportError])
+async def test_advisory_failure_cannot_invalidate_required_checks(host, exception):
+    host.installed.side_effect = exception("private")
+    assert await _validate(_context(EDIT)) == {"status": "unverified"}
+    assert not host.sessions
+
+
+def test_form_field_names_must_resolve_unambiguously_including_nested_modals():
+    other = PAGE.replace("id: update", "id: new").replace("name: title\n          label", "name: task-title\n          label")
+    with pytest.raises(ValueError, match="Ambiguous Form"):
+        validation._form_fields({TASKS: other})

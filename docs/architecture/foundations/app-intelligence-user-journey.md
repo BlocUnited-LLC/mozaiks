@@ -264,6 +264,64 @@ the usual graph comparison. Missing, stale or ambiguous evidence cannot
 narrow the page recommendation. Always-run journeys remain included. The
 runner and promotion gates continue to require their normal validation.
 
+### Collect evidence during Factory validation
+
+With `MOZAIKS_APP_BROWSER_CHECKS=1`, AppGenerator checks the accepted
+materialization in a sealed local Docker preview. The existing payload check
+aborts submissions. It cannot establish that an action saved a record.
+After that check passes or has no applicable forms, Studio looks for a
+trusted Playwright suite for the exact public app catalog. The same path
+runs when export changes the validated snapshot.
+
+The host operator installs the suite in the Studio Python environment.
+Register one package entry point in the `mozaiks.factory.journey_checks`
+group. Set its name to the full lowercase `catalog.catalog_sha256` and
+its value to a Python mapping such as `project_qa.checks:CHECKS`.
+For example, in the **host test package** replace the placeholder below
+with the digest from `AppJourneyCatalog.from_document(...).catalog_sha256`.
+
+```toml
+[project.entry-points."mozaiks.factory.journey_checks"]
+"<catalog_sha256>" = "project_qa.checks:CHECKS"
+```
+
+The mapping must contain one async function per journey ID. A function
+receives a `JourneyProbe`. Use `probe.page` for the user flow and
+`probe.observer` for fixture setup and persistence checks. Navigate each
+within `probe.origin`. Use `await probe.field(section_id, field_name)`
+for **every** form inspected, even a read-only assertion. It resolves a
+visible field in the rendered form. Check the declared postcondition and
+return `True` only after it holds. A prose goal or a route cannot establish
+that postcondition. Keep tests independent of other journeys and keep
+executable test code outside generated artifacts.
+
+Each check gets a new sealed preview with fresh state. Factory records
+completed successful UI module requests without query strings. It excludes
+observer traffic. Every candidate runs the entire installed suite. See
+`app_validation_result.generated_ui_browser.journeys` for the advisory
+`selection`, actual `passed`, `failed` and `unverified` IDs and, for a
+complete pass, `coverage`. The nested status cannot grant promotion,
+skip a check or select a repair task.
+
+On refinement, Factory reads the pinned accepted record again with its
+owner and registry checks. A worker can reuse its own evidence for that
+record, build, sealed archive, image, graph and catalog. The artifact
+version in the comparison identifies the deterministic preview archive.
+The accepted record ID identifies the original stored build. Unchanged
+export scaffolding such as `requirements.txt` and `.env.example` is compared
+separately from indexed app source. Changes to these files or to a binary
+asset keep the full selection. Source scan warnings still apply. After a
+worker restart or cache eviction, Factory exercises the verified baseline
+again before comparing it to the candidate. It never loads observations
+from a bundle or a caller-provided validation result.
+
+The observer supports public bundles without separately mounted workflow
+artifacts. Limits are 16 journeys, 90 seconds inside each preview, 15
+minutes overall and 16 KiB per coverage record. A missing or ambiguous
+suite, an unsupported bundle, an incomplete baseline or a timeout leaves
+the full check set in place. If the advisory status is unavailable or
+unverified, treat the evidence as missing.
+
 ## Review And Promote
 
 Mozaiks stages edits as reviewable artifacts. The review surface should show:
