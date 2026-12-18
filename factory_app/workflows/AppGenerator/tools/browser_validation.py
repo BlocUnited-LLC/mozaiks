@@ -7,6 +7,8 @@ import json
 import re
 import secrets
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -138,7 +140,8 @@ async def _submit(browser: Any, form: _Form) -> str | None:
         await context.close()
 
 
-async def _observe(session_id: str, forms: list[_Form]) -> dict[str, Any]:
+@asynccontextmanager
+async def preview_browser(session_id: str) -> AsyncIterator[Any]:
     from playwright.async_api import async_playwright
 
     # Browser-only bridge to the offline container. No model, OIDC or general proxy.
@@ -151,15 +154,64 @@ async def _observe(session_id: str, forms: list[_Form]) -> dict[str, Any]:
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch(chromium_sandbox=True, **chromium_options(proxy, profile_home=home))
                 try:
-                    for count, form in enumerate(forms, 1):
-                        issue = await _submit(browser, form)
-                        if issue:
-                            return {"status": "failed", "checks": count, "file": form.file, "message": issue}
-                    return {"status": "passed", "checks": len(forms)}
+                    yield browser
                 finally:
                     await browser.close()
     finally:
         await channel.close()
+
+
+async def _observe(session_id: str, forms: list[_Form]) -> dict[str, Any]:
+    async with preview_browser(session_id) as browser:
+        for count, form in enumerate(forms, 1):
+            issue = await _submit(browser, form)
+            if issue:
+                return {"status": "failed", "checks": count, "file": form.file, "message": issue}
+        return {"status": "passed", "checks": len(forms)}
+
+
+def preview_archive(files: dict[str, str | bytes]) -> bytes:
+    return build_deterministic_archive(
+        ArchiveEntry(path=destination, content=value.encode() if isinstance(value, str) else value)
+        for path, value in files.items()
+        if not any(part.lower().startswith(".env") for part in path.split("/"))
+        and ((destination := app_bundle_workspace_path(path)).startswith(("app/", "workflows/"))
+             or destination == "requirements.txt")
+    )
+
+
+@asynccontextmanager
+async def sealed_preview(data: bytes, image_id: str, context_variables: Any) -> AsyncIterator[str]:
+    binding = require_build_binding(context_variables)
+    identity = dict(
+        artifact_id=f"check_{secrets.token_hex(16)}", app_id=context_variables.get("app_id"),
+        user_id=context_variables.get("user_id"), target_app_id=binding.target_app_id,
+        build_registry_id=binding.build_registry_id,
+    )
+    manager = get_artifact_preview_sessions()
+    digest = archive_digest(data)
+    state = await manager.create_sealed_candidate(**identity, archive_bytes=data, archive_sha256=digest, image_id=image_id)
+    if any(getattr(state, key) != value for key, value in identity.items()):
+        raise ValueError("Preview ownership mismatch")
+    try:
+        if (state.status != "running" or state.provider != "docker" or state.preview_url is not None
+                or state.sealed_archive_sha256 != digest or state.sealed_image_id != image_id
+                or not state.session_id or not re.fullmatch("[a-f0-9]{64}", state.session_id)):
+            raise ValueError("Unverified candidate preview")
+        yield state.session_id
+    finally:
+        await manager.stop(state.sandbox_id)
+
+
+def bind_preview_target(files: dict[str, str | bytes], target_app_id: str) -> dict[str, str | bytes]:
+    manifest = json.loads(files["app.json"])
+    if "appId" not in manifest:
+        # generate_and_download injects this server-owned value at export.
+        manifest["appId"] = target_app_id
+        return {**files, "app.json": json.dumps(manifest, indent=2) + "\n"}
+    if manifest["appId"] != target_app_id:
+        raise ValueError("Candidate target mismatch")
+    return files
 
 
 async def check_generated_ui(
@@ -171,39 +223,11 @@ async def check_generated_ui(
         if manifest.get("authRequired") is not False or not (forms := list(_forms(files))):
             return {"status": "not_applicable", "checks": 0}
         binding = require_build_binding(context_variables)
-        if "appId" not in manifest:
-            # generate_and_download injects this server-owned value at export.
-            manifest["appId"] = binding.target_app_id
-            files = {**files, "app.json": json.dumps(manifest, indent=2) + "\n"}
-        if manifest["appId"] != binding.target_app_id:
-            raise ValueError("Candidate target mismatch")
-        data = build_deterministic_archive(
-            ArchiveEntry(path=destination, content=value.encode() if isinstance(value, str) else value)
-            for path, value in files.items()
-            if not any(part.lower().startswith(".env") for part in path.split("/"))
-            and ((destination := app_bundle_workspace_path(path)).startswith(("app/", "workflows/"))
-                 or destination == "requirements.txt")
-        )
-        identity = dict(
-            artifact_id=f"check_{secrets.token_hex(16)}", app_id=context_variables.get("app_id"),
-            user_id=context_variables.get("user_id"), target_app_id=binding.target_app_id,
-            build_registry_id=binding.build_registry_id,
-        )
-        manager = get_artifact_preview_sessions()
-        digest = archive_digest(data)
-        state = await manager.create_sealed_candidate(**identity, archive_bytes=data, archive_sha256=digest, image_id=image_id)
-        if any(getattr(state, key) != value for key, value in identity.items()):
-            raise ValueError("Preview ownership mismatch")
-        try:
-            if (state.status != "running" or state.provider != "docker" or state.preview_url is not None
-                    or state.sealed_archive_sha256 != digest or state.sealed_image_id != image_id
-                    or not state.session_id or not re.fullmatch("[a-f0-9]{64}", state.session_id)):
-                raise ValueError("Unverified candidate preview")
+        data = preview_archive(bind_preview_target(files, binding.target_app_id))
+        async with sealed_preview(data, image_id, context_variables) as session_id:
             async with asyncio.timeout(90):
-                result = await _observe(state.session_id, forms)
-            return {**result, "build_id": binding.build_id, "archive_sha256": digest}
-        finally:
-            await manager.stop(state.sandbox_id)
+                result = await _observe(session_id, forms)
+            return {**result, "build_id": binding.build_id, "archive_sha256": archive_digest(data)}
     except Exception:
         # A runner failure, unsupported host or incomplete teardown cannot authorize a retry.
         return {"status": "unverified", "checks": 0, "message": "Browser validation could not verify the candidate."}

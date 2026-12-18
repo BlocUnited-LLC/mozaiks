@@ -117,6 +117,29 @@ def test_actual_prompt_hook_projects_exact_ids_and_preserves_access_decision(age
     assert context == before
 
 
+@pytest.mark.parametrize(("canonical_create", "search_by", "lookup"), [
+    (False, None, "_id"), (True, None, "task_id"), (True, "title", "title"),
+])
+def test_contract_worker_gets_observer_identity_for_reads_and_mutations(canonical_create, search_by, lookup):
+    context = _context()
+    context["current_build_task"] = {"capability_pack_id": MODULE, "task_type": "module_contract"}
+    collection = context["data_contract"]["surfaces"][0]["collections"][0]
+    collection["fields"][0]["name"] = "task_id"
+    if canonical_create:
+        collection["lifecycle"] = {"write_mode": "module_action"}
+    if search_by:
+        collection.update(search_by=search_by, indexes=[{"keys": [{"field": search_by}], "unique": True}])
+    agent = SimpleNamespace(name="ConfigMiddlewareAgent", context_variables=ContextVariablesBridge(context))
+    text = _build_file_contracts_body(agent, {})
+    assert f"get_tasks: record_field={lookup}" in text
+    assert "update_task: field=task_id, record_field=task_id" in text
+    assert "delete_task: field=task_id, record_field=task_id" in text
+    assert "source=record" in text and "never a setup response" in text
+    assert "list_tasks: record_field=" not in text
+    agent.name = "AppPlanAgent"
+    assert "record_field=" not in _build_file_contracts_body(agent, {})
+
+
 def test_contract_task_gets_inventory_even_when_old_operations_were_already_named():
     context = _context()
     plan = deepcopy(context["app_build_plan"])

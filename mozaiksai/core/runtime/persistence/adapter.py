@@ -134,7 +134,7 @@ class PersistenceScopeError(PermissionError):
 
 @runtime_checkable
 class PersistenceCollection(Protocol):
-    """Collection operations generated module repositories may depend on."""
+    """Collection operations for module repositories. Stored datetimes read back as aware UTC."""
 
     async def find_one(
         self,

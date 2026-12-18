@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { scheduleArtifactRestore } from '../session/artifactRestore';
 
 import resolveWorkflow from '../utils/resolveWorkflow';
 import {
@@ -70,6 +71,8 @@ export function useConversationModeController({
   setIsSidePanelOpen,
   setCurrentArtifactMessages,
   currentChatId,
+  artifactRevisionRef,
+  currentChatIdRef,
   setCurrentChatId,
   activeChatId,
   sanitizeVisibleWorkflowMessages,
@@ -560,6 +563,8 @@ export function useConversationModeController({
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
       if (suppressConnectReplay) {
+        // URL synchronization must not submit a second switch with replay enabled.
+        if (queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
         const restoredWorkflowMessages = [...selectedWorkflowMessages];
         workflowReplayPendingRef.current = false;
         workflowMessagesSharedRef.current = restoredWorkflowMessages;
@@ -580,17 +585,20 @@ export function useConversationModeController({
         workflowMessagesCacheRef.current = [];
       }
       if (typeof restoreStoredArtifactForChat === 'function') {
-        setTimeout(() => {
+        scheduleArtifactRestore(artifactRevisionRef, () => {
+          if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
-          if (!restored && typeof hydrateServerArtifactForChat === 'function') {
+          // A serialized decision is read-only. On an Ask return there is no
+          // socket replay to restore the live waiter, even on a cache hit.
+          if ((!restored || !replayOnSwitch) && typeof hydrateServerArtifactForChat === 'function') {
             Promise.resolve(hydrateServerArtifactForChat({
               chatId: targetChatId,
               workflowName: resolvedWorkflow,
-              reason: 'resume_workflow_session_artifact_restore_miss',
+              reason: restored ? 'revalidate_workflow_artifact' : 'resume_workflow_session_artifact_restore_miss',
               force: true,
             }));
           }
-        }, 100);
+        });
       }
       return true;
     }
@@ -613,6 +621,9 @@ export function useConversationModeController({
     setMessagesWithLogging,
     rememberWorkflowChat,
     selectBestWorkflowTranscriptMessages,
+    artifactRevisionRef,
+    queryResumeHandledRef,
+    currentChatIdRef,
     restoreStoredArtifactForChat,
     readStoredWorkflowTranscriptSnapshot,
     hydrateServerArtifactForChat,
@@ -671,7 +682,8 @@ export function useConversationModeController({
     try {
       if (mode === 'ask') {
         queryResumeHandledRef.current = null;
-        consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
+        // Leaving the workflow query behind would immediately route Ask back to the workflow.
+        consumeNavigationQueryParams(['mode', 'workflow', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
         ensureGeneralMode(queryGeneralChatId);
         if (queryGeneralChatId) {
           setActiveGeneralChatId(queryGeneralChatId);

@@ -910,6 +910,14 @@ class WorkflowBridgeMixin:
 
         run_status = getattr(run_result, "status", None)
         run_status_value = str(getattr(run_status, "value", run_status or "completed"))
+        if run_status_value == "paused" and getattr(run_result, "error_code", None):
+            # The engine already announced the block. Refuse cold input with
+            # the same notice instead of broadcasting a second retry prompt.
+            return {
+                "status": "error", "run_status": run_status_value, "chat_id": chat_id,
+                "route": "workflow_resume", "error_code": run_result.error_code, "message": run_result.error,
+                "input_accepted": False, "outcome_announced": True,
+            }
 
         if emit_execution_completed is not None and run_status_value == "completed":
             try:

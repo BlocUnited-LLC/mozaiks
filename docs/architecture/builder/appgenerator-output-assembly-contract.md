@@ -1,5 +1,38 @@
 # AppGenerator Output Assembly Contract
 
+## Answers about a selected record
+
+For an approved `page_input` workflow, AppGenerator receives the bound route,
+owning module, collection and scalar fields from the pinned workflow bundle.
+The module declares the workflow capability. Its custom page imports
+`RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
+saved row, literal field names and workflow name. The literal `recordKeyField`
+names the collection's canonical record key. The component uses its value only
+to reset the conversation when the selection changes, including between two
+records with identical content. The key stays out of the workflow inputs.
+
+Every projected field must be available for the action. An optional or
+nullable business field can make the action conditional. If a value is
+absent or null, the button names the missing fields in a visible, accessible
+hint and starts no request. Zero and false are valid. Use required, non-null
+business fields for actions that must work on every saved record.
+
+The component opens a fresh
+conversation on click, sends just those fields, and shows the responding
+agent. Changing the selection closes the old conversation. The host supplies
+identity. Treat record values as untrusted caller input, never as authority.
+Persisted results still require a separate approved write contract.
+
+App validation resolves the route through the component registry and checks
+the launch in that source file. A missing binding names the page or manifest
+for scoped repair. A browser test must still verify that the right row was
+selected and the response addresses its contents.
+
+Assembly and validation tools read the complete workflow state. Their
+acknowledgement prompts receive assembly status and errors, or the requested
+validation strategy, respectively. Generated source, task outputs and previous
+validation reports remain available to tools and scoped repairs.
+
 ## Per-task worker contracts
 
 In `app_build_tasks`, the reviewed task type, worker and owned paths select
@@ -52,7 +85,13 @@ require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
 Assembly closes each module manifest again together with its authored
 `contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
-same proof at assembly. Assembly reads the fixtures and never rewrites them.
+same proof at assembly. When a versioned mutation takes its record from a
+generator-owned create or update in the same module, closure qualifies a
+bare record ID and its matching timestamp under the declared `item` field.
+This applies to setup calls and final inputs. A checkpoint keeps the original
+worker output. The emitted companion contains the closed paths. Authored
+responses, foreign modules and inherited manifests keep their own contracts.
+The runtime validates every path exactly and never searches for missing fields.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain
@@ -775,7 +814,7 @@ the same AG2 batch, within the original four-call ceiling. Dependencies continue
 to drain when a prerequisite fails. Successful outputs and original failure
 history remain authoritative; assembly writes a separate summary. Eligible
 prerequisites and blocked descendants resume without replaying successful tasks.
-Missing evidence, stale inputs, and uncertain interrupted attempts remain blocked.
+Missing evidence, stale inputs, and uncertain interrupted attempts block automatic dispatch.
 See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 
 AppPlanAgent clears stale plan/task state before validating a replacement.
@@ -2160,6 +2199,9 @@ The existing attempt cap and no-progress guard remain authoritative.
 Both the standalone save tool and task-batch materializer validate custom page
 file ownership through `generator_support.code_files.validate_custom_page_files`
 and use the same route manifest, component registry, and page file renderer.
+For a custom page whose only use of the identifier `PageFrame` is as a JSX tag,
+the renderer supplies its named import from `@mozaiks/chat-ui`. Existing bindings,
+ambiguous scopes and invalid syntax stay unchanged.
 The registry is derived from typed `page_files` and their registration keys;
 agents do not supply an extra `ui_index` field or put `ui/index.js` or
 `ui/route_manifest.json` inside `page_files`. Non-page and traversal paths are
@@ -2184,6 +2226,39 @@ action contracts require repair by their owner, and failed saves remain visible
 with a retry action. These are generation instructions, not proof that emitted
 code complies: browser/runtime acceptance must verify the actual controls,
 failure recovery, and persistence behavior without weakening the approved scope.
+
+## Interrupted final service task
+
+If the process stops after dispatch but before receiving a usable result, the
+provider may already have charged for that attempt. Studio pauses the parent
+turn with `TASK_BATCH_RECOVERY_REQUIRED`. Reopening the chat cannot authorize
+another attempt. Keep the original usage reservation until separately reconciled.
+
+For a local genesis build, an operator with access to the Studio database can
+provide a replacement when the only remaining task is a first-attempt
+`business_services` task. Stop the Studio worker and use the original checkout,
+Factory workflow root and Mongo configuration. Preserve a database snapshot.
+Review the source in the local `ServiceOutput` JSON file before admitting it.
+Only the interrupted task's declared Python files are eligible. Never use
+an untrusted submission or expose this command as a web endpoint.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --task-id <task-id> --submission <service-output.json>
+```
+
+The default operation validates the replacement and prints an approval digest
+without advancing the channel. Inspect the preserved tasks, file list, next
+agent and build identity. To commit, repeat the same command with
+`--approve <digest>`. Both operations acquire the distributed chat lease,
+hydrate the active AG2 channel, and check the owner, active build, plan,
+inventory, dependency graph, contract fingerprint and accepted file hashes.
+An approval binds one checkpoint and one normalized result.
+
+One AG2 packet records the operator-supplied output and advances the original
+turn to the declared successor. The original attempt count and unknown outcome
+are retained. A second submission is rejected. No provider client is started.
+Subsequent Studio continuation may call downstream agents. The completed
+batch still requires normal assembly, validation and app acceptance.
 
 
 

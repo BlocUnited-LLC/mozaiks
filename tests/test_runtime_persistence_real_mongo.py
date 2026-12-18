@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import os
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -11,10 +12,12 @@ from mozaiksai.core.runtime.composition.module_context import ModuleContext
 from mozaiksai.core.runtime.composition.module_executor import ModuleExecutor, ModuleRequest
 from mozaiksai.core.runtime.persistence import (
     APP_DATA_MIGRATIONS_COLLECTION,
+    MongoPersistenceContext,
     apply_data_migrations,
     apply_database_indexes,
     collection_name_for,
     migration_hash,
+    next_record_timestamp,
 )
 from mozaiksai.core.runtime.persistence.indexes import DatabaseIndexApplyError
 from mozaiksai.core.runtime.persistence.mongo import DEFAULT_APP_DATABASE_NAME
@@ -128,6 +131,38 @@ def _literal_index_contract(app_id: str, collection_name: str, indexes: list[dic
             }
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_conditional_module_edits_return_persisted_version_and_reject_stale_writes():
+    if not _has_mongo_connection_env():
+        pytest.skip("A Mongo connection is required")
+    database, temporary = _test_database_name()
+    app_id = f"record_version_{uuid4().hex}"
+    client = get_mongo_client()
+    ctx = MongoPersistenceContext(app_id=app_id, database_name=database, client=client)
+    rows = ctx.collection("projects", "projects")
+    key = {"project_id": "one"}
+    try:
+        clock = datetime(2026, 1, 1, microsecond=123456, tzinfo=UTC)
+        await rows.insert_one({**key, "updated_at": clock, "approved": False})
+        current = await rows.find_one(key)
+        assert current and current["updated_at"] == clock.replace(microsecond=123000)
+        previous = current["updated_at"]
+        version = next_record_timestamp(previous)
+        expected = {**key, "updated_at": previous}
+        accepted = await rows.update_one(expected, {"$set": {"approved": True, "updated_at": version}})
+        assert accepted.matched_count == 1
+        saved = await rows.find_one(key)
+        assert saved and saved["approved"] and saved["updated_at"] == version
+        stale = await rows.update_one(expected, {"$set": {"approved": False}})
+        assert stale.matched_count == 0
+        assert await rows.find_one(key) == saved
+    finally:
+        if temporary:
+            await client.drop_database(database)
+        else:
+            await client[database][ctx.collection_name("projects", "projects")].drop()
 
 
 @pytest.mark.asyncio

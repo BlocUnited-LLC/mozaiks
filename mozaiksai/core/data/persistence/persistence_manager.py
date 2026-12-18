@@ -1366,7 +1366,7 @@ class AG2PersistenceManager:
         agent_name: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
-    ) -> None:
+    ) -> bool:
         from types import SimpleNamespace
 
         from ag2.events import ModelResponse
@@ -1379,7 +1379,7 @@ class AG2PersistenceManager:
             raise ValueError("app_id is required")
         text = str(content or "").strip()
         if not text:
-            return
+            return False
         assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
 
         merged_metadata = dict(metadata or {})
@@ -1396,9 +1396,10 @@ class AG2PersistenceManager:
         stream_context = SimpleNamespace(
             stream=SimpleNamespace(id=self._run_stream_id(chat_id=chat_id, app_id=resolved_app_id))
         )
-        await storage.save_event(
-            event, stream_context, **({"idempotency_key": idempotency_key} if idempotency_key is not None else {}),
-        )
+        if idempotency_key is not None:
+            return await storage.insert_event(event, stream_context, idempotency_key=idempotency_key)
+        await storage.save_event(event, stream_context)
+        return True
 
     async def append_run_user_message(
         self,

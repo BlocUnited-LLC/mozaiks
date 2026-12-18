@@ -25,8 +25,9 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
+from .launch_inputs import validate_page_answer
 from .outcome_materialization import materialize_workflow_outcomes
-from .pattern_selection import selection_fingerprint
+from .pattern_selection import page_requests, selection_fingerprint
 from .result_write_materialization import materialize_workflow_result_write
 from .statusbar_materialization import materialize_workflow_statusbar
 
@@ -88,16 +89,15 @@ def _context_set(context_variables: Any | None, key: str, value: Any) -> None:
 
 def expected_workflows_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
     workflows_spec = _context_get(context_variables, "workflows_spec")
-    if isinstance(workflows_spec, list):
-        return [dict(item) for item in workflows_spec if isinstance(item, dict)]
-
-    pattern_selection = _context_get(context_variables, "PatternSelection")
-    if isinstance(pattern_selection, dict):
-        workflows = pattern_selection.get("workflows")
-        if isinstance(workflows, list):
-            return [dict(item) for item in workflows if isinstance(item, dict)]
-
-    return []
+    if not isinstance(workflows_spec, list):
+        selection = _context_get(context_variables, "PatternSelection")
+        workflows_spec = selection.get("workflows") if isinstance(selection, dict) else None
+    if not isinstance(workflows_spec, list):
+        return []
+    specs = [dict(item) for item in workflows_spec if isinstance(item, dict)]
+    # The worker can choose its implementation, never the record or fields supplied by the page.
+    requests = page_requests(specs, context_variables)
+    return [{**item, **requests.get(item.get("name", ""), {})} for item in specs]
 
 
 def load_bundle_entries_from_root(
@@ -426,7 +426,7 @@ def validate_workflow_bundle_structure(
         try:
             entry = materialize_workflow_result_write(entry, spec)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-            report["errors"].append(f"result write materialization failed: {exc}")
+            report["errors"].append(f"workflow input or result materialization failed: {exc}")
         try:
             entry = materialize_workflow_outcomes(entry)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
@@ -483,6 +483,8 @@ def validate_workflow_bundle_structure(
             continue
 
         try:
+            if spec.get("page_input"):
+                validate_page_answer(parsed_payloads)
             validate_workflow_context_contract(
                 workflow_name=workflow_name,
                 workflow_config={
@@ -922,11 +924,15 @@ def run_workflow_bundle_quality_gate(
         reviewed = {item["name"]: item["result_write_plans"] for item in selection.get("workflows", [])
                     if item.get("result_write_plans")}
         requested = {item["name"]: item["result_write_plans"] for item in expected if item.get("result_write_plans")}
-        if reviewed or requested:
-            receipt = _context_get(context_variables, "workflow_plan_review") or {}
+        receipt = _context_get(context_variables, "workflow_plan_review") or {}
+        pages = {item["name"]: {key: item[key] for key in ("design_surface_id", "page_input", "page_input_types")}
+                 for item in expected if item.get("page_input")}
+        if reviewed or requested or pages or receipt.get("page_requests"):
             if (reviewed != requested or receipt.get("status") != "approved"
                     or receipt.get("selection_hash") != selection_fingerprint(selection)):
                 errors.append("Workflow result bindings require the exact approved workflow plan review")
+            if pages != receipt.get("page_requests", {}):
+                errors.append("Page input workflow assignment differs from the approved workflow plan")
     if not errors:
         try:
             extract_workflow_integration_metadata_from_bundle_entries(
@@ -1235,13 +1241,15 @@ def merge_workflow_bundle_repair_results(context_variables: Any | None = None) -
         for value in repair_entries.values()
         if str(value.get("workflow_name") or "").strip()
     }
+    # The repair batch contains only failed workflows. Page inputs belong to
+    # the full plan, validated after the original specs are restored below.
     expected_names = {
-        str(spec.get("name") or "").strip()
-        for spec in expected_workflows_from_context(context_variables)
-        if str(spec.get("name") or "").strip()
+        _workflow_spec_name(spec)
+        for spec in _context_get(context_variables, "workflows_spec", [])
+        if isinstance(spec, dict)
     }
-    if not repair_names or not expected_names.issubset(repair_names):
-        raise ValueError("workflow bundle repair results must include every requested workflow")
+    if not repair_names or repair_names != expected_names:
+        raise ValueError("workflow bundle repair results must match the requested workflows")
     merged: dict[str, Any] = {}
     for key, value in base_results.items():
         if not isinstance(key, str) or key.startswith("_"):

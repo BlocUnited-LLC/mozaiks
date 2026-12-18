@@ -133,6 +133,7 @@ function WorkflowConversation({
   const messageSequence = useRef(0);
   const active = useRef(true);
   const studio = presentation === 'studio';
+  const record = presentation === 'record';
   const callbacks = useRef({});
   callbacks.current = { onArtifact, onMessage, onComplete, onSessionChange, onReplyActivity };
   useEffect(() => { callbacks.current.onReplyActivity?.(activity); }, [activity]);
@@ -154,6 +155,7 @@ function WorkflowConversation({
     if (layoutRef.current) applyTheme(chatTheme, layoutRef.current);
   }, [chatTheme, loading, themeLoading, error]);
   const ownsCanvas = typeof onArtifact !== 'function';
+  const emptyRecordCanvas = record && !artifactMessage;
   const ToolRenderer = hostChat ? undefined : StandaloneToolRenderer;
   useLayoutEffect(() => {
     const container = layoutRef.current;
@@ -656,7 +658,8 @@ function WorkflowConversation({
     onArtifactToggle={ownsCanvas ? toggleCanvas : undefined}
     ToolRenderer={ToolRenderer}
     hideHeader={!showHeader}
-    outputControlOnly={!showHeader && ownsCanvas}
+    outputControlOnly={!showHeader && ownsCanvas && !emptyRecordCanvas}
+    readFinalAnswer={record && ended}
     plainContainer={!ownsCanvas}
     isOnChatPage
     appDisplayName={appName}
@@ -689,7 +692,7 @@ function WorkflowConversation({
       {sendError && <p role="alert">{sendError}</p>}
       {ownsCanvas ? (
         <FluidChatLayout
-          layoutMode={layoutMode}
+          layoutMode={emptyRecordCanvas ? 'full' : layoutMode}
           onLayoutChange={setLayoutMode}
           chatContent={chat}
           isMobile={isMobile}

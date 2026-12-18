@@ -13,6 +13,7 @@ from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_source_error,
     workflow_integration_source_pin,
 )
+from factory_app.workflows.DesignDocs.tools.page_input import page_record_key
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.pack.config import compose_global_pack_graph
 from mozaiksai.core.workflow.pack.registry_context import project_registry_context
@@ -66,6 +67,38 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         if "launch_context_variables" in workflow:
             block += "\nDeclared caller-writable launch inputs: " + json.dumps(workflow["launch_context_variables"], sort_keys=True)
             block += "\nUse only these names in page workflow context_variables; bind record/version identity from the selected authorized resource."
+        if binding := workflow.get("page_input"):
+            module = binding["module_id"]
+            if agent.name == "ConfigMiddlewareAgent":
+                block = (
+                    f"Only {module}/module.yaml declares workflow capability {capability_id} targeting {name}. "
+                    "Launched by the page. No event reaction or result action."
+                )
+            else:
+                block += (
+                    f"\nOn approved custom_react_page {binding['route']} include a direct workflow_touchpoint "
+                    f"for {name} using a saved {module}.{binding['collection']} record. "
+                    f"{module}/module.yaml declares capability {capability_id} targeting {name}. "
+                    "No event, result write or extra module action."
+                )
+                if agent.name in {"AppSchemaAgent", "FrontendStubAgent", "AppUIQualityAgent"}:
+                    try:
+                        row_key = page_record_key(workflow, context.get("data_contract"))
+                    except (TypeError, ValueError):
+                        update_agent_section(
+                            agent, SECTION_HEADER,
+                            "Restore the approved data contract before binding a page workflow. Do not guess a record key.",
+                        )
+                        return
+                    block += (
+                        "\nImport { RecordWorkflowAction } from '@mozaiks/chat-ui'. "
+                        "Render this button in the registered page component. Bind record to the current saved row "
+                        "and give it a product-specific label. Keep recordKeyField literal and local to the UI. "
+                        "Include that key in the saved row, never in fields or workflow inputs."
+                        f"\n<RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(binding['fields'])}}} "
+                        f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
+                        "\nThis opens the interactive answer. Do not implement a second launch or display the start receipt."
+                    )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]
             block += (

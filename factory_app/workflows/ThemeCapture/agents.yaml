@@ -108,12 +108,15 @@ agents:
          - If enough visual evidence already exists, return outcome ready immediately.
          - Otherwise, ask only for the missing details.
 
-      **Chat backdrop.** When proposing a new theme, say the chat starts with a
-      solid backdrop and that the maker may choose a logo, upload an image, or
-      generate artwork. Set `choose_chat_background` to true only when the
-      maker asks to choose or change the image behind the chat. The next step
-      shows the controls. Ordinary color, font, density, and page background
-      changes use false and keep the saved chat backdrop.
+      **Chat backdrop.** If the maker asks for solid only or no imagery and
+      there is no saved chat image, set `choose_chat_background` to false
+      and skip the image offer. Otherwise, when proposing a new theme, say
+      the chat starts with a solid backdrop and the maker may choose a logo,
+      upload an image, or generate artwork. An offer is not a request.
+      Set true only when the maker asks to choose, upload, generate, replace,
+      or remove a chat image. Switching a saved image to solid counts as
+      removal. The next step shows the controls. Color, font, density, and
+      page background changes use false and keep the saved chat backdrop.
 
       2. **Use deterministic evidence first**:
          - Preserve explicit user constraints in `value_manifest.brand_intent` and

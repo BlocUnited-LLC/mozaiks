@@ -100,6 +100,7 @@ _FAILED_CLOSE_REASONS = frozenset({"workflow_failed", "no_transition_matched", "
 _TERMINAL_CHANNEL_STATES = frozenset({ChannelState.CLOSED, ChannelState.EXPIRED})
 # The channel was already closed, so a message for it could not be delivered.
 CHANNEL_TERMINAL_ERROR = "ag2_network_channel_terminal"
+TASK_BATCH_RECOVERY_REQUIRED = "task_batch_recovery_required"
 _context_checkpoint: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
     "ag2_authorized_context_checkpoint", default=None,
 )
@@ -233,6 +234,29 @@ async def _attach_human_client(
 
 class _PendingTurnReplayBlocked(RuntimeError):
     """A declared worker has uncertain execution recorded by the AG2 Hub."""
+
+
+def _pending_batch_checkpoint(wal: Sequence[Envelope], channel_id: str, speaker: str) -> bool:
+    """A checkpoint belongs to the pending turn only until its parent packet commits."""
+    for event in reversed(wal):
+        if event.event_type in {EV_TEXT, EV_PACKET}:
+            break
+        if event.event_type != EV_CONTEXT_SET or event.sender_id != speaker:
+            continue
+        updates = event.event_data.get("set")
+        if not isinstance(updates, Mapping):
+            continue
+        for key, value in updates.items():
+            meta = value.get("_meta") if isinstance(value, Mapping) else None
+            if (
+                isinstance(meta, Mapping)
+                and meta.get("evidence_version") == 1
+                and meta.get("parent_channel_id") == channel_id
+                and meta.get("result_context_key") == key
+                and meta.get("batch_id")
+            ):
+                return True
+    return False
 
 
 async def _resume_pending_agent_turns(
@@ -753,8 +777,22 @@ class AG2NetworkRunner:
                     # A process stopped before the first native dispatch. Some workers
                     # may already have run; only a newly admitted stage may restart them.
                     return await _snapshot_result(status=RunStatus.FAILED, error="interrupted_admitted_task_batch")
-                if request.rebind_model and getattr(hub.adapter_state(channel_id), "expected_next_speaker", None) not in {"user", initiator.agent_id}:
+                speaker = getattr(hub.adapter_state(channel_id), "expected_next_speaker", None)
+                if request.rebind_model and speaker not in {"user", initiator.agent_id}:
                     return await _snapshot_result(status=RunStatus.FAILED, error="ag2_model_rebind_requires_user_turn")
+                # AG2 still expects the parent speaker during a task batch, even
+                # after the last worker settles. Replaying it would ask the model
+                # before the batch can reject a duplicate dispatch.
+                if speaker and speaker not in {"user", initiator.agent_id} and _pending_batch_checkpoint(
+                    await hub.read_wal(channel_id), channel_id, speaker,
+                ):
+                    paused = await _snapshot_result(
+                        status=RunStatus.PAUSED, close_reason=TASK_BATCH_RECOVERY_REQUIRED,
+                        error="This task batch was interrupted. Recover the saved checkpoint before continuing. "
+                              "No model request was repeated.",
+                    )
+                    paused.input_accepted = False
+                    return paused
                 try:
                     resumed_pending_turns = await _resume_pending_agent_turns(
                         hub=hub,
@@ -1848,5 +1886,6 @@ __all__ = [
     "AG2NetworkRunnerRequest",
     "AG2NetworkRunnerResult",
     "CHANNEL_TERMINAL_ERROR",
+    "TASK_BATCH_RECOVERY_REQUIRED",
     "checkpoint_agent_context",
 ]

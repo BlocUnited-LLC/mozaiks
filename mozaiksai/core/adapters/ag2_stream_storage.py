@@ -93,6 +93,12 @@ class MongoAG2StreamStorage(Storage):
     async def save_event(
         self, event: BaseEvent, context: Any, *, idempotency_key: str | None = None,
     ) -> None:
+        await self.insert_event(event, context, idempotency_key=idempotency_key)
+
+    async def insert_event(
+        self, event: BaseEvent, context: Any, *, idempotency_key: str | None = None,
+    ) -> bool:
+        """Return whether this caller inserted the event, including concurrent retries."""
         stream_id = self._resolve_stream_id(context)
         event_id = None
         key_hash = None
@@ -111,7 +117,7 @@ class MongoAG2StreamStorage(Storage):
             if existing is not None:
                 if existing.get("message_semantic_sha256") != semantic_digest:
                     raise ValueError("Assistant message idempotency key has different content")
-                return
+                return False
         sequence = await self._next_sequence(stream_id)
         coll = await self._events_coll()
         now = datetime.now(UTC)
@@ -144,6 +150,8 @@ class MongoAG2StreamStorage(Storage):
             existing = await coll.find_one({"_id": event_id, "stream_id": stream_id, **build_app_scope_filter(self._app_id)})
             if existing is None or existing.get("message_semantic_sha256") != semantic_digest:
                 raise ValueError("Assistant message idempotency key has different or unverifiable content") from None
+            return False
+        return True
 
     async def get_history(self, stream_id: Any) -> Iterable[BaseEvent]:
         coll = await self._events_coll()

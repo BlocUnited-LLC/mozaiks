@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial, wraps
-from typing import Annotated, Any, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, Literal, get_args, get_origin, get_type_hints
 
 from ag2 import Agent
 from ag2.middleware.builtin import RetryMiddleware
@@ -83,14 +83,17 @@ def _safe_context_keys(context_dict: dict[str, Any]) -> list[str]:
     return keys
 
 
-def _supports_ag2_native_web_tools(
+def _supports_ag2_native_web_tool(
+    tool: Literal["web_search", "web_fetch"],
     llm_config: Mapping[str, Any] | None,
     model_config: Any | None = None,
 ) -> bool:
-    """Return whether AG2 native hosted web tools fit the active provider.
+    """Return whether one AG2 native hosted web tool fits the active provider.
 
     AG2 web tools use provider-specific schemas. The capped Studio gateway
     and OpenAI Chat Completions accept only local function declarations here.
+    The OpenAI Responses API hosts web search but no fetch tool: AG2 rejects
+    ``WebFetchTool`` on that route, and its web search opens pages itself.
     """
     if "MOZAIKS_JOURNEY_GATEWAY_BASE_URL" in os.environ:
         # The capped Luna route funds text and local function calls only.
@@ -101,10 +104,17 @@ def _supports_ag2_native_web_tools(
     api_type = str(entry.get("api_type") or "openai").strip().lower()
     if api_type != "openai":
         return bool(config.get("ag2_native_web_tools"))
-    if bool(config.get("use_responses_api") or config.get("responses_api")):
-        return True
-    model_config_name = type(model_config).__name__ if model_config is not None else ""
-    return model_config_name == "OpenAIResponsesConfig"
+
+    from ag2.config import OpenAIResponsesConfig
+
+    # Only the host can opt in to a separately billed tool. Trust the adapter's
+    # resolved route, including explicit False, over any conflicting raw flags.
+    return (
+        tool == "web_search"
+        and isinstance(model_config, OpenAIResponsesConfig)
+        and config.get("ag2_native_web_tools", True) is True
+        and os.getenv("MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH") == "1"
+    )
 
 
 def _log_existing_app_discovery_projection(
@@ -952,16 +962,18 @@ async def create_agents(
                     shell_err,
                 )
 
-        native_web_tools_supported = _supports_ag2_native_web_tools(
-            llm_config_dict,
-            model_config,
+        native_web_search_supported = _supports_ag2_native_web_tool(
+            "web_search", llm_config_dict, model_config,
+        )
+        native_web_fetch_supported = _supports_ag2_native_web_tool(
+            "web_fetch", llm_config_dict, model_config,
         )
 
         # Inject AG2 built-in WebSearchTool when agent declares web_search: true.
         # These are provider-native hosted tools; skip them for providers such as
         # OpenAI Chat Completions that only accept function tools.
         web_tools: list[Any] = []
-        if not auto_tool_call_enabled and agent_config.get("web_search") and native_web_tools_supported:
+        if not auto_tool_call_enabled and agent_config.get("web_search") and native_web_search_supported:
             try:
                 from ag2.tools import WebSearchTool
                 web_tools.append(WebSearchTool())
@@ -974,14 +986,13 @@ async def create_agents(
                 )
         elif not auto_tool_call_enabled and agent_config.get("web_search"):
             logger.warning(
-                "[AGENTS] web_search requested for '%s' but skipped: provider-native "
-                "web tools are unavailable on the selected route",
+                "[AGENTS] web_search requested for '%s' but skipped: hosted search is disabled or unsupported on this route",
                 agent_name,
             )
 
         # Inject AG2 built-in WebFetchTool when agent declares web_fetch: true.
         # Allows agents to retrieve full page content from URLs discovered via search.
-        if not auto_tool_call_enabled and agent_config.get("web_fetch") and native_web_tools_supported:
+        if not auto_tool_call_enabled and agent_config.get("web_fetch") and native_web_fetch_supported:
             try:
                 from ag2.tools import WebFetchTool
                 web_tools.append(WebFetchTool())
@@ -994,8 +1005,8 @@ async def create_agents(
                 )
         elif not auto_tool_call_enabled and agent_config.get("web_fetch"):
             logger.warning(
-                "[AGENTS] web_fetch requested for '%s' but skipped: provider-native "
-                "web tools are unavailable on the selected route",
+                "[AGENTS] web_fetch requested for '%s' but skipped: the selected route "
+                "has no provider-hosted fetch tool",
                 agent_name,
             )
 

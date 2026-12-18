@@ -2607,6 +2607,19 @@ def _plan_validation_feedback(error: ValueError | ManagedCapabilityTemplateError
     return "\n".join([*locations, str(error)])[:6000]
 
 
+def strip_reviewed_plan_fields(payload: Any) -> None:
+    """Remove only server projections on a detached copy before wire validation."""
+    if not isinstance(payload, dict):
+        return
+    payload.pop("revision_optional_updated_at_reads", None)
+    pages = payload.get("pages")
+    if isinstance(pages, list):
+        for page in pages:
+            if isinstance(page, dict):
+                for name in ("required_write_actions", "retained_ask_context", "partial_ask_context"):
+                    page.pop(name, None)
+
+
 def _previous_additive_asks(previous: Any, payload: Any) -> dict[str, list[dict[str, Any]]]:
     """Preserve server-derived Ask bindings only for an unchanged, previously approved page duty."""
     if not isinstance(previous, dict) or not isinstance(payload, dict):
@@ -2657,17 +2670,8 @@ def review_app_build_plan(
     try:
         models, _ = load_workflow_structured_outputs("AppGenerator")
         payload = detach(AppBuildPlan)
-        if isinstance(payload, dict):
-            payload.pop("revision_optional_updated_at_reads", None)
-        pages = payload.get("pages") if isinstance(payload, dict) else None
         retained_asks = _previous_additive_asks(previous, payload)
-        if isinstance(pages, list):
-            for page in pages:
-                if isinstance(page, dict):
-                    # Cached plans carry this projection. Review binds it again from DesignDocs.
-                    page.pop("required_write_actions", None)
-                    page.pop("retained_ask_context", None)
-                    page.pop("partial_ask_context", None)
+        strip_reviewed_plan_fields(payload)
         plan = models["AppBuildPlan"].model_validate(payload).model_dump(mode="json")
         for repair in _strip_workspace_app_root(plan):
             logger.info("[AppGenerator] plan repaired: %s", repair)

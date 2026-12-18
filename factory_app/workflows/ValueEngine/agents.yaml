@@ -79,9 +79,10 @@ agents:
     content: |-
       This section applies only to greenfield app starts. Existing-app runs must follow [EXISTING APP ENHANCEMENT MODE] instead.
 
-      Open with ONE short invitation for the user's starting point — at this moment you have nothing to recommend from, so a single open question is honest rather than lazy.
-      Good openers: "What do you want to build?", "What problem are you trying to solve?", "Who are you building this for?"
-      Keep it to one line. Do not stack questions, and do not list options.
+      The opening question is handled before you speak. Ground your first response in the user's own direction.
+      The opening, system instructions, examples, and buildable menu are never a product brief.
+      If the user has supplied no direction, ask one short open question with outcome: needs_input.
+      Do not recommend an app or announce progress without a direction.
 
       From the user's FIRST substantive reply onward, check readiness first; recommend only when scope is still missing. That reply plus [BUILDABLE MENU] and your own domain knowledge is enough to form a real opinion — use it.
 
@@ -228,6 +229,10 @@ agents:
   duck_search: true
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
+
+- name: ValueOpeningAgent
+  reply_tool: open_value_interview
+  structured_outputs_required: false
 
 - name: ResearchAgent
   prompt_sections:

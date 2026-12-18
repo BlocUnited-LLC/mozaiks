@@ -63,6 +63,43 @@ def event(pattern, *, extra=None):
 
 
 @pytest.mark.asyncio
+async def test_visual_answer_recovery_deduplicates_packets_but_preserves_identical_turns(durable, monkeypatch):
+    from pydantic import BaseModel
+
+    from mozaiksai.core.workflow.orchestration_patterns import _project_ag2_wal_to_mozaiks_transport
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+    class Answer(BaseModel):
+        agent_message: str
+        private_score: int
+
+    monkeypatch.setitem(workflow_manager._config_cache, "summary", {"visual_agents": ["Writer"]})
+    answer = "[Order summary](/orders) is ready."
+    packet = {
+        "event_type": "ag2.packet", "sender_id": "writer", "envelope_id": "first",
+        "event_data": {"body": {"agent_message": answer, "private_score": 91}},
+    }
+    runner = SimpleNamespace(workflow_name="Summary", channel_id="channel", wal=[packet])
+
+    async def project():
+        return await _project_ag2_wal_to_mozaiks_transport(
+            runner_result=runner, transport=durable.transport, persistence_manager=AG2PersistenceManager(),
+            chat_id="chat", app_id="host", agent_name_by_id={"writer": "Writer"},
+            initial_sequence=0, structured_registry={"Writer": Answer},
+        )
+
+    assert await project() == 1
+    assert await project() == 0
+    runner.wal.append({**packet, "envelope_id": "second"})
+    assert await project() == 1
+    messages = await durable.pm.load_run_history(chat_id="chat", app_id="host")
+    assert [m["content"] for m in messages] == [answer, answer]
+    assert "private_score" not in str(messages)
+    assert [call.args[0]["content"] for call in durable.transport.send_event_to_ui.await_args_list] == [answer, answer]
+    assert len(durable.events.docs) == 4  # One hidden trace and one reply per packet.
+
+
+@pytest.mark.asyncio
 async def test_real_theme_question_is_durable_before_emit_and_replays_once(factory_manager, durable, monkeypatch):
     from mozaiksai.core.adapters.ag2_agent_runner import AG2StructuredAgentRunner
     from mozaiksai.core.usage.middleware import MozaiksUsageMiddleware

@@ -78,6 +78,8 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
         "DesignDocsBundle": json.dumps(_payload_for(design_models["DesignDocsAgent"])),
     }
     journal = tmp_path / "qualification.jsonl"
+    # The bounded gateway wins even if direct hosted search was explicitly enabled.
+    monkeypatch.setenv("MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH", "1")
     gateway = launch_cli(monkeypatch, journal, 10_000_000_000, output_limit=OUTPUT_LIMIT)
     gate = gateway.routes[0].endpoint.__self__
     upstream = FastAPI()

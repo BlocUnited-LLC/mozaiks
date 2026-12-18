@@ -83,8 +83,13 @@ Opted-in Factory recovery uses that same batch and checkpoint seam. The approved
 inventory and original DAG remain authoritative; accepted tasks are preserved,
 eligible rejected prerequisites receive one bounded correction, and descendants
 resume only after their prerequisites succeed. Pre-dispatch reservations and
-settled results use authorized `EV_CONTEXT_SET` writes. Missing evidence and
-uncertain interrupted attempts remain blocked. Factory selects repair policy;
+settled results use authorized `EV_CONTEXT_SET` writes. If the parent turn
+has written batch evidence but has no final packet, cold resume pauses with
+`TASK_BATCH_RECOVERY_REQUIRED` before asking the planner or any worker.
+The checkpoint remains authoritative even if the session summary is older.
+Automatic replay stays blocked for uncertain attempts. A trusted local
+[final-task replacement](../builder/appgenerator-output-assembly-contract.md#interrupted-final-service-task)
+can finish an eligible batch using a single parent packet. Factory selects repair policy;
 AG2 still executes workers and advances the declared graph. See
 [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md) for contracts, budgets,
 acceptance, migration, and rollback.

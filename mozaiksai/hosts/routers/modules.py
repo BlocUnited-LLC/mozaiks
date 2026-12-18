@@ -545,6 +545,8 @@ async def _execute_module_action(
 
     if result.error_code in {"MODULE_NOT_FOUND", "ACTION_NOT_FOUND", "RECORD_NOT_FOUND"}:
         status_code = 404
+    elif result.error_code == "RECORD_CONFLICT":
+        status_code = 409
     elif result.error_code == "PERMISSION_DENIED":
         status_code = 403
     elif result.error_code == "ENTITLEMENT_REQUIRED":

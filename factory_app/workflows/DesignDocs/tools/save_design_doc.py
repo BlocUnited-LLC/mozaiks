@@ -27,12 +27,14 @@ from factory_app.workflows._shared.surface_ownership import (
 from factory_app.workflows.DesignDocs.tools.hook_accepted_module_actions import (
     validate_implicit_revision_writes,
 )
+from factory_app.workflows.DesignDocs.tools.page_input import validate_page_inputs
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+from mozaiksai.core.runtime.persistence.collection_writes import MissingCreateDefaults
 from mozaiksai.core.runtime.persistence.intent_loader import (
     iter_data_contract_collections,
     validate_collection_ownership,
@@ -900,6 +902,43 @@ def _validate_design_collections(
     return field_normalizations
 
 
+def _remember_default_repair(context_variables: Any, error: MissingCreateDefaults) -> None:
+    """Remember only omitted inputs. A rejected design is never an approved contract."""
+    collection = error.collection
+    owner = (collection.get("ownership") or {}).get("surface_id")
+    if not owner:
+        return
+    writes = {w["operation"]: w["fields"] for w in collection["lifecycle"]["module_writes"]}
+    entry = {
+        "owner": owner, "collection": collection["name"],
+        "create": error.fields, "update": sorted(set(error.fields).difference(writes.get("update", []))),
+    }
+    repairs = detach(context_variables.get("design_docs_default_repairs")) or []
+    if entry not in repairs:
+        context_variables.set("design_docs_default_repairs", [*repairs, entry])
+
+
+def _validate_default_repairs(context_variables: Any, data_contract: dict[str, Any]) -> None:
+    """An automatic default correction cannot grant new client write access."""
+    repairs = detach(context_variables.get("design_docs_default_repairs"))
+    if not repairs:
+        return
+    collections = {(owner, c["name"]): c for owner, _, c in iter_data_contract_collections(data_contract)}
+    for repair in repairs:
+        owner, name = repair["owner"], repair["collection"]
+        collection = collections.get((owner, name))
+        if not collection:
+            raise ValueError(f"Keep {owner}.{name} when repairing missing defaults")
+        writes = canonical_write_fields(collection)
+        for operation in ("create", "update"):
+            excluded = set(repair[operation])
+            if writes is None or excluded.intersection(writes.get(operation, ())):
+                raise ValueError(
+                    f"{owner}.{name}: keep the explicit module_writes lists. Repair missing defaults "
+                    f"on {repair['create']} without adding them to client {operation} inputs."
+                )
+
+
 def _surface_map_yaml_block(surface_map: dict[str, Any]) -> str:
     return str(yaml.safe_dump(
         {"surface_map": surface_map},
@@ -1411,6 +1450,7 @@ async def save_design_docs_bundle(
         field_normalizations = _validate_design_collections(
             data_contract, surface_map, context_variables, pack_authorization=pack_authorization,
         )
+        _validate_default_repairs(context_variables, data_contract)
         await validate_implicit_revision_writes(context_variables, data_contract, set(pack_authorization.module_packs))
         access_policy = validate_access_policy(
             bundle.get("access_policy"), data_contract=data_contract, design_surface_map=surface_map,
@@ -1418,6 +1458,7 @@ async def save_design_docs_bundle(
         )
         validate_design_page_roles(experience_spec, access_policy)
         _validate_app_button_writes(experience_spec, surface_map, data_contract, set(pack_authorization.module_packs))
+        validate_page_inputs(surface_map, experience_spec, data_contract)
         if not frontend_markdown or not backend_markdown or not database_markdown:
             raise ValueError("DesignDocsBundle must include all three Markdown documents")
         normalization_messages = [
@@ -1525,6 +1566,10 @@ async def save_design_docs_bundle(
         # Generate human-readable YAML for agents that consume ui_schema as a string
         ui_schema_content = _experience_spec_to_yaml(experience_spec, surface_map, ownership_normalizations)
     except Exception as err:
+        # DataContractLoadError retains the typed collection error as its cause.
+        cause = err.__cause__ or err
+        if isinstance(cause, MissingCreateDefaults):
+            _remember_default_repair(context_variables, cause)
         return _refused(context_variables, "invalid_design_docs_bundle", str(err))
 
     try:
@@ -1539,6 +1584,8 @@ async def save_design_docs_bundle(
         elif access_policy_review["status"] == "request_changes":
             context_variables.set("design_docs_review_requested_changes", True)
             context_variables.set("design_docs_owner_feedback", access_policy_review["rationale"])
+        if context_variables.get("design_docs_default_repairs"):
+            context_variables.set("design_docs_default_repairs", [])
     except Exception as err:
         return _refused(context_variables, "access_policy_review_failed", str(err), outcome="blocked")
     if access_policy_review["status"] == "request_changes":

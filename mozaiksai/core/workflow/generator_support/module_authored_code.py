@@ -231,6 +231,213 @@ def repository_references(sources: Mapping[str, str]) -> tuple[dict[str, str], b
     return sites, True
 
 
+def _same_stored_datetime(
+    test: ast.expr, reads: dict[str, dict[str, str]], stamps: set[str],
+) -> ast.Compare | None:
+    for check in ast.walk(test):
+        if not isinstance(check, ast.Compare) or len(check.ops) != 1 or not isinstance(check.ops[0], (ast.Eq, ast.NotEq)):
+            continue
+        left, right = check.left, check.comparators[0]
+        ref, stamp = (right, left) if isinstance(left, ast.Name) else (left, right)
+        if not isinstance(stamp, ast.Name) or stamp.id not in stamps:
+            continue
+        if isinstance(ref, ast.Subscript):
+            row, key = ref.value, ref.slice
+        elif isinstance(ref, ast.Call) and isinstance(ref.func, ast.Attribute) and ref.func.attr == "get" and ref.args:
+            row, key = ref.func.value, ref.args[0]
+        else:
+            continue
+        if isinstance(row, ast.Name) and isinstance(key, ast.Constant) and isinstance(key.value, str):
+            if reads.get(row.id, {}).get(key.value) == stamp.id:
+                return check
+    return None
+
+
+def _raw_clock(value: ast.expr) -> bool:
+    return (
+        isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+        and value.func.attr in {"now", "utcnow"} and ast.unparse(value.func.value).split(".")[-1] == "datetime"
+    )
+
+
+def _unsafe_datetime_readback(function: ast.AsyncFunctionDef, clock_args: set[str]) -> ast.Compare | None:
+    """Follow a simple $set, find_one and exact comparison of the newly written datetime.
+
+    Keep prior-version filters, unrelated reads and explicitly normalized values out of this check.
+    """
+    stamps = {
+        arg.arg for arg in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)
+        if arg.arg in clock_args and arg.annotation and ast.unparse(arg.annotation).split(".")[-1] == "datetime"
+    }
+    documents: dict[str, dict[str, ast.expr]] = {}
+    written: dict[str, dict[str, str]] = {}
+    filters: dict[str, dict[str, str]] = {}
+    reads: dict[str, dict[str, str]] = {}
+
+    def fields(expr: ast.expr | None) -> dict[str, ast.expr]:
+        if isinstance(expr, ast.Name):
+            return documents.get(expr.id, {})
+        if isinstance(expr, ast.Dict):
+            return {k.value: v for k, v in zip(expr.keys, expr.values, strict=True)
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        return {}
+
+    for stmt in function.body:
+        if isinstance(stmt, (ast.If, ast.Return)):
+            test = stmt.test if isinstance(stmt, ast.If) else stmt.value
+            if test and reads and (match := _same_stored_datetime(test, reads, stamps)):
+                return match
+            continue
+        target = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target = stmt.targets[0]
+        elif isinstance(stmt, ast.AnnAssign):
+            target = stmt.target
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr)) or stmt.value is None:
+            continue
+        value = stmt.value
+        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            if isinstance(target.slice, ast.Constant) and isinstance(target.slice.value, str):
+                documents.setdefault(target.value.id, {})[target.slice.value] = value
+        if isinstance(target, ast.Name):
+            reads.pop(target.id, None)
+            documents[target.id] = dict(fields(value))
+            stamps.discard(target.id)
+            if _raw_clock(value):
+                stamps.add(target.id)
+            written.pop(target.id, None)
+        if not isinstance(value, ast.Await) or not isinstance(value.value, ast.Call):
+            continue
+        call = value.value
+        if not isinstance(call.func, ast.Attribute) or not isinstance(call.func.value, ast.Name):
+            continue
+        handle = call.func.value.id
+        if call.func.attr not in {"update_one", "find_one"}:
+            continue
+        query_arg = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "query"), None)
+        query = {k: ast.dump(v) for k, v in fields(query_arg).items()}
+        if call.func.attr == "update_one":
+            filters[handle] = query
+            update = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "update"), None)
+            written[handle] = {k: v.id for k, v in fields(fields(update).get("$set")).items()
+                               if isinstance(v, ast.Name) and v.id in stamps}
+        elif isinstance(target, ast.Name) and handle in written and query and query.items() <= filters[handle].items():
+            reads[target.id] = written[handle]
+    return None
+
+
+def _ends_in_raise(statements: list[ast.stmt]) -> bool:
+    """Prove failure only for a final raise or branches that both raise, with no earlier success."""
+    if not statements:
+        return False
+    last = statements[-1]
+    if any(isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) for stmt in statements for node in ast.walk(stmt)):
+        return False
+    return isinstance(last, ast.Raise) or (
+        isinstance(last, ast.If) and _ends_in_raise(last.body) and _ends_in_raise(last.orelse)
+    )
+
+
+def _backend_calls(
+    source: str, target: str, actions: set[str] | None = None, *, seen_methods: set[str] | None = None,
+) -> tuple[dict[str, int], dict[str, set[str]]]:
+    """Find mandatory sibling calls and the keyword arguments passed raw clock values.
+
+    Do not infer mandatory calls from nested expressions, rejection branches, exception
+    handlers or a path after a possible successful return.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}, {}
+    calls: dict[str, int] = {}
+    clocks: dict[str, set[str]] = {}
+    if actions is None:
+        handlers = [cls for cls in tree.body if isinstance(cls, ast.ClassDef)]
+        if len(handlers) != 1:  # Do not guess which class provides the declared methods.
+            return calls, clocks
+        methods = [node for node in handlers[0].body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        functions: list[ast.stmt] = [
+            method for method in methods
+            if not method.name.startswith("_") and (not seen_methods or method.name not in seen_methods)
+        ]
+        if seen_methods is not None:
+            seen_methods.update(method.name for method in methods)
+    else:
+        functions = tree.body
+    for fn in functions:
+        if not isinstance(fn, ast.AsyncFunctionDef) or fn.decorator_list:
+            continue
+        # Accept direct sibling imports, including aliases. Skip rebound names.
+        bindings: dict[str, str] = {}
+        for stmt in (*tree.body, *fn.body):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for item in stmt.names:
+                    alias = item.asname or item.name
+                    bindings.pop(alias, None)
+                    if isinstance(stmt, ast.ImportFrom) and stmt.level == 1:
+                        if not stmt.module and item.name == target:
+                            bindings[alias] = ""
+                        elif stmt.module == target:
+                            bindings[alias] = item.name
+        for node in ast.walk(fn):
+            if isinstance(node, ast.arg):
+                bindings.pop(node.arg, None)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                bindings.pop(node.id, None)
+        mandatory = actions is None or fn.name in actions
+        raw: set[str] = set()
+        for stmt in fn.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for bound in targets:
+                    if isinstance(bound, ast.Name):
+                        if _raw_clock(stmt.value):
+                            raw.add(bound.id)
+                        else:
+                            raw.discard(bound.id)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Return)):
+                value = stmt.value
+                if isinstance(value, ast.Await) and isinstance(value.value, ast.Call):
+                    func = value.value.func
+                    name = ""
+                    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and bindings.get(func.value.id) == "":
+                        name = func.attr
+                    elif isinstance(func, ast.Name) and bindings.get(func.id):
+                        name = bindings[func.id]
+                    if name:
+                        if mandatory:
+                            calls.setdefault(name, value.lineno)
+                        for kw in value.value.keywords:
+                            if kw.arg and (_raw_clock(kw.value) or isinstance(kw.value, ast.Name) and kw.value.id in raw):
+                                clocks.setdefault(name, set()).add(kw.arg)
+            if isinstance(stmt, ast.Raise) or any(isinstance(n, ast.Return) for n in ast.walk(stmt)):
+                mandatory = False
+    return calls, clocks
+
+
+def _repository_calls(
+    path: str, sources: Mapping[str, str], failures: dict[str, int],
+) -> tuple[list[str], dict[str, set[str]]]:
+    backend = path.removesuffix("repo.py")
+    actions: set[str] = set()
+    if failures:
+        seen_methods: set[str] = set()
+        for file in ("handler.py", "base_handler.py"):
+            # A hand-written override takes precedence over its inherited dispatch.
+            dispatch, _ = _backend_calls(sources.get(backend + file, ""), "service", seen_methods=seen_methods)
+            actions.update(dispatch)
+    service = backend + "service.py"
+    calls, clocks = _backend_calls(sources.get(service, ""), "repo", actions)
+    return [
+        f"{path}:{failures[name]}: {name} always raises on a required call from {service}:{calls[name]}. "
+        "Implement a success path using ctx.persistence.collection. Preserve validation, scope and concurrency "
+        "conditions with a supported conditional write. If the reviewed design requires an unavailable guarantee, "
+        "report the design gap instead of shipping a failing action."
+        for name in sorted(failures.keys() & calls.keys())
+    ], clocks
+
+
 def prune_repository(
     path: str, source: str, *, module_id: str, code_owned: set[str], business_sources: Mapping[str, str],
     prune_unused: bool = True,
@@ -275,8 +482,28 @@ def prune_repository(
 
     referenced = closure({*code_owned, *sites})
     live = closure({*code_owned, *sites, *_import_time_roots(tree)})
+    failures = {
+        name: fn.body[-1].lineno for name in sites.keys() - code_owned
+        if isinstance(fn := functions.get(name), ast.AsyncFunctionDef)
+        and not fn.decorator_list and _ends_in_raise(fn.body)
+    }
+    clock_args: dict[str, set[str]] = {}
+    if failures or ("update_one" in source and "find_one" in source and "datetime" in source):
+        call_errors, clock_args = _repository_calls(path, business_sources, failures)
+        errors.extend(call_errors)
     # Only code a business use site reaches is held to the persistence API here.
     for name in sorted(referenced - code_owned):
+        function = functions[name]
+        if isinstance(function, ast.AsyncFunctionDef) and (
+            check := _unsafe_datetime_readback(function, clock_args.get(name, set()))
+        ):
+            errors.append(
+                f"{path}:{check.lineno}: {name} compares a reread field to a newly written datetime. "
+                "BSON stores milliseconds, so this can reject a successful write. Keep the expected version "
+                "and other conditions in update_one's query. For a conditional update check result.matched_count "
+                "and return the stored record. For timestamp versions use next_record_timestamp on the stored "
+                "version (from mozaiksai.core.runtime.persistence) before writing."
+            )
         for call in ast.walk(functions[name]):
             if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in MOTOR_ONLY_METHODS:
                 used_by = sites.get(name, "a referenced repo definition")
