@@ -157,7 +157,7 @@ test('a record action opens one fresh conversation per click with only selected 
 
 test('a completed answer is read after refresh without a new chat or a second start', async t => {
   const {page,button,dialog,select,starts,sockets,emit,errors} = await startRecordFixture(t);
-  const row = {entry_id:'private-id',title:'Private draft',count:1,closed:false,updated_at:'v1'};
+  const row = {entry_id:'private-id',title:'Private draft',count:1,closed:false,updated_at:'2026-12-18T05:20:26.503+00:00'};
   const previous = page.getByRole('button',{name:'View last answer'});
   const reply = 'Review the **changed** claim.';
   const reads = [];
@@ -180,13 +180,16 @@ test('a completed answer is read after refresh without a new chat or a second st
   assert.doesNotMatch(storage,/private-id|Private draft|changed|viewer/);
   await page.reload();
   await expect(button).toBeVisible();
-  await select(row);
+  // A list read returns the same MongoDB instant at microsecond precision.
+  await select({...row,updated_at:'2026-12-18T05:20:26.503000+00:00'});
+  await expect(previous).toBeVisible();
   await previous.click();
   await expect(dialog.getByRole('region',{name:'Last answer'})).toContainText('Review the changed claim.');
   assert.equal(reads.length,1);
   assert.deepEqual(reads[0].slice(0,2),['GET','/api/chats/answer/example/Summarize/room-1']);
   assert.match(reads[0][2],/^[a-f0-9]{64}$/);
-  for (const change of [{entry_id:'other'}, {title:'Different'}, {updated_at:'v2'}]) {
+  for (const change of [{entry_id:'other'}, {title:'Different'}, {updated_at:'v2'},
+    {updated_at:'2026-12-18T05:20:26.503001+00:00'}]) {
     await select({...row,...change});
     await expect(dialog).toHaveCount(0);
     await expect(previous).toHaveCount(0);

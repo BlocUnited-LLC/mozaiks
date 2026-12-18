@@ -23,6 +23,9 @@ old conversation. This feature requires Web Crypto and session storage. The
 tab keeps an opaque chat ID and an answer digest under a hash of the app,
 user, workflow, record key, saved timestamp when present and projected inputs.
 It stores no record text or answer body.
+For this lookup, UTC timestamps with equivalent millisecond and zero-padded
+microsecond values refer to the same version. A different microsecond value
+still invalidates the reference. The write token always remains unchanged.
 
 The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
 requires a matching owner, app, workflow and completed run. It checks the

@@ -78,6 +78,14 @@ function PreviousAnswer({ appId, workflow, userId, reference }) {
   </div>;
 }
 
+// Mongo writes and reads can format the same UTC version with three or six
+// decimal places. Preserve nonzero microseconds and opaque version strings.
+function answerVersion(value) {
+  if (typeof value !== 'string') return value;
+  const utc = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{3})(?:000)?)?(?:Z|\+00:00)$/.exec(value);
+  return utc ? `${utc[1]}.${utc[2] || '000'}+00:00` : value;
+}
+
 // The page supplies an authorized record. Only the reviewed scalar fields
 // belong in the workflow. Actor and application identity come from the host.
 export function RecordWorkflowAction({ workflow, record, recordKeyField, fields, label, disabled = false }) {
@@ -94,7 +102,7 @@ export function RecordWorkflowAction({ workflow, record, recordKeyField, fields,
   else if (!valid) reason = 'This action needs a valid selection of fields.';
   else if (missing.length) reason = 'To continue, complete ' + missing.map(f => f.replaceAll('_', ' ')).join(', ') + '.';
   const values = reason ? null : Object.fromEntries(fields.map(field => [field, record[field]]));
-  const scope = values && JSON.stringify([appId, userId, workflow, recordKeyField, rowKey, record.updated_at, values]);
+  const scope = values && JSON.stringify([appId, userId, workflow, recordKeyField, rowKey, answerVersion(record.updated_at), values]);
   return (
     <RecordConversation
       key={scope}
