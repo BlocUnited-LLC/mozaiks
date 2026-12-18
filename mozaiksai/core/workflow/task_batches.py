@@ -1537,11 +1537,11 @@ async def _run_one_task(
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:
                 # Both paths use normal file admission below without a worker turn.
-                source = "operator_supplied" if operator_output is not None else "code_owned"
-                logger.info("TASK_LOCAL_OUTPUT: task=%s agent=%s source=%s", task.get("task_id"), agent_name, source)
+                output_source = "operator_supplied" if operator_output is not None else "code_owned"
+                logger.info("TASK_LOCAL_OUTPUT: task=%s agent=%s source=%s", task.get("task_id"), agent_name, output_source)
                 runner_result = AG2TaskBatchRunnerResult(
                     status=RunStatus.COMPLETED, output=copy.deepcopy(code_owned_output),
-                    task_id=str(task["task_id"]), lifecycle_status=source,
+                    task_id=str(task["task_id"]), lifecycle_status=output_source,
                 )
             else:
                 request = AG2TaskBatchRunnerRequest(
