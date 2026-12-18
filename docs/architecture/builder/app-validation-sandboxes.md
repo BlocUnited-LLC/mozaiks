@@ -182,14 +182,28 @@ The sealed container reserves up to 512 MiB of temporary space for MongoDB
 journal files and diagnostics within its existing 2 GiB memory limit.
 The manager returns health and identity without a preview URL. This does not
 provide a browser preview or authorize promotion. It boots the framework
-platform host; authenticated apps need a future preview-scoped OIDC setup, and
-hosted product entrypoints need a trusted fixed host selection before their
-behavior can be claimed. A trusted caller must verify the owner and build
+platform host. Hosted product entrypoints need a trusted fixed host selection
+before their behavior can be claimed. A trusted caller must verify the owner and build
 identity before stopping the session through the existing manager. Generic
 preview routes hide sealed sessions. Boot health is a point-in-time result:
 repeated create calls can return the cached active state. An authorized caller
 must use `status()` and account for its ten-second health-check interval before
 reporting a session as currently live.
+
+For [automatic private record checks](../foundations/app-intelligence-user-journey.md#automatic-private-record-checks),
+Factory supplies a fresh public verification key to the internal sealed
+candidate manager. The pinned preview image must include
+`mozaiksai.core.sandbox.preview_identity`. The image serves that key on
+loopback for the platform JWT verifier. The host keeps the signing key and
+issues short-lived test identities for one app and workspace. Each browser
+context verifies its own ordinary profile through `/api/me` before testing.
+There is no Studio sign-in, operator credential, external identity provider
+or live app data in this check. Interactive preview sign-in is unchanged.
+
+The manager checks the authenticated manifest and auth contract before
+allocation. It refuses to reuse an active session for a new key. A missing
+verifier or an incomplete run leaves permission coverage unverified. The
+preview ledger and journey report contain no signing keys or user tokens.
 
 The E2B adapter also recognizes the internal sealed candidate purpose. It
 requires a specific `template:build_id` reference and rejects guest environment

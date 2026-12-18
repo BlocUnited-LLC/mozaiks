@@ -300,13 +300,42 @@ For example, a `books` page can yield `books-create`, `books-list`,
 synthetic records, selected and untouched IDs, saved values and rows after
 reload. The list, search and edit checks seed records separately from the
 create form. A broken submit can therefore fail its own check without
-hiding the results of the other checks. Private and ambiguous bindings
-are outside this scope.
+hiding the results of the other checks. Ambiguous bindings are excluded.
 
 Look for `check_source: generated` in the journey result. If an app declares
 custom journeys without a matching installed suite, those goals remain
 unavailable. The automatic report lives separately under `journeys.generated`,
 even when a custom goal and an automatic check share an ID.
+
+#### Automatic private record checks
+
+For an authenticated app, Factory derives one permission check per supported
+`record_list` or `activity_feed` page. It follows the indexed route to a
+server-paged table, a text-only create modal and the module's list and get
+actions. The app data contract must declare a `per_user` collection owned
+by `user_id`. An update requires a matching prefilled edit modal. Role gates,
+custom permissions, entitlement gates and ambiguous actions are unsupported.
+
+The [sealed preview](../builder/app-validation-sandboxes.md) uses three
+disposable browser contexts in the same test workspace. The owner creates
+two records through the UI. A second member must see neither record by
+default. If the collection declares `read_grant: verified_teammate`, the
+page also needs bound edit, grant and revoke controls. The owner shares one
+record, edits it and revokes the grant. The selected member must see only
+that row, read the saved edit and lose access after revocation. The third
+member must remain excluded.
+
+Playwright checks rendered rows and totals. Separate observer pages verify
+persisted values, list and detail access, and rejection of the reader's
+update, grant and revoke requests. Only matching action denials count.
+A timeout, a missing action or an unauthenticated request cannot prove
+isolation. Only successful owner UI requests contribute graph evidence.
+Delete and other custom actions remain outside this check.
+
+Look for `check_source: generated_private` and a journey such as
+`notes-sharing` or `books-private`. Factory never invokes installed suites
+for private bundles. The report is advisory and cannot certify custom goals
+or authorize promotion.
 
 #### Custom journeys
 
@@ -352,7 +381,7 @@ worker restart or cache eviction, Factory exercises the verified baseline
 again before comparing it to the candidate. It never loads observations
 from a bundle or a caller-provided validation result.
 
-The observer supports public bundles without separately mounted workflow
+The observer supports these bundles without separately mounted workflow
 artifacts. Limits are 16 journeys, 90 seconds inside each preview, 15
 minutes overall and 16 KiB per coverage record. A missing or ambiguous
 suite, an unsupported bundle, an incomplete baseline or a timeout leaves
