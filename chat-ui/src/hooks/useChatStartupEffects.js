@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { scheduleArtifactRestore } from '../session/artifactRestore';
 
 import {
   clearStoredArtifactState,
@@ -21,6 +22,8 @@ import {
 } from '../session/workflowChatResolution';
 
 export function useChatStartupEffects({
+  artifactRevisionRef,
+  currentChatIdRef,
   api,
   currentAppId,
   currentUserId,
@@ -194,7 +197,8 @@ export function useChatStartupEffects({
       }
 
       if (snapshot?.messages?.length > 0 || snapshot?.isOpen) {
-        setTimeout(() => {
+        scheduleArtifactRestore(artifactRevisionRef, () => {
+          if (currentChatIdRef?.current && currentChatIdRef.current !== restoreChatId) return;
           if (snapshot?.messages?.length > 0) {
             setCurrentArtifactMessages(snapshot.messages);
             if (artifactCacheValidRef) {
@@ -213,7 +217,7 @@ export function useChatStartupEffects({
             setIsSidePanelOpen(false);
             if (setLayoutMode) setLayoutMode('full');
           }
-        }, 100);
+        });
       } else {
         if (snapshot?.messages?.length > 0) {
           artifactWorkspaceSnapshotRef.current = { isOpen: false, messages: [], layoutMode: 'split' };
@@ -268,6 +272,8 @@ export function useChatStartupEffects({
     conversationBootstrapRef,
     conversationMode,
     currentChatId,
+    artifactRevisionRef,
+    currentChatIdRef,
     currentWorkflowName,
     generalMessagesCacheRef,
     navigationLoading,
@@ -381,7 +387,7 @@ export function useChatStartupEffects({
   ]);
 
   useEffect(() => {
-    if (!queryChatId) {
+    if (!queryChatId || queryChatId !== currentChatId) {
       return;
     }
     if (queryMode === 'ask') {
@@ -401,6 +407,7 @@ export function useChatStartupEffects({
     }
 
     let cancelled = false;
+    const superseded = () => cancelled || (currentChatIdRef && currentChatIdRef.current !== queryChatId);
 
     const attemptRouteResume = async () => {
       const storedWorkflow = workflowConfig.resolveKnownWorkflowName(getStoredActiveWorkflowName());
@@ -435,7 +442,7 @@ export function useChatStartupEffects({
             chatId: queryChatId,
             workflowCandidates,
           });
-          if (cancelled) {
+          if (superseded()) {
             return;
           }
           resolvedWorkflowForChat = resolution.workflowName;
@@ -472,6 +479,7 @@ export function useChatStartupEffects({
         }
       }
 
+      if (superseded()) return;
       if (isInWidgetMode) {
         setIsInWidgetMode(false);
       }
@@ -497,6 +505,8 @@ export function useChatStartupEffects({
     connectionStatus,
     consumeNavigationQueryParams,
     currentAppId,
+    currentChatId,
+    currentChatIdRef,
     currentWorkflowName,
     currentUserId,
     isInWidgetMode,

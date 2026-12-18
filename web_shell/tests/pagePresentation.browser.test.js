@@ -41,10 +41,29 @@ test('shared page presentation preserves app typography, layout and interactive 
       const [schema, setSchema] = useState({ name: 'collection', title: 'Field collection', layout: 'sidebar', sections: [supporting, form] });
       const [view, setView] = useState('page');
       const [actions, setActions] = useState(0);
+      const [showHeading, setShowHeading] = useState(true);
       window.setSchema = setSchema;
       window.setView = setView;
       window.form = form;
       window.supporting = supporting;
+      if (view === 'custom') return <>
+        <PageFrame title="Editorial desk">
+          <main>
+            <header><p>Weekly edition</p>{showHeading && <h1>Editorial desk</h1>}</header>
+            <input aria-label="Draft" />
+            <button onClick={() => setShowHeading(false)}>Hide custom heading</button>
+          </main>
+        </PageFrame>
+        <PageFrame title="Archive">
+          <PageHeader title="Archive" subtitle="Published issues" />
+        </PageFrame>
+        <PageFrame title="Overview">
+          <header><h1>Latest issue</h1></header>
+          <div hidden><h1>Overview</h1></div>
+          <article><h2>Overview</h2></article>
+          <div role="dialog"><h1>Overview</h1></div>
+        </PageFrame>
+      </>;
       return <>
         {view === 'titles' ? <>
           <section aria-label="Frame title"><PageFrame title="Field collection"><p>Editorial field notes</p></PageFrame></section>
@@ -135,6 +154,21 @@ test('shared page presentation preserves app typography, layout and interactive 
     await expect(page.getByRole('status', { name: 'Inspections' })).toHaveText('1');
     await page.getByRole('button', { name: 'Inspect collection' }).click();
     await expect(page.getByRole('status', { name: 'Inspections' })).toHaveText('2');
+  });
+
+  await t.test('custom page headings replace only their matching frame title', async () => {
+    await page.evaluate(() => window.setView('custom'));
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText([
+      'Editorial desk', 'Archive', 'Overview', 'Latest issue', 'Overview',
+    ]);
+    await expect(page.locator('main header h1')).toHaveText('Editorial desk');
+    await expect(page.getByText('Published issues')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Overview');
+    await page.getByLabel('Draft').fill('Keep this draft');
+    await page.getByRole('button', { name: 'Hide custom heading' }).click();
+    await expect(page.locator('main header h1')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Editorial desk' })).toBeVisible();
+    await expect(page.getByLabel('Draft')).toHaveValue('Keep this draft');
   });
 
   await t.test('sidebar reflows without losing typed input at all declared widths', async () => {

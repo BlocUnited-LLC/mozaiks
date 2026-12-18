@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC
 from typing import Any
+
+from bson.codec_options import CodecOptions
 
 from mozaiksai.core.core_config import get_mongo_client
 
@@ -15,6 +18,7 @@ from .adapter import (
     SortSpec,
 )
 from .alias_collection import GuardedAliasCollection
+from .collection_writes import RecordConflictError, RecordVersion, next_record_timestamp
 from .intent_loader import DataContract
 from .naming import collection_name_for, scope_filter_for, scope_metadata
 from .ownership import (
@@ -58,8 +62,10 @@ class MongoPersistenceCollection:
         restrict_aggregation: bool = False,
         module_id: str | None = None,
         logical_collection: str | None = None,
+        record_version: RecordVersion | None = None,
     ) -> None:
         self._collection = collection
+        self._record_version = record_version
         self._module_id = module_id
         self._logical_collection = logical_collection
         self._app_id = scope_metadata(app_id)["app_id"]
@@ -200,17 +206,35 @@ class MongoPersistenceCollection:
             owned_update(update, scope={"app_id": self._app_id, **owner_scope}, upsert=upsert)
             if owner_scope else dict(update)
         )
-        return await self._collection.update_one(
+        version = self._record_version
+        if version is not None:
+            if upsert:
+                raise RecordConflictError
+            query = version.condition(query)
+            safe_update["$set"] = {
+                **safe_update.get("$set", {}), "updated_at": next_record_timestamp(version.stamp),
+            }
+        result = await self._collection.update_one(
             self._scoped_query(query),
             safe_update,
             upsert=upsert,
             **self._options,
         )
+        if version is not None and result.matched_count != 1:
+            raise RecordConflictError
+        return result
 
     async def delete_one(self, query: Query) -> Any:
-        return await self._collection.delete_one(self._scoped_query(query), **self._options)
+        if self._record_version is not None:
+            query = self._record_version.condition(query)
+        result = await self._collection.delete_one(self._scoped_query(query), **self._options)
+        if self._record_version is not None and result.deleted_count != 1:
+            raise RecordConflictError
+        return result
 
     async def delete_many(self, query: Query) -> Any:
+        if self._record_version is not None:
+            raise RecordConflictError
         return await self._collection.delete_many(self._scoped_query(query), **self._options)
 
     async def count(self, query: Query) -> int:
@@ -283,6 +307,7 @@ class MongoPersistenceContext:
         self._database_name = (database_name or _default_database_name()).strip() or DEFAULT_APP_DATABASE_NAME
         self._client = client
         self._collections: dict[tuple[str, str], MongoPersistenceCollection] = {}
+        self._record_version: RecordVersion | None = None
         self._principal = principal
         access = (
             platform_modules.access_for(module_id, data_contract)
@@ -335,11 +360,24 @@ class MongoPersistenceContext:
             raise PersistenceScopeError(f"Collection {module_id}.{collection_name} belongs to a platform module")
         return storage_name
 
+    def require_record_version(self, version: RecordVersion) -> None:
+        """Bind before dispatch, including accesses by the collection's entity alias."""
+        if self._collections or self._record_version is not None:
+            raise ValueError("Record version must be bound before collection access")
+        self._record_version = version
+
     def collection(self, module_id: str, collection_name: str) -> MongoPersistenceCollection:
         key = (module_id, collection_name)
         if key not in self._collections:
             collection_name = self.collection_name(module_id, collection_name)
             collection = self._client_handle()[self._database_name][collection_name]
+            # BSON stores UTC instants. Decode them consistently with generated
+            # writes, including timestamps nested in reservation documents.
+            codec = getattr(collection, "codec_options", None)
+            if isinstance(codec, CodecOptions):
+                collection = collection.with_options(codec_options=codec.with_options(tz_aware=True, tzinfo=UTC))
+            logical_name = self._bindings[key] if self._bindings is not None else key[1]
+            version = self._record_version
             self._collections[key] = MongoPersistenceCollection(
                 collection=collection,
                 app_id=self.app_id,
@@ -350,7 +388,8 @@ class MongoPersistenceContext:
                 principal=lambda: self.principal,
                 restrict_aggregation=self._bounded_collection_access,
                 module_id=module_id,
-                logical_collection=self._bindings[key] if self._bindings is not None else key[1],
+                logical_collection=logical_name,
+                record_version=version if version and (version.module, version.collection) == (module_id, logical_name) else None,
             )
         return self._collections[key]
 

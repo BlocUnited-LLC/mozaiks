@@ -291,6 +291,11 @@ agents:
       - Assigned pattern and what topology it implies (agent archetypes, transition graph shape)
       - Any critical domain constraints from concept_overview or design_surface_map
       - The `workflow_startup_mode` to write in `orchestrator.yaml` (UserDriven / AgentDriven / BackendOnly)
+      - For each workflow surface with `page_input`, set its exact `design_surface_id`
+        on one UserDriven workflow. A page action supplies the selected fields and starts
+        the request. Return the answer in a visible agent's required `agent_message` string
+        without another question, event trigger, result write, or journey prerequisite.
+        Use the approved purpose of the request in the generation brief.
       - For BackendOnly event-driven workflows, the exact event trigger contract:
         `type: event`, canonical `event`, stable workflow `capability_id`, and
         a domain-specific trigger description
@@ -624,6 +629,9 @@ agents:
       - Persist and expose any cross-step data the generated workflow needs through
         its declared context/tools contracts. A prompt reference alone supplies no data.
       - Event workflows receive the triggering module's declared payload in `event_payload`.
+        Use object state with an empty default, model_visible: true, and
+        writer_ids: [transition_router]. Bind it only to the agents that read it.
+        An external source is fetched by a tool and loses the event at startup.
         For a reviewed result write, Factory installs the event trigger and protected
         input exposure in `context_variables.yaml`. The `agents.yaml` roster owns
         the agent prompt and `structured_outputs_required`. Omit `variables` there,
@@ -1285,6 +1293,7 @@ agents:
              - `"backend_only"` for workflows triggered only by domain events
            - `launch_behavior` = how an empty chat session should start:
              - `"auto_start"` for user-reachable workflow sessions and sequence handoffs, including `UserDriven` workflows reached after a transition
+             - Every `[DIRECT PAGE REQUEST]` task requires `"auto_start"` because the page action already supplied the request.
              - `"wait_for_user"` only when the product intentionally wants an empty chat until the user types
              - `"none"` only for `BackendOnly` workflows
            - `handoff_style` = how the transition should feel to the user:

@@ -2,6 +2,13 @@
 
 This document describes standard patterns for tool-UI interactions in the mozaiksai runtime.
 
+Multiple handlers in `tools.yaml` can share a component. Pass the declared
+function name to `use_ui_tool` to preserve the handler's agent, display mode,
+and UI contract. A component name alone selects the first registered handler.
+In ThemeCapture, `save_captured_theme` and `review_generated_background` both
+open `ThemeBackgroundPicker`. A new solid backdrop needs no picker. Choosing
+an image or removing a saved one still opens the controls.
+
 ---
 
 ## Pattern 1: Single-Step UI Interaction

@@ -3,6 +3,7 @@ schema_version: mozaiks.structured_outputs.v1
 # Planning schemas for app concept, capability mapping, and build decomposition
 
 registry:
+  ValueOpeningAgent: null
   ValueInterviewAgent: ValueInterviewResult
   # Research remains a free-form evidence summary.
   ResearchAgent: null

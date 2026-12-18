@@ -11,6 +11,22 @@ models:
         type: list
         items: str
         description: Exact reusable pack IDs from the supplied available catalog, including declared dependencies. An explicit empty list selects none. The deterministic selector verifies and pins the candidate; this output grants no permissions or approval.
+  DesignPageInput:
+    type: model
+    fields:
+      route:
+        type: str
+        description: Exact experience_spec custom React page route where the user selects a record and reads the answer.
+      module_id:
+        type: str
+        description: App module that owns the selected record.
+      collection:
+        type: str
+        description: Exact collection name in the approved data contract, including a child collection for a selected child record.
+      fields:
+        type: list
+        items: str
+        description: Distinct scalar business fields needed for the answer. The action requires a value for each field. Use exact collection field names and omit identity, ownership, credentials and whole records.
   DesignSurface:
     type: model
     fields:
@@ -65,6 +81,11 @@ models:
         type: optional_list
         items: str
         description: Workflow capability ids or trigger intents this surface may start.
+      page_input:
+        type: union
+        variants: [DesignPageInput, 'null']
+        default: null
+        description: On an app workflow surface only, bind a user-requested answer shown on a page to selected record fields. This starts a visible UserDriven workflow with no background trigger, result write or saved answer. Null for all other workflows and surfaces.
       integrations:
         type: optional_list
         items: str
@@ -208,7 +229,7 @@ models:
       module_writes:
         type: optional_list
         items: DataContractModuleWrite
-        description: For module_action collections, declare each enabled client operation once. For example, if a person can create and edit a description and a background workflow computes a summary, create and update each list only description. The workflow saves its summary through an internal action. An empty list disables canonical writes. Omit to retain default create, update and delete. Preserve the accepted app's public inputs during refinement.
+        description: For module_action collections, declare each enabled client operation once. List only fields the person controls. Set typed defaults for required server-owned state on create and keep it out of client writes during repairs. Omit an operation that must change protected state alongside editable fields and declare a distinct owned mutation for it. An empty list disables canonical writes. Omit the list to retain default create, update and delete. Preserve the accepted app's public inputs during refinement.
       migration_policy:
         type: literal
         values:

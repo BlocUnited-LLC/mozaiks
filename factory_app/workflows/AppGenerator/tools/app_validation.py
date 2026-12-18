@@ -71,6 +71,7 @@ from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
 from mozaiksai.core.runtime.app.module_loader import is_handler_method_name, module_diagnostic_path
+from mozaiksai.core.runtime.persistence.collection_writes import EXPECTED_UPDATED_AT
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
     resolve_app_validation_strategy,
@@ -552,12 +553,18 @@ def _validate_handler_signature(
             }
         )
 
-    if method_node.args.kwarg is not None:
-        return failed
-
     accepted = {arg.arg for arg in action_args[1:]}
     accepted.update(arg.arg for arg in method_node.args.kwonlyargs)
-    missing_required = sorted(_input_schema_required_fields(action) - accepted)
+    required = _input_schema_required_fields(action)
+    if EXPECTED_UPDATED_AT in required and EXPECTED_UPDATED_AT in accepted:
+        failed.append({
+            "test": "module_handler_record_version", "path": handler_path,
+            "error": f"{action_id}: runtime consumes {EXPECTED_UPDATED_AT} before dispatch.",
+            "fix_suggestion": "Remove the version parameter from the handler. Keep the record ID and business fields.",
+        })
+    if method_node.args.kwarg is not None:
+        return failed
+    missing_required = sorted(required - accepted - {EXPECTED_UPDATED_AT})
     if missing_required:
         failed.append(
             {
@@ -634,6 +641,7 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
     failed_tests: list[dict[str, Any]] = []
     warnings: list[str] = []
     module_reports: list[dict[str, Any]] = []
+    guarded_actions: set[tuple[str, str]] = set()
     parsed_backend: dict[str, ast.Module] = {}
 
     for path, content in _iter_backend_python(files):
@@ -744,6 +752,8 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                 )
                 continue
             action_id = str(action.get("id") or "").strip() or f"actions[{index}]"
+            if EXPECTED_UPDATED_AT in _input_schema_required_fields(action):
+                guarded_actions.add((module_id, action_id))
             handler_method = str(action.get("handler_method") or "").strip()
             if not handler_method:
                 failed_tests.append(
@@ -822,6 +832,8 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                         }
                     )
                 declared_fields = _input_schema_declared_fields(action)
+                if EXPECTED_UPDATED_AT in required_fields:
+                    declared_fields.discard(EXPECTED_UPDATED_AT)
                 if service_method is not None and declared_fields:
                     undeclared_keys = sorted(_method_params_keys(service_method) - declared_fields)
                     if undeclared_keys:
@@ -843,6 +855,12 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
 
         module_reports.append(module_report)
 
+    if guarded_actions:
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import (
+            check_versioned_calls,
+        )
+
+        failed_tests.extend(check_versioned_calls(files, guarded_actions))
     if not module_reports:
         warnings.append("No generated modules/*/module.yaml files found; module implementation validation was advisory.")
 
@@ -1546,7 +1564,10 @@ def validate_workflow_integration_contract(
             "workflow_count": 0,
         }
 
+    from factory_app.workflows.AppGenerator.tools.page_workflow import validate_page_workflows
+
     wiring, failed_tests = _collect_workflow_integration_wiring(generated_files)
+    failed_tests.extend(validate_page_workflows(generated_files, metadata["workflows"]))
     workflow_capabilities = wiring["workflow_capabilities"]
     declared_events = wiring["declared_events"]
     action_emits = wiring["action_emits"]
@@ -1630,12 +1651,14 @@ def validate_workflow_integration_contract(
         capability_id = str(workflow.get("capability_id") or "").strip()
         if not workflow_name or not capability_id:
             continue
+        page_owner = (workflow.get("page_input") or {}).get("module_id")
         matching_capability = next(
             (
                 capability
                 for capability in workflow_capabilities
                 if capability["capability_id"] == capability_id
                 and capability["target"] == workflow_name
+                and (not page_owner or capability["module_id"] == page_owner)
             ),
             None,
         )
@@ -1643,7 +1666,8 @@ def validate_workflow_integration_contract(
             failed_tests.append(
                 {
                     "test": "workflow_capability_declared",
-                    "path": assigned_module_path(capability_id, workflow_name, "module.yaml"),
+                    "path": (f"modules/{page_owner}/module.yaml" if page_owner
+                             else assigned_module_path(capability_id, workflow_name, "module.yaml")),
                     "error": (
                         f"Workflow {workflow_name!r} must be declared as a module workflow capability "
                         f"with capability_id {capability_id!r}."

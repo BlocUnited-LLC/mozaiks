@@ -480,6 +480,63 @@ definitions:
       fields:
       - surface_map
       default: null
+  design_docs_artifact:
+    type: object
+    authority_class: immutable_runtime_authority
+    authorization: true
+    model_visible: false
+    description: Persisted DesignDocs summary for this app. Role grants require its explicit owner review receipt, not merely CURRENT lifecycle status.
+    source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_docs_artifact}
+      type: data_reference
+      database_name: mozaiksai
+      collection: ArtifactVersions
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+        build_family: design_docs
+        build_key: design_docs
+        source_workflow: DesignDocs
+        lifecycle_status: current
+      sort: [{field: version_number, direction: desc}, {field: created_at, direction: desc}]
+      fields: [_id, app_id, build_family, build_key, source_workflow, lifecycle_status, commit_metadata]
+      default: null
+  design_docs_build_artifact:
+    type: object
+    authority_class: immutable_runtime_authority
+    authorization: true
+    model_visible: false
+    description: Reviewed design summary for this exact build, including a refinement draft awaiting overall build acceptance. Takes precedence over the previously accepted design.
+    source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.design_docs_build_artifact}
+      type: data_reference
+      database_name: mozaiksai
+      collection: ArtifactVersions
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+        build_family: design_docs
+        build_key: design_docs
+        source_workflow: DesignDocs
+        lifecycle_status: {$in: [current, draft]}
+        commit_metadata.metadata.summary_payload.access_policy_review.build_id: '{{run_build_binding.build_id}}'
+      sort: [{field: version_number, direction: desc}, {field: created_at, direction: desc}]
+      fields: [_id, app_id, build_family, build_key, source_workflow, lifecycle_status, commit_metadata]
+      default: null
+  data_contract:
+    type: object
+    model_visible: false
+    authority_class: immutable_runtime_authority
+    authorization: true
+    description: Typed source for approved page launch fields. Only the selected field names and types reach the worker.
+    source:
+      snapshot: {context_key: subscription_revision_baseline, path: context.data_contract}
+      type: data_reference
+      database_name: mozaiksai
+      collection: DataContracts
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+      fields:
+      - data_contract
+      default: null
   subscription_contract:
     type: object
     description: >

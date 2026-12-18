@@ -135,6 +135,7 @@ async function metadataHarness() {
     currentChatIdRef: { current: 'failed-chat' },
     token: 'initial-token', resolveKnownWorkflowName: value => value,
     chatMetaHydratedRef: { current: new Set() },
+    artifactRevisionRef: { current: 0 },
     chatMetaHydrationInFlightRef: { current: new Map() },
     chatMetaHydrationMissedAtRef: { current: new Map() },
     observeSessionMeta: meta => observed.push(meta), isFailedWorkflowSession: status => status === 2,

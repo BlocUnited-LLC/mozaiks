@@ -6,6 +6,8 @@ For example, ask for “a field journal where anyone can read published entries 
 
 ## Follow a new app through Studio
 
+When you start without a brief, Studio asks **What would you like to build?** and waits for your reply. This opening uses no model call. If you've already sent a brief, requested a revision, or brought in an existing app with discovery results, the interview starts from those details. You still review the concept before generation.
+
 | Step | What shapes the app | What you can inspect or decide |
 | --- | --- | --- |
 | 1. Idea · `ValueEngine` | `ValueInterviewAgent` clarifies the audience and the problem. `ResearchAgent` looks for alternatives and gaps. `GapAnalysisAgent` turns that evidence and your answers into the concept, including proposed features and constraints. | Review the **App concept** card in the build chat. If the journal is for museum curators, say so before choosing **Approve Concept** or **Request changes**. The approved concept is saved as **Idea & value** and guides later decisions. |

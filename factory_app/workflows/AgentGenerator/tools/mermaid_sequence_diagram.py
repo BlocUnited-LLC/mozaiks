@@ -11,7 +11,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.ui_tools import use_ui_tool
 
-from .pattern_selection import selection_fingerprint, validate_selection
+from .pattern_selection import page_requests, selection_fingerprint, validate_selection
 
 
 class WorkflowPlanReviewResponse(BaseModel):
@@ -37,7 +37,10 @@ async def mermaid_sequence_diagram(
     diagram = models["MermaidSequenceDiagram"].model_validate(detach(raw)).model_dump(mode="json")
     review_id = f"workflow_review_{uuid4().hex}"
     fingerprint = selection_fingerprint(selection)
-    review = {"review_id": review_id, "selection_hash": fingerprint, "status": "pending"}
+    review: dict[str, Any] = {"review_id": review_id, "selection_hash": fingerprint, "status": "pending"}
+    pages = page_requests(selection["workflows"], context_variables)
+    if pages:
+        review["page_requests"] = pages
     context_variables.set("workflow_plan_review", review)
     context_variables.set("workflow_review_feedback", "")
     workflows = selection["workflows"]
@@ -61,6 +64,11 @@ async def mermaid_sequence_diagram(
                     f"on the {plan['result_write']['collection']} record ({plan['result_write']['record_key']}) "
                     f"inserted by {plan['result_write']['source_action']}."
                     for item in workflows for plan in item.get("result_write_plans", [])
+                ] + [
+                    f"{name} · {request['page_input']['route']} sends "
+                    f"{', '.join(request['page_input']['fields'])} from the selected "
+                    f"{request['page_input']['collection']} record for a visible answer without saving it."
+                    for name, request in pages.items()
                 ]
                 or ["No AI workflows. App modules and pages provide the requested functionality."],
             },
@@ -69,7 +77,8 @@ async def mermaid_sequence_diagram(
         ))
         current = validate_selection(context_variables.get("PatternSelection"), context_variables)
         current_review = detach(context_variables.get("workflow_plan_review"))
-        if current_review != review or response.review_id != review_id or selection_fingerprint(current) != fingerprint:
+        if (current_review != review or response.review_id != review_id or selection_fingerprint(current) != fingerprint
+                or page_requests(current["workflows"], context_variables) != pages):
             raise ValueError("Workflow approval does not match the current draft")
         if response.approved is not (response.action == "approve"):
             raise ValueError("Workflow review action and approval disagree")

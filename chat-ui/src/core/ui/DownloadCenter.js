@@ -153,7 +153,9 @@ export default function DownloadCenter({ payload = {}, onResponse, onCancel, col
     <SurfaceCard
       title={payload.title || 'Download center'}
       subtitle={payload.summary || 'Review the generated files and finish the workflow when ready.'}
-      headerAction={<StatusPill label={`${files.length} file${files.length === 1 ? '' : 's'}`} tone="default" />}
+      headerAction={files.length > 0 ? (
+        <StatusPill label={`${files.length} file${files.length === 1 ? '' : 's'}`} tone="default" />
+      ) : null}
     >
       <div className="space-y-4">
         {downloadErrors.length > 0 ? (

@@ -210,6 +210,22 @@ def _normalize_workflow_item(raw: Mapping[str, Any]) -> dict[str, Any] | None:
                 or any(not isinstance(key, str) or not isinstance(value, str) for key, value in launch.items())):
             raise WorkflowEventBindingError(workflow_name, "Workflow launch context must map declared names to types")
         workflow["launch_context_variables"] = dict(launch)
+    if raw.get("page_input") is not None:
+        from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
+
+        models, _ = load_workflow_structured_outputs("DesignDocs")
+        binding = models["DesignPageInput"].model_validate(detach(raw["page_input"])).model_dump(mode="json")
+        fields = binding["fields"]
+        launch = workflow.get("launch_context_variables", {})
+        if (startup_mode != "UserDriven" or raw_events or raw.get("result_write_plans")
+                or not all(binding[key].strip() for key in ("route", "module_id", "collection"))
+                or not fields or len(set(fields)) != len(fields) or set(launch) != set(fields)
+                or any(launch.get(key) not in {"string", "integer", "number", "boolean"} for key in fields)):
+            raise WorkflowEventBindingError(
+                workflow_name, f"Page input requires a direct UserDriven workflow. Its only caller-writable inputs "
+                f"must be the selected scalar fields {fields}, got {sorted(launch)}.",
+            )
+        workflow["page_input"] = binding
     plans = workflow_result_write_plans(raw)
     if plans:
         from mozaiksai.core.runtime.app.result_schema import result_object_schema
@@ -381,6 +397,9 @@ def extract_workflow_integration_metadata_from_bundle_entries(
                 for name, definition in sorted(definitions.items())
                 if isinstance(definition, dict) and policy.can_write(name, writer_id=CALLER_INPUT_WRITER)
             }
+        if entry.get("page_input") is not None:
+            workflow["page_input"] = entry["page_input"]
+            workflow["design_surface_id"] = entry.get("design_surface_id")
         if result_plans := workflow_result_write_plans(entry):
             workflow["result_write_plans"] = entry["result_write_plans"]
             workflow["result_output_schema"] = workflow_result_output_schema(entry, result_plans[0])

@@ -2079,24 +2079,6 @@ agents:
     variables:
     - app_assembly_status
     - app_assembly_error
-    - app_build_plan
-    - app_task_batch_items
-    - app_task_batch_status
-    - app_task_batch_results
-    - integration_needs
-    - connector_inventory
-    - required_connector_services
-    - ready_connector_services
-    - missing_connector_services
-    - app_manifest
-    - app_pages
-    - app_theme_config_patch
-    - app_shell_config
-    - app_asset_manifest
-    - app_custom_route_bundle
-    - app_schema_ready
-    - code_files
-    - deleted_files
   IntegrationReadinessAgent:
     variables:
     - app_build_plan
@@ -2285,32 +2267,7 @@ agents:
     - dependency_task_outputs
   AppValidationAgent:
     variables:
-    - app_assembly_status
-    - app_assembly_error
-    - generated_files
-    - code_files
-    - deleted_files
-    - assembled_source
-    - app_task_batch_status
-    - app_task_batch_results_summary
-    - integration_readiness_status
-    - integration_readiness_result
     - app_validation_strategy
-    - app_validation_status
-    - app_validation_strategy_used
-    - app_validation_preview_url
-    - app_validation_result
-    - wiring_validation_passed
-    - wiring_validation_result
-    - module_implementation_validation_passed
-    - module_implementation_validation_result
-    - workflow_integration_validation_passed
-    - workflow_integration_validation_result
-    - bundle_repair_status
-    - bundle_repair_target
-    - bundle_repair_request
-    - bundle_repair_result
-    - bundle_repair_errors
   FrontendStubAgent:
     variables:
     - current_build_task
