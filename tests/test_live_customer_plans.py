@@ -397,6 +397,18 @@ async def test_replacement_build_cannot_move_protected_terms_to_a_different_plan
 
 
 @pytest.mark.asyncio
+async def test_new_subscription_requires_a_visible_pricing_tab(terms):
+    seed = terms["seed"].model_dump(mode="json")
+    seed["pricing_catalog"] = {"groups": [{"group_id": "extras", "label": "Extras", "kind": "add_on"}]}
+    terms["seed"] = SubscriptionsConfig.model_validate(seed)
+    editor = CustomerPlans(**terms)
+    plans = (await editor.read())["live"]
+    with pytest.raises(ValueError, match="pricing group"):
+        await _request(editor, "save", plans=[*plans, {**plans[1], "plan_id": "annual", "label": "Annual"}])
+    assert (await editor.read())["draft"] is None
+
+
+@pytest.mark.asyncio
 async def test_new_paid_plan_uses_subscription_tab_when_add_ons_are_the_default(terms):
     seed = terms["seed"].model_dump(mode="json")
     seed["pricing_catalog"] = {"default_group_id": "extras", "groups": [

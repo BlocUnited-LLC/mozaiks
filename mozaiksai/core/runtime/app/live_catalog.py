@@ -170,16 +170,17 @@ def _proposed(previous: Data, plans: list[PlanDef]) -> Data:
         additions = sorted(after.keys() - before.keys())
         # The default tab may sell only add-ons. Empty plan lists on other
         # tabs already mean all plans, so leave those unfiltered.
-        candidates = [group for group in pricing["groups"] if group["kind"] != "add_on"]
-        if additions and not candidates:
-            raise ValueError("A pricing group for subscription plans is required.")
-        target = next((group for group in candidates if group["group_id"] == pricing["default_group_id"]),
-                      candidates[0] if candidates else None)
+        plan_groups = [group["group_id"] for group in pricing["groups"] if group["kind"] != "add_on"]
+        target_id = pricing["default_group_id"]
+        if additions and target_id not in plan_groups:
+            if not plan_groups:
+                raise ValueError("A pricing group for subscription plans is required.")
+            target_id = plan_groups[0]
         for group in pricing["groups"]:
             if not group["plan_ids"]:
                 continue
             group["plan_ids"] = [key for key in group["plan_ids"] if key in after]
-            if group is target:
+            if group["group_id"] == target_id:
                 group["plan_ids"].extend(additions)
             if not group["plan_ids"]:
                 raise ValueError("Keep a plan in every pricing group.")
