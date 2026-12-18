@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,10 @@ import sys
 import tempfile
 import time
 import uuid
+import types
+import urllib.error
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 
 PIN = "5bc4f95ba125daf2f3990b5bbebe19656a6453c9"
@@ -128,17 +133,88 @@ def option(args, name):
         raise RuntimeError("one explicit " + name + " is required")
     return args[args.index(name) + 1]
 
+def internal_address(root, ref, expected_id=None):
+    """Resolve only this run's sole internal network; never add app egress."""
+    if not owned(root, "container", ref):
+        raise RuntimeError("owned container is absent")
+    row = inspect(root, "container", ref)
+    identity = row["Id"]
+    if not re.fullmatch(r"[0-9a-f]{64}", identity) or (expected_id and identity != expected_id):
+        raise RuntimeError("container identity changed")
+    network_name = "mozaiks-keyless-net-" + load(root)["owner"]
+    endpoints = row["NetworkSettings"]["Networks"]
+    if set(endpoints) != {network_name} or not owned(root, "network", network_name):
+        raise RuntimeError("container is not on its sole owned internal network")
+    network = inspect(root, "network", network_name)
+    if network.get("Internal") is not True or endpoints[network_name].get("NetworkID") != network["Id"]:
+        raise RuntimeError("internal network identity changed")
+    address = ipaddress.IPv4Address(endpoints[network_name]["IPAddress"])
+    subnets = [ipaddress.ip_network(c["Subnet"]) for c in network["IPAM"]["Config"] if c.get("Subnet")]
+    if (not address.is_private or address.is_loopback or address.is_link_local
+            or not any(address in subnet and address not in (subnet.network_address, subnet.broadcast_address)
+                       for subnet in subnets if subnet.version == 4)):
+        raise RuntimeError("container address is outside its internal subnet")
+    return identity, str(address)
+
+def remove_loopback_publish(args):
+    """The fixture's public-port assumption is translated on the runner only."""
+    value = option(args, "--publish")
+    match = re.fullmatch(r"127[.]0[.]0[.]1:([0-9]{1,5}):8000", value)
+    if not match or not 1 <= int(match[1]) <= 65535 or any(a == "-p" or a.startswith(("--publish=", "-p=")) for a in args):
+        raise RuntimeError("expected one loopback app HTTP binding")
+    index = args.index("--publish")
+    del args[index:index + 2]
+    return int(match[1])
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def install_http_adapter(module, root):
+    """Keep the pinned smoke's real HTTP/JSON helper; change only its authority."""
+    original = module._request_json
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    def request(url, *, payload=None):
+        binding = load(root)["app_endpoint"]
+        _, address = internal_address(root, binding["container"], binding["id"])
+        parts = urllib.parse.urlsplit(url)
+        if (parts.scheme != "http" or parts.hostname != "127.0.0.1"
+                or parts.port != binding["requested_port"] or parts.username or parts.password or parts.fragment
+                or parts.path not in {"/api/health", "/api/pages/reports", "/api/modules/reports/list_reports"}):
+            raise RuntimeError("request is outside the fixed generated-app smoke")
+        target = urllib.parse.urlunsplit(("http", address + ":8000", parts.path, parts.query, ""))
+        return original(target, payload=payload)
+    # Bind the opener on this test module only; no global urllib patch or proxy.
+    module.urllib = types.SimpleNamespace(
+        error=urllib.error,
+        request=types.SimpleNamespace(Request=urllib.request.Request, urlopen=opener.open),
+    )
+    module._request_json = request
+
+def pytest_runtest_setup(item):
+    root = Path(os.environ["MOZAIKS_PREFLIGHT_ROOT"]).resolve()
+    expected = root / "source/tests/test_generated_app_container_smoke.py"
+    if (Path(str(item.path)).resolve() == expected
+            and item.name == "test_materialized_generated_app_image_boots_and_serves_runtime"):
+        install_http_adapter(item.module, root)
+
+
 def docker(root, args, *, timeout=120, capture=False, **kwargs):
     state = load(root)
     label = LABEL + "=" + state["owner"]
     args = list(args)
     created = None
+    app_port = None
     if args[:1] == ["build"]:
         created = {"kind": "image", "ref": option(args, "--tag")}
         register(root, **created)
         args[1:1] = ["--label", label]
     elif args[:1] == ["run"]:
         name = option(args, "--name")
+        if APP_CONTAINER.fullmatch(name):
+            if state.get("app_endpoint"):
+                raise RuntimeError("only one generated-app binding is allowed")
+            app_port = remove_loopback_publish(args)
         created = {"kind": "container", "ref": name}
         register(root, **created)
         args[1:1] = ["--label", label]
@@ -169,6 +245,10 @@ def docker(root, args, *, timeout=120, capture=False, **kwargs):
         state = load(root)
         state["pending_creations"].remove(created)
         save(root, state)
+        if app_port is not None:
+            identity, address = internal_address(root, created["ref"])
+            state["app_endpoint"] = {"container": created["ref"], "id": identity, "requested_port": app_port, "internal_ip": address}
+            save(root, state)
     return result
 
 def initialize(root, source):
@@ -222,7 +302,7 @@ def smoke(root, source):
     docker(root, ["network", "create", "--internal", network]).check_returncode()
     docker(root, [
         "run", "--detach", "--name", mongo, "--network", network, "--network-alias", "mongo",
-        "--publish", "127.0.0.1::27017", "--tmpfs", "/data/db",
+        "--tmpfs", "/data/db",
         "public.ecr.aws/docker/library/mongo:7.0",
     ]).check_returncode()
     deadline = time.monotonic() + 60
@@ -233,14 +313,14 @@ def smoke(root, source):
         if time.monotonic() >= deadline:
             raise RuntimeError("dedicated Mongo did not become ready")
         time.sleep(1)
-    row = inspect(root, "container", mongo)
-    host_port = row["NetworkSettings"]["Ports"]["27017/tcp"][0]["HostPort"]
+    _, mongo_ip = internal_address(root, mongo)
     env = {k: v for k, v in os.environ.items() if not re.search(r"(?:API_KEY|TOKEN|SECRET|PASSWORD|PROXY)", k, re.I)}
     env.update({
         "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
         "MOZAIKS_PREFLIGHT_ROOT": str(root),
+        "PYTHONPATH": str(Path(__file__).resolve().parent) + os.pathsep + str(source),
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_DOTENV_DISABLED": "1",
-        "MONGO_URI": "mongodb://127.0.0.1:" + host_port + "/keyless_preflight",
+        "MONGO_URI": "mongodb://" + mongo_ip + ":27017/keyless_preflight",
         "MOZAIKS_GENERATED_APP_SMOKE_MONGO_URI": "mongodb://mongo:27017/keyless_preflight",
         "MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE": "1",
         "MOZAIKS_GENERATED_APP_RUNTIME_PIN": PIN,
@@ -250,7 +330,7 @@ def smoke(root, source):
     })
     junit = root / "smoke.xml"
     result = group_run([
-        sys.executable, "-m", "pytest", "-q", "--no-cov", "--reruns", "0",
+        sys.executable, "-m", "pytest", "-p", "keyless_runtime_pin_preflight", "-q", "--no-cov", "--reruns", "0",
         "--basetemp", str(root / "pytest"), "--junitxml", str(junit),
         "tests/test_generated_app_container_smoke.py",
     ], cwd=source, env=env, timeout=600)
@@ -268,7 +348,7 @@ def smoke(root, source):
     if list((root / "pytest").rglob("wheel/mozaiks-*.whl")):
         raise RuntimeError("local wheel fallback was used")
     state = load(root)
-    state["smoke"] = {"cases": 2, "skips": 0, "runtime_requirement": expected}
+    state["smoke"] = {"cases": 2, "skips": 0, "runtime_requirement": expected, "transport": "host-to-owned-internal-ip", "mongo_alias": "mongo:27017"}
     save(root, state)
 
 def cleanup(root):

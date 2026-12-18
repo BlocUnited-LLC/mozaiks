@@ -2,7 +2,9 @@ name: Keyless runtime pin preflight
 on:
   push:
     branches: [ci/keyless-runtime-pin-5bc4f95b]
-    paths: [.github/workflows/keyless-runtime-pin-preflight.yml]
+    paths:
+      - .github/workflows/keyless-runtime-pin-preflight.yml
+      - scripts/ci/keyless_runtime_pin_preflight.py
 permissions: {}
 concurrency:
   group: keyless-runtime-pin-preflight
