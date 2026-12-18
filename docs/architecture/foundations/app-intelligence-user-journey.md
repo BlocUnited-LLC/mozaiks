@@ -220,6 +220,50 @@ This comparison is advisory. Run the full suite and compare its results with
 journey passed. Record failed and unreached journeys separately. The report
 cannot schedule retries, skip checks or authorize promotion.
 
+### Distinguish forms on one page
+
+When a trusted test runner has exercised every baseline journey independently,
+it can supply `JourneyActionCoverage` to `report_journey_impact`. Each journey
+needs fresh state. Keep fixture writes and observer requests separate from the
+user flow. Record successful UI module paths and the IDs of **all** forms
+inspected or used, including read-only assertions and canceled interactions.
+An empty set of observed submissions cannot establish that no form was used.
+Omit coverage if the runner cannot attest to complete observations.
+
+Capture the app, artifact version, graph digest and `catalog.catalog_sha256`
+at baseline execution. Reuse those recorded identities at comparison time.
+Do not reconstruct stale receipts using a new graph or catalog. Keep the
+observations outside the generated bundle and exclude payloads and headers.
+
+```python
+from mozaiksai.core.app_context import JourneyActionCoverage, report_journey_impact
+
+coverage = JourneyActionCoverage.model_validate(trusted_baseline_receipt)
+report = report_journey_impact(
+    catalog, baseline=before, candidate=after, baseline_coverage=coverage,
+)
+```
+
+The receipt includes `app_id`, `artifact_version_id`, `graph_digest`,
+`catalog_sha256`, `independent`, `passing_journey_ids`,
+`action_paths_by_journey` and `form_section_ids_by_journey`. Key both maps
+by journey ID. Use exact paths such as `/api/modules/tasks/add` without
+query strings. Include an empty list for a journey with no form interactions.
+
+The graph records where a validated page calls each declared module action.
+If the only edit changes one identified form's copy or literal string defaults
+in its submit payload, the report checks the same unique submit location in
+both snapshots. For example, a change to the add form can select only Create,
+while a change to a shared update form can select Edit and Complete. Matches
+for a submit follow the changed file back to its page via `generated_from`
+and then forward via `calls` to the action. A journey inspecting the form
+without submitting retains its page match.
+
+Changes to bindings, form structure, shared headings or multiple files use
+the usual graph comparison. Missing, stale or ambiguous evidence cannot
+narrow the page recommendation. Always-run journeys remain included. The
+runner and promotion gates continue to require their normal validation.
+
 ## Review And Promote
 
 Mozaiks stages edits as reviewable artifacts. The review surface should show:
