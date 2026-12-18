@@ -2235,8 +2235,15 @@ const ChatPage = () => {
   }, [currentChatId, currentWorkflowName, setIsSidePanelOpen, setLayoutMode]);
 
   const handleMissingBackendArtifact = useCallback((chatId, workflowName = null) => {
-    if (!chatId) {
+    // Transport reconnects in Ask must not dispatch ui.render for a cached workflow.
+    if (!chatId || conversationModeRef.current === 'ask') {
       return false;
+    }
+    // A socket metadata frame can omit last_artifact even after the HTTP
+    // lookup confirmed this review. Never replace a displayed decision with
+    // its serialized copy merely because that optional field is absent.
+    if (currentChatIdRef.current === chatId && currentArtifactMessagesRef.current?.length) {
+      return true;
     }
     const restored = restoreStoredArtifactForChat(chatId, workflowName || currentWorkflowName);
     if (restored) {
@@ -3448,6 +3455,7 @@ const ChatPage = () => {
         }
         if (lastArtifactEventRef.current && (!dismissedId || dismissedId === lastArtifactEventRef.current)) {
           setIsSidePanelOpen(false);
+          artifactRevisionRef.current += 1;
           lastArtifactEventRef.current = null;
           artifactAutoClearRef.current = true;
           artifactCacheValidRef.current = false;
@@ -3526,6 +3534,7 @@ const ChatPage = () => {
 
         if (lastArtifactEventRef.current && (!dismissedId || dismissedId === lastArtifactEventRef.current)) {
           setIsSidePanelOpen(false);
+          artifactRevisionRef.current += 1;
           lastArtifactEventRef.current = null;
           artifactAutoClearRef.current = true;
           artifactCacheValidRef.current = false;
@@ -4558,6 +4567,7 @@ const ChatPage = () => {
       clearStoredChatCacheSeed(current);
     }
     setCurrentArtifactMessages([]);
+    artifactRevisionRef.current += 1;
     lastArtifactEventRef.current = null;
     artifactRestoredOnceRef.current = false;
     artifactCacheValidRef.current = false;
@@ -5035,6 +5045,7 @@ const ChatPage = () => {
             ));
             if (lastArtifactEventRef.current === dismissId) {
               setIsSidePanelOpen(false);
+              artifactRevisionRef.current += 1;
               lastArtifactEventRef.current = null;
               artifactAutoClearRef.current = true;
               artifactCacheValidRef.current = false;
@@ -6051,6 +6062,7 @@ const ChatPage = () => {
           if (dispatchSurfaceAction) {
             dispatchSurfaceAction({ type: 'ARTIFACT_CLEARED' });
           }
+          artifactRevisionRef.current += 1;
           lastArtifactEventRef.current = null;
           artifactAutoClearRef.current = true;
           setCurrentArtifactMessages([]);

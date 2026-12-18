@@ -1059,6 +1059,7 @@ test('WorkflowPlanReview revalidates the same chat on Ask return without replay'
       createRoot(document.getElementById('root')).render(<App/>);
     `},bundle:true,write:false,format:'iife',jsx:'automatic',loader:{'.js':'jsx','.css':'empty','.png':'dataurl'},
     nodePaths:[path.join(shell,'node_modules')],
+    alias:{react:path.join(shell,'node_modules/react'),'react-dom':path.join(shell,'node_modules/react-dom')},
     plugins:[{name:'isolated-workflow-surface',setup(builder){
       builder.onResolve({filter:/^@mozaiks\/chat-ui$|ChatUIContext$|PrimitiveRenderer$|utils\/resolveWorkflow$/},
         args=>({path:args.path,namespace:'fixture'}));

@@ -563,6 +563,8 @@ export function useConversationModeController({
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
       if (suppressConnectReplay) {
+        // URL synchronization must not submit a second switch with replay enabled.
+        if (queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
         const restoredWorkflowMessages = [...selectedWorkflowMessages];
         workflowReplayPendingRef.current = false;
         workflowMessagesSharedRef.current = restoredWorkflowMessages;
@@ -620,6 +622,7 @@ export function useConversationModeController({
     rememberWorkflowChat,
     selectBestWorkflowTranscriptMessages,
     artifactRevisionRef,
+    queryResumeHandledRef,
     currentChatIdRef,
     restoreStoredArtifactForChat,
     readStoredWorkflowTranscriptSnapshot,
@@ -679,7 +682,8 @@ export function useConversationModeController({
     try {
       if (mode === 'ask') {
         queryResumeHandledRef.current = null;
-        consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
+        // Leaving the workflow query behind would immediately route Ask back to the workflow.
+        consumeNavigationQueryParams(['mode', 'workflow', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
         ensureGeneralMode(queryGeneralChatId);
         if (queryGeneralChatId) {
           setActiveGeneralChatId(queryGeneralChatId);
