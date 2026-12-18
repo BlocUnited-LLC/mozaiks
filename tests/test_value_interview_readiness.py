@@ -83,7 +83,7 @@ def test_invented_brief_cannot_advance_even_when_model_claims_ready(interview_to
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["empty", "composer", "saved_idea"])
+@pytest.mark.parametrize("entry", ["empty", "replan_metadata", "composer", "saved_idea"])
 async def test_real_entry_uses_owner_direction_before_first_model_turn(value_config, monkeypatch, request, entry):
     probes = request.getfixturevalue("side_effect_probes")
     monkeypatch.setattr("mozaiksai.core.events.auto_tool_handler._get_simple_transport", AsyncMock(return_value=AsyncMock()))
@@ -121,9 +121,15 @@ async def test_real_entry_uses_owner_direction_before_first_model_turn(value_con
     assert not policy.can_write("saved_idea", writer_id="caller_input")
     assert not policy.can_write("saved_idea", writer_id=AGENT_TEXT_WRITER)
     brief = "A reading list for classrooms."
+    # References and a model preference alone never supply the owner's direction.
+    replan_metadata = {
+        "existing_concept_ref": "prior-concept", "preserve_families": ["theme_capture"],
+        "previous_brand_ref": "prior-theme", "llm_profile": "architecture",
+    }
     context = create_context_container(factory_context({
         "chat_id": "c-intake", "user_id": "owner", "workflow_name": "ValueEngine",
         "interview_outcome": "blocked", "interview_attempts": 0,
+        **(replan_metadata if entry == "replan_metadata" else {}),
         **({"saved_idea": brief} if entry == "saved_idea" else {}),
     }), authority_policy=policy)
     manager = DerivedContextManager("ValueEngine", {}, context)
@@ -149,7 +155,7 @@ async def test_real_entry_uses_owner_direction_before_first_model_turn(value_con
     ))
     try:
         assert result.status is RunStatus.PAUSED, result.error
-        if entry == "empty":
+        if entry in {"empty", "replan_metadata"}:
             assert not calls and not probes["public_messages"]
             transport, recorder = AsyncMock(), AsyncMock()
             await _project_ag2_wal_to_mozaiks_transport(

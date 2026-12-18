@@ -72,6 +72,43 @@ def test_selected_id_reads_verified_contract_instead_of_inline_facades():
     assert "/invented" not in {page["route"] for page in pages}
 
 
+def test_verified_facade_restores_pack_operations_without_expanding_reviewed_page_actions():
+    # The selected pack supplies the module inventory. An explicit page action
+    # list and the design's data ownership remain independent of that inventory.
+    provider = {"capability_pack_id": "mozaikspay", "capability_source": "managed_capability"}
+    facade = {
+        "capability_pack_id": "billing_portal", "capability_source": "generated_module",
+        "primary_entities": ["subscription"], "primary_pages": ["Pricing", "Billing", "Usage"],
+        "operations": ["list_plans", "get_subscription_status", "get_usage_status"],
+    }
+    context = {
+        "available_managed_capabilities": [{
+            **provider, "facades": [{"module_id": "billing_portal", "pages": [
+                {"name": "Billing", "route": "/billing", "primary_actions": ["invented_charge"]},
+            ]}],
+        }],
+        "design_surface_map": {"surfaces": [{
+            "surface_id": "billing_portal", "surface_kind": "module", "owner": "app",
+            "source_capability_packs": ["mozaikspay"], "primary_entities": [],
+        }]},
+    }
+    packs, pages, tasks = _apply_selected_pack_files(
+        capability_packs=[provider, facade],
+        pages=[{"name": "Billing", "route": "/billing", "primary_actions": ["get_subscription_status"]}],
+        build_tasks=[], context_variables=context,
+    )
+    [billing] = [pack for pack in packs if pack["capability_pack_id"] == "billing_portal"]
+    assert billing["operations"] == [
+        "list_plans", "get_subscription_status", "get_usage_status", "review_subscription_change",
+        "decide_subscription_change", "start_subscription_checkout", "open_billing_portal",
+    ]
+    assert billing["primary_entities"] == []
+    assert billing["primary_pages"] == ["Pricing", "Billing", "Usage"]
+    [page] = [item for item in pages if item["route"] == "/billing"]
+    assert page["primary_actions"] == ["get_subscription_status"]
+    assert tasks == []
+
+
 def test_reviewed_catalog_plan_keeps_its_location_when_enriching_managed_facades(monkeypatch, tmp_path):
     from factory_app.workflows._shared.pack_selection import (
         record_reviewed_pack_rows,

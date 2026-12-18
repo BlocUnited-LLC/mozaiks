@@ -508,6 +508,10 @@ agents:
     - interview_input_received
     - refinement_request
     - pivot_description
+    - existing_concept_ref
+    - preserve_families
+    - previous_brand_ref
+    - llm_profile
     - app_type
     - brownfield_build_path
     - existing_experience_summary
