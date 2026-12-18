@@ -87,7 +87,8 @@ async def test_completed_typed_batch_passes_registry_assembly_scanner_and_runtim
         agent_id_by_name={agent["name"]: agent["name"] for agent in agents},
         max_turns=30,
     )
-    declared = registry("overview", "usage" if kind == "saas" else "operations")
+    # Exercise a standard build with no hand-authored navigation.
+    declared = registry()
 
     async def assemble(*, context_variables):
         status = context_variables.get("app_task_batch_status")
@@ -163,7 +164,12 @@ async def test_completed_typed_batch_passes_registry_assembly_scanner_and_runtim
         for page in shell["pages"]
         if page.get("component") == "AdminPortal"
     )
-    assert len([page for page in shell["pages"] if page.get("component") == "AdminPortal"]) == 2
+    expected = {"overview", "usage", "operations", "settings"}
+    if kind == "saas":
+        expected.add("access")
+    portal = [page for page in shell["pages"] if page.get("component") == "AdminPortal"]
+    assert {page["meta"]["adminPage"] for page in portal} == expected
+    assert len(portal) == len(expected)
     reset_auth_adapter()
 
 

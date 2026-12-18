@@ -954,13 +954,46 @@ def _inject_backend_surface_map(backend_markdown: str, surface_map: dict[str, An
         raise ValueError("backend_markdown must be a non-empty string")
 
     block = "## Surface Realization Map\n\n```yaml\n" + _surface_map_yaml_block(surface_map) + "\n```"
-    pattern = re.compile(
-        r"^## Surface Realization Map\s+```yaml\s+.*?```(?:\s+|$)",
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if pattern.search(doc):
-        return pattern.sub(lambda _: block + "\n\n", doc, count=1).strip()
-    return doc.rstrip() + "\n\n" + block
+    # Walk whole fences so a literal example cannot masquerade as an owned
+    # section. Older designs also used a third-level heading and bare surfaces.
+    heading = re.compile(r" {0,3}#{1,6}[ \t]+Surface Realization Map(?:[ \t]+#+)?", re.I)
+    fence = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+    lines = iter(doc.splitlines(keepends=True))
+    rendered: list[str] = []
+    inserted = False
+    after_heading = False
+    for line in lines:
+        if heading.fullmatch(line.rstrip()):
+            if not inserted:
+                rendered.append(block + "\n")
+                inserted = True
+            after_heading = True
+            continue
+        if after_heading and not line.strip():
+            continue
+        opening = fence.match(line)
+        if opening:
+            marker, language = opening.groups()
+            candidate = after_heading and language.strip().lower() in {"yaml", "yml", ""}
+            example = [line]
+            for inner in lines:
+                example.append(inner)
+                closing = fence.match(inner)
+                if closing and closing[1].startswith(marker) and not closing[2].strip():
+                    break
+                if candidate and (closing or re.match(r" {0,3}#{2,6}\s", inner)):
+                    raise ValueError("Unclosed Surface Realization Map fence in backend_markdown")
+            else:
+                raise ValueError("Unclosed code fence in backend_markdown")
+            # A different YAML example may itself contain a nested surfaces key.
+            content = (row.strip() for row in example[1:-1])
+            first_key = next((row for row in content if row and row != "---" and not row.startswith("#")), "")
+            if not candidate or not re.match(r"(?:surface_map|surfaces)\s*:", first_key):
+                rendered.extend(example)
+        else:
+            rendered.append(line)
+        after_heading = False
+    return "".join(rendered).rstrip() if inserted else doc + "\n\n" + block
 
 
 def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict[str, Any]:

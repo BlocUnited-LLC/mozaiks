@@ -478,6 +478,31 @@ async def test_scoped_module_revision_assembly_preserves_create_only_contract_an
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["platform", "studio"])
+async def test_scoped_revision_validates_retained_panel_destination_without_rewriting_pages(scoped_module_revision, surface):
+    case = scoped_module_revision
+    path = "admin/admin_registry.yaml"
+    source = "# Keep custom formatting\n" + yaml.safe_dump({"pages": [{
+        "id": "records", "label": "Pressroom", "path": "/admin/pressroom",
+        "surfaces": [surface], "show_in_navigation": False,
+    }]})
+    _replace_archive(case.baseline, {
+        path: source,
+        "modules/records/contracts/admin.yaml": "panels: [{id: browse, page: records, label: Browse}]\n",
+    })
+    case.context.set("app_task_batch_results", {case.task["task_id"]: {
+        "code_files": [{"filename": name, "content": text} for name, text in case.authored.items()],
+    }})
+    save_admin_registry(admin_registry={"pages": []}, context_variables=case.context)
+    result = await assemble_app_tasks(context_variables=case.context)
+    if surface == "studio":
+        assert not result["success"] and "missing enabled platform" in result["error"], result.get("error")
+    else:
+        assert result["success"], result.get("error")
+        assert extract_code_file_map_from_payload(result)[path] == source
+
+
+@pytest.mark.asyncio
 async def test_scoped_module_revision_preserves_compiled_partial_pack(scoped_module_revision):
     from factory_app.workflows._shared.pack_selection import PhysicalPackContext, selected_pack_rows
     from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (

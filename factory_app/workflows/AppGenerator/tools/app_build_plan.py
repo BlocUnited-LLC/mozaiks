@@ -154,7 +154,7 @@ def _required_selected_task_paths(task: dict[str, Any]) -> frozenset[str]:
 
 
 def _construct_task_requirements(plan: dict[str, Any], context_variables: Any) -> list[str]:
-    """Close fixed worker and file requirements without choosing optional work."""
+    """Close fixed file requirements without choosing optional work."""
     repairs: list[str] = []
     contract = detach(context_variables.get("data_contract")) or {}
     persistent_modules = {
@@ -171,10 +171,6 @@ def _construct_task_requirements(plan: dict[str, Any], context_variables: Any) -
     for task in plan.get("build_tasks") or []:
         task_type = task.get("task_type")
         task_id = task.get("task_id")
-        worker = _CANONICAL_INITIAL_AGENTS.get(task_type)
-        if worker and task.get("initial_agent") != worker:
-            task["initial_agent"] = worker
-            repairs.append(f"{task_id}: initial_agent -> {worker}")
         if not all(is_safe_app_path(path) for path in task.get("owned_paths") or []):
             continue  # Preserve unsafe proposals for origin/path validation.
         paths = _normalized_owned_paths(task)
@@ -492,8 +488,16 @@ def _infer_module_id_from_owned_paths(task: dict[str, Any]) -> str | None:
     return None
 
 
+def _assign_task_worker(task: dict[str, Any]) -> None:
+    """Bind planner intent before review. Preserve conflicting internal rows for validation."""
+    worker = _CANONICAL_INITIAL_AGENTS.get(str(task.get("task_type")))
+    if worker:
+        task.setdefault("initial_agent", worker)
+
+
 def _normalize_build_task_identity(task: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(task)
+    _assign_task_worker(normalized)
     task_type = str(normalized.get("task_type") or "").strip()
     if task_type in _MODULE_LOCAL_TASK_TYPES:
         module_id = _infer_module_id_from_owned_paths(normalized)
@@ -1866,7 +1870,7 @@ def _validate_build_tasks(build_tasks: list[dict[str, Any]], managed_capability_
         if any(_page_stem_from_path(path) for path in owned_paths) and task_type != "page_bundle":
             raise ValueError(
                 f"Build task '{task_id}' owns declarative ui/pages/*.yaml artifacts; "
-                "these require task_type='page_bundle' and initial_agent='AppSchemaAgent'."
+                "these require task_type='page_bundle'."
             )
 
         if task_type in _MODULE_LOCAL_TASK_TYPES:

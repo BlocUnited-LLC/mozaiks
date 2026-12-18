@@ -373,7 +373,7 @@ agents:
 
       4) Generate the Database doc as Markdown and place it in `database_markdown`.
 
-      5) Generate the UI Schema doc as YAML and place it in `ui_schema_yaml`.
+      5) Emit the page designs and navigation in `experience_spec`. The save tool renders the UI Schema YAML.
 
       6) Emit one typed `surface_map` object that exactly captures the realization boundaries used by both the Backend doc and the UI Schema doc.
 
@@ -405,8 +405,8 @@ agents:
       suggestion. Resolve each hint into a surface_map entry with full ownership,
       entity, mutation, and event declarations.
 
-      The Backend doc must include a required `## Surface Realization Map` section
-      with a deterministic YAML block named `surface_map`.
+      Explain the design rationale in `backend_markdown`. Omit the Surface Realization
+      Map section and its YAML. The save tool renders it from the typed `surface_map`.
 
       Every `surface_map.surfaces[]` entry must include:
       - `surface_id`: stable snake_case id
@@ -499,7 +499,6 @@ agents:
       - The platform-owned signed-in account surface is `/me` and uses `/api/me` plus `/api/me/preferences`. Do not model replacement `/profile`, `/account`, or `/me` app pages. Use app-owned routes only for domain-specific profiles or resource settings.
       - For durable module surfaces, be explicit about owned entities, mutations, permissions, event facts, and ownership checks so downstream layered backend generation does not have to infer them from vague prose.
       - Do not rely on prose-only conventions for event namespaces, primitive types, layout modes, capability ids, or admin sections.
-      - Keep the ui_schema YAML simple enough to transcribe into typed structured outputs without heuristic interpretation.
       - Transcribe app-authored data decisions into `data_contract`. For pack-owned data, name the verified owner in the document and let the pack supply its fields and indexes.
       - Decide every app-authored collection's `tenancy` here: `per_user`, `per_workspace`, or `app_wide`. `scope` remains the namespace owner (`app`, `platform`, or `hosted`), never row tenancy. Set `owner_field` to an exact declared field for scoped collections, or null for `app_wide`. Give every collection its own `entity`, named exactly as in its owning surface's `primary_entities`; two collections of one owner never share an entity. When a module surface owns a collection whose entity it does not list, the save adds that entity to its `primary_entities`, unless another surface declares it or another module's collections hold it too, the module lists it under another spelling, or it is a platform identity or selected-provider entity. These decisions persist unchanged into `data/contract.json`; downstream workflows must not re-decide them.
       - Canonical reads use list_<collection> and get_<collection>, preserving the exact collection name rather than singularizing the entity. Constructed get takes the required string input `id` and returns `item`; constructed list takes `page`, `page_size`, and `search` and returns `items` and `total`. For per-user and per-workspace collections, code constructs these reads with login and owner filtering, plus exact explicit reviewed read grants when present. Without those grants there is no role permission. Do not promise a service-only role check on a code-constructed read or rename its input/output fields. For app-wide collections whose writes require permissions or subscription gates, explicitly describe each read and its access policy; public access is never inferred from protected writes.

@@ -30,6 +30,7 @@ from factory_app.workflows.AppGenerator.tools.app_build_plan import (
     _SHARED_OWNED_PATHS,
     SUBSCRIPTIONS_CONFIG_PATH,
     _apply_selected_pack_files,
+    _assign_task_worker,
     _construct_task_requirements,
     _context_available_pack_map,
     _dedupe_preserving_order,
@@ -1079,7 +1080,7 @@ def _assign_persistence_contract(tasks: list[dict[str, Any]]) -> list[str]:
         "task_id": _available_task_id("data_contract", {str(task.get("task_id")) for task in tasks}),
         "task_type": "persistence_contract", "capability_pack_id": None,
         "surface_id": "data_contract", "surface_kind": "module",
-        "initial_agent": "DatabaseAgent", "execution_target": "AppGenerator",
+        "initial_agent": _CANONICAL_INITIAL_AGENTS["persistence_contract"], "execution_target": "AppGenerator",
         "description": "Serialize the approved DesignDocs data contract.",
         "initial_message": "The approved data_contract is final. Code serializes data/contract.json. Return database_files as [] and pending_schema_migration as null.",
         "owned_paths": [path], "depends_on": [],
@@ -2326,7 +2327,7 @@ def _validate_plan_surface_inventory(plan: dict[str, Any], context: Any) -> None
                 errors.append(
                     f"the data/contract.json serializer belongs to no module: {'; '.join(bound)}. "
                     "Keep exactly one persistence_contract task with surface_id 'data_contract', "
-                    "surface_kind 'module', capability_pack_id null, initial_agent 'DatabaseAgent' and "
+                    "surface_kind 'module', capability_pack_id null and "
                     "owned_paths ['data/contract.json']; delete any other task that owns data/contract.json."
                 )
                 continue
@@ -2607,11 +2608,22 @@ def _plan_validation_feedback(error: ValueError | ManagedCapabilityTemplateError
     return "\n".join([*locations, str(error)])[:6000]
 
 
+def _planner_task(task: Any) -> Any:
+    """Compare and validate cached tasks without their server-assigned worker."""
+    if not isinstance(task, dict) or "initial_agent" not in task:
+        return task
+    if task["initial_agent"] != _CANONICAL_INITIAL_AGENTS.get(str(task.get("task_type"))):
+        raise ValueError(f"Build task '{task.get('task_id')}' has a conflicting worker for its task_type")
+    return {key: value for key, value in task.items() if key != "initial_agent"}
+
+
 def strip_reviewed_plan_fields(payload: Any) -> None:
     """Remove only server projections on a detached copy before wire validation."""
     if not isinstance(payload, dict):
         return
     payload.pop("revision_optional_updated_at_reads", None)
+    if isinstance(payload.get("build_tasks"), list):
+        payload["build_tasks"] = [_planner_task(task) for task in payload["build_tasks"]]
     pages = payload.get("pages")
     if isinstance(pages, list):
         for page in pages:
@@ -2630,7 +2642,7 @@ def _previous_additive_asks(previous: Any, payload: Any) -> dict[str, list[dict[
         return {}
     unchanged_paths = {
         path for task in previous.get("build_tasks") or []
-        if task.get("task_type") == "page_bundle" and task in submitted_tasks
+        if task.get("task_type") == "page_bundle" and _planner_task(task) in submitted_tasks
         for path in task.get("owned_paths") or []
     }
     current_routes = {
@@ -2670,9 +2682,11 @@ def review_app_build_plan(
     try:
         models, _ = load_workflow_structured_outputs("AppGenerator")
         payload = detach(AppBuildPlan)
-        retained_asks = _previous_additive_asks(previous, payload)
         strip_reviewed_plan_fields(payload)
+        retained_asks = _previous_additive_asks(previous, payload)
         plan = models["AppBuildPlan"].model_validate(payload).model_dump(mode="json")
+        for task in plan.get("build_tasks") or []:
+            _assign_task_worker(task)
         for repair in _strip_workspace_app_root(plan):
             logger.info("[AppGenerator] plan repaired: %s", repair)
         _validate_ui_only_surface_claims(plan, context_variables)

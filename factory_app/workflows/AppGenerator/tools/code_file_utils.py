@@ -519,6 +519,7 @@ def _planned_tasks(context_variables: Any) -> dict[str, dict[str, Any]]:
 
 def _accepted_admin_files(
     context: Any, results: dict[str, Any], task: dict[str, Any], output: dict[str, Any],
+    admin_sections: set[str] | None,
 ) -> dict[str, Any]:
     """Use the exact typed renderer output covered by the batch's original acceptance digest."""
     key = task["task_id"]
@@ -540,7 +541,7 @@ def _accepted_admin_files(
         raise ValueError(error)
     # Check the original plan and projection even during partial batch recovery.
     approved_task_inventory(context)
-    validate_app_backend_admin_config(output.get("app_backend_admin_config"))
+    config = validate_app_backend_admin_config(output.get("app_backend_admin_config"))
     files = output.get("code_files")
     owned = {safe_relpath(path) for path in task.get("owned_paths") or []}
     if not isinstance(files, list) or not APP_SERVICE_ADMIN_PATHS.issubset(owned):
@@ -555,11 +556,15 @@ def _accepted_admin_files(
         seen.add(path)
     if not APP_SERVICE_ADMIN_PATHS.issubset(seen):
         raise ValueError(error)
+    if admin_sections is not None:
+        admin_sections.update(panel.section for panel in config.panels)
     # Project only the accepted files. Leave the typed checkpoint intact for recovery.
     return {"code_files": files}
 
 
-def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]]]:
+def task_batch_outputs(
+    context_variables: Any, *, admin_sections: set[str] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
     """Accepted task outputs in assembly order, as (task id, payload).
 
     ``app_task_batch_results`` is the task_batch runtime's result map: each
@@ -604,7 +609,7 @@ def task_batch_outputs(context_variables: Any) -> list[tuple[str, dict[str, Any]
             value.get("app_backend_admin_config") is not None or value.get("mode") == "app_backend_admin_surface"
             or any(safe_relpath(path) in APP_SERVICE_ADMIN_PATHS for path in task.get("owned_paths") or [])
         ):
-            value = _accepted_admin_files(context_variables, merged, task, value)
+            value = _accepted_admin_files(context_variables, merged, task, value, admin_sections)
         outputs.append((str(key), value))
     return outputs
 
