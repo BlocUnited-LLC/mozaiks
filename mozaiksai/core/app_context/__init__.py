@@ -50,8 +50,11 @@ from .journeys import (
     AppJourney,
     AppJourneyAudience,
     AppJourneyCatalog,
+    AppJourneyImpactReport,
     AppJourneySelection,
+    JourneyActionCoverage,
     load_app_journeys,
+    report_journey_impact,
     select_affected_journeys,
 )
 from .models import (
@@ -175,8 +178,11 @@ __all__ = [
     "AppJourney",
     "AppJourneyAudience",
     "AppJourneyCatalog",
+    "AppJourneyImpactReport",
     "AppJourneySelection",
+    "JourneyActionCoverage",
     "load_app_journeys",
+    "report_journey_impact",
     "select_affected_journeys",
     "ApplicationInventory",
     "ArtifactRef",
