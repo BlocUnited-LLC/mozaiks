@@ -533,8 +533,10 @@ layers:
            subscription contract. Set monetization_provider only from those
            approved inputs; neither mozaikspay nor entitlement_dispatch is a default.
       Never generate payment provider, payment provider internals, or raw payment credentials
-      as module business logic. Payment provider mechanics belong in operator packs
-      or app/services/adapters/payments/ (hosted product only).
+      as module business logic. MozaiksPay is the only payment provider generated apps
+      use: never generate another payment provider's client, adapter, webhook, SDK or
+      credentials, including app/services/adapters/payments/. Payment provider
+      mechanics stay in the hosted MozaiksPay product.
 
   cloud_hosting:
     description: >

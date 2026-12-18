@@ -296,13 +296,12 @@ actions:
 
   - id: start_checkout
     api_surface: public
-    description: Snapshot the current cart into an order and emit a checkout request for the selected payment facade.
+    description: Snapshot the current cart into an order and emit a MozaiksPay checkout request.
     handler_method: start_checkout
     input_schema:
       type: object
       additionalProperties: false
       properties:
-        payment_provider: { type: string }
         success_url: { type: string }
         cancel_url: { type: string }
     output_schema:
@@ -327,7 +326,7 @@ actions:
       properties:
         order_id: { type: string }
         status: { type: string, enum: [paid, failed, cancelled, expired] }
-        provider: { type: string }
+        provider: { type: string, enum: [mozaikspay] }
         provider_reference: { type: string }
         # Closed provider-event summary. The service records only the event
         # type (payment_event.event_type); providers keep the full payload.

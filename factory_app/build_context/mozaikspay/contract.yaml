@@ -125,6 +125,7 @@ recommended_domains:
 
 required_integrations:
   - service: mozaikspay
+    category: payments
     provider: mozaiks_pay
     display_name: MozaiksPay
     kind: api_key
@@ -218,6 +219,8 @@ facades:
       - create_billing_portal_session
       - subscription_status
       - get_subscription_status
+      - review_subscription_change
+      - decide_subscription_change
       - subscription_checkout
       - create_subscription_checkout_session
       - start_subscription_checkout
@@ -313,6 +316,9 @@ runtime_connector_contract:
   mutually_exclusive_with:
     - entitlement_dispatch
   operations:
+    - subscription_catalog
+    - subscription_review
+    - subscription_decision
     - subscription_status
     - billing_portal_session
     - subscription_checkout_session

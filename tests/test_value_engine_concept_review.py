@@ -177,7 +177,7 @@ async def test_review_outcome_drives_native_ag2_graph_without_extra_chat(review,
             return SimpleNamespace(body="Proposed concept, awaiting its structured review.")
 
     agents = {name: ScriptedAgent(name, prompt="Propose a concept.") for name in
-              ("ValueInterviewAgent", "ResearchAgent", "GapAnalysisAgent")}
+              ("ValueOpeningAgent", "ValueInterviewAgent", "ResearchAgent", "GapAnalysisAgent")}
     for name, agent in agents.items():
         agent._mozaiks_context_bridge = bridge
         agent._mozaiks_tool_outcome = contract if name == "GapAnalysisAgent" else None

@@ -1,0 +1,103 @@
+"""AppGenerator must ask the page owner to supply the editor's original version."""
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from factory_app.workflows.AppGenerator.tools.app_validation import (
+    validate_module_implementation_contract,
+)
+from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+    _build_file_contracts_body,
+)
+from factory_app.workflows.AppGenerator.tools.page_record_versions import check_versioned_calls
+
+PAGE = "ui/pages/custom/Review.jsx"
+MANIFEST = "modules/notes/module.yaml"
+HANDLER = "modules/notes/backend/handler.py"
+
+
+def _files(payload, signature="note_id"):
+    guarded = {
+        "id": "approve", "handler_method": "approve", "description": "Approve the selected note",
+        "input_schema": {
+            "type": "object", "properties": {"note_id": {"type": "string"}, "expected_updated_at": {"type": "string"}},
+            "required": ["note_id", "expected_updated_at"], "additionalProperties": False,
+        },
+    }
+    return {
+        MANIFEST: yaml.safe_dump({
+            "module": {"id": "notes", "handler": "backend.handler:Notes"},
+            "actions": [guarded, {"id": "list_notes", "handler_method": "list_notes"}],
+        }),
+        HANDLER: (
+            f"class Notes:\n    async def approve(self, ctx, {signature}):\n        return {{}}\n"
+            "    async def list_notes(self, ctx):\n        return []\n"
+        ),
+        PAGE: (
+            "const MODULE_ID = 'notes';\n"
+            "const run = row => moduleAction(MODULE_ID, 'approve', {" + payload + "});"
+        ),
+    }
+
+
+def test_approved_version_reaches_page_worker_and_validator():
+    files = _files("note_id: row.note_id, expected_updated_at: draft.version")
+    agent = SimpleNamespace(name="AppSchemaAgent", context_variables={"generated_files": {MANIFEST: files[MANIFEST]}})
+    prompt = _build_file_contracts_body(agent, {"task_contracts": {"page_bundle": {}}})
+    assert "notes.approve" in prompt and "expected_updated_at" in prompt and "notes.list_notes" not in prompt
+    result = validate_module_implementation_contract(files)
+    assert result["passed"], result["failed_tests"]
+
+
+@pytest.mark.parametrize("payload", [
+    "note_id: row.note_id /* expected_updated_at: row.updated_at */",
+    "note_id: row.note_id, expected_updated_at: 'fixed'",
+    "note_id: row.note_id, expected_updated_at: null",
+    "...draft, expected_updated_at: undefined",
+    "note_id, expected_updated_at: row.updated_at, expected_updated_at: null",
+])
+def test_reject_unversioned_page_at_its_own_path(payload):
+    result = validate_module_implementation_contract(_files(payload))
+    assert [(issue["test"], issue["path"]) for issue in result["failed_tests"]] == [("page_record_version", PAGE)]
+
+
+def test_runtime_precondition_must_not_be_required_by_handler():
+    files = _files("note_id, expected_updated_at", "note_id, expected_updated_at")
+    result = validate_module_implementation_contract(files)
+    assert [(issue["test"], issue["path"]) for issue in result["failed_tests"]] == [
+        ("module_handler_record_version", HANDLER),
+    ]
+
+
+def test_page_save_rejects_missing_draft_version_before_persistence(tmp_path, monkeypatch):
+    from tests.test_appgenerator_save_app_schema import (
+        _Context,
+        _custom_route_bundle,
+        save_app_schema_module,
+    )
+
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    files = _files("note_id: row.note_id")
+    context = _Context({"generated_files": {MANIFEST: files[MANIFEST]}})
+    bundle = _custom_route_bundle()
+    page = bundle["page_files"][0]
+    page["content"] += "\n" + files[PAGE]
+    with pytest.raises(ValueError, match="notes.approve.*expected_updated_at"):
+        save_app_schema_module.save_app_schema(
+            manifest={"app_name": "Review", "version": "1.0.0", "default_route": "/deal-room",
+                      "pages": [], "custom_routes": ["deal-room"]},
+            pages=[], custom_route_bundle=bundle, context_variables=context,
+        )
+    assert not context.get("app_schema_ready")
+    assert not (tmp_path / page["path"]).exists()
+
+
+def test_unrelated_module_same_action_and_custom_payload_remain_valid():
+    source = """
+        moduleAction('other', 'approve', {note_id});
+        moduleAction('notes', 'approve', buildParams(draft));
+        moduleAction('notes', 'approve', {note_id, expected_updated_at});
+        moduleAction('notes', 'list_notes', {});
+    """
+    assert not check_versioned_calls({PAGE: source}, {("notes", "approve")})

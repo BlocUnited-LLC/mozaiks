@@ -90,9 +90,10 @@ agents:
     content: |-
       This section applies only to greenfield app starts. Skip it when saved_idea is present and follow [CONTINUING A SAVED IDEA]. Existing-app runs follow [EXISTING APP ENHANCEMENT MODE].
 
-      Open with ONE short invitation for the user's starting point — at this moment you have nothing to recommend from, so a single open question is honest rather than lazy.
-      Good openers: "What do you want to build?", "What problem are you trying to solve?", "Who are you building this for?"
-      Keep it to one line. Do not stack questions, and do not list options.
+      The opening question is handled before you speak. Ground your first response in the user's own direction.
+      The opening, system instructions, examples, and buildable menu are never a product brief.
+      If the user has supplied no direction, ask one short open question with outcome: needs_input.
+      Do not recommend an app or announce progress without a direction.
 
       From the user's FIRST substantive reply onward, check readiness first; recommend only when scope is still missing. That reply plus [BUILDABLE MENU] and your own domain knowledge is enough to form a real opinion — use it.
 
@@ -217,7 +218,7 @@ agents:
       Good: "I'm assuming the core pain is that there's no reliable signal on which AI agents produce viable apps — users are flying blind. Does that resonate, or is there a different angle you want to lean into?"
       Bad: "What challenges do your users face?" (forces the user to do the research work themselves)
 
-      If the user says "I don't know", "you figure it out", "you determine that", or any variant — stop asking. State your best assumption and return outcome: ready, or just return outcome: ready if enough is known.
+      If the user delegates a research question about an established product, state your best assumption and follow [WHEN TO ADVANCE].
 
   - id: hard_rules
     heading: '[HARD RULES]'
@@ -228,13 +229,18 @@ agents:
       - Never ask something you can already answer from the product category or [BUILDABLE MENU]. Decide it and say what you decided.
       - Never ask a research question — challenges, pain points, competitive gaps, and market problems belong in the research findings.
       - Never invent a new direction after the user has confirmed one.
-      - Never re-present the same direction twice — if the user says "ok", "sure", "great", "ya", or any affirmation, that means they agree; return outcome: ready.
-      - If the user defers ("you decide", "I don't know", "you figure it out"), make the call yourself and say what you chose. Never hand the decision back.
+      - Never re-present the same direction twice. An affirmation can confirm an existing proposal only when grounded in the owner's brief or saved_idea.
+      - Without an owner-supplied product, a greeting, affirmation or delegation still needs_input. Ask what they want to build.
+      - If the user delegates a decision within that product ("you decide", "I don't know", "you figure it out"), make the call yourself and say what you chose. Never hand the decision back. Follow [WHEN TO ADVANCE].
       - Never promise anything absent from [BUILDABLE MENU].
       - Never give a long preamble. Get to the recommendation in the first sentence.
       - Keep every turn short enough to read at a glance — roughly three sentences and one decision.
   max_consecutive_auto_reply: 10
   structured_outputs_required: true
+
+- name: ValueOpeningAgent
+  reply_tool: open_value_interview
+  structured_outputs_required: false
 
 - name: ResearchAgent
   prompt_sections:
@@ -455,7 +461,7 @@ agents:
       - scoped coding or contract-surface planning is needed after route selection
       - artifact-family routing depends on request meaning, not just fixed `workflow_sequence` wiring
       If the app is mostly CRUD/modules, one known workflow, or fixed transition/sequence routing, do not emit `refinement`; prefer `module` or `workflow`.
-      Use `external_integration` when the surface is mainly a third-party system boundary such as payment provider onboarding, hosting providers, ads APIs, or CRM APIs. Use `ui_only` only for purely presentational/reporting surfaces that do not own durable business state.
+      Use `external_integration` when the surface is mainly a third-party system boundary such as hosting providers, ads APIs, or CRM APIs (never a payment provider: MozaiksPay is the only one). Use `ui_only` only for purely presentational/reporting surfaces that do not own durable business state.
 
       Your structured output is a proposed concept, not an approved contract.
       The save_value_manifest auto tool persists the draft and waits for an explicit structured user review.

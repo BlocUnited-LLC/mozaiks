@@ -302,11 +302,14 @@ class AG2OrchestrationAdapter:
         else:
             status = RunStatus.COMPLETED
 
+        blocked = status is RunStatus.PAUSED and not awaiting_user_input and raw.get("error_code")
         return RunResult(
             status=status,
             chat_id=request.chat_id,
             workflow_name=request.workflow_name,
             usage=raw.get("usage"),
+            error=raw.get("error") if blocked else None,
+            error_code=raw.get("error_code") if blocked else None,
         )
 
     async def _inject_context_before_resume(self, request: ResumeRequest) -> None:

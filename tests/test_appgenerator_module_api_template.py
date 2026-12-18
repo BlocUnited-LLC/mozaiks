@@ -535,6 +535,15 @@ console.log(JSON.stringify({requests, socket: moduleWebSocketUrl('/socket', {roo
 
 class TestAgentsYamlModuleApiGuidance:
 
+    def test_custom_routes_keep_one_heading_and_only_prompt_on_user_actions(self):
+        guidance = _app_schema_agent_section(_agents_text())
+        assert "render one page heading" in guidance
+        assert "PageHeader" in guidance and "PageFrame" in guidance
+        assert "{ upgradePrompt: true } as the fifth argument for explicit user attempts only" in guidance
+        assert "{ upgradePrompt: false } on background reads" in guidance
+        assert "entitlementUpgradePath(err)" not in guidance
+        assert "{ upgradePrompt: true }" in _page_bundle_section(_file_contracts_text())
+
     def test_agents_yaml_instructs_import_from_moduleApi(self):
         """agents.yaml instructs custom routes to import moduleAction from moduleApi.js."""
         agent_section = _app_schema_agent_section(_agents_text())

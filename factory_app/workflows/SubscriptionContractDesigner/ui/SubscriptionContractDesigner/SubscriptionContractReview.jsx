@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button, Metric, Panel, StatusPill } from '@mozaiks/chat-ui/ui';
 
 function asList(value) {
@@ -146,6 +146,8 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
   const [meteredUsage, setMeteredUsage] = useState(false);
   const [changeText, setChangeText] = useState('');
   const [submitted, setSubmitted] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const decisionLocked = useRef(false);
 
   const plans = asList(payload.plans);
   const selectedFeaturesByPlan = payload.selected_features_by_plan || {};
@@ -160,16 +162,35 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
   const validationNotes = asList(payload.validation_notes);
   const contractRequired = Boolean(payload.contract_required);
   const customerAiUsage = payload.customer_ai_usage;
-  const canRequestChanges = changeText.trim().length > 0 && submitted !== 'changes_requested';
+  const locked = Boolean(submitted) || typeof onResponse !== 'function';
+  const canRequestChanges = changeText.trim().length > 0 && !locked;
 
   const summary = payload.review_boundary?.summary || (
     'This confirms the provider-neutral subscription contract for downstream app generation.'
   );
 
+  async function submitDecision(decision) {
+    if (locked || decisionLocked.current) return;
+    decisionLocked.current = true;
+    setSubmitted('pending');
+    setFailed(false);
+    try {
+      if (await onResponse(decision) === false) throw new Error('Decision rejected');
+      setSubmitted(decision.approved ? 'confirmed' : 'changes_requested');
+    } catch {
+      decisionLocked.current = false;
+      setSubmitted(null);
+      setFailed(true);
+    }
+  }
+
+  const feedback = failed
+    ? <p role="alert">We could not confirm your decision. Check the current review before trying again.</p>
+    : submitted === 'pending' && <p role="status">Sending your decision…</p>;
+
   function confirmContract() {
-    if (customerAiUsage && !meteredUsage) return;
-    setSubmitted('confirmed');
-    onResponse?.({
+    if ((contractRequired && !confirmed) || (customerAiUsage && !meteredUsage)) return;
+    return submitDecision({
       action: 'confirm',
       approved: true,
       status: 'approved',
@@ -178,8 +199,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
   }
 
   function requestChanges(requestedChanges, customerAiUsageChoice) {
-    setSubmitted('changes_requested');
-    onResponse?.({
+    return submitDecision({
       action: 'request_changes',
       approved: false,
       status: 'changes_requested',
@@ -192,6 +212,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
     <>
       <textarea
         aria-label="Requested changes"
+        disabled={locked}
         value={changeText}
         onChange={(event) => setChangeText(event.target.value)}
         placeholder="Describe what should change before continuing."
@@ -223,12 +244,13 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
         <div className="mt-4">
           <Button
             variant="primary"
-            disabled={submitted === 'confirmed'}
+            disabled={locked}
             onClick={confirmContract}
             data-testid="confirm-subscription-contract-cta"
           >
             {submitted === 'confirmed' ? 'Confirmed' : 'Continue'}
           </Button>
+          {feedback}
         </div>
         <details className="mt-4 border-t border-border/60 pt-3">
           <summary className="cursor-pointer text-sm text-muted-foreground">Request changes</summary>
@@ -397,7 +419,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
             <input
               type="checkbox"
               checked={meteredUsage}
-              disabled={Boolean(submitted)}
+              disabled={locked}
               onChange={(event) => setMeteredUsage(event.target.checked)}
             />
             Use {customerAiUsage.wallet_label} for metered AI usage
@@ -405,7 +427,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
           <Button
             variant="secondary"
             className="mt-3"
-            disabled={Boolean(submitted)}
+            disabled={locked}
             onClick={() => requestChanges(
               'Include customer AI usage in the plan without a metered AI wallet. Keep unrelated pricing and entitlements unchanged.',
               'included',
@@ -421,6 +443,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
             <input
               type="checkbox"
               checked={confirmed}
+              disabled={locked}
               onChange={(event) => setConfirmed(event.target.checked)}
               className="mt-1 accent-primary"
               data-testid="confirm-subscription-contract-checkbox"
@@ -435,7 +458,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
         <div className="mt-4 flex flex-col gap-3">
           <Button
             variant="primary"
-            disabled={!confirmed || (customerAiUsage && (!meteredUsage || Boolean(submitted))) || submitted === 'confirmed'}
+            disabled={!confirmed || (customerAiUsage && !meteredUsage) || locked}
             onClick={confirmContract}
             data-testid="confirm-subscription-contract-cta"
           >
@@ -445,6 +468,7 @@ export default function SubscriptionContractReview({ payload = {}, onResponse })
           </Button>
 
           {changeRequestFields}
+          {feedback}
         </div>
       </div>
     </Panel>

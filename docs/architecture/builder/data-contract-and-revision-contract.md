@@ -328,6 +328,41 @@ the baseline for deciding whether the proposed design widens a write.
 The record key selects a row for an update and is added to the generated action
 schema. A workflow that saves a computed field uses its reviewed internal
 result action. The public update entry lists only the fields a person can edit.
+When a required server field is excluded from create, declare its typed
+default in the collection. An automatic repair must preserve that exclusion.
+DesignDocs keeps the omitted field names across retries and resume until
+owner review, so replacing an explicit list with implicit writes or adding
+server fields to a client request cannot resolve a missing default. A reviewed
+request for changes starts a new proposal.
+
+An on-demand answer about a selected record can stay on its page. In that
+case the app workflow surface carries a `page_input` binding.
+
+```json
+{
+  "route": "/reports",
+  "module_id": "reports",
+  "collection": "entries",
+  "fields": ["original", "proposal"]
+}
+```
+
+The route identifies a custom React page. The workflow uses its design
+surface ID to bind the visible user-initiated conversation. The input names
+come from a single app collection and must be caller-writable scalar fields.
+Dates travel as strings. For a selected child, reference its own collection
+instead of sending a parent document. Keep the record selector, scope,
+ownership, credentials and unrelated data out of the prompt. These inputs
+are untrusted content and grant no access.
+
+This binding adds no business event, result mutation or history collection.
+Other surfaces omit it or set it to null. Keep committed events, reviewed
+result writes and role checks when a workflow performs automatic work or
+the product must store its results. An internal result action restricts
+open canonical writes on every app-wide collection in the same module.
+Design that boundary around approved protected writes, the existing
+ownership policy or a separate owner for the result records.
+
 Each declared operation therefore has exactly one admissible request
 (`approved_write_request`), and the module loader refuses any other. The
 module contract task's prompt lists these requests for its module. Because
@@ -344,7 +379,23 @@ action identifiers. The saved design stays in the artifact store.
 See the [collection lifecycle example](../app/data-contracts.md#surfaces).
 
 Design surfaces declare `custom_reads` beside `owned_mutations` for actions such
-as dashboard summaries. Code supplies canonical entity list/get reads and, for
+as dashboard summaries. When a public app-owned custom mutation requires the
+named string ID of exactly one collection with a required non-null managed
+`updated_at`, AppGenerator adds the required string `expected_updated_at` to
+the action request. This happens before page generation. Fixture setup and
+target actions use the timestamp from the same response item as the ID.
+The page and assembly checks reject direct calls missing this field. The
+executor also checks dynamic payloads at runtime. See the
+[record precondition](../app/data-contracts.md#reviewed-changes-to-one-record).
+
+This rule does not infer mutations from verbs or extend pack manifests,
+internal workflow receivers, grants, canonical CRUD requests or custom reads.
+An unrelated refinement preserves inherited action contracts. To upgrade a
+saved unversioned app, revise the module manifest, fixtures and its callers
+together. The ordinary generated update of a versioned collection also checks
+and advances the stored timestamp so that an open approval becomes stale.
+
+Code supplies canonical entity list/get reads and, for
 every collection whose `lifecycle.write_mode` is `module_action` and whose
 `lifecycle.module_writes` is absent or null, the canonical
 `create_<entity>`, `update_<entity>` and `delete_<entity>` writes. Their ids

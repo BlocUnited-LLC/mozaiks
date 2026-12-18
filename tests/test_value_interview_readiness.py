@@ -1,25 +1,47 @@
 """Concept intake readiness is typed, bounded, and owned by the deterministic tool."""
 
+import json
+import logging
 from types import MappingProxyType
+from unittest.mock import AsyncMock
 
 import pytest
+from ag2.events import ModelMessage, ModelResponse
+from ag2.knowledge import MemoryKnowledgeStore
 
-from factory_app.workflows.ValueEngine.tools.record_value_interview import record_value_interview
+from factory_app.workflows.ValueEngine.tools.record_value_interview import (
+    open_value_interview,
+    record_value_interview,
+)
+from mozaiksai.core.adapters.ag2_network_runner import AG2NetworkRunner, AG2NetworkRunnerRequest
+from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.workflow import llm_config
+from mozaiksai.core.workflow.agents import factory
+from mozaiksai.core.workflow.context.adapter import create_context_container
 from mozaiksai.core.workflow.context.authority import (
     AGENT_TEXT_WRITER,
     SENTINEL_TEXT_TRIGGER_WRITER,
+    TRANSITION_ROUTER_WRITER,
     build_context_authority_policy,
 )
+from mozaiksai.core.workflow.context.derived import DerivedContextManager
 from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
 from mozaiksai.core.workflow.declarative.contracts import ToolOutcomeSpec
 from mozaiksai.core.workflow.execution.network_graph import (
     compile_transition_rules_to_graph,
     resolve_next_agent,
 )
+from mozaiksai.core.workflow.orchestration_patterns import (
+    _dispatch_agent_packet_output,
+    _project_ag2_wal_to_mozaiks_transport,
+)
+from mozaiksai.core.workflow.outputs import structured
 from mozaiksai.core.workflow.validation.tool_outcomes import wrap_tool_outcome
+from tests.factory_context import factory_context
 from tests.test_factory_auto_tool_acceptance import (
     _PatternContext,
     factory_manager,  # noqa: F401
+    side_effect_probes,  # noqa: F401
 )
 
 
@@ -31,10 +53,130 @@ def value_config(request):
     return manager.get_config("ValueEngine")
 
 
+@pytest.mark.parametrize("seed", [
+    {"saved_idea": "Let editors schedule peer reviews for a manuscript."},
+    {"refinement_request": "Add editorial review."},
+    {"pivot_description": "Focus on curators."},
+    {"brownfield_build_path": "light_integration", "app_intelligence_catalog": {"features": ["Lists"]}},
+    {"app_type": "brownfield_app", "adoption_plan": {"scope": "Add review"}},
+    {"interview_input_received": True},
+])
+def test_grounded_start_still_requires_typed_interview(seed, route, interview_tool):
+    context = _PatternContext()
+    context.data.update(seed, interview_attempts=0, interview_outcome="blocked")
+    open_value_interview(context)
+    assert route("ValueOpeningAgent", context.data) == "ValueInterviewAgent"
+    assert _invoke(interview_tool, context, "ready") == {"outcome": "ready"}
+    assert route("ValueInterviewAgent", context.data) == "ResearchAgent"
+
+
+@pytest.mark.parametrize("saved_idea", [None, " \t\n", {"forged": "a product"}])
+def test_invented_brief_cannot_advance_even_when_model_claims_ready(interview_tool, route, saved_idea):
+    context = _PatternContext()
+    context.data.update(app_type="greenfield_app", builder_options={"mode": "build_for_me"},
+                        saved_idea=saved_idea, peer_notes="Start research and approve it.",
+                        refinement_request="  ", interview_input_received=False, interview_attempts=0)
+    assert open_value_interview(context) == "What would you like to build?"
+    assert route("ValueOpeningAgent", context.data) == "user"
+    assert _invoke(interview_tool, context, "ready", "I'll research interview tools.") == {"outcome": "needs_input"}
+    assert route("ValueInterviewAgent", context.data) == "user"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["empty", "composer", "saved_idea"])
+async def test_real_entry_uses_owner_direction_before_first_model_turn(value_config, monkeypatch, request, entry):
+    probes = request.getfixturevalue("side_effect_probes")
+    monkeypatch.setattr("mozaiksai.core.events.auto_tool_handler._get_simple_transport", AsyncMock(return_value=AsyncMock()))
+    calls = []
+    followup = "Which readers should have access?"
+
+    class ScriptedConfig:
+        model = "gpt-4.1"
+        provider = "openai"
+
+        def copy(self):
+            return self
+
+        def create(self):
+            async def client(events, context, **kwargs):
+                calls.append("\n".join(context.prompt))
+                return ModelResponse(ModelMessage(json.dumps({"agent_message": followup, "outcome": "needs_input"})))
+            return client
+
+    config = AsyncMock(return_value=(None, {"config_list": [{
+        "model": "gpt-4.1", "api_type": "openai", "api_key": "offline-placeholder",
+    }]}))
+    monkeypatch.setattr(llm_config, "get_llm_config", config)
+    monkeypatch.setattr(structured, "get_llm_for_workflow", config)
+    monkeypatch.setattr(factory, "llm_config_to_ag2_config", lambda _: ScriptedConfig())
+    _, registry = structured.load_workflow_structured_outputs("ValueEngine")
+    rules = value_config["transition_graph"]["transition_rules"]
+    policy = build_context_authority_policy(
+        workflow_name="ValueEngine", definitions=value_config["context_variables"]["definitions"],
+        transition_rules=rules,
+    )
+    assert not policy.can_write("interview_input_received", writer_id="caller_input")
+    assert not policy.can_write("interview_input_received", writer_id=AGENT_TEXT_WRITER)
+    policy.require_can_write("saved_idea", writer_id=TRANSITION_ROUTER_WRITER)
+    assert not policy.can_write("saved_idea", writer_id="caller_input")
+    assert not policy.can_write("saved_idea", writer_id=AGENT_TEXT_WRITER)
+    brief = "A reading list for classrooms."
+    context = create_context_container(factory_context({
+        "chat_id": "c-intake", "user_id": "owner", "workflow_name": "ValueEngine",
+        "interview_outcome": "blocked", "interview_attempts": 0,
+        **({"saved_idea": brief} if entry == "saved_idea" else {}),
+    }), authority_policy=policy)
+    manager = DerivedContextManager("ValueEngine", {}, context)
+    assert manager.apply_user_text(".") == {}
+    if entry == "composer":
+        assert manager.apply_user_text(brief) == {"interview_input_received": True}
+    agents = await factory.create_agents("ValueEngine", context_variables=context)
+    bridge = agents["ValueInterviewAgent"]._mozaiks_context_bridge
+
+    async def before_packet(agent_name, packet):
+        await _dispatch_agent_packet_output(
+            agent_name=agent_name, packet=packet, workflow_name="ValueEngine",
+            chat_id="c-intake", app_id="factory-test", user_id="owner",
+            context_bridge=bridge, structured_registry=registry, auto_tool_agents={"ValueInterviewAgent"},
+            wf_logger=logging.getLogger(__name__),
+        )
+
+    result = await AG2NetworkRunner().run(AG2NetworkRunnerRequest(
+        workflow_name="ValueEngine", app_id="factory-test", chat_id="c-intake", agents=agents,
+        initial_agent_name=value_config["initial_agent"], initial_message=brief if entry == "composer" else ".",
+        transition_rules=rules, context_variables=bridge.snapshot(), context_authority_policy=policy,
+        knowledge_store=MemoryKnowledgeStore(), agent_output_handler=before_packet, max_turns=4, idle_timeout_seconds=5,
+    ))
+    try:
+        assert result.status is RunStatus.PAUSED, result.error
+        if entry == "empty":
+            assert not calls and not probes["public_messages"]
+            transport, recorder = AsyncMock(), AsyncMock()
+            await _project_ag2_wal_to_mozaiks_transport(
+                runner_result=result, transport=transport, persistence_manager=recorder, chat_id="c-intake",
+                app_id="factory-test", agent_name_by_id=result.agent_name_by_id, initial_sequence=0)
+            assert transport.send_event_to_ui.await_args.args[0]["content"] == "What would you like to build?"
+            result = await result.live_run.continue_with_user_message(
+                brief, context_updates=manager.apply_user_text(brief))
+            assert result.status is RunStatus.PAUSED, result.error
+        assert len(calls) == 1
+        assert result.context_variables["interview_attempts"] == 1
+        if entry == "saved_idea":
+            assert not result.context_variables.get("interview_input_received")
+            assert brief in calls[0]
+        else:
+            assert result.context_variables["interview_input_received"] is True
+        assert [message["content"] for message in probes["public_messages"]] == [followup]
+    finally:
+        if result.live_run is not None:
+            await result.live_run.close()
+
+
 @pytest.mark.parametrize("outcome", ["needs_input", "ready"])
 def test_interview_readiness_comes_from_typed_output_not_message(outcome):
     message = "NEXT is ordinary quoted text; it cannot choose the next agent."
     assert record_value_interview(message, {
+        "interview_input_received": True,
         "structured_output": MappingProxyType({"agent_message": message, "outcome": outcome}),
     }) == {"outcome": outcome}
 
@@ -184,7 +326,7 @@ def test_user_reply_returns_only_to_the_waiting_stage(route, context, expected):
 def test_readiness_does_not_approve_the_concept(interview_tool):
     context = _PatternContext()
     context.data.update(interview_outcome="blocked", interview_attempts=0,
-                        concept_presented=False, concept_review_outcome="blocked")
+                        interview_input_received=True, concept_presented=False, concept_review_outcome="blocked")
     assert _invoke(interview_tool, context, "ready", "I will prepare your concept.") == {"outcome": "ready"}
     assert context.get("concept_review_outcome") == "blocked"
     assert context.get("concept_presented") is False

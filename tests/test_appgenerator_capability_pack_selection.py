@@ -76,7 +76,7 @@ def test_managed_adapter_rules_keep_default_packs_app_agnostic() -> None:
     assert "external_adapter replacement path" in app_agnostic_rules
 
 
-def test_mozaikspay_declares_replaceable_adapter_boundary() -> None:
+def test_mozaikspay_declares_its_adapter_boundary_without_a_payment_replacement() -> None:
     directory = _read_yaml("factory_app/build_context/AppGenerator/capability_directory.yaml")
     by_id = {capability["id"]: capability for capability in directory["capabilities"]}
 
@@ -85,12 +85,13 @@ def test_mozaikspay_declares_replaceable_adapter_boundary() -> None:
     alternatives = mozaikspay.get("alternatives", [])
 
     assert adapter_contract["role"] == "default_managed_adapter"
-    assert adapter_contract["replacement_kind"] == "external_adapter"
+    # MozaiksPay is the only payment provider: nothing replaces it with another processor.
+    assert adapter_contract["replacement_kind"] == "none"
     assert adapter_contract["runtime_effect_boundary"] == "BillingFulfillmentCommand"
     assert adapter_contract["runtime_read_boundary"] == "EntitlementPort"
     assert "billing_portal" in adapter_contract["app_facing_facades"]
     assert "app/config/subscriptions.yaml" in adapter_contract["canonical_runtime_state"]
-    assert any(alt.get("capability_kind") == "external_adapter" for alt in alternatives)
+    assert alternatives == []
 
 
 def test_capability_routing_defaults_subscriptions_to_mozaikspay_pack() -> None:

@@ -157,6 +157,171 @@ runner after staged files are ready. The proposed files are overlaid into the
 isolated validation workspace so review is based on the edited source, not only
 the pre-edit index.
 
+### Bind generated journeys to the graph
+
+AppGenerator assembles `config/journeys.json` after page compilation. For each
+new journey without graph IDs it looks up the exact `start_route` in a bounded
+index of the final schema pages and route manifest. It records a page node only
+when one validated page with one source file resolves. An app with one schema
+page and no manifest can also use its declared `app.json` startup landing route
+when the journey omits a route. Factory preserves explicit IDs and leaves
+carried journeys alone. An unresolved journey without IDs stays in every run.
+A declared route must still exist in the manifest or on a valid schema page.
+
+A validated schema page has the same app-relative graph ID in a Factory export
+and a standalone workspace. Its file node retains the exact source path, such
+as `ui/pages/checklist.yaml` or `app/ui/pages/checklist.yaml`. Compare snapshots
+with the same root. Duplicate sources for one schema keep the full catalog.
+All journeys on this page depend on the same page node. A heading change can
+therefore select creation, editing and search together. A second page with no
+dependency on the changed file can stay outside the recommendation.
+
+The source corpus uses a bounded Tree-sitter pass to locate sensitive JavaScript
+and TypeScript literals before graph extraction. This preserves syntax such as
+arrow functions and comparisons. If sensitive code cannot be parsed reliably,
+the corpus withholds the file contents and the index reports incomplete
+coverage. Use the full catalog in that case.
+
+### Compare journey impact with full validation
+
+Use two complete `AppContextIndex` snapshots from the same app and its
+`AppJourneyCatalog` to see which journeys a change may affect. For example,
+given the original and edited file maps and their artifact version IDs:
+
+```python
+from mozaiksai.core.app_context import index_file_map, report_journey_impact
+
+before = index_file_map(app_id=catalog.app_id, artifact_version_id=old_id, file_map=old_files)
+after = index_file_map(app_id=catalog.app_id, artifact_version_id=new_id, file_map=new_files)
+report = report_journey_impact(catalog, baseline=before, candidate=after)
+print(report.model_dump_json(indent=2))
+```
+
+The report compares the original scans in memory. It returns version IDs,
+graph digests, changed paths, warnings and one representative match per
+changed file for each affected journey. It omits source text and task
+instructions. A form at `/tasks` can call an action declared in a changed
+module. The report lists the inbound edges in traversal order, starting at
+the changed file and ending at the journey’s matching node.
+
+The graph reads the route manifest’s `pages` list. For a `SchemaPage` entry,
+the schema file name identifies the validated page even at an alternate URL.
+A missing or ambiguous schema keeps every journey in the recommendation.
+An exact `start_route` can add evidence alongside declared `graph_node_ids`.
+Journeys without declared nodes always stay in the recommendation. Missing
+baselines, incomplete or unverifiable scans, stale graphs, removed links,
+route manifest edits and changes without coverage keep the full catalog.
+The comparison traces up to 16 files independently so two edits reaching the
+same page can both be explained. Larger edits keep the full catalog. Supply
+complete inputs since the index cannot detect files omitted by the caller.
+
+This comparison is advisory. Run the full suite and compare its results with
+`report.selection.journey_ids` for the same candidate. A match does not prove a
+journey passed. Record failed and unreached journeys separately. The report
+cannot schedule retries, skip checks or authorize promotion.
+
+### Distinguish forms on one page
+
+When a trusted test runner has exercised every baseline journey independently,
+it can supply `JourneyActionCoverage` to `report_journey_impact`. Each journey
+needs fresh state. Keep fixture writes and observer requests separate from the
+user flow. Record successful UI module paths and the IDs of **all** forms
+inspected or used, including read-only assertions and canceled interactions.
+An empty set of observed submissions cannot establish that no form was used.
+Omit coverage if the runner cannot attest to complete observations.
+
+Capture the app, artifact version, graph digest and `catalog.catalog_sha256`
+at baseline execution. Reuse those recorded identities at comparison time.
+Do not reconstruct stale receipts using a new graph or catalog. Keep the
+observations outside the generated bundle and exclude payloads and headers.
+
+```python
+from mozaiksai.core.app_context import JourneyActionCoverage, report_journey_impact
+
+coverage = JourneyActionCoverage.model_validate(trusted_baseline_receipt)
+report = report_journey_impact(
+    catalog, baseline=before, candidate=after, baseline_coverage=coverage,
+)
+```
+
+The receipt includes `app_id`, `artifact_version_id`, `graph_digest`,
+`catalog_sha256`, `independent`, `passing_journey_ids`,
+`action_paths_by_journey` and `form_section_ids_by_journey`. Key both maps
+by journey ID. Use exact paths such as `/api/modules/tasks/add` without
+query strings. Include an empty list for a journey with no form interactions.
+
+The graph records where a validated page calls each declared module action.
+If the only edit changes one identified form's copy or literal string defaults
+in its submit payload, the report checks the same unique submit location in
+both snapshots. For example, a change to the add form can select only Create,
+while a change to a shared update form can select Edit and Complete. Matches
+for a submit follow the changed file back to its page via `generated_from`
+and then forward via `calls` to the action. A journey inspecting the form
+without submitting retains its page match.
+
+Changes to bindings, form structure, shared headings or multiple files use
+the usual graph comparison. Missing, stale or ambiguous evidence cannot
+narrow the page recommendation. Always-run journeys remain included. The
+runner and promotion gates continue to require their normal validation.
+
+### Collect evidence during Factory validation
+
+With `MOZAIKS_APP_BROWSER_CHECKS=1`, AppGenerator checks the accepted
+materialization in a sealed local Docker preview. The existing payload check
+aborts submissions. It cannot establish that an action saved a record.
+After that check passes or has no applicable forms, Studio looks for a
+trusted Playwright suite for the exact public app catalog. The same path
+runs when export changes the validated snapshot.
+
+The host operator installs the suite in the Studio Python environment.
+Register one package entry point in the `mozaiks.factory.journey_checks`
+group. Set its name to the full lowercase `catalog.catalog_sha256` and
+its value to a Python mapping such as `project_qa.checks:CHECKS`.
+For example, in the **host test package** replace the placeholder below
+with the digest from `AppJourneyCatalog.from_document(...).catalog_sha256`.
+
+```toml
+[project.entry-points."mozaiks.factory.journey_checks"]
+"<catalog_sha256>" = "project_qa.checks:CHECKS"
+```
+
+The mapping must contain one async function per journey ID. A function
+receives a `JourneyProbe`. Use `probe.page` for the user flow and
+`probe.observer` for fixture setup and persistence checks. Navigate each
+within `probe.origin`. Use `await probe.field(section_id, field_name)`
+for **every** form inspected, even a read-only assertion. It resolves a
+visible field in the rendered form. Check the declared postcondition and
+return `True` only after it holds. A prose goal or a route cannot establish
+that postcondition. Keep tests independent of other journeys and keep
+executable test code outside generated artifacts.
+
+Each check gets a new sealed preview with fresh state. Factory records
+completed successful UI module requests without query strings. It excludes
+observer traffic. Every candidate runs the entire installed suite. See
+`app_validation_result.generated_ui_browser.journeys` for the advisory
+`selection`, actual `passed`, `failed` and `unverified` IDs and, for a
+complete pass, `coverage`. The nested status cannot grant promotion,
+skip a check or select a repair task.
+
+On refinement, Factory reads the pinned accepted record again with its
+owner and registry checks. A worker can reuse its own evidence for that
+record, build, sealed archive, image, graph and catalog. The artifact
+version in the comparison identifies the deterministic preview archive.
+The accepted record ID identifies the original stored build. Unchanged
+export scaffolding such as `requirements.txt` and `.env.example` is compared
+separately from indexed app source. Changes to these files or to a binary
+asset keep the full selection. Source scan warnings still apply. After a
+worker restart or cache eviction, Factory exercises the verified baseline
+again before comparing it to the candidate. It never loads observations
+from a bundle or a caller-provided validation result.
+
+The observer supports public bundles without separately mounted workflow
+artifacts. Limits are 16 journeys, 90 seconds inside each preview, 15
+minutes overall and 16 KiB per coverage record. A missing or ambiguous
+suite, an unsupported bundle, an incomplete baseline or a timeout leaves
+the full check set in place. If the advisory status is unavailable or
+unverified, treat the evidence as missing.
+
 ## Review And Promote
 
 Mozaiks stages edits as reviewable artifacts. The review surface should show:

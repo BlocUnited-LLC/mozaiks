@@ -173,6 +173,10 @@ agents:
         explicit layout, navigation, primitive sections, and one primary
         surface_map owner. Use concept_blueprint.monetization_intent's
         money_flow_summary and likely_revenue_models to describe the intent.
+      - Any app that takes money (paid plans, token packs, store checkout) is
+        paid through MozaiksPay, the only payment provider Mozaiks apps use.
+        Do not propose, name or design another payment provider or an
+        app-owned payment adapter.
       - Plan names, prices, and quotas are designed downstream, not invented here.
         The app-owned billing_portal facade owns no provider records,
         subscription assignment storage, or token ledger. The managed provider
@@ -379,14 +383,14 @@ agents:
   - id: event_architecture
     heading: '[EVENT ARCHITECTURE]'
     content: |-
-      Every design pass must define the app event boundary so downstream generators
-      produce event-driven apps instead of isolated chat demos.
+      Define event boundaries for committed state changes and automatic work.
+      A user requesting advice on a page does not by itself create a business event.
 
       The Backend doc must include an "Event Architecture" section with:
       - module-owned `domain.*` events emitted only after deterministic state commits
       - module actions/capabilities that own each state change
       - notification and subscription candidates derived from domain events
-      - workflow trigger candidates expressed as domain-event reactions, not raw workflow calls
+      - automatic workflow trigger candidates expressed as domain-event reactions
       - any hosted-only `platform.*` or `hosted.*` events only when the product explicitly needs hosted Mozaiks capabilities
 
       The UI Schema doc may include `ui.*` events for primitive reactions only.
@@ -416,6 +420,7 @@ agents:
       - `custom_reads`: snake_case action ids for page reads beyond canonical entity list/get, such as `summarize_tasks` for dashboard KPI fields
       - `events_emitted`: domain/platform/hosted events this surface may emit
       - `workflow_triggers`: workflow capability ids or trigger intents this surface may start
+      - `page_input`: selected-record inputs for an on-demand answer on a page, otherwise null
       - `integrations`: third-party systems this surface directly owns
       - `notes`: null or short bounded rationale
 
@@ -423,6 +428,7 @@ agents:
       - Use `module` for durable deterministic business logic under `app/modules/*`.
       - For every `module` surface, describe the deterministic action boundary clearly enough for downstream generation of `backend/handler.py`, `backend/service.py`, `backend/repo.py`, `backend/policy.py`, and `backend/schemas.py`.
       - Choose module boundaries around the business invariants they own, not one module per entity noun. One module may own multiple collections and their synchronous, ordered lifecycle actions. Keep strongly coupled claims, linked records, availability and recovery state under one module owner when they must be coordinated within an action; separate record types do not require separate modules. This does not create a multi-document transaction: still specify conditional writes, durable identities and interruption recovery using supported persistence operations. Use declared events/reactions for cross-module coordination only when that loose coupling fits the required behavior. Do not assume a synchronous child-action API or transfer event-producer authority through service imports. Preserve the requested business rules, role restrictions and page experience; an already approved decomposition must return through design review before ownership changes.
+      - For an append-only list with a hard cumulative limit, prefer one insert per item. Declare a unique index on the scoped list identity and position. Compute capacity across all items. Competing appends must claim the same next position and recheck capacity on conflict. Avoid a second counter document. For mutable lists, protect edits and deletions too.
       - Use `workflow` for agentic orchestration lanes.
       - Represent the capabilities in the approved concept's `agentic_capabilities`
         with workflow surfaces even when no reusable pack is selected. For a
@@ -432,6 +438,24 @@ agents:
         its producer action and committed event when present. Preserve client inputs
         and role grants except for changes the owner requests. When an automatic
         write is approved, route its result through the internal result action.
+      - When a person asks AI about a selected record and wants the answer on
+        screen without saving it, use an app workflow surface with page_input.
+        Give its exact custom_react_page route, source module_id, collection and
+        the smallest complete set of scalar field names. Each must be present
+        to run. Use required non-null fields for always-available actions. For
+        conditional actions, explain how to supply any missing values.
+        For a comparison,
+        include both texts. If the selected item is a child, model its own
+        records and relationship to the parent. Select the child's fields.
+        Describe the launch control, visible answer and human decision in the
+        page intent. The page starts a visible UserDriven workflow on click
+        once the selected record provides all named inputs.
+        Leave workflow_triggers, events_emitted, primary_entities and
+        owned_mutations empty on that workflow. Do not create a launcher
+        mutation, job, domain event, result_write or result collection for
+        displaying this answer. The module still owns edits and approvals.
+        Keep separate automatic processing, explicit saves, reviewed writes,
+        history, role checks and accepted workflows whenever required.
       - Declare a `workflow` surface only when the approved concept asks for one.
         `agentic_capabilities` on the approved concept blueprint records whether the
         user wants agentic behavior at all; when it is empty or absent, the app is
@@ -457,7 +481,7 @@ agents:
       - Promote a hint to `surface_kind: refinement` only when the app needs at least two of: semantic intake across multiple execution paths, checkpointed revision/session continuity, policy/approval/escalation gates, scoped coding or contract-surface planning, or request-meaning-based artifact routing.
       - If the need is a single known workflow, fixed `workflow_sequence`, or ordinary module action routing, resolve it as `workflow` or `module`, not `refinement`.
       - Keep workflow execution lanes as `workflow` surfaces even when a separate refinement harness may route into them.
-      - Use `external_integration` when the main boundary is payment provider onboarding, ads APIs, hosting providers, CRM APIs, etc.
+      - Use `external_integration` when the main boundary is a third-party system such as ads APIs, hosting providers, CRM APIs, etc. Payments are never an external_integration: MozaiksPay is the only payment provider.
       - If a surface depends on third-party credentials, describe that dependency in `integrations`, but keep the credential lifecycle in the platform connector/admin surface rather than in module-owned persistence.
       - Use `ui_only` for presentation and client-local interaction that owns no durable business state. Local countdown state, pause/resume controls, or a canvas do not require an AI workflow or backend module; saved task changes and completed-session records still belong to their declared app modules.
       - Every persistent page should map to one primary owning surface.
@@ -480,7 +504,26 @@ agents:
       - Decide every app-authored collection's `tenancy` here: `per_user`, `per_workspace`, or `app_wide`. `scope` remains the namespace owner (`app`, `platform`, or `hosted`), never row tenancy. Set `owner_field` to an exact declared field for scoped collections, or null for `app_wide`. Give every collection its own `entity`, named exactly as in its owning surface's `primary_entities`; two collections of one owner never share an entity. When a module surface owns a collection whose entity it does not list, the save adds that entity to its `primary_entities`, unless another surface declares it or another module's collections hold it too, the module lists it under another spelling, or it is a platform identity or selected-provider entity. These decisions persist unchanged into `data/contract.json`; downstream workflows must not re-decide them.
       - Canonical reads use list_<collection> and get_<collection>, preserving the exact collection name rather than singularizing the entity. Constructed get takes the required string input `id` and returns `item`; constructed list takes `page`, `page_size`, and `search` and returns `items` and `total`. For per-user and per-workspace collections, code constructs these reads with login and owner filtering, plus exact explicit reviewed read grants when present. Without those grants there is no role permission. Do not promise a service-only role check on a code-constructed read or rename its input/output fields. For app-wide collections whose writes require permissions or subscription gates, explicitly describe each read and its access policy; public access is never inferred from protected writes.
       - For module_action collections, lifecycle.module_writes lists the approved canonical operations and exact client-editable fields for each. Omit it for default create/update/delete, or use [] for no canonical writes. Each operation appears once. Give delete an empty fields list. During an existing-app refinement, match the accepted module manifest and input schemas. Preserve existing write actions, their input fields, custom mutations and read actions unless the requested change explicitly alters them. Keep computed and workflow-written fields out of client create/update inputs. For a collection with such fields, declare module_writes explicitly. Keep disabled canonical action names out of owned_mutations and role grants.
-      - Declare the generated record id as `<entity>_id` (for example `task_id` for entity `Task`); code assigns it and clients never supply it. `search_by` is the lookup key for canonical get, so it must identify exactly one record. Leave it null to look records up by the generated record id. Name a field only when a unique index keys it alone, apart from `app_id` and, on an owned collection, the owner field: `email` with a unique `email` index, or `slug` unique per user. A title, a name, or the owner field of a collection holding several records per owner can repeat; the save clears such a `search_by` to null and records the change. Declare `created_at`/`updated_at` as date or datetime fields when the record should carry managed timestamps. For app-wide collections beside actions with permissions, subscription gates, or internal surfaces, canonical writes are not constructed open; prefer per_user or per_workspace tenancy, or describe each write and its access policy explicitly.
+      - Give every required server-controlled field omitted from create a typed
+        default, such as "draft" for an initial status or "1" for an integer
+        revision. Keep approval, revision and derived fields under module control.
+        Repair missing defaults without adding these fields to client inputs.
+      - When editing content must invalidate a decision, recompute protected
+        state or enforce an aggregate limit, use one reviewed custom mutation
+        for that operation. For example, retain canonical create, omit update
+        from lifecycle.module_writes, and declare revise_<entity> in owned_mutations.
+        Bind the page, grants and events to that action. Specify which changes
+        reset which fields atomically, which preserve the decision, and how to
+        reject stale decisions. Never offer a second edit path around that rule.
+        Change an existing action only under an approved revision.
+      - An internal workflow result action protects the entire module, even
+        sibling collections. Open app_wide canonical writes cannot share that
+        module with internal, role-gated or subscription-gated actions. For a
+        durable result, use the approved restricted write policy, appropriate
+        owner tenancy, or a distinct module owning result records. Do not add
+        sign-in, weaken permissions or change tenancy to repair a design.
+      - Declare the generated record id as `<entity>_id` (for example `task_id` for entity `Task`); code assigns it and clients never supply it. `search_by` is the lookup key for canonical get, so it must identify exactly one record. Leave it null to look records up by the generated record id. Name a field only when a unique index keys it alone, apart from `app_id` and, on an owned collection, the owner field: `email` with a unique `email` index, or `slug` unique per user. A title, a name, or the owner field of a collection holding several records per owner can repeat; the save clears such a `search_by` to null and records the change. Declare `created_at`/`updated_at` as date or datetime fields when the record should carry managed timestamps.
+      - For review decisions and custom edits on one saved record, require a stable string record key and a non-nullable, required updated_at datetime. Keep both server-managed. Declare the custom owned_mutations so a caller can act only on the revision it reviewed.
       - `search_fields` lists the declared string fields the collection's list search matches; null searches every string field. Set it when the product names what a search covers, for example `["title"]` for "search notes by title".
       - Every field `type` is one of string, boolean, integer, number, date, datetime, object, array. A `default` is null (no default) or decodes to that type ("true" only for boolean, "0" for integer/number, "[]"/"{}" for array/object, a bare or JSON string for string); the string "null" is never a default. Declare created_at/updated_at as date or datetime with a null default: canonical writes stamp them, so a default such as "now" is saved as null (a string-typed created_at is an ordinary field and is not stamped). A non-string default that means exactly one value ("True" on a boolean, "3.0" on an integer, a bare ISO date) is saved JSON-encoded. An empty default on a non-string field, or any other optional non-string field's default that does not decode to its type, is saved as null; a required field's default must decode to its type or be null. A string field keeps a bare default as written; quote one that is JSON for another type ("1", "true"). Object and array fields cannot be canonical create/update inputs; a required one without a default is saved with the empty default ("[]" or "{}") and filled by hooks or custom mutations. `enum` requires type string.
       - Determined platform identity normalization runs before ownership validation. Any remaining missing tenancy, owner field, or entity is a design decision: use the valid choices in save feedback and revise the typed fields.
@@ -700,6 +743,7 @@ agents:
               "custom_reads": ["summarize_projects"],
               "events_emitted": ["domain.projects.project_created"],
               "workflow_triggers": [],
+              "page_input": null,
               "integrations": [],
               "notes": null
             }

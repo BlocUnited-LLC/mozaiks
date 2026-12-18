@@ -197,10 +197,15 @@ When a chat UI is available, the workflow presents the normalized output as a
 `SubscriptionContractReview` artifact before downstream generators consume it.
 The review surface shows the subscription plans, token wallets, token
 allowances, add-on products, derived gated module actions, metering
-declarations, generated file preview, and guardrails. The user must confirm
-that the subscription plan contract matches what they want; requesting changes
-leaves downstream `subscription_contract` context empty until the agent revises
-the contract.
+declarations, generated file preview, and guardrails. The owner must confirm
+the plan. Requesting changes leaves downstream `subscription_contract` context
+empty until the agent revises the contract.
+
+On return to the chat, a cached review is read-only until the server identifies
+the current review and confirms it still accepts responses. Switching views
+never submits a choice. The card waits for the server to acknowledge a decision
+before showing success, and keeps the owner's requested changes if the response
+fails.
 
 `AppGenerator` and `AgentGenerator` consume the saved contract. They may choose
 different UI primitive variants for the pricing surface, but the data source
@@ -242,7 +247,9 @@ and verifies the permission and entitlement through
 For automatic return to a specific draft use
 `{ upgradePrompt: { resumeKey } }` and subscribe in the owning view with
 `registerUpgradeResume(resumeKey, refreshView)`. Use a lowercase SHA-256 digest
-of the scoped view and record IDs. Unsubscribe on unmount. The view owns its
+of the scoped view and record IDs. Unsubscribe on unmount. Registering again
+on the original route with the same key rechecks a pending checkout against
+current server access, including after switching views in the same tab. The view owns its
 normal draft persistence and revision checks across reloads. The callback can
 refresh the same view after a verified grant. It must never submit a mutation
 or treat payment as approval. Existing apps must update their shell, runtime,

@@ -151,17 +151,24 @@ export function SubscriptionUpgrade() {
       if (!current(attempt)) dismiss();
       else if (!document.hidden) void refresh(attempt);
     };
-    const ready = event => {
-      if (event.detail?.resumeKey === active.current?.resumeKey) check();
-    };
-    const pending = readCheckout();
     let stopped = false;
-    if (pending) {
+    const restore = resumeKey => {
+      const pending = readCheckout();
+      if (!pending || (resumeKey && resumeKey !== pending.resumeKey)) return;
       const href = window.location.href;
       routeDigest(href).then(digest => {
         if (!stopped && digest === pending.digest && readCheckout()?.id === pending.id) begin({ ...pending, href });
       });
-    }
+    };
+    const ready = event => {
+      const key = event.detail?.resumeKey;
+      if (!key) return;
+      // The view may remount after navigation while this overlay stays mounted.
+      // Only its original route and draft can request another server access check.
+      if (!active.current || !current(active.current)) restore(key);
+      else if (active.current.resumeKey === key) check();
+    };
+    restore();
     const poll = setInterval(check, 10000);
     window.addEventListener('mozaiks:entitlement-required', start);
     window.addEventListener('mozaiks:upgrade-ready', ready);

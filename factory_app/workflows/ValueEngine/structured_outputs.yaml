@@ -3,6 +3,7 @@ schema_version: mozaiks.structured_outputs.v1
 # Planning schemas for app concept, capability mapping, and build decomposition
 
 registry:
+  ValueOpeningAgent: null
   ValueInterviewAgent: ValueInterviewResult
   ResearchAgent: OpportunityReview
   # GapAnalysisAgent outputs structured ConceptBlueprint for UI artifact

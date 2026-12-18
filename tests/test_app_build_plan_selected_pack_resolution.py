@@ -42,6 +42,9 @@ def test_explicit_standalone_pack_still_uses_the_canonical_physical_composer():
     assert provider == "mozaiks_pay"
     facade = next(pack for pack in normalized if pack["capability_pack_id"] == "billing_portal")
     assert facade["capability_source"] == "generated_module"
+    assert {"start_subscription_checkout", "review_subscription_change", "decide_subscription_change"} <= set(
+        facade["operations"]
+    )
     assert {page["route"] for page in pages} == {"/billing", "/usage"}
     assert tasks == []
     filenames = {file["filename"] for file in resolve_managed_capability_templates(normalized)}

@@ -32,7 +32,7 @@ models:
       choose_chat_background:
         type: bool
         default: false
-        description: True only when the maker explicitly asks to choose or change the image behind the chat, including removing it.
+        description: True only for an explicit request to choose, upload, generate, replace, or remove a chat image. Solid only or no imagery is false unless removing a saved chat image.
 
   ColorVariant:
     type: model

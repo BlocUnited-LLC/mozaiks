@@ -20,13 +20,14 @@ import logging
 from collections.abc import Callable, Mapping
 from functools import partial
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from logs.logging_config import get_workflow_logger
 from logs.runtime_artifacts import get_agent_outputs_dir
 from mozaiksai.core.adapters.ag2_network_runner import (
     CHANNEL_TERMINAL_ERROR,
     DEFAULT_IDLE_TIMEOUT_SECONDS,
+    TASK_BATCH_RECOVERY_REQUIRED,
     AdmittedBatchDispatch,
     AG2NetworkRunner,
     AG2NetworkRunnerRequest,
@@ -47,6 +48,7 @@ from mozaiksai.core.workflow.execution.network_graph import (
 from mozaiksai.core.workflow.outputs.runtime_validation import (
     normalize_json_candidate_text,
     structured_model_for_agent,
+    validate_agent_structured_output,
 )
 
 from .context import DerivedContextManager
@@ -398,6 +400,35 @@ async def _dispatch_agent_packet_output(
         raise ValueError(f"structured output validation failed for {agent_name}: invalid packet output")
 
 
+def _visual_agent_message(
+    workflow_name: str,
+    agent_name: str,
+    body: Any,
+    structured_registry: dict[str, Any] | None,
+) -> str | None:
+    """Expose only the declared reply of this packet. Auto tools own their own presentation."""
+    from .workflow_manager import workflow_manager
+
+    model = structured_model_for_agent(structured_registry, agent_name)
+    if "agent_message" not in getattr(model, "model_fields", {}):
+        return None
+    if agent_name not in workflow_manager.get_visual_agents(workflow_name):
+        return None
+    if agent_name in workflow_manager.get_auto_tool_agents(workflow_name):
+        return None
+    result = validate_agent_structured_output(
+        agent_name=agent_name, reply=body, structured_registry={agent_name: model}
+    )
+    if not result or not result.validation_passed or not result.structured_data:
+        return None
+    message = result.structured_data.get("agent_message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    if AG2PersistenceManager._is_ui_hidden_run_message(message, {"source": "ag2_network_wal"}):
+        return None
+    return message.strip()
+
+
 async def _project_ag2_wal_to_mozaiks_transport(
     *,
     runner_result: Any,
@@ -431,7 +462,9 @@ async def _project_ag2_wal_to_mozaiks_transport(
         if not content:
             continue
 
-        metadata = {"source": "ag2_network_wal", "channel_id": runner_result.channel_id}
+        metadata: dict[str, Any] = {"source": "ag2_network_wal", "channel_id": runner_result.channel_id}
+        envelope_id = envelope.get("envelope_id")
+        packet_key = f"wal:{runner_result.channel_id}:{envelope_id}" if envelope_id else None
         hidden_reason = _agent_text_visibility_reason(
             agent_name=agent_name,
             content=content,
@@ -463,9 +496,33 @@ async def _project_ag2_wal_to_mozaiks_transport(
                     "ui_visibility": "hidden",
                     "trace_reason": hidden_reason,
                 },
+                idempotency_key=f"{packet_key}:trace" if packet_key else None,
             )
-            continue
+            if hidden_reason != "structured_output_artifact":
+                continue
+            message = _visual_agent_message(runner_workflow_name, agent_name, body, structured_registry)
+            if not message or _agent_text_visibility_reason(
+                agent_name=agent_name,
+                content=message,
+                derived_context_manager=derived_context_manager,
+                structured_registry=None,
+            ):
+                continue
+            content = message
+            metadata["presentation_only"] = True
 
+        # A cold resume may include the entire channel. Persist before delivery
+        # so an already projected packet is available through history exactly once.
+        inserted = await persistence_manager.append_run_assistant_message(
+            chat_id=chat_id,
+            app_id=app_id,
+            content=content,
+            agent_name=agent_name,
+            metadata=metadata,
+            idempotency_key=f"{packet_key}:text" if packet_key else None,
+        )
+        if inserted is False:
+            continue
         _conv_logger.info(
             "[%s] AGENT_REPLY_VISIBLE agent=%s chars=%s",
             runner_workflow_name,
@@ -489,13 +546,6 @@ async def _project_ag2_wal_to_mozaiks_transport(
                 "source": "ag2_network_wal",
             },
             chat_id,
-        )
-        await persistence_manager.append_run_assistant_message(
-            chat_id=chat_id,
-            app_id=app_id,
-            content=content,
-            agent_name=agent_name,
-            metadata=metadata,
         )
         sequence += 1
     return sequence
@@ -616,7 +666,7 @@ def _assemble_result_payload(
     awaiting_user_input: bool,
     run_failed: bool,
     run_error: Any,
-    workflow_status_value: int,
+    workflow_status_value: int | Literal["paused"],
     agents_created: int,
     agent_turns: int,
     ag2_channel_id: Any,
@@ -648,6 +698,14 @@ def _assemble_result_payload(
         "ag2_close_reason": ag2_close_reason,
         "structured_outputs": structured_outputs,
     }
+
+
+def _unregister_derived_context_manager(transport: Any, chat_id: str) -> None:
+    try:
+        if hasattr(transport, "unregister_derived_context_manager"):
+            transport.unregister_derived_context_manager(chat_id)
+    except Exception as exc:
+        logger.debug("DERIVED_CONTEXT_MANAGER_CLEANUP_FAILED chat=%s: %s", chat_id, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -1225,6 +1283,31 @@ async def run_workflow_orchestration(
                 transport.register_derived_context_manager(chat_id, derived_context_manager)
             return {"awaiting_user_input": True, "run_status": "paused"}
 
+        if runner_result.status is RunStatus.PAUSED and runner_result.close_reason == TASK_BATCH_RECOVERY_REQUIRED:
+            # A blocked re-entry neither asks for user input nor finishes the
+            # run. Leave the channel and session intact for verified recovery.
+            wf_logger.warning("[%s] Task batch recovery required chat=%s", workflow_name_upper, chat_id)
+            error_code = TASK_BATCH_RECOVERY_REQUIRED.upper()
+            try:
+                await transport.send_event_to_ui({
+                    "kind": "error", "workflow": workflow_name, "chat_id": chat_id,
+                    "status": "paused", "error_code": error_code,
+                    "message": runner_result.error,
+                }, chat_id)
+            except Exception:
+                wf_logger.warning("[%s] Recovery pause notification failed", workflow_name_upper, exc_info=True)
+            finally:
+                _unregister_derived_context_manager(transport, chat_id)
+            payload = _assemble_result_payload(
+                workflow_name=workflow_name, chat_id=chat_id, app_id=app_id, user_id=user_id,
+                workflow_complete=False, awaiting_user_input=False, run_failed=False, run_error=runner_result.error,
+                workflow_status_value="paused", agents_created=len(agents), agent_turns=0,
+                ag2_channel_id=runner_result.channel_id, ag2_close_reason=runner_result.close_reason,
+                structured_outputs=runner_result.structured_outputs,
+            )
+            payload["error_code"] = error_code
+            return payload
+
         structured_validation_failed = _structured_output_validation_failed(runner_result)
 
         if not structured_validation_failed:
@@ -1439,11 +1522,7 @@ async def run_workflow_orchestration(
         except Exception:
             pass
     finally:
-        try:
-            keep_dcm = isinstance(stream_state, dict) and stream_state.get("awaiting_user_input")
-            if transport and hasattr(transport, "unregister_derived_context_manager") and not keep_dcm:
-                transport.unregister_derived_context_manager(chat_id)
-        except Exception as _dcm_exc:
-            wf_logger.debug("[%s] DERIVED_CONTEXT_MANAGER_CLEANUP_FAILED chat=%s: %s", workflow_name_upper, chat_id, _dcm_exc)
+        if not stream_state.get("awaiting_user_input"):
+            _unregister_derived_context_manager(transport, chat_id)
 
     return result_payload

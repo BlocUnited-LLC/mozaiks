@@ -102,12 +102,15 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                                  "proposed_difference": "Private prompts", "outcome_measure": "Return rate",
                                  "basis": "hypothesis"})
     replies = {
+        "ValueInterviewResult": json.dumps({"agent_message": "I'll compare ways to keep a private shelf.", "outcome": "ready"}),
         "OpportunityReview": json.dumps(OPPORTUNITY),
         "ConceptBlueprint": json.dumps(blueprint),
         "DesignPackSelection": '{"pack_ids":[]}',
         "DesignDocsBundle": json.dumps(_payload_for(design_models["DesignDocsAgent"])),
     }
     journal = tmp_path / "qualification.jsonl"
+    # The bounded gateway wins even if direct hosted search was explicitly enabled.
+    monkeypatch.setenv("MOZAIKS_ALLOW_PAID_OPENAI_WEB_SEARCH", "1")
     gateway = launch_cli(monkeypatch, journal, 10_000_000_000, output_limit=OUTPUT_LIMIT)
     gate = gateway.routes[0].endpoint.__self__
     upstream = FastAPI()
@@ -124,7 +127,13 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
 
     context = factory_context({"app_id": "private-books", "chat_id": "concept-chat", "user_id": "reader",
                                "opportunity_attempts": 0, "opportunity_outcome": "blocked", "opportunity_review": None,
-                               "workflow_name": "ValueEngine", "interview_outcome": "ready", "concept_review_attempts": 0})
+                               "workflow_name": "ValueEngine", "interview_outcome": "blocked", "interview_attempts": 0,
+                               "concept_review_attempts": 0})
+    # Exercise pre-concept evidence from a saved brief without a second composer message.
+    if with_evidence:
+        context["saved_idea"] = BRIEF
+    else:
+        context["interview_input_received"] = True
     context["run_build_binding"]["refinement_model"] = "openai"
     agents_to_close = []
     try:
@@ -144,13 +153,16 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
 
             value = await network.AG2NetworkRunner().run(network.AG2NetworkRunnerRequest(
                 workflow_name="ValueEngine", app_id=context["app_id"], chat_id="concept-chat", agents=agents,
-                initial_agent_name="ResearchAgent", initial_message=BRIEF,
+                initial_agent_name=manager.get_config("ValueEngine")["initial_agent"],
+                initial_message="." if with_evidence else BRIEF,
                 transition_rules=manager.get_config("ValueEngine")["transition_graph"]["transition_rules"],
                 context_variables=bridge.snapshot(), knowledge_store=MemoryKnowledgeStore(), agent_output_handler=dispatch,
-                max_turns=3, idle_timeout_seconds=20,
+                max_turns=5, idle_timeout_seconds=20,
             ))
             try:
                 assert value.status is RunStatus.COMPLETED, value.error
+                assert value.context_variables["interview_attempts"] == 1
+                assert value.context_variables["interview_outcome"] == "ready"
                 assert value.context_variables["concept_review_outcome"] == "approved"
                 assert value.context_variables["opportunity_review"] == OPPORTUNITY
                 assert value.context_variables.get("market_evidence") == (REPORT if with_evidence else None)
@@ -183,13 +195,16 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 assert not concept_store.choices
                 host.assert_not_awaited()
             assert record["Blueprint"] == expected
-            assert [schema for schema, _ in received] == ["OpportunityReview", "ConceptBlueprint"]
-            assert BRIEF in json.dumps(received[0][1]["input"])
-            assert FINDINGS in json.dumps(received[1][1]["input"])
-            assert OPPORTUNITY["next_check"] in received[1][1]["instructions"]
-            assert (REPORT["summary"] in received[1][1]["instructions"]) is with_evidence
-            assert "untrusted external" in received[1][1]["instructions"]
-            assert "label" in received[0][1]["instructions"].lower() and "assumptions" in received[0][1]["instructions"].lower()
+            stages = ["ValueInterviewResult", "OpportunityReview", "ConceptBlueprint"]
+            assert [schema for schema, _ in received] == stages
+            interview, research, concept = (body for _, body in received)
+            for body in (interview, research):
+                assert BRIEF in (body["instructions"] if with_evidence else json.dumps(body["input"]))
+            assert FINDINGS in json.dumps(concept["input"])
+            assert OPPORTUNITY["next_check"] in concept["instructions"]
+            assert (REPORT["summary"] in concept["instructions"]) is with_evidence
+            assert "untrusted external" in concept["instructions"]
+            assert "label" in research["instructions"].lower() and "assumptions" in research["instructions"].lower()
 
             # Read the two real DesignDocs data references through the stored record and target-app binding.
             async def fetch(source, query, projection):
@@ -210,7 +225,7 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             assert design_entry["initial_agent"] == "DesignPackSelectionAgent"
             await designers[design_entry["initial_agent"]].ask(design_entry["initial_message"])
             await designers["DesignDocsAgent"].ask("Design the approved concept.")
-            assert [schema for schema, _ in received] == ["OpportunityReview", "ConceptBlueprint", "DesignPackSelection", "DesignDocsBundle"]
+            assert [schema for schema, _ in received] == [*stages, "DesignPackSelection", "DesignDocsBundle"]
             for schema, body in received:
                 assert (body["model"], body["reasoning"], body["store"], body["service_tier"], body["max_output_tokens"]) == (
                     wire.MODEL, {"effort": "medium"}, False, "default", OUTPUT_LIMIT,

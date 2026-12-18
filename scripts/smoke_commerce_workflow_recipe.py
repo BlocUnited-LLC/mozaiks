@@ -26,6 +26,17 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+# Commerce checkout fixture calls. They follow the commerce pack's
+# start_checkout and record_checkout_result input schemas: a buyer never names
+# a payment provider, and only a MozaiksPay result is recorded.
+# tests/test_commerce_workflow_design_recipe.py validates both against the pack.
+CHECKOUT_START_PARAMS: dict = {}
+
+
+def checkout_result_params(order_id: str, run_id: str) -> dict:
+    return {"order_id": order_id, "status": "paid", "provider": "mozaikspay",
+            "provider_reference": f"fixture-{run_id}"}
+
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -488,9 +499,9 @@ def create_harness(args):
             "description": "Fixture notebook for an isolated checkout.", "status": "active",
             "currency": "USD", "track_inventory": True, "inventory_quantity": 5}))["product"]
         await seed("add_cart_item", {"product_id": sellable["product_id"], "quantity": 1})
-        checkout = await seed("start_checkout", {"payment_provider": "isolated_fixture"})
-        order = (await seed("record_checkout_result", {"order_id": checkout["order"]["order_id"],
-            "status": "paid", "provider": "isolated_fixture", "provider_reference": f"fixture-{run_id}"}, internal=True))["order"]
+        checkout = await seed("start_checkout", dict(CHECKOUT_START_PARAMS))
+        order = (await seed("record_checkout_result", checkout_result_params(checkout["order"]["order_id"], run_id),
+            internal=True))["order"]
         state["fixture_records"] = {"product_id": product["product_id"], "order_id": order["order_id"]}
         operations = {"schema_version": "mozaiks.app_page.v1", "name": "operations", "route": "/operations",
             "title": "Commerce operations", "page_type": "analytics_dashboard", "layout": "full-width",

@@ -89,10 +89,18 @@ def test_mozaikspay_context_declares_six_capabilities() -> None:
     }
 
 
-def test_mozaikspay_context_declares_billing_portal_facade() -> None:
+def test_mozaikspay_descriptors_agree_on_payments_and_subscriber_actions() -> None:
     context = _read_yaml(MOZAIKSPAY / "context.yaml")
-    facade_ids = {f["module_id"] for f in (context.get("facades") or [])}
-    assert "billing_portal" in facade_ids
+    contract = _read_yaml(MOZAIKSPAY / "contract.yaml")
+    actions = {"start_subscription_checkout", "review_subscription_change", "decide_subscription_change"}
+    for requirements in (context["pack"]["required_integrations"], contract["required_integrations"]):
+        payment = next(item for item in requirements if item["service"] == "mozaikspay")
+        assert (payment["category"], payment["provider"]) == ("payments", "mozaiks_pay")
+    for descriptor in (context, contract):
+        portal = next(item for item in descriptor["facades"] if item["module_id"] == "billing_portal")
+        assert actions <= set(portal["provider_actions"])
+        billing = next(page for page in portal["pages"] if page["route"] == "/billing")
+        assert actions <= set(billing["primary_actions"])
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +214,9 @@ def test_mozaikspay_provider_api_contract_declares_required_response_fields() ->
 
     # provider_api_contract.yaml must have endpoints that cover the subscription_status shape
     endpoint_ids = {ep["id"] for ep in (api.get("endpoints") or [])}
+    connector = contract["runtime_connector_contract"]
+    assert {"subscription_catalog", "subscription_review", "subscription_decision"} <= set(connector["operations"])
+    assert set(connector["operations"]) <= endpoint_ids
     assert "subscription_status" in endpoint_ids
     assert "billing_portal_session" in endpoint_ids
 
@@ -267,7 +278,7 @@ def test_billing_portal_read_actions_require_read_permission() -> None:
     module_yaml = _read_yaml(TEMPLATES / "modules" / "billing_portal" / "module.yaml")
     # list_plans is excluded: it is the anonymous public catalog behind /pricing
     # (api_surface public_readonly, no permissions).
-    read_actions = {"get_subscription_status", "get_usage_status", "get_token_status"}
+    read_actions = {"get_subscription_status", "review_subscription_change", "get_usage_status", "get_token_status"}
     for action in (module_yaml.get("actions") or []):
         if action["id"] in read_actions:
             assert "billing_portal.read" in action.get("permissions", []), (
@@ -425,7 +436,9 @@ def test_plan_price_contract_example_is_a_canonical_plan() -> None:
 
 def test_billing_portal_manage_actions_require_manage_permission() -> None:
     module_yaml = _read_yaml(TEMPLATES / "modules" / "billing_portal" / "module.yaml")
-    manage_actions = {"start_subscription_checkout", "start_token_top_up", "open_billing_portal"}
+    manage_actions = {
+        "start_subscription_checkout", "decide_subscription_change", "start_token_top_up", "open_billing_portal",
+    }
     for action in (module_yaml.get("actions") or []):
         if action["id"] in manage_actions:
             assert "billing_portal.manage" in action.get("permissions", []), (

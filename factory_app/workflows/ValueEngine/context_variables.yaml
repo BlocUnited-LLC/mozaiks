@@ -391,6 +391,18 @@ definitions:
     source:
       type: state
       default: null
+  interview_input_received:
+    type: boolean
+    authority_class: mutable_workflow_state
+    writer_ids: [user_text_trigger, live_user_context]
+    persisted: true
+    description: The user sent a message through the composer. This does not mean their brief is complete.
+    source:
+      type: state
+      default: false
+      triggers:
+      - type: user_text
+        match: {regex: '[^\s.]'}
   interview_outcome:
     type: string
     authority_class: closed_writer_routing_state
@@ -490,6 +502,20 @@ definitions:
 # AGENT VARIABLE INJECTION
 # ============================================================================
 agents:
+  ValueOpeningAgent:
+    variables:
+    - saved_idea
+    - interview_input_received
+    - refinement_request
+    - pivot_description
+    - app_type
+    - brownfield_build_path
+    - existing_experience_summary
+    - app_intelligence_catalog
+    - app_intelligence_summary
+    - app_context_summary
+    - adoption_plan
+    - repo_summary
   ValueInterviewAgent:
     variables:
     - saved_idea

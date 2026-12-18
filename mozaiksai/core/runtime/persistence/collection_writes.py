@@ -3,17 +3,71 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 CANONICAL_WRITE_OPERATIONS = ("create", "update", "delete")
 DATE_FIELD_TYPES = frozenset({"date", "datetime"})
 MANAGED_TIMESTAMP_FIELDS = frozenset({"created_at", "updated_at"})
 SCOPE_FIELDS = frozenset({"app_id", "tenant_id", "workspace_id", "user_id"})
+EXPECTED_UPDATED_AT = "expected_updated_at"
+
+
+class RecordConflictError(Exception):
+    """A selected row no longer satisfies the caller's write precondition."""
+
+
+@dataclass(frozen=True)
+class RecordVersion:
+    module: str
+    collection: str
+    key: str
+    identity: str
+    stamp: datetime
+
+    @classmethod
+    def from_request(
+        cls, module: str, collections: Iterable[Mapping[str, Any]], required: Collection[str], params: Mapping[str, Any],
+    ) -> RecordVersion:
+        target = versioned_record_target(collections, required)
+        if target is None:
+            raise ValueError("Expected one versioned record")
+        collection, key = target
+        identity, value = params.get(key), params.get(EXPECTED_UPDATED_AT)
+        if not isinstance(identity, str) or not identity.strip() or not isinstance(value, str):
+            raise ValueError("Missing record identity or version")
+        # Only accept the wire representation of a UTC instant at BSON precision.
+        if not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3}0{0,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", value,
+        ):
+            raise ValueError("Invalid record version")
+        stamp = datetime.fromisoformat(value).astimezone(UTC)
+        if stamp > datetime.max.replace(tzinfo=UTC) - timedelta(milliseconds=1):
+            raise ValueError("Record version cannot advance")
+        return cls(module, collection, key, identity, stamp)
+
+    def condition(self, query: Mapping[str, Any]) -> dict[str, Any]:
+        # Keep all domain predicates, even when the handler freshly reread the row.
+        return {"$and": [dict(query), {self.key: self.identity, "updated_at": self.stamp}]}
 
 
 class DataContractFieldError(ValueError):
     """A collection field or write declaration that needs revision."""
+
+
+class MissingCreateDefaults(DataContractFieldError):
+    """Required values outside the declared client inputs lack server defaults."""
+
+    def __init__(self, collection: Mapping[str, Any], missing: set[str]) -> None:
+        self.collection = collection
+        self.fields = sorted(missing)
+        super().__init__(
+            f"collection {collection.get('name')!r} lifecycle.module_writes.create omits required fields "
+            f"{self.fields}. Declare typed defaults on their field definitions. "
+            "Keep server-assigned fields out of client inputs."
+        )
 
 
 def entity_identifier(entity: str) -> str:
@@ -40,8 +94,35 @@ def record_id_field(collection: Mapping[str, Any], names: list[str]) -> str:
     return "_id"
 
 
+def next_record_timestamp(previous: datetime) -> datetime:
+    """Advance a stored UTC version even for two writes in one BSON millisecond."""
+    if previous.utcoffset() is None:
+        raise ValueError("A stored record version must be timezone-aware")
+    candidate = max(datetime.now(UTC), previous.astimezone(UTC) + timedelta(milliseconds=1))
+    return candidate.replace(microsecond=candidate.microsecond // 1000 * 1000)
+
+
 def is_managed_timestamp(field: Mapping[str, Any]) -> bool:
     return field.get("name") in MANAGED_TIMESTAMP_FIELDS and field.get("type") in DATE_FIELD_TYPES
+
+
+def versioned_record_target(
+    collections: Iterable[Mapping[str, Any]], required: Collection[str],
+) -> tuple[str, str] | None:
+    """Resolve one selected row from the declared request keys, never an action name."""
+    target: tuple[str, str] | None = None
+    for collection in collections:
+        if not collection.get("entity"):
+            continue
+        fields = {field["name"]: field for field in collection.get("fields") or []}
+        key = record_id_field(collection, list(fields))
+        if key not in required or key == "_id" or fields[key].get("type") != "string":
+            continue
+        stamp = fields.get("updated_at", {})
+        if target or not (is_managed_timestamp(stamp) and stamp.get("required") and not stamp.get("nullable")):
+            return None
+        target = collection["name"], key
+    return target
 
 
 def canonical_write_input_schema(
@@ -124,7 +205,7 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
         required = {name for name in writable if fields[name].get("required") and fields[name].get("default") is None}
         missing = required.difference(operations["create"])
         if missing:
-            raise DataContractFieldError(f"{location}.create omits required fields {sorted(missing)}; allow them or declare a default")
+            raise MissingCreateDefaults(collection, missing)
     return operations
 
 

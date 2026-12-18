@@ -147,6 +147,53 @@ def test_commerce_module_declares_expected_actions_and_internal_checkout_callbac
         assert "properties" in output[array_field]["items"]
 
 
+def test_commerce_checkout_is_mozaikspay_only() -> None:
+    module = _read_yaml(TEMPLATES / "modules" / "commerce" / "module.yaml")
+    actions = {action["id"]: action for action in module["actions"]}
+    start_inputs = actions["start_checkout"]["input_schema"]["properties"]
+    assert "payment_provider" not in start_inputs
+    result_inputs = actions["record_checkout_result"]["input_schema"]["properties"]
+    assert result_inputs["provider"]["enum"] == ["mozaikspay"]
+
+    cart = _read_yaml(TEMPLATES / "ui" / "pages" / "cart.yaml")
+    payloads = [
+        value
+        for value in _walk_dicts(cart)
+        if value.get("href") == "/api/modules/commerce/start_checkout"
+    ]
+    assert payloads, "cart page must submit start_checkout"
+    for action in payloads:
+        assert "payment_provider" not in (action.get("payload") or {})
+
+    rules = {rule["id"]: rule["rule"] for rule in _read_yaml(COMMERCE / "contract.yaml")["runtime_boundaries"]}
+    assert "MozaiksPay" in rules["payment_provider_boundary"]
+    assert "services/adapters/payments" not in rules["payment_provider_boundary"]
+
+
+def test_designdocs_names_mozaikspay_only_for_paid_flows_and_leaves_free_apps_alone() -> None:
+    agents = _read_text(WORKSPACE / "factory_app" / "workflows" / "DesignDocs" / "agents.yaml")
+    paid_start = agents.index("For a greenfield initial build with monetization_enabled: true:")
+    free_start = agents.index("When monetization_enabled is false", paid_start)
+    paid_section = agents[paid_start:free_start]
+    rule = "is\n        paid through MozaiksPay, the only payment provider Mozaiks apps use."
+    assert rule in paid_section
+    assert "Do not propose, name or design another payment provider" in paid_section
+    # The rule is scoped to apps that take money; free apps get no payment guidance.
+    assert agents.count("paid through MozaiksPay, the only payment provider") == 1
+    for escape_hatch in ("another supported integration", "self-managed assignment"):
+        assert escape_hatch not in agents
+
+
+def _walk_dicts(value: Any):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk_dicts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_dicts(item)
+
+
 def test_commerce_module_capabilities_target_existing_actions() -> None:
     module_yaml = _read_yaml(TEMPLATES / "modules" / "commerce" / "module.yaml")
     actions = _action_ids(module_yaml)

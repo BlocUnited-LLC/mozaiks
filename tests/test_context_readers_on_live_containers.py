@@ -431,12 +431,12 @@ def test_agent_backend_hook_renders_the_websocket_endpoints() -> None:
 
 _PLAN = {
     "app_build_plan": {
-        "external_integrations": [{"service": "stripe", "kind": "api_key", "provider": "stripe"}],
-        "capability_packs": [{"capability_pack_id": "mail", "required_integrations": ["sendgrid"]}],
-        "build_tasks": [{"task_id": "t1", "integration_needs": [{"service": "twilio"}]}],
+        "external_integrations": [{"service": "mozaikspay", "kind": "api_key", "provider": "mozaiks_pay", "category": "payments"}],
+        "capability_packs": [{"capability_pack_id": "mail", "required_integrations": [{"service": "sendgrid", "category": "email"}]}],
+        "build_tasks": [{"task_id": "t1", "integration_needs": [{"service": "twilio", "category": "sms"}]}],
     },
-    "current_build_task": {"task_id": "t2", "integration_needs": [{"service": "slack"}]},
-    "integration_needs": [{"service": "openai", "kind": "api_key"}],
+    "current_build_task": {"task_id": "t2", "integration_needs": [{"service": "slack", "category": "notifications"}]},
+    "integration_needs": [{"service": "openai", "kind": "api_key", "category": "llms"}],
 }
 
 
@@ -447,14 +447,14 @@ def test_collect_integration_needs_reads_the_live_plan() -> None:
 
     services = sorted(need["service"] for need in collect_integration_needs(_overlay(_PLAN)))
 
-    assert services == ["sendgrid", "slack", "stripe", "twilio"]
+    assert services == ["mozaikspay", "openai", "sendgrid", "slack", "twilio"]
 
 
 @pytest.mark.asyncio
 async def test_record_integration_need_keeps_earlier_needs() -> None:
     from mozaiksai.core.workflow.generator_support.connector_request import record_integration_need
 
-    result = await record_integration_need(service="github", context_variables=_overlay(_PLAN))
+    result = await record_integration_need(service="github", category="source_control", context_variables=_overlay(_PLAN))
 
     assert sorted(need["service"] for need in result["integration_needs"]) == ["github", "openai"]
 
@@ -466,8 +466,20 @@ def test_generated_integrations_yaml_lists_the_plan_requirements() -> None:
 
     rendered = _materialize_integrations_yaml(app_id="app_1", context_variables=_overlay(_PLAN))
 
-    assert "integration_id: stripe" in rendered
+    assert "integration_id: mozaikspay" in rendered
+    assert "provider: mozaiks_pay" in rendered
+    assert "integration_id: openai" in rendered
     assert "requirements: []" not in rendered
+
+
+def test_live_plan_rejects_direct_payment_provider() -> None:
+    from mozaiksai.core.workflow.generator_support.connector_request import (
+        collect_integration_needs,
+    )
+
+    integration = {"service": "stripe", "provider": "stripe", "category": "payments"}
+    with pytest.raises(ValueError, match="MozaiksPay"):
+        collect_integration_needs(_overlay({"app_build_plan": {"external_integrations": [integration]}}))
 
 
 def test_media_asset_append_keeps_earlier_assets() -> None:

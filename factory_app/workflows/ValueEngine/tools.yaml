@@ -2,6 +2,12 @@
 # Simplified tools that work with mozaiks runtime
 
 tools:
+- agent: ValueOpeningAgent
+  file: record_value_interview.py
+  function: open_value_interview
+  description: Ask for a starting point before the first model turn on an empty app launch.
+  tool_type: Agent_Tool
+
 - agent: ValueInterviewAgent
   file: record_value_interview.py
   function: record_value_interview

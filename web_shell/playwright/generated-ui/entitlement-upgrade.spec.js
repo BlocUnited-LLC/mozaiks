@@ -197,6 +197,50 @@ test('checkout opens once, carries only a nonce and waits for actual access', as
 
 const bookmark = page => page.evaluate(() => sessionStorage.getItem('mozaiks:subscription-checkout'))
 
+test('returning to the same draft rechecks a pending checkout without replaying the action', async ({ page }) => {
+  const state = await fixture(page)
+  const original = page.url()
+  const resumeKey = '7'.repeat(64)
+  await page.route('**/fixture-moduleApi.js', route => route.fulfill({
+    path: resolve(dirname(fileURLToPath(import.meta.url)), '../fixtures/generated-app/app/ui/lib/moduleApi.js'),
+    contentType: 'text/javascript',
+  }))
+  await page.evaluate(async key => {
+    window.api = await import('/fixture-moduleApi.js')
+    window.resumed = []
+    await window.api.moduleAction('premium_reports', 'generate_report', { period: 'monthly' }, {},
+      { upgradePrompt: { resumeKey: key } }).catch(() => {})
+  }, resumeKey)
+  await dialog(page).getByText('Review Pro').click()
+  const popup = page.waitForEvent('popup')
+  await dialog(page).getByText('Continue to checkout').click()
+  const tab = await popup
+  await tab.waitForURL('https://checkout.example.test/pay')
+  await tab.close()
+  await page.bringToFront()
+  await page.evaluate(() => {
+    history.pushState({}, '', '?stage=another')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await expect(dialog(page)).toHaveCount(0)
+  state.grants = true
+  state.scope = 'b'.repeat(64)
+  await page.evaluate(({ original, resumeKey }) => {
+    history.replaceState({}, '', original)
+    window.api.registerUpgradeResume('8'.repeat(64), () => window.resumed.push('other draft'))
+    window.api.registerUpgradeResume(resumeKey, () => window.resumed.push('original draft'))
+  }, { original, resumeKey })
+  await expect(dialog(page).getByRole('status')).toContainText('Could not verify')
+  expect(await page.evaluate(() => window.resumed)).toEqual([])
+  state.scope = scopeKey
+  await dialog(page).getByText('Check access').click()
+  await expect(dialog(page)).toHaveCount(0)
+  expect(await page.evaluate(() => window.resumed)).toEqual(['original draft'])
+  expect(await bookmark(page)).toBeNull()
+  expect(state.calls).toBe(1)
+  expect(state.checkouts).toHaveLength(1)
+})
+
 async function cancelCheckout(page, checkout) {
   const id = new URL(checkout.cancel_url).searchParams.get('upgrade_return')
   await page.evaluate(key => {

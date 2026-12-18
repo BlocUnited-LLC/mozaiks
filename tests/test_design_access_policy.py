@@ -705,6 +705,37 @@ def test_candidate_state_cannot_self_grant():
         resolve_design_access_policy({"access_policy": _bundle()["access_policy"]})
 
 
+def test_agent_workers_load_the_same_review_as_app_workers(monkeypatch, persistence):
+    from mozaiksai.core.workflow.context.variables import _materialize_query_template
+    from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+        pack_owned_output_paths,
+    )
+
+    context, summary = _approved_context(monkeypatch, persistence)
+    definitions = {}
+    for workflow in ("AgentGenerator", "AppGenerator"):
+        path = inventory.ROOT / "factory_app/workflows" / workflow / "context_variables.yaml"
+        definitions[workflow] = yaml.safe_load(path.read_text(encoding="utf-8"))["definitions"]
+    for key in ("design_docs_artifact", "design_docs_build_artifact"):
+        source = definitions["AgentGenerator"][key]
+        assert source == definitions["AppGenerator"][key]
+        assert source["authorization"] and not source["model_visible"]
+        query = _materialize_query_template(source["source"]["query_template"], context, "studio")
+        assert query["app_id"] == "reports-app"
+        assert "commit_metadata" in source["source"]["fields"]
+        if key == "design_docs_build_artifact":
+            assert query["commit_metadata.metadata.summary_payload.access_policy_review.build_id"] == (
+                summary["access_policy_review"]["build_id"]
+            )
+    context.set("design_docs_build_artifact", _record(deepcopy(summary)))
+    context.set("workflow_name", "AgentGenerator")
+    assert not pack_owned_output_paths(context)
+    summary["access_policy_review"]["status"] = "blocked"
+    context.set("design_docs_build_artifact", _record(summary))
+    with pytest.raises(ValueError, match="explicit owner approval"):
+        pack_owned_output_paths(context)
+
+
 def test_only_runtime_can_load_review_artifacts_and_lifecycle_can_project_grants():
     definitions = yaml.safe_load((inventory.ROOT / "factory_app/workflows/AppGenerator/context_variables.yaml").read_text(encoding="utf-8"))["definitions"]
     policy = build_context_authority_policy(

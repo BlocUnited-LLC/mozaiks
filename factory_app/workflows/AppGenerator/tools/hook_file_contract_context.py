@@ -36,6 +36,7 @@ from mozaiksai.core.workflow.generator_support.module_account_data import (
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
+    canonical_read_action_id,
     canonical_read_actions_for_surface,
     canonical_write_operations,
     pack_owned_output_paths,
@@ -45,10 +46,14 @@ from mozaiksai.core.workflow.generator_support.module_read_actions import (
 )
 from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.module_revision import scoped_service_revision_paths
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import fixture_record_identity
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     module_write_implementation_ownership,
 )
-from mozaiksai.core.workflow.generator_support.page_plan_utils import approved_page_action_ids
+from mozaiksai.core.workflow.generator_support.page_plan_utils import (
+    approved_page_action_ids,
+    module_action_index_from_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +128,8 @@ def _format_list_block(title: str, items: list[str]) -> list[str]:
     return lines
 
 
-def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
-    """The exact request each reviewed lifecycle.module_writes approves for the module's canonical writes.
+def _reviewed_module_inputs(module_id: str, data_contract: Any, actions: list[str]) -> tuple[list[str], list[str]]:
+    """Show the worker the same requests and observed record keys the loader and smoke probe use.
 
     The module loader admits a canonical write only with this request. Run 36
     (2026-12-05) was never shown it: the contract task addressed update_tool and
@@ -133,17 +138,28 @@ def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
     """
     contract = detach(data_contract)
     if not isinstance(contract, dict):
-        return []
+        return [], []
     requests = []
+    records = []
     for owner, kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
         if owner != module_id or kind != "module":
             continue
+        get_id = canonical_read_action_id(collection["name"], "get")
+        if get_id in actions:
+            _, key = fixture_record_identity(None, collection=collection, operation="get")
+            records.append(f"{get_id}: record_field={key}")
+        if collection.get("entity"):
+            for operation in ("update", "delete"):
+                action_id = canonical_write_action_id(collection["entity"], operation)
+                if action_id in actions:
+                    field, key = fixture_record_identity(None, collection=collection, operation=operation)
+                    records.append(f"{action_id}: field={field}, record_field={key}")
         for operation in canonical_write_operations(collection):
             request = approved_write_request(collection, operation)
             if request is not None:
                 action_id = canonical_write_action_id(collection["entity"], operation)
                 requests.append(f"{action_id}: {json.dumps(request, separators=(',', ':'))}")
-    return requests
+    return requests, records
 
 
 def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
@@ -245,6 +261,16 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
     ]
 
     foundation = _foundation_task(agent)
+    if agent_name == "AppSchemaAgent":
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import versioned_actions
+
+        context = getattr(agent, "context_variables", None)
+        if context is not None:
+            guarded = versioned_actions(module_action_index_from_context(context))
+            lines.extend(_format_list_block(
+                "These actions require expected_updated_at from the reviewed row, frozen with its ID for the edit:",
+                sorted(f"{module}.{name}" for module, name in guarded),
+            ))
     if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
@@ -266,11 +292,18 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 reads,
             ))
             if agent_name == "ConfigMiddlewareAgent":
+                requests, records = _reviewed_module_inputs(
+                    surface_id, _context_get(context, "data_contract"), inventory[surface_id],
+                )
+                lines.extend(_format_list_block(
+                    "Only if a smoke fixture is needed, use source=record on the observer's target row "
+                    "(never a setup response). Exact bindings for this module:", records,
+                ))
                 lines.extend(_format_list_block(
                     f"Reviewed canonical write requests for {surface_id}. lifecycle.module_writes fixes each one "
                     "exactly: a module.yaml declaration of these writes uses these field names, types and required "
                     "list, nothing narrower or wider, and update/delete address the record by the id field named here:",
-                    _reviewed_write_requests(surface_id, _context_get(context, "data_contract")),
+                    requests,
                 ))
         if inventory:
             lines.append(
@@ -482,9 +515,12 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
             + "\n".join(methods)
             + "\nfind_many returns a list, not a cursor; count returns an integer. "
             "Do not use find, count_documents, find_one_and_update, sort/limit/to_list cursor chains. "
-            "Use update_one then find_one with the SAME ownership-scoped query. "
-            "Prefer allocating a string ID before insert_one and returning the submitted document; "
+            "Pass only domain conditions as query, never app_id or persistence.scope_filter(...). "
+            "For one row per app use await collection.find_one({}). Preserve record and concurrency checks "
+            "on update_one; re-read by stable record key, not a pre-update state predicate. "
+            "insert_one stamps app_id and declared ownership on the stored row. Re-read for server fields; "
             "write-result types are provider-specific, not dictionaries. "
+            "aggregate takes a pipeline and returns a list; runtime prepends the scoped match. "
             "Persist every planned field, populate server-owned timestamps on create/update, "
             "and preserve optional fields and notes in request, storage, and response shapes."
         )

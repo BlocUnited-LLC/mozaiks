@@ -71,6 +71,14 @@ class AppContextIndex:
     indexed_at: datetime
 
     @property
+    def matches_source_scan(self) -> bool:
+        """Only a scan-backed artifact reference can attest the original file map."""
+        return (
+            self.source_ref.kind == SourceRefKind.ARTIFACT_VERSION
+            and self.source_ref.checksum == _source_scan_checksum(self.scan_result)
+        )
+
+    @property
     def safe_file_map(self) -> dict[str, str]:
         return source_corpus_file_map(self.source_corpus)
 
