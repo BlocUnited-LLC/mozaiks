@@ -815,37 +815,73 @@ def _verified_task_outputs(
     return completed
 
 
-async def complete_interrupted_task(
-    *, workflow_name: str, batch: TaskBatchSpec, context: dict[str, Any],
-    chat_id: str, app_id: str, user_id: str, channel_id: str, task_id: str,
-    submission: dict[str, Any], policy: ContextAuthorityPolicy,
-) -> dict[str, Any]:
-    """Admit a local replacement for the sole outstanding first attempt. Never retry it."""
-    from .outputs.runtime_validation import validate_agent_structured_output
+def _check_offline_failures(
+    batch: TaskBatchSpec, tasks: dict[str, dict[str, Any]], previous: dict[str, Any],
+    missing: set[str],
+) -> None:
+    """Only terminal execution failures are eligible. Never resubmit a provider request."""
+    meta = previous["_meta"]
+    failed = previous.get("_failed")
+    if (
+        not isinstance(failed, dict) or set(failed) != missing
+        or sorted(meta["failed_tasks"]) != sorted(missing)
+        or meta["pending_tasks"] != [] or meta["in_flight"] != {}
+        or meta["failure_history"] != {key: [record] for key, record in failed.items()}
+    ):
+        raise ValueError("expected exactly the original failed tasks with no outstanding work")
+    for key, record in failed.items():
+        evidence = TaskBatchFailure.model_validate(record, strict=True)
+        if (
+            evidence.task_id != key or evidence.worker_agent != tasks[key][batch.worker.agent_field]
+            or evidence.failure_kind != "execution_failed" or evidence.recoverable or not evidence.error
+            or evidence.rejected_output is not None or evidence.blocked_by
+            or evidence.attempts != meta["task_attempts"][key]
+            or evidence.attempts != batch.execution.retry_limit + 1
+        ):
+            raise ValueError(f"task {key} is not an exhausted execution failure")
 
+
+async def complete_offline_tasks(
+    *, workflow_name: str, batch: TaskBatchSpec, context: dict[str, Any],
+    chat_id: str, app_id: str, user_id: str, channel_id: str,
+    submissions: dict[str, dict[str, Any]], policy: ContextAuthorityPolicy,
+    checkpoint_timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Admit all missing outputs locally, without dispatching workers or changing attempt counts."""
     previous = context[batch.result.context_key]
     meta = copy.deepcopy(previous["_meta"])
     tasks = _normalize_task_items(resolve_path_value(context, batch.source.path))
     by_id = {item["task_id"]: item for item in tasks}
     completed_ids = meta["completed_tasks"]
     attempts = meta["task_attempts"]
+    missing = set(by_id) - set(completed_ids)
+    partial = meta.get("status") == "partial"
     if (
-        not batch.recovery or not channel_id or not task_id or task_id not in by_id
+        not batch.recovery or not channel_id or not missing or set(submissions) != missing
         or not batch.result.require_owned_paths or len(by_id) != len(tasks)
         or meta.get("evidence_version") != 1 or meta.get("batch_id") != batch.id
         or meta.get("parent_channel_id") != channel_id or meta.get("result_context_key") != batch.result.context_key
-        or context.get(batch.result.status_key) != "running" or meta.get("status") != "running"
-        or meta.get("task_count") != len(tasks) or len(completed_ids) != len(tasks) - 1
-        or set(completed_ids) != set(by_id) - {task_id} or set(previous) != {*completed_ids, "_meta"}
-        or set(meta["accepted_output_digests"]) != set(completed_ids) or meta.get("failed_tasks") != []
-        or meta.get("pending_tasks") != [task_id] or meta.get("recovery_request_ids") != []
-        or meta.get("recovery_attempted_tasks") != [] or meta.get("failure_history") != {}
-        or meta.get("in_flight") != {task_id: {"attempt": 1, "request_id": None}}
-        or type(meta["in_flight"][task_id]["attempt"]) is not int
-        or set(attempts) != set(by_id) or attempts[task_id] != 1
+        or context.get(batch.result.status_key) != meta.get("status") or meta.get("status") not in {"running", "partial"}
+        or meta.get("task_count") != len(tasks) or (partial and not completed_ids)
+        or sorted(completed_ids) != sorted(set(by_id) - missing)
+        or set(previous) != set(completed_ids) | ({"_meta", "_failed"} if partial else {"_meta"})
+        or set(meta["accepted_output_digests"]) != set(completed_ids)
+        or meta.get("recovery_request_ids") != [] or meta.get("recovery_attempted_tasks") != []
+        or "operator_resolution" in meta or set(attempts) != set(by_id)
         or any(type(n) is not int or not 1 <= n <= batch.execution.retry_limit + 1 for n in attempts.values())
     ):
-        raise ValueError("expected one interrupted final task and an otherwise accepted batch")
+        raise ValueError("offline submissions must match the original outstanding task inventory")
+    if partial:
+        _check_offline_failures(batch, by_id, previous, missing)
+    else:
+        interrupted = next(iter(missing))
+        if (
+            len(missing) != 1 or meta.get("failed_tasks") != [] or meta.get("failure_history") != {}
+            or meta.get("pending_tasks") != [interrupted] or attempts[interrupted] != 1
+            or meta.get("in_flight") != {interrupted: {"attempt": 1, "request_id": None}}
+            or type(meta["in_flight"][interrupted]["attempt"]) is not int
+        ):
+            raise ValueError("expected one interrupted final task and an otherwise accepted batch")
     if (
         meta["task_inventory_digest"] != task_inventory_digest(tasks)
         or meta["input_digests"] != {k: task_evidence_digest(context.get(k)) for k in batch.recovery.input_keys}
@@ -857,30 +893,52 @@ async def complete_interrupted_task(
         raise ValueError("interrupted task inventory, contract or input changed")
     _validate_batch_owned_paths(batch, tasks)
     completed = _verified_task_outputs(batch, tasks, previous)
-    task = by_id[task_id]
-    if not set(_task_dependencies(task, batch.execution.dependency_field)) <= set(completed):
-        raise ValueError("missing accepted prerequisite")
-    agent_name = task[batch.worker.agent_field]
-    validation = validate_agent_structured_output(
-        agent_name=agent_name, reply=submission,
-        structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
-    )
-    if validation is None or not validation.validation_passed or validation.structured_data is None:
-        raise ValueError("replacement must satisfy the assigned worker's structured output")
-    output = await _run_one_task(
-        workflow_name=workflow_name, batch=batch, task=task, all_task_items=tasks,
-        base_context=context, completed_task_outputs=completed, current_batch_outputs=previous,
-        agents={}, chat_id=chat_id, app_id=app_id, user_id=user_id, semaphore=asyncio.Semaphore(1),
-        fresh_agents_per_task=False, agents_factory=None, context_authority_policy=policy,
-        operator_output=validation.structured_data,
-    )
-    completed[task_id] = output
-    meta["operator_resolution"] = {
-        "task_id": task_id, "interrupted": meta["in_flight"].pop(task_id),
-        "previous_outcome": "unknown", "submission_digest": task_evidence_digest(submission),
-    }
+    from .outputs.runtime_validation import validate_agent_structured_output
+
+    replacements = {}
+    for task_id, task in by_id.items():
+        if task_id not in missing:
+            continue
+        if not set(_task_dependencies(task, batch.execution.dependency_field)) <= set(completed):
+            raise ValueError("missing accepted prerequisite")
+        agent_name = task[batch.worker.agent_field]
+        validation = validate_agent_structured_output(
+            agent_name=agent_name, reply=submissions[task_id],
+            structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+        )
+        if validation is None or not validation.validation_passed or validation.structured_data is None:
+            raise ValueError(f"replacement for {task_id} must satisfy the assigned worker's structured output")
+        # Do not change the original input fingerprint. If no build time was
+        # seeded, anchor only the missing page's provenance to its saved packet.
+        page = task.get("task_type") == "page_bundle"
+        admission = context
+        if page and context.get("build_timestamp") is None:
+            if not checkpoint_timestamp:
+                raise ValueError("page recovery needs a stable checkpoint timestamp")
+            admission = {**context, "build_timestamp": checkpoint_timestamp}
+        replacements[task_id] = await _run_one_task(
+            workflow_name=workflow_name, batch=batch, task=task, all_task_items=tasks,
+            base_context=admission, completed_task_outputs=completed, current_batch_outputs=previous,
+            agents={}, chat_id=chat_id, app_id=app_id, user_id=user_id, semaphore=asyncio.Semaphore(1),
+            fresh_agents_per_task=False, agents_factory=None, context_authority_policy=policy,
+            operator_output=validation.structured_data,
+        )
+        if page:
+            replacements[task_id]["_ag2_task_lifecycle"]["build_timestamp"] = admission["build_timestamp"]
+        meta["accepted_output_digests"][task_id] = task_evidence_digest(replacements[task_id])
+    completed.update(replacements)
+    if partial:
+        meta["operator_resolution"] = {
+            "previous_outcome": "unknown",
+            "submission_digests": {k: task_evidence_digest(v) for k, v in submissions.items()},
+        }
+    else:
+        task_id = next(iter(missing))
+        meta["operator_resolution"] = {
+            "task_id": task_id, "interrupted": meta["in_flight"].pop(task_id),
+            "previous_outcome": "unknown", "submission_digest": task_evidence_digest(submissions[task_id]),
+        }
     meta["pending_tasks"] = []
-    meta["accepted_output_digests"][task_id] = task_evidence_digest(output)
     return _build_batch_outputs(
         batch=batch, completed=completed, failed={}, task_count=len(tasks), status="completed", metadata=meta,
     )

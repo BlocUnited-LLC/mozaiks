@@ -2270,6 +2270,34 @@ are retained. A second submission is rejected. No provider client is started.
 Subsequent Studio continuation may call downstream agents. The completed
 batch still requires normal assembly, validation and app acceptance.
 
+### Recover an exhausted partial batch without provider calls
+
+When the planner has already emitted its reply, a failed Studio chat can
+have a saved `partial` batch and a build marked `needs_revision`. Stop the
+worker, preserve a database snapshot and review the local replacement
+sources before running this command against the selected local build.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --failed-batch --submission <outputs.json>
+```
+
+Supply a JSON object keyed by the exact failed task IDs. Each value must
+match its assigned worker's structured output. This path admits only
+exhausted `execution_failed` service and custom page tasks with accepted
+prerequisites, no rejected output and no pending or in-flight batch tasks.
+The provider may still have an unsettled request. Keep its reservation.
+The tool checks both the saved session and the AG2 log. It validates the
+complete set through normal file admission. For unseeded page provenance
+it uses the saved planner packet time so repeated reviews agree.
+
+Inspect the report and repeat the same command with `--approve <digest>`
+to append one context update. This preserves the planner reply, cursor,
+accepted outputs, failure history and attempt counts. Replacement outputs
+are marked `operator_supplied`. The failed session remains an audit record.
+Continue from the recovered AG2 context through assembly and validation
+before accepting the app. Recovery never updates the provider ledger,
+authorizes another request or proves that a timed-out request was unbilled.
+
 
 
 

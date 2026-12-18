@@ -882,6 +882,11 @@ def extract_code_file_map_from_payload(
         return {}
 
     file_map = _normalize_code_file_entries(payload.get("code_files"))
+    lifecycle = payload.get("_ag2_task_lifecycle")
+    if isinstance(lifecycle, dict) and lifecycle.get("status") == "operator_supplied" and lifecycle.get("build_timestamp"):
+        if build_timestamp is not None and build_timestamp != lifecycle["build_timestamp"]:
+            raise ValueError("Recovered page build timestamp changed")
+        build_timestamp = lifecycle["build_timestamp"]
     file_map.update(
         _materialize_app_schema_file_map(
             payload,
