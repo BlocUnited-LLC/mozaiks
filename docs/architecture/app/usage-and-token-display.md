@@ -145,6 +145,24 @@ one gateway process and journal for its complete run. Chat streams require
 a final usage-only chunk before the end marker. Gemini needs its own
 endpoint and pricing proof.
 
+The journey meter gives each admitted provider call 240 seconds, including
+journal writes and the complete response. It overrides the HTTP client's
+read timeout for that send and limits connection setup to ten seconds.
+Launchers with a verified lease pass `lease_expiry_utc` to `ProviderGateway`
+after subtracting cleanup time. The meter checks that a full call still fits
+after queueing and before reserving funds. Client and task deadlines must also
+allow time for the request.
+
+Before dispatch, the meter records a random `client_request_id` and sends it
+as `X-Client-Request-Id`. This identifies the attempt for investigation.
+It provides no guarantee of idempotency. A timeout or ambiguous response
+stops the gateway and retains the full reservation. If the worker has
+disconnected when a verified receipt arrives, the gateway records that
+usage and blocks further sends, including queued retries. Use the journal's
+`failure_kind` and `elapsed_ms` to diagnose it. An aggregate usage total
+alone cannot confirm the outcome of a specific missing request. Do not
+replay the request or release its hold based on that total.
+
 After stopping the workers, read the scoped records from the private usage
 ledger, including auxiliary calls and any last receipts that arrived after the
 socket closed. Run `python scripts/journey_provider_meter.py reconcile --help`

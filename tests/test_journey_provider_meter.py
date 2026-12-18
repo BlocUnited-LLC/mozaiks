@@ -151,7 +151,7 @@ async def test_chat_profile_refuses_luna_responses_without_fallback(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [
-    "missing_usage", "http_error", "network", "wrong_model", "overflow", "out_of_profile", "missing_tier", "priority",
+    "missing_usage", "http_error", "network", "timeout", "wrong_model", "overflow", "out_of_profile", "missing_tier", "priority",
 ])
 async def test_unknown_provider_outcome_closes_gate(tmp_path, failure):
     calls = []
@@ -159,6 +159,8 @@ async def test_unknown_provider_outcome_closes_gate(tmp_path, failure):
         calls.append(request)
         if failure == "network":
             raise httpx.ConnectError("sensitive exception")
+        if failure == "timeout":
+            raise httpx.ReadTimeout("sensitive exception")
         if failure == "out_of_profile":
             return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": {
                 **USAGE, "prompt_tokens": 101, "total_tokens": 111,
@@ -179,8 +181,37 @@ async def test_unknown_provider_outcome_closes_gate(tmp_path, failure):
             first = await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})
             second = await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})
     assert first.status_code == 502 and second.status_code == 429 and len(calls) == 1
-    assert event_records(journal)[-1]["outcome"] == "unknown"
+    result = event_records(journal)[-1]
+    assert result["outcome"] == "unknown" and result["committed_nusd"] == gateway.reserve_nusd
+    assert result["failure_kind"] == {"network": "transport_error", "timeout": "transport_timeout"}.get(failure, "unverified_response")
     assert "sensitive exception" not in journal.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_worker_disconnected_after_dispatch_keeps_receipt_and_blocks_retry(tmp_path, monkeypatch):
+    from fastapi import Request
+
+    sent = []
+
+    async def disconnected(request):
+        return bool(sent) and request.headers["x-worker"] == "original"
+
+    async def upstream(request):
+        sent.append(request)
+        return httpx.Response(200, json={"model": MODEL, "service_tier": "default", "usage": USAGE})
+
+    monkeypatch.setattr(Request, "is_disconnected", disconnected)
+    journal = tmp_path / "journal"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
+        gate = ProviderGateway(limits=limits(), token="local", upstream_key="upstream", client=provider, journal=journal)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(gate)), base_url="http://test") as caller:
+            for worker, status in (("original", 499), ("retry", 429)):
+                response = await caller.post("/v1/chat/completions", json=body(),
+                                             headers={"authorization": "Bearer local", "x-worker": worker})
+                assert response.status_code == status
+    _, receipt = event_records(journal)
+    assert len(sent) == 1 and receipt["outcome"] == "completed" and receipt["usage"] == USAGE
+    assert gate.stopped and gate.committed_nusd == receipt["charge_ceiling_nusd"] < gate.reserve_nusd
 
 
 @pytest.mark.asyncio
@@ -371,7 +402,9 @@ async def test_cancelled_provider_attempt_is_journaled_unknown_and_gate_stops(tm
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert (await caller.post("/v1/chat/completions", json=body(), headers={"authorization": "Bearer local"})).status_code == 429
-    assert event_records(journal)[-1]["outcome"] == "unknown"
+    result = event_records(journal)[-1]
+    assert result["outcome"] == "unknown" and result["failure_kind"] == "cancelled"
+    assert result["committed_nusd"] == gateway.reserve_nusd
 
 
 def test_reconciliation_refuses_missing_extra_ambiguous_and_unknown():
