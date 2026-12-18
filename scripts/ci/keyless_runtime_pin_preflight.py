@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-PIN = "5bc4f95ba125daf2f3990b5bbebe19656a6453c9"
+PIN = "16b81900aaaf94a4dd1fbe3885414f4672f6e6f7"
 LABEL = "org.mozaiks.keyless-preflight.owner"
 APP_IMAGE = re.compile(r"mozaiks-generated-app-smoke:[0-9a-f]{12}")
 APP_CONTAINER = re.compile(r"mozaiks-generated-app-smoke-[0-9a-f]{12}")

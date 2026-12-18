@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      SOURCE_REVISION: 5bc4f95ba125daf2f3990b5bbebe19656a6453c9
+      SOURCE_REVISION: 16b81900aaaf94a4dd1fbe3885414f4672f6e6f7
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHON_DOTENV_DISABLED: '1'
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
