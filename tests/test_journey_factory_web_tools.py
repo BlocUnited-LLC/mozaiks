@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from mozaiksai.core.adapters import ag2_network_runner as network
+from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.runtime.composition.platform_hooks import (
     PlatformExtensionBundle,
@@ -20,6 +21,7 @@ from mozaiksai.core.workflow.context import variables
 from mozaiksai.core.workflow.orchestration_patterns import _dispatch_agent_packet_output
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from tests.factory_context import factory_context
+from tests.test_builder_artifact_store import _FakePersistenceManager
 from tests.test_factory_auto_tool_acceptance import _payload_for, factory_manager  # noqa: F401
 from tests.test_journey_luna_responses import (
     SETTLED,
@@ -53,7 +55,10 @@ OPPORTUNITY = {
 
 @pytest.fixture
 def concept_store(monkeypatch):
-    store = SimpleNamespace(save_concept=AsyncMock(), finish_concept_review=AsyncMock(return_value=True), choices=[])
+    store = BuilderArtifactStore(pm=_FakePersistenceManager())
+    store.save_concept = AsyncMock(wraps=store.save_concept)
+    store.finish_concept_review = AsyncMock(return_value=True)
+    store.choices = []
 
     async def approve(tool_id, payload, **kwargs):
         if tool_id == "record_opportunity_review":
@@ -195,6 +200,8 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 assert not concept_store.choices
                 host.assert_not_awaited()
             assert record["Blueprint"] == expected
+            saved = await concept_store.get_concept(app_id=record["app_id"])
+            assert saved["Blueprint"] == expected
             stages = ["ValueInterviewResult", "OpportunityReview", "ConceptBlueprint"]
             assert [schema for schema, _ in received] == stages
             interview, research, concept = (body for _, body in received)
@@ -209,7 +216,9 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
             # Read the two real DesignDocs data references through the stored record and target-app binding.
             async def fetch(source, query, projection):
                 assert source.collection == "BuilderConcepts" and query == {"app_id": record["app_id"]}
-                return {key: record[key] for key in projection}
+                collection = await concept_store._collection(source.collection)
+                persisted = await collection.find_one(query)
+                return {key: persisted[key] for key in projection}
 
             monkeypatch.setattr(variables, "get_db_adapter", lambda source: SimpleNamespace(fetch_one=fetch))
             plan, _ = variables._load_workflow_plan("DesignDocs")
@@ -218,7 +227,8 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 design_context[name] = await variables._load_data_reference_value(
                     name, plan.definitions[name], default_database_name=None, app_id=context["app_id"], context=design_context,
                 )
-            assert design_context["concept_blueprint"] == record["Blueprint"] and design_context["concept_overview"] == OVERVIEW
+            assert design_context["concept_blueprint"] == {**blueprint, "opportunity_review": OPPORTUNITY}
+            assert design_context["concept_overview"] == OVERVIEW
             designers = await create_agents("DesignDocs", context_variables=design_context)
             agents_to_close.append(designers)
             design_entry = manager.get_config("DesignDocs")
@@ -236,6 +246,8 @@ async def test_capped_factory_research_handoff_and_design_entry(monkeypatch, tmp
                 if schema in {"DesignPackSelection", "DesignDocsBundle"}:
                     assert OVERVIEW in body["instructions"]
                     assert "Save books privately" in body["instructions"]
+                    assert REPORT["summary"] not in json.dumps(body)
+                    assert REPORT["report_id"] not in json.dumps(body)
             assert rows(journal)[-1]["committed_nusd"] == len(received) * SETTLED
     finally:
         for agents in agents_to_close:

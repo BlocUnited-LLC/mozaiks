@@ -219,6 +219,8 @@ async def test_paid_revision_pins_the_purchased_features_for_a_reused_plan_id(
     assert deliver("invalid", granted_capabilities=["feature.module.reports.missing"]) == "invalid_subscription_features"
     assert deliver("protected", granted_capabilities=["admin.manage"]) == "invalid_subscription_features"
     assert deliver("other", app_id="other", granted_capabilities=purchased) == "wrong_subscription_app"
+    assert deliver("other-default", app_id="other", event_type="subscription_updated") == "wrong_subscription_app"
+    assert deliver("other-cancel", app_id="other", event_type="subscription_cancelled") == "wrong_subscription_app"
     assert terms["seed"].plans[1].capabilities == original
 
 
@@ -365,6 +367,87 @@ async def test_add_retire_invalid_features_orphan_and_draft_discard(terms):
     assert [item["plan_id"] for item in published["live"]] == ["free", "annual"]
     with pytest.raises(ValueError, match="Retired"):
         await _request(editor, "save", plans=plans)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["capabilities", "usage_limits", "token_allowances"])
+async def test_replacement_build_cannot_move_protected_terms_to_a_different_plan(terms, field):
+    seed = terms["seed"].model_dump(mode="json")
+    value = {"capabilities": "reports.admin", "usage_limits": {"meter_id": "reports", "monthly_limit": 10},
+             "token_allowances": {"amount": 10}}[field]
+    seed["plans"][1][field].append(value)
+    if field == "capabilities":
+        # Retiring Team would still leave the grant on Free. Its union
+        # alone must not make the protected assignment editable.
+        seed["plans"][0][field].append(value)
+    terms["seed"] = SubscriptionsConfig.model_validate(seed)
+    editor = CustomerPlans(**terms)
+    plans = (await editor.read())["live"]
+    with pytest.raises(ValueError, match="protected"):
+        await _request(editor, "save", plans=plans[:1])
+    removed = seed["plans"][1][field].pop()
+    if field != "capabilities":
+        seed["plans"][0][field].append(removed)
+    replacement = SubscriptionsConfig.model_validate(seed)
+    with pytest.raises(RuntimeError, match="inventory"):
+        await CustomerPlans(**{**terms, "seed": replacement, "build_id": "new"}).read()
+    with pytest.raises(RuntimeError, match="inventory"):
+        await live_catalog_snapshot(terms["app_id"], replacement)
+    assert (await editor.read())["live"] == plans
+
+
+@pytest.mark.asyncio
+async def test_new_paid_plan_uses_subscription_tab_when_add_ons_are_the_default(terms):
+    seed = terms["seed"].model_dump(mode="json")
+    seed["pricing_catalog"] = {"default_group_id": "extras", "groups": [
+        {"group_id": "extras", "label": "Extras", "kind": "add_on"},
+        {"group_id": "subscriptions", "label": "Subscriptions", "plan_ids": ["free", "team"]},
+    ]}
+    terms["seed"] = SubscriptionsConfig.model_validate(seed)
+    editor = CustomerPlans(**terms)
+    plans = (await editor.read())["live"]
+    await _request(editor, "save", plans=[*plans, {**plans[1], "plan_id": "annual", "label": "Annual"}])
+    await _publish(editor)
+    config, revision = await live_catalog_snapshot(terms["app_id"], terms["seed"])
+    assert revision == 1
+    extras, subscriptions = config.pricing_catalog.groups
+    assert extras.plan_ids == []
+    assert subscriptions.plan_ids == ["free", "team", "annual"]
+
+
+def test_subscriber_proof_requires_bound_or_host_verified_membership(runtime, tmp_path, monkeypatch):
+    app = copytree(TEMPLATES, tmp_path / "app")
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.syspath_prepend(str(app))
+    billing = ModuleLoader(str(app)).load("billing_portal")
+    provider = AsyncMock(return_value={"success": True, "reviews": []})
+    monkeypatch.setattr(billing.handler._service, "_mozaikspay_client", SimpleNamespace(subscription_review=provider))
+    access = {"permissions": ["billing_portal.read", "billing_portal.manage"]}
+    runtime.hooks.register_bundle({"module_scope_resolver": lambda **_: access}, source="test")
+    client = runtime.client()
+    client.app.state.module_action_surfaces[billing.name] = billing.action_api_surface_map
+    client.app.state.executor_registry.module_executor.register(
+        billing.name, billing.handler, action_method_map=billing.action_method_map,
+        action_permissions=billing.action_permissions_map, action_schemas=billing.action_schemas_map,
+    )
+    url = "/api/modules/billing_portal/"
+    review = url + "review_subscription_change"
+    decision = url + "decide_subscription_change"
+    choice = {"action": "cancel", "review_id": "a" * 64, "version": 2}
+    scope = {"tenant_id": "tenant", "workspace_id": "workspace"}
+    unbound = runtime.token("subscriber")
+    for requested in ({"tenant_id": "tenant"}, {"workspace_id": "workspace"}, scope):
+        for path, params in ((review, {}), (decision, choice)):
+            response = client.post(path, headers=unbound, json={"context": requested, "params": params})
+            assert response.json() == {"success": False, "reviews": []}
+            provider.assert_not_awaited()
+    member = runtime.token("subscriber", tenant="tenant", workspace="workspace")
+    assert client.post(review, headers=member, json={}).json()["success"]
+    provider.assert_awaited_once_with(review_id=None, user_id="subscriber", **scope)
+    provider.reset_mock()
+    access.update(verified_tenant_id="tenant", verified_workspace_id="workspace")
+    assert client.post(review, headers=unbound, params=scope, json={}).json()["success"]
+    provider.assert_awaited_once_with(review_id=None, user_id="subscriber", **scope)
 
 
 def test_signed_billing_decisions_require_post_even_with_complete_query(runtime, tmp_path, monkeypatch):

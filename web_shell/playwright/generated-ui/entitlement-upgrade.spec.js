@@ -37,7 +37,7 @@ async function mockShellAndTheme(page) {
         landing_spot: '/gated-feature',
         pages: [
           { path: '/gated-feature', component: 'GatedFeaturePage', id: 'gated-feature', label: 'Feature', order: 10, meta: { title: 'Gated Feature', requiresAuth: false } },
-          { path: '/pricing', component: 'SchemaPage', schema: 'tickets', id: 'pricing', label: 'Pricing', order: 20, meta: { title: 'Pricing', requiresAuth: false } },
+          { path: '/pricing', component: 'SchemaPage', schema: 'pricing', id: 'pricing', label: 'Pricing', order: 20, meta: { title: 'Pricing', requiresAuth: false } },
           { path: '/billing', component: 'SchemaPage', schema: 'billing', id: 'billing', label: 'Billing', order: 30, meta: { title: 'Billing', requiresAuth: true } },
         ],
         header: { logo: { wordmark: 'Test App', href: '/' }, pages: [], actions: [] },
@@ -357,6 +357,33 @@ test('an unrelated 402, low balance, anonymous actor or access denial never open
     await expect(dialog(page)).toHaveCount(0)
   }
   expect(state.checkouts).toHaveLength(0)
+})
+
+test('pricing refresh moves a published feature between plans without a reload', async ({ page }) => {
+  await mockShellAndTheme(page)
+  await page.route('**/api/pages/pricing', route => route.fulfill({ json: {
+    schema_version: 'mozaiks.app_page.v1', name: 'Pricing', route: '/pricing', title: 'Pricing',
+    layout: 'full-width', sections: [{ id: 'plan-catalog', primitive: 'PricingCatalog', config: {
+      api_endpoint: '/api/modules/billing_portal/list_plans', plans_key: 'plans',
+    } }],
+  } }))
+  let revision = 1
+  await page.route('**/api/modules/billing_portal/list_plans', route => route.fulfill({ json: {
+    success: true, revision, plans: ['Basic', 'Pro'].map((label, index) => ({
+      plan_id: label, label, capabilities: index + 1 === revision
+        ? ['feature.module.reports.export_report', 'protected.internal'] : [],
+    })),
+  } }))
+  await page.goto('/pricing')
+  const feature = label => page.getByRole('article').filter({ has: page.getByRole('heading', { name: label, exact: true }) })
+    .getByText('Reports · Export report', { exact: true })
+  await expect(feature('Basic')).toBeVisible()
+  await expect(feature('Pro')).toHaveCount(0)
+  await expect(page.getByText(/protected|internal/i)).toHaveCount(0)
+  revision++
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(feature('Pro')).toBeVisible()
+  await expect(feature('Basic')).toHaveCount(0)
 })
 
 async function renewal(page, linked = true) {

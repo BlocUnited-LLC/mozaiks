@@ -39,8 +39,11 @@ new features, usage limits, protected grants, and multi-product contracts.
 The accepted configuration seeds `CustomerPlanCatalogs` in the app data database.
 A single compare-and-swap update makes the approved revision visible to pricing,
 checkout and module authorization. Owner, workspace, accepted build, and seller
-come from the host. Regenerating with the same implemented feature inventory
-preserves live terms. A changed inventory needs explicit contract review.
+come from the host. Regeneration preserves live terms when the implemented
+feature inventory and each plan's protected grants, limits and allowances
+stay compatible. Changes to those terms require explicit contract review.
+New paid plans appear in the default pricing group or the first group that
+accepts plans if the default group only lists add-ons.
 Keep Studio and a self-hosted app on the same app data database. An app with
 an authorized billing connector instead reads its provider's active catalog
 over the authenticated `POST /api/mozaikspay/v1/subscription/catalog` contract.
@@ -58,6 +61,13 @@ plan retires. Pin older assignments before publishing. A cancellation ends
 that entitlement at its paid-through date. A new subscription uses the
 then-current offer. Trials, discounts and seat changes require provider
 support and separate review before a transition.
+
+Managed fulfillment checks the installed app ID even on cancellations and
+updates without a grant list. An omitted grant list uses installed grants.
+An explicit empty list requests no editable features. Old revisioned receipts
+that omitted the list were hashed as an empty list. Retrying such a command
+after an upgrade can return a content conflict. Reconcile the original
+receipt before issuing any new command.
 
 Older apps need one upgrade to the runtime and generated billing facade,
 including the matching API client, action schemas and pricing UI. Verify the

@@ -1138,6 +1138,8 @@ class BillingFulfillmentService:
     def _resolve_subscription_target(
         self, command: BillingFulfillmentCommand
     ) -> tuple[_SubscriptionTarget | None, str | None]:
+        if self._managed_app_id and command.app_id != self._managed_app_id:
+            return None, "wrong_subscription_app"
         config = self._config
         if config is None:
             return None, "subscriptions_config_missing"
@@ -1148,8 +1150,6 @@ class BillingFulfillmentService:
             installed = next((p for p in plans if p.plan_id == command.plan_id), None)
             purchase = bool(self._managed_app_id and _managed_revision(command)
                             and "granted_capabilities" in command.model_fields_set)
-            if purchase and command.app_id != self._managed_app_id:
-                return None, "wrong_subscription_app"
             if purchase or installed is None:
                 # A purchase (including grandfathered terms) may differ from
                 # both the installed seed and the catalog now on sale. Permit

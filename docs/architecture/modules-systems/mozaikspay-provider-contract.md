@@ -125,7 +125,11 @@ with the compatibility client-credentials headers described in
 
 For subscription review and decisions the generated billing service also
 signs the exact request with the active deployment key. It derives user,
-tenant and workspace from the authenticated session. The receiver verifies
+tenant and workspace from the authenticated session and verified host
+membership. A requested scope that differs from that identity is rejected
+before provider access. Decisions also require the authenticated subscriber's
+POST through the module route. A workflow cannot consent, switch plans or
+cancel on the subscriber's behalf. The receiver verifies
 `X-Mozaiks-Subscriber-Proof` against the registered app, operation, payload
 and a 90-second clock window. Only the proof crosses the network. Merchant
 credentials alone cannot authorize a subscriber decision. The review

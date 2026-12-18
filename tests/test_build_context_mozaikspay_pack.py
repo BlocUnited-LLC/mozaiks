@@ -333,6 +333,7 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     from unittest.mock import AsyncMock
 
     from mozaiksai.core.billing.subscriber_authority import verify_subscriber_proof
+    from mozaiksai.core.runtime.persistence.adapter import PersistencePrincipal
 
     monkeypatch.setenv("INTERNAL_API_KEY", "fixture-only")
     app = copytree(TEMPLATES, tmp_path / "app")
@@ -346,7 +347,15 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     handler._service._mozaikspay_client = MozaiksPayClient(
         api_base="https://billing.invalid", api_key="test", app_id="example", connector_settings_loader=connector,
     )
-    ctx = SimpleNamespace(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
+    scope = dict(user_id="subscriber", tenant_id="tenant", workspace_id="workspace")
+    member = PersistencePrincipal(user_id="subscriber").with_host_scope({
+        "_verified_tenant_id": "tenant", "_verified_workspace_id": "workspace",
+    })
+    dispatch = dict(
+        dispatch_authority=SimpleNamespace(kind="authenticated_user", permission_mode="enforce", actor_id="subscriber"),
+        dispatch_provenance=SimpleNamespace(surface="http_module_dispatch"),
+    )
+    ctx = SimpleNamespace(**scope, **dispatch, persistence=SimpleNamespace(principal=member))
     key = "b" * 64
     date = "2027-02-28T16:30:00+00:00"
     review = {
@@ -365,7 +374,7 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     async def request(_client, method, url, *, json, params, headers):
         assert method == "POST" and url.startswith("https://billing.invalid/api/mozaikspay/v1/subscription/")
         assert headers["Authorization"] == "Bearer test"
-        assert {field: json[field] for field in vars(ctx)} == vars(ctx)
+        assert {field: json[field] for field in scope} == scope
         if url.endswith("/checkout-session"):
             assert "X-Mozaiks-Subscriber-Proof" not in headers
             decisions.append(json)
@@ -383,6 +392,26 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
         return httpx.Response(200, json={"success": True, "reviews": [review]})
 
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    for principal in (
+        None, PersistencePrincipal(**scope, source="development"),
+        PersistencePrincipal(user_id="subscriber"),
+        *(PersistencePrincipal(**{**scope, field: "different"}) for field in scope),
+    ):
+        unverified = SimpleNamespace(**scope, **dispatch, persistence=SimpleNamespace(principal=principal))
+        assert not (await handler.review_subscription_change(unverified))["success"]
+        assert not (await handler.decide_subscription_change(
+            unverified, review_id=key, version=2, action="cancel",
+        ))["success"]
+    for overrides in (
+        {"dispatch_provenance": SimpleNamespace(surface="workflow_tool")},
+        {"dispatch_authority": SimpleNamespace(kind="authenticated_user", permission_mode="enforce", actor_id="other")},
+        {"dispatch_authority": None},
+    ):
+        indirect = SimpleNamespace(**{**vars(ctx), **overrides})
+        assert not (await handler.decide_subscription_change(
+            indirect, review_id=key, version=2, action="cancel",
+        ))["success"]
+    connector.assert_not_awaited()
     # The closed action schema expresses types. Reject invalid values before resolving a connector.
     for invalid in ("", "f" * 63, "z" * 64, 1):
         assert not (await handler.review_subscription_change(ctx, review_id=invalid))["success"]
@@ -414,14 +443,14 @@ async def test_renewal_review_rechecks_scope_version_and_options_before_one_deci
     assert not decisions
     choice = {"review_id": key, "version": 2, "action": "switch", "plan_id": "other"}
     assert (await handler.decide_subscription_change(ctx, **choice))["success"]
-    assert decisions == [{**vars(ctx), **choice}]
+    assert decisions == [{**scope, **choice}]
     with pytest.raises(MozaiksPayHTTPError):
         await handler.decide_subscription_change(ctx, review_id=key, version=2, action="cancel")
     assert len(decisions) == 2
     with pytest.raises(MozaiksPayHTTPError):
         await handler._service._mozaikspay_client.create_subscription_checkout_session(
             plan_id="starter", success_url="https://app.invalid/success", cancel_url="https://app.invalid/back",
-            **vars(ctx),
+            **scope,
         )
     assert len(decisions) == 3
 

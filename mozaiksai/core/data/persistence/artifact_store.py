@@ -17,6 +17,11 @@ from .persistence_manager import AG2PersistenceManager
 IndexSpec = tuple[Sequence[tuple[str, int]], dict[str, Any]]
 
 
+def concept_build_input(concept: dict[str, Any]) -> dict[str, Any]:
+    """A report can inform the proposal. Its external text is never a build instruction."""
+    return {key: value for key, value in concept.items() if key != "market_evidence"}
+
+
 class BuilderArtifactStore:
     """Artifact-centric persistence wrapper for factory_app and related runtime flows."""
 
@@ -59,9 +64,16 @@ class BuilderArtifactStore:
             [((("app_id", 1),), {"unique": True, "name": "concept_app"})],
         )
         coll = await self._collection(BuilderCollections.CONCEPTS)
+        fields = dict(concept_record)
+        blueprint = fields.get("Blueprint")
+        if isinstance(blueprint, dict):
+            # Factory data references read Blueprint directly. Store the selected
+            # report beside it, replacing both atomically even on a fresh draft.
+            fields["Blueprint"] = concept_build_input(blueprint)
+            fields["market_evidence"] = blueprint.get("market_evidence")
         await coll.update_one(
             {"app_id": str(app_id)},
-            {"$set": dict(concept_record), "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
+            {"$set": fields, "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
             upsert=True,
         )
 
@@ -71,6 +83,9 @@ class BuilderArtifactStore:
         if not isinstance(doc, dict):
             return None
         doc.pop("_id", None)
+        evidence = doc.pop("market_evidence", None)
+        if evidence is not None:
+            doc["Blueprint"] = {**doc["Blueprint"], "market_evidence": evidence}
         return doc
 
     async def finish_concept_review(
@@ -421,5 +436,5 @@ class BuilderArtifactStore:
         return doc
 
 
-__all__ = ["BuilderArtifactStore"]
+__all__ = ["BuilderArtifactStore", "concept_build_input"]
 

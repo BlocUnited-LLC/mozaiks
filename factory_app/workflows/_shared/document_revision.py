@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import _summary_bytes, verified_summary_payload
+from mozaiksai.core.data.persistence.artifact_store import concept_build_input
 from mozaiksai.core.session.build_binding import BuildIdentity, RunBuildBinding
 from mozaiksai.core.workflow.context.context_utils import context_to_dict
 
@@ -164,7 +165,7 @@ def _context_projection(document: BuildRecord, inputs: dict[str, BuildRecord]) -
     theme = inputs.get("theme_capture")
     return {
         "concept_overview": concept.get("concept_overview"),
-        "concept_blueprint": concept,
+        "concept_blueprint": concept_build_input(concept),
         "captured_theme_config": verified_summary_payload(theme).get("theme_config") if theme else None,
         "frontend_design_document": summary.get("frontend_markdown"),
         "backend_design_document": summary.get("backend_markdown"),

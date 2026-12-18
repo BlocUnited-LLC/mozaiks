@@ -564,6 +564,10 @@ Readiness starts concept research only. The separate structured concept review
 still requires owner approval before downstream generation. No sequence,
 entrypoint, or app authorization boundary changes with this intake contract.
 
+The owner can still see the selected market report on the concept. Factory
+stores the report alongside the blueprint and leaves external report text
+out of theme, design and subsequent revision prompts.
+
 Concept review `request_changes` requires nonblank feedback. The review tool
 persists it as `concept_review_feedback` and returns `changes_requested`, which
 routes directly back to `GapAnalysisAgent` without another chat message. The

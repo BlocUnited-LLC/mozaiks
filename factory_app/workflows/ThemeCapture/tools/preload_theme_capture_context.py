@@ -16,6 +16,7 @@ from factory_app.workflows._shared.platform.build_target import require_build_bi
 from mozaiksai.core.artifacts.models import ArtifactLifecycleStatus
 from mozaiksai.core.artifacts.store import get_artifact_store
 from mozaiksai.core.artifacts.summary_artifacts import extract_summary_payload
+from mozaiksai.core.data.persistence.artifact_store import concept_build_input
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
 from mozaiksai.core.workflow.context.frozen import detach
 
@@ -451,6 +452,11 @@ async def collect_prechat_theme_context(context_variables: Any | None = None) ->
     """Populate ThemeCapture context with deterministic evidence before chat."""
     ctx = context_variables or {}
     await _restore_approved_genesis_concept(ctx)
+    # Verify a recovered approval against the complete saved artifact first.
+    # Relayed and recovered manifests expose the same design inputs.
+    manifest = _ctx_get(ctx, "value_manifest")
+    if isinstance(manifest, dict) and "market_evidence" in manifest:
+        _ctx_set(ctx, "value_manifest", concept_build_input(manifest))
     app_url = _ctx_get(ctx, "app_url")
     css_snapshot = _ctx_get(ctx, "css_snapshot")
     screenshot_description = _ctx_get(ctx, "screenshot_description")

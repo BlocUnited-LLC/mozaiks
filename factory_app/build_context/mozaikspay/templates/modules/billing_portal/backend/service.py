@@ -40,6 +40,15 @@ def _ctx_scope(ctx: Any) -> dict[str, str | None]:
     }
 
 
+def _subscriber_scope(ctx: Any) -> dict[str, str | None] | None:
+    """Only sign claims bound to the authenticated actor or verified host membership."""
+    principal = getattr(getattr(ctx, "persistence", None), "principal", None)
+    if getattr(principal, "source", None) != "authenticated" or not principal.user_id:
+        return None
+    verified = _ctx_scope(principal)
+    return verified if verified == _ctx_scope(ctx) else None
+
+
 def _subscriptions_config() -> dict[str, Any]:
     candidates: list[Path] = []
     active_app_root: Path | None = None
@@ -175,17 +184,25 @@ class BillingPortalService:
         return SubscriptionStatus.from_hosted(raw).to_dict()
 
     async def review_subscription_change(self, ctx: Any, *, review_id: str | None = None) -> dict[str, Any]:
-        if not getattr(ctx, "user_id", None) or (
+        scope = _subscriber_scope(ctx)
+        if scope is None or (
             review_id is not None and (not isinstance(review_id, str) or not re.fullmatch("[0-9a-f]{64}", review_id))
         ):
             return {"success": False, "reviews": []}
-        raw = await self._client(ctx).subscription_review(review_id=review_id, **_ctx_scope(ctx))
+        raw = await self._client(ctx).subscription_review(review_id=review_id, **scope)
         return safe_review_response(raw, review_id)
 
     async def decide_subscription_change(
         self, ctx: Any, *, review_id: str, version: int, action: str, plan_id: str | None = None,
     ) -> dict[str, Any]:
         refused = {"success": False, "reviews": []}
+        # The authenticated module route enforces POST. A workflow, event or
+        # trusted internal dispatch cannot give consent on the subscriber's behalf.
+        authority = getattr(ctx, "dispatch_authority", None)
+        if (getattr(getattr(ctx, "dispatch_provenance", None), "surface", None) != "http_module_dispatch"
+                or getattr(authority, "kind", None) != "authenticated_user"
+                or authority.permission_mode != "enforce" or authority.actor_id != ctx.user_id):
+            return refused
         if (not review_id or type(version) is not int or version < 0
                 or action not in ("consent", "cancel", "switch")
                 or (plan_id is not None and (not isinstance(plan_id, str) or not plan_id.strip()))
@@ -202,9 +219,10 @@ class BillingPortalService:
             if not any(plan["plan_id"] == plan_id for plan in review["alternatives"]):
                 return refused
             decision["plan_id"] = plan_id
-        raw = await self._client(ctx).subscription_review(
-            review_id=review_id, decision=decision, **_ctx_scope(ctx)
-        )
+        scope = _subscriber_scope(ctx)
+        if scope is None:
+            return refused
+        raw = await self._client(ctx).subscription_review(review_id=review_id, decision=decision, **scope)
         return safe_review_response(raw, review_id)
 
     async def get_usage_status(

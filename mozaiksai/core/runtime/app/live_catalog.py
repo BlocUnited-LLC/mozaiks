@@ -74,9 +74,26 @@ def _mutable(config: Data) -> set[str]:
     return {cap for cap in _features(config) if cap.startswith("feature.module.") and cap.count(".") == 3}
 
 
+def _protected_terms(plan: Data, mutable: set[str]) -> tuple[set[str], list[Any], list[Any]]:
+    return (
+        set(plan.get("capabilities", [])) - mutable,
+        plan.get("usage_limits", []),
+        plan.get("token_allowances", []),
+    )
+
+
 def _compatible(seed: Data, live: Data) -> bool:
     immutable = set(seed) - {"plans", "pricing_catalog", "label"}
-    return all(seed[key] == live.get(key) for key in immutable) and _features(seed) == _features(live)
+    if any(seed[key] != live.get(key) for key in immutable) or _features(seed) != _features(live):
+        return False
+    # A replacement build may preserve prices and editable feature moves,
+    # but must still honor the protected terms of each purchased plan ID.
+    installed, active = _index(seed), _index(live)
+    mutable = _mutable(seed)
+    return all(
+        _protected_terms(installed.get(key, {}), mutable) == _protected_terms(active.get(key, {}), mutable)
+        for key in installed.keys() | active.keys()
+    )
 
 
 async def active_catalog_row(app_id: str) -> Data | None:
@@ -131,8 +148,7 @@ def _proposed(previous: Data, plans: list[PlanDef]) -> Data:
         old = before.get(key, {})
         if len(key) > 64 or len(plan["label"]) > 100 or len(plan["description"] or "") > 500:
             raise ValueError("Use a shorter plan ID, name or description.")
-        if (set(plan["capabilities"]) - mutable != set(old.get("capabilities", [])) - mutable
-                or any(plan[field] != old.get(field, []) for field in ("usage_limits", "token_allowances"))):
+        if _protected_terms(plan, mutable) != _protected_terms(old, mutable):
             raise ValueError("Protected capabilities, allowances and usage limits require contract review.")
         if any(limit.get("capability_id") and limit["capability_id"] not in plan["capabilities"]
                for limit in plan["usage_limits"]):
@@ -147,16 +163,24 @@ def _proposed(previous: Data, plans: list[PlanDef]) -> Data:
                 raise ValueError("Add a replacement plan to change currency.")
             if price["display"] or price["amount_cents"] > 99_999_999:
                 raise ValueError("Use an exact recurring amount without a custom display override.")
-    if any(set(before[key]["capabilities"]) - mutable for key in before.keys() - after.keys()):
-        raise ValueError("A plan with protected grants cannot be retired here.")
+    if any(any(_protected_terms(before[key], mutable)) for key in before.keys() - after.keys()):
+        raise ValueError("Retiring protected grants, allowances or usage limits requires contract review.")
     pricing = proposed.get("pricing_catalog")
     if pricing:
+        additions = sorted(after.keys() - before.keys())
+        # The default tab may sell only add-ons. Empty plan lists on other
+        # tabs already mean all plans, so leave those unfiltered.
+        candidates = [group for group in pricing["groups"] if group["kind"] != "add_on"]
+        if additions and not candidates:
+            raise ValueError("A pricing group for subscription plans is required.")
+        target = next((group for group in candidates if group["group_id"] == pricing["default_group_id"]),
+                      candidates[0] if candidates else None)
         for group in pricing["groups"]:
             if not group["plan_ids"]:
                 continue
             group["plan_ids"] = [key for key in group["plan_ids"] if key in after]
-            if group["group_id"] == (pricing["default_group_id"] or pricing["groups"][0]["group_id"]):
-                group["plan_ids"].extend(sorted(after.keys() - before.keys()))
+            if group is target:
+                group["plan_ids"].extend(additions)
             if not group["plan_ids"]:
                 raise ValueError("Keep a plan in every pricing group.")
     return SubscriptionsConfig.model_validate(proposed).model_dump(mode="json")

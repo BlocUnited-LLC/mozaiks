@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '../primitives/Button.jsx'
+import { featureName } from '../lib/subscriptionFeatures.js'
 
 const field = 'w-full min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground'
 const card = 'space-y-4 rounded-xl border border-border bg-card p-4 text-foreground sm:p-5'
 const caption = 'text-sm text-muted-foreground'
-const featureName = key => key.replace(/^feature\.module\./, '').split('.').map(part =>
-  part.replaceAll('_', ' ').replace(/^./, first => first.toUpperCase())).join(' · ')
 
 function price(plan) {
   if (!plan) return 'Unavailable'
@@ -74,6 +73,7 @@ function Changes({ preview }) {
 export function CustomerPlansEditor({ request, onChat, chatLabel }) {
   const [state, setState] = useState(null)
   const [plans, setPlans] = useState([])
+  const [loadId, setLoadId] = useState(0)
   const [replacements, setReplacements] = useState({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -81,6 +81,7 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
   const [transition, setTransition] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [prompt, setPrompt] = useState('')
+  const [resumeFailed, setResumeFailed] = useState(false)
   const [adding, setAdding] = useState(false)
   const [newPlan, setNewPlan] = useState({ label: '', plan_id: '' })
   const flight = useRef(null)
@@ -88,12 +89,15 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
   const firstRequest = useRef(request)
 
   function load(next) {
+    // Local discard restores the saved price even when the catalog version is unchanged.
+    setLoadId(id => id + 1)
     setState(next)
     setPlans(next.draft || next.live)
     setReplacements(next.replacements || {})
     setTransition(Boolean(next.preview?.transition))
     setConfirmed(false)
     setAdding(false)
+    setResumeFailed(false)
   }
 
   async function run(action) {
@@ -133,6 +137,16 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
   const current = state.draft || state.live
   const dirty = JSON.stringify(plans) !== JSON.stringify(current) ||
     JSON.stringify(replacements) !== JSON.stringify(state.replacements)
+  const resuming = Boolean(state.chat_id && !dirty)
+  const chatRequest = resuming && !resumeFailed ? '' : prompt.trim()
+  async function openChat(saved) {
+    try {
+      await onChat(saved, chatRequest)
+    } catch (err) {
+      if (resuming) setResumeFailed(true)
+      throw err
+    }
+  }
   const preview = !dirty && state.preview?.transition === transition ? state.preview : null
   const retired = state.live.filter(item => !plans.some(plan => item.plan_id === plan.plan_id))
   const pending = ['syncing', 'pending', 'failed'].includes(state.sync.status)
@@ -200,11 +214,11 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
         <section className={card}>
           <h3 className="font-semibold">Prices and availability</h3>
           <div className="grid gap-4 md:grid-cols-2">
-            {plans.map(plan => <div className="min-w-0 space-y-3 rounded-lg border border-border p-3" key={state.version + ':' + plan.plan_id}>
+            {plans.map(plan => <div className="min-w-0 space-y-3 rounded-lg border border-border p-3" key={plan.plan_id}>
               <strong>{plan.label}</strong>
               <p className={caption}>{live(plan.plan_id) ? 'Live · ' + price(live(plan.plan_id)) : 'New plan'}</p>
               {plan.plan_id === state.default_plan_id ? <p className={caption}>Default plan · protected</p> : <>
-                {plan.price && <PriceFields plan={plan} onChange={value => update(plan.plan_id, { price: value })} />}
+                {plan.price && <PriceFields key={loadId} plan={plan} onChange={value => update(plan.plan_id, { price: value })} />}
                 <Button variant="outline" size="sm" onClick={() => {
                   setPlans(plans.filter(item => item.plan_id !== plan.plan_id))
                   setReplacements(Object.fromEntries(Object.entries(replacements).filter(([, target]) => target !== plan.plan_id)))
@@ -243,13 +257,15 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
         </div>}
       {onChat && <div className={card}>
         <h3 className="font-semibold">Subscription chat</h3>
-        {(!state.chat_id || dirty) && <label className="block text-sm">What would you like to change?
+        {resuming && resumeFailed && <p className={caption}>
+          Retry to resume. If the previous chat ended, enter a new request to start another chat with these plans.
+        </p>}
+        {(!resuming || resumeFailed) && <label className="block text-sm">What would you like to change?
           <textarea className={field} rows={2} maxLength={3000} value={prompt} onChange={event => setPrompt(event.target.value)} />
         </label>}
         <p className={caption}>The chat uses this draft. You can review and publish the changes here.</p>
-        <Button variant="outline" disabled={(!state.chat_id || dirty) && !prompt.trim()}
-          onClick={() => submit(async saved => { await onChat(saved, prompt.trim()) })}>
-          {dirty ? 'Save draft and open subscription chat' : state.chat_id ? 'Resume subscription chat' : chatLabel || 'Open subscription chat'}
+        <Button variant="outline" disabled={!resuming && !chatRequest} onClick={() => submit(openChat)}>
+          {dirty ? 'Save draft and open subscription chat' : resuming && !chatRequest ? 'Resume subscription chat' : chatLabel || 'Open subscription chat'}
         </Button>
       </div>}
       {state.can_transition && (dirty || state.draft) && <label className="flex items-start gap-2 text-sm">

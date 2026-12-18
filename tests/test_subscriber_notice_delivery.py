@@ -171,6 +171,21 @@ async def test_cancel_before_renewal_supersedes_a_scheduled_switch(delivery):
     assert delivery.mail.await_count == 5
 
 
+async def test_same_rule_id_on_another_module_keeps_its_audience(delivery):
+    alerts = delivery.db["platform_notifications"]
+    await alerts.insert_many([
+        {"notification_id": module, "app_id": APP, "module_id": module, "rule_id": "subscriber_notice",
+         "audience": {"user_ids": ["alice"]}}
+        for module in ("newsletters", "billing_portal")
+    ])
+    principal = UserPrincipal(
+        user_id="alice", email=None, name=None, roles=[], scopes=[], raw_claims={}, auth_provenance="token_validated",
+        app_id=APP,
+    )
+    query = notifications._notification_query_for_principal(principal, APP, None)
+    assert await alerts.distinct("module_id", query) == ["newsletters"]
+
+
 async def test_generated_workspace_profile_only_grants_its_direct_billing_alert(delivery, monkeypatch):
     command = {**COMMAND, "tenant_id": "tenant", "workspace_id": "team"}
     assert (await delivery.http.post(POST, headers=HEADERS, json=command)).status_code == 200

@@ -192,7 +192,7 @@ def _notification_query_for_principal(
     }
     if scope and scope.get("subscriber_direct_only"):
         query["$and"].append({"$or": [{"$and": _notification_scope_filters(None, None)}, customer_alert]})
-    other_rules = {"rule_id": {"$ne": "subscriber_notice"}}
+    other_rules = {"$or": [{"module_id": {"$ne": "billing_portal"}}, {"rule_id": {"$ne": "subscriber_notice"}}]}
     query["$and"].append({"$or": [other_rules, customer_alert]} if principal.is_authenticated else other_rules)
     return query
 
