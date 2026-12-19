@@ -1670,3 +1670,112 @@ async def test_acceptance_passes_the_smoke_for_the_good_bundle(mongo, monkeypatc
     assert result["app_runtime_smoke"]["status"] == "passed"
     assert "app_runtime_smoke" in result["validation_evidence"]["completed"]
     assert result["validation_evidence"]["skipped"] == []
+
+
+# ------------------------------------------------- contained probe: served exception detail
+# Live build 2026-12-14 (batch 8, fix smoke): in contained mode every failed
+# action reported only "500 EXECUTION_ERROR: Action 'x' failed", because the
+# runtime logged its exception in the app container. Six repair rounds then
+# could not see what to fix.
+
+
+def _served(payload, status=200):
+    if isinstance(payload, Exception):
+        def body():
+            raise payload
+    else:
+        def body():
+            return payload
+    return SimpleNamespace(status_code=status, json=body)
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    (_served({"text": "RuntimeError: boom\n  (at modules/tasks/backend/service.py:3)",
+              "path": "modules/tasks/backend/service.py"}),
+     ("RuntimeError: boom (at modules/tasks/backend/service.py:3)", "modules/tasks/backend/service.py")),
+    (_served({"text": "x" * 2000, "path": "../../etc/passwd"}), ("x" * 500, None)),
+    (_served({"text": "KeyError: 'id'", "path": "/etc/passwd"}), ("KeyError: 'id'", None)),
+    (_served({"text": None, "path": None}), (None, None)),
+    (_served({"text": "RuntimeError: hidden"}, status=404), (None, None)),
+    (_served(ValueError("not json")), (None, None)),
+])
+async def test_contained_probe_reads_bounded_served_exception_detail(tmp_path, reply, expected):
+    run = app_runtime_smoke._SmokeRun(tmp_path / "plan", None, "unused", lambda *_args, **_kwargs: None)
+    run.external_probe = True
+    run.http = SimpleNamespace(get=AsyncMock(return_value=reply))
+
+    assert await run._served_exception_detail("a" * 32) == expected
+    run.http.get.assert_awaited_once_with("/__mozaiks_smoke_exception", params={"call": "a" * 32})
+
+
+def _exception_record(message):
+    import logging
+
+    try:
+        raise RuntimeError(message)
+    except RuntimeError:
+        return logging.LogRecord("mozaiks.workflow", logging.ERROR, __file__, 1, "MODULE_ACTION_ERROR", None,
+                                 sys.exc_info())
+
+
+def test_served_exceptions_are_kept_per_call_so_a_late_one_never_names_another_call(tmp_path):
+    capture = app_runtime_smoke._ServedExceptionCapture(tmp_path)
+    timed_out, current = "a" * 32, "b" * 32
+
+    token = app_runtime_smoke._SMOKE_CALL.set(current)
+    capture.emit(_exception_record("current call failed"))
+    app_runtime_smoke._SMOKE_CALL.reset(token)
+    # The call the probe already gave up on finishes later and logs its own error.
+    token = app_runtime_smoke._SMOKE_CALL.set(timed_out)
+    capture.emit(_exception_record("timed-out call failed late"))
+    app_runtime_smoke._SMOKE_CALL.reset(token)
+    capture.emit(_exception_record("outside any probe call"))
+
+    assert capture.by_call[current][0] == "RuntimeError: current call failed"
+    assert capture.by_call[timed_out][0] == "RuntimeError: timed-out call failed late"
+    assert set(capture.by_call) == {current, timed_out}
+
+
+def test_served_exceptions_keep_a_bounded_number_of_calls(tmp_path):
+    capture = app_runtime_smoke._ServedExceptionCapture(tmp_path)
+    for index in range(app_runtime_smoke._SERVED_EXCEPTION_CALLS + 5):
+        token = app_runtime_smoke._SMOKE_CALL.set(f"{index:032x}")
+        capture.emit(_exception_record(f"call {index}"))
+        app_runtime_smoke._SMOKE_CALL.reset(token)
+
+    assert len(capture.by_call) == app_runtime_smoke._SERVED_EXCEPTION_CALLS
+    assert f"{0:032x}" not in capture.by_call
+    assert f"{app_runtime_smoke._SERVED_EXCEPTION_CALLS + 4:032x}" in capture.by_call
+
+
+@pytest.mark.parametrize(("header", "expected"), [("c" * 32, "c" * 32), ("not-a-call-id", None), (None, None)])
+async def test_smoke_call_middleware_binds_only_a_valid_call_id_for_the_request(header, expected):
+    seen = []
+
+    async def downstream(scope, receive, send):
+        seen.append(app_runtime_smoke._SMOKE_CALL.get())
+
+    headers = [(b"x-mozaiks-smoke-call", header.encode("latin-1"))] if header else []
+    middleware = app_runtime_smoke._SmokeCallMiddleware(downstream)
+    await middleware({"type": "http", "headers": headers}, None, None)
+
+    assert seen == [expected]
+    assert app_runtime_smoke._SMOKE_CALL.get() is None
+
+
+@pytest.mark.skipif(
+    not os.getenv("MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE"),
+    reason="set MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE to a freshly built local preview image",
+)
+async def test_contained_smoke_names_the_served_action_exception():
+    image = os.environ["MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE"]
+    files = _good(
+        "async def before_create_task(ctx, values):\n"
+        "    raise RuntimeError('create hook failed on purpose')\n"
+    )
+    result = await _contained_smoke(files, image=image)
+
+    row = _by_check(result)["crud.task_management.tasks.a_create"]
+    assert row["status"] == "failed"
+    assert "RuntimeError: create hook failed on purpose (at modules/task_management/backend/service.py:" in row["message"]
+    assert row["path"] == "modules/task_management/backend/service.py"
