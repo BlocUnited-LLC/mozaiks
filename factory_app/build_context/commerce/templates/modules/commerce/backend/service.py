@@ -31,7 +31,6 @@ from .schemas import (
     timestamp_now,
 )
 
-
 # Every commerce checkout is paid through MozaiksPay. Buyers never choose the
 # payment provider, and record_checkout_result refuses results from any other.
 CHECKOUT_PROVIDER = "mozaikspay"
@@ -469,8 +468,13 @@ class CommerceService:
         if not order:
             return {"success": False, "error": "order not found", "order": None}
 
-        already_paid = order.get("status") == "paid" or (order.get("payment") or {}).get("status") == "paid"
-        if result_status == "paid" and not already_paid:
+        payment = dict(order.get("payment") or {})
+        if result_status == "paid":
+            # Fulfillment can advance the order while its payment stays paid.
+            if order.get("status") == "paid" or payment.get("status") == "paid":
+                if provider_reference and provider_reference.strip() != payment.get("provider_reference"):
+                    return {"success": False, "error": "payment reference conflict", "order": None}
+                return {"success": True, "idempotent": True, "order": serialize_order(order)}
             reserve_error = await self._reserve_order_inventory(ctx, order)
             if reserve_error:
                 return {"success": False, "error": reserve_error, "order": serialize_order(order)}
@@ -482,7 +486,6 @@ class CommerceService:
             "cancelled": "cancelled",
             "expired": "expired",
         }[result_status]
-        payment = dict(order.get("payment") or {})
         payment.update(
             {
                 "provider": CHECKOUT_PROVIDER,

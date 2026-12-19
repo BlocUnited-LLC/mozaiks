@@ -289,6 +289,72 @@ async def test_messaging_metadata_entries_store_the_same_map() -> None:
     assert inserted[0]["scope_type"] == "app"
 
 
+@pytest.mark.parametrize(
+    ("state", "reference", "replay_reference", "provider", "error"),
+    [
+        ("paid", "ref_1", "ref_1", "mozaikspay", None),
+        ("processing", "ref_1", "ref_1", "mozaikspay", None),
+        ("fulfilled", "ref_1", "ref_1", "mozaikspay", None),
+        ("fulfilled", "ref_1", "", "mozaikspay", None),
+        ("fulfilled", "", "", "mozaikspay", None),
+        ("fulfilled", "ref_1", "ref_2", "mozaikspay", "payment reference conflict"),
+        ("fulfilled", "", "ref_2", "mozaikspay", "payment reference conflict"),
+        ("fulfilled", "ref_1", "ref_1", "other", "unsupported checkout provider"),
+    ],
+)
+async def test_paid_checkout_replay_preserves_order_and_emits_once(
+    state: str, reference: str, replay_reference: str, provider: str, error: str | None,
+) -> None:
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
+    order = {
+        "order_id": "ord_1", "status": "checkout_pending", "payment": {"status": "pending"},
+        "items": [{"product_id": "item", "track_inventory": True, "quantity": 1}],
+    }
+
+    async def update(ctx, *, order_id, updates):
+        assert order_id == order["order_id"]
+        order.update(updates)
+        return deepcopy(order)
+
+    async def find_by_reference(ctx, *, provider_reference):
+        return order if provider_reference and order["payment"].get("provider_reference") == provider_reference else None
+
+    orders = SimpleNamespace(
+        find_by_provider_reference=find_by_reference,
+        get=AsyncMock(return_value=order), update=AsyncMock(side_effect=update),
+    )
+    products = SimpleNamespace(reserve_inventory=AsyncMock(return_value=True))
+    requests = SimpleNamespace(update_status=AsyncMock())
+    service = modules["service"].CommerceService(
+        products=products, carts=object(), orders=orders, checkout_requests=requests,
+    )
+    ctx = _ctx(emit=AsyncMock())
+    first = await service.record_checkout_result(
+        ctx, order_id="ord_1", status="paid", provider="mozaikspay", provider_reference=reference,
+    )
+    assert first["success"] and first["order"]["status"] == "paid"
+    if state != "paid":
+        await service.update_order_status(ctx, order_id="ord_1", status=state)
+    assert order["status"] == state
+    before = deepcopy(order)
+    writes = orders.update.await_count
+    replay = await service.record_checkout_result(
+        ctx, order_id="ord_1", status="paid", provider=provider, provider_reference=replay_reference,
+    )
+    if error:
+        assert replay == {"success": False, "error": error, "order": None}
+    else:
+        assert replay["order"]["status"] == state
+        assert replay["success"] and replay["idempotent"]
+    assert order == before and orders.update.await_count == writes
+    products.reserve_inventory.assert_awaited_once()
+    requests.update_status.assert_awaited_once()
+    assert sum(call.args[0] == "domain.commerce.order.paid" for call in ctx.emit.await_args_list) == 1
+
+
 async def test_commerce_raw_event_type_still_recorded() -> None:
     modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
     order = {"order_id": "ord_1", "status": "pending_payment", "payment": {}}
