@@ -319,7 +319,7 @@ agents:
       - Preserve required producer dependencies regardless of role. A primary workflow is user-facing, not necessarily prerequisite-free.
       - Bundle generation does not start the generated workflows. Runtime sequences start with one workflow and may fan out in later declared phases.
       - Declare `inputs[]` for every cross-workflow value consumed at runtime. Each binding names its required producer and finite source kind `context` or `artifact`, exact producer context_key, and artifact_family/artifact_key only for exact saved summary artifacts. Never use latest, secrets, config, runtime, authorization, routing or quality state. Context outputs must be explicitly persisted informational state/computed values.
-      - Include every consumer binding and producer output declaration in its scoped initial_message. Consumer workflow_inputs is router-owned persisted object state, hidden from models, with authority_class closed_writer_routing_state and writer_ids [transition_router]. Named informational consumer variables use required data_reference snapshot projections at inputs.<name>.value. Agents read these projections.
+      - Include each consumer binding and producer output in its scoped initial_message. Factory supplies the hidden workflow_inputs snapshot and a named consumer view per binding. Require a concrete writer for each saved producer result.
       - `pack_partition_reason` explains zero or multiple workflows; it may be null for one workflow.
 
   - id: output_format
@@ -814,6 +814,11 @@ agents:
       Add state variables for every transition_graph.yaml `condition_key` and every `${context_variable}` referenced by `context_expression`.
       Add config variables for any env-var-backed settings.
       Add computed variables for business-logic outputs.
+      For declared journey inputs, list the binding name only in the consuming
+      agent's variables. Factory derives that definition from the producer type.
+      Leave workflow_inputs out of definitions and agent variables. A narrower
+      view may declare a required data_reference snapshot under its own name,
+      reading inputs.<binding>.value.<field> from workflow_inputs.
       If the workflow itself uses task_batches.yaml, add the conveyor result/status keys derived from the conveyor id: `${id}_results` and `${id}_status`.
       The conveyor id is the single source of truth for these keys. If
       task_batches.yaml declares `id: ticket_triage_tasks`, context_variables.yaml

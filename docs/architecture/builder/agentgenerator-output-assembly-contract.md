@@ -283,6 +283,26 @@ runtime registry. Required producers remain dependencies regardless of role:
 permits independent bundle generation; it does not start the generated workflow.
 Runtime sequences begin with one workflow and may fan out in later declared phases.
 
+### Journey inputs in generated workflows
+
+For a reviewed input named `review`, the worker lists `review` in the consuming
+agent's `context_variables.yaml` variables. AgentGenerator supplies the hidden
+`workflow_inputs` object, persisted and writable only by `transition_router`.
+It creates a required view at `inputs.review.value` using the producer's declared
+type. Artifact inputs expose the verified summary object. Existing named views,
+including field-only projections, keep their scope. A conflicting variable or
+a foreign snapshot source blocks assembly. A worker that places the exact
+full-value projection on the root itself gets that projection split out under
+the reviewed name. Agents never receive the root through that declaration.
+
+The producer still owns saving the approved result. A plain state slot without
+a tool or another declared write mechanism cannot capture an agent reply.
+That defect goes back to the producer for repair. The structural check does
+not prove a particular tool writes the correct business payload or performs a
+permissioned module action. Test those behaviors with the generated workflow.
+Metadata compilation, export and the runtime still validate the input contract
+against the exact producer and journey.
+
 ---
 
 ## WorkflowBundleBuilderOutput

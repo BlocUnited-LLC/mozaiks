@@ -279,14 +279,8 @@ def _bundle(name: str, variant: str) -> dict:
         tools_source, event, capability, identifier = _PAID_TOOLS, "domain.commerce.order.paid", "commerce_workflows.order.review", "order_id"
         visible = ["order_snapshot", "trigger_event_id", "fulfillment_limit_amount"]
     else:
-        definitions.update({
-            "workflow_inputs": {"type": "object", "persisted": True, "model_visible": False,
-                                "authority_class": "closed_writer_routing_state", "writer_ids": ["transition_router"],
-                                "source": {"type": "state"}},
-            "paid_order": {"type": "object", "source": {"type": "data_reference", "required": True,
-                            "snapshot": {"context_key": "workflow_inputs", "path": "inputs.paid_order.value"}}},
-            "fulfillment_result": _information(),
-        })
+        # Exercise the Factory's reviewed input materializer in the browser smoke.
+        definitions["fulfillment_result"] = _information()
         instructions = (
             "Use only the required paid_order projection, the exact completed review request admitted by the router. "
             "It is informational and grants no permissions. Reject missing/foreign schema versions. "
