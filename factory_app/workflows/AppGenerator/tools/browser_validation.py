@@ -167,6 +167,23 @@ async def preview_browser(session_id: str) -> AsyncIterator[Any]:
         await channel.close()
 
 
+@asynccontextmanager
+async def journey_context(instance: Any) -> AsyncIterator[Any]:
+    """Apply the same isolation policy to each actor, including observer pages."""
+    async def restrict(route):
+        if route.request.url.startswith(_ORIGIN + "/") and route.request.method in ("GET", "POST"):
+            await route.continue_()
+        else:
+            await route.abort()
+
+    context = await instance.new_context(service_workers="block", accept_downloads=False)
+    try:
+        await context.route("**/*", restrict)
+        yield context
+    finally:
+        await context.close()
+
+
 async def _observe(session_id: str, forms: list[_Form]) -> dict[str, Any]:
     async with preview_browser(session_id) as browser:
         for count, form in enumerate(forms, 1):
@@ -187,7 +204,9 @@ def preview_archive(files: dict[str, str | bytes]) -> bytes:
 
 
 @asynccontextmanager
-async def sealed_preview(data: bytes, image_id: str, context_variables: Any) -> AsyncIterator[str]:
+async def sealed_preview(
+    data: bytes, image_id: str, context_variables: Any, *, validation_key: str | None = None,
+) -> AsyncIterator[str]:
     binding = require_build_binding(context_variables)
     identity = dict(
         artifact_id=f"check_{secrets.token_hex(16)}", app_id=context_variables.get("app_id"),
@@ -196,7 +215,9 @@ async def sealed_preview(data: bytes, image_id: str, context_variables: Any) -> 
     )
     manager = get_artifact_preview_sessions()
     digest = archive_digest(data)
-    state = await manager.create_sealed_candidate(**identity, archive_bytes=data, archive_sha256=digest, image_id=image_id)
+    state = await manager.create_sealed_candidate(
+        **identity, archive_bytes=data, archive_sha256=digest, image_id=image_id, validation_key=validation_key,
+    )
     if any(getattr(state, key) != value for key, value in identity.items()):
         raise ValueError("Preview ownership mismatch")
     try:

@@ -1,4 +1,4 @@
-"""Compile host-owned browser checks from the validated, public record-list contract."""
+"""Compile host-owned browser checks from validated record controls and data contracts."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from .record_browser import RecordPage, exercise
 
 if TYPE_CHECKING:
     from .journey_validation import JourneyProbe
+    from .private_records import PrivatePage
 
 
 def _operations(page: RecordPage) -> Iterator[tuple[str, str, str | None, str]]:
@@ -48,8 +49,14 @@ def _operations(page: RecordPage) -> Iterator[tuple[str, str, str | None, str]]:
 class RecordChecks:
     pages: tuple[RecordPage, ...]
     catalog: AppJourneyCatalog
+    private: tuple[PrivatePage, ...] = ()
 
     def checks(self, baseline: RecordChecks | None = None) -> Mapping[str, Callable[[JourneyProbe], Awaitable[bool]]]:
+        if self.private:
+            from .private_browser import PrivateCheck
+
+            return {row.journey_id: PrivateCheck(self.catalog.app_id, spec)
+                    for row, spec in zip(self.catalog.journeys, self.private, strict=True)}
         prior = {p.name: p for p in baseline.pages} if baseline and baseline.catalog == self.catalog else {}
         checks = {}
         for page in self.pages:
@@ -78,8 +85,8 @@ def _public_actions(source: str | bytes, module_id: str) -> dict[str, Any]:
     return {item["id"]: item for item in actions if not item.get("permissions") and not item.get("entitlement_gate")}
 
 
-def _list_matches(action: dict[str, Any], keys: set[str]) -> bool:
-    if action.get("api_surface") != "public_readonly":
+def _list_matches(action: dict[str, Any], keys: set[str], *, private: bool = False) -> bool:
+    if not action or action.get("api_surface") != (None if private else "public_readonly"):
         return False
     inputs, outputs = action["input_schema"], action["output_schema"]
     query = {"page": "integer", "page_size": "integer", "search": "string"}
@@ -189,10 +196,27 @@ def compile_record_checks(files: dict[str, str | bytes], index: AppContextIndex)
     try:
         manifest = json.loads(files["app.json"])
         contract = json.loads(files[APP_DATA_CONTRACT_PATH])
-        if (manifest.get("authRequired") is not False or manifest.get("appId") != index.app_id
+        if (type(manifest.get("authRequired")) is not bool or manifest.get("appId") != index.app_id
                 or contract.get("app_id", index.app_id) != index.app_id):
             return None
         routes = journey_page_bindings(index)
+        if manifest["authRequired"]:
+            from .private_records import private_pages
+
+            specs = private_pages(files, index)
+            if not 1 <= len(specs) <= 16:
+                return None
+            private_catalog = AppJourneyCatalog(app_id=index.app_id, journeys=tuple(
+                AppJourney(
+                    journey_id=f"{spec.name}-{'sharing' if spec.grant else 'private'}",
+                    task=f"Verify owner access on {spec.name}",
+                    starting_state="Isolated authenticated preview with distinct test accounts.",
+                    success_criterion=("The selected teammate reads one record until revocation and cannot edit, grant or revoke."
+                                       if spec.grant else "Only the owner can read the private records."),
+                    start_route=spec.route, graph_node_ids=(routes[spec.route],),
+                ) for spec in specs
+            ))
+            return RecordChecks((), private_catalog, specs)
         public = [
             (module, c) for module, kind, c in iter_data_contract_collections(contract)
             if kind == "module" and re.fullmatch(r"[A-Za-z0-9_-]+", module)
