@@ -118,6 +118,7 @@ task_contracts:
       - modules/{pack_name}/contracts/relationships.yaml
       - modules/{pack_name}/runtime_extensions.yaml
     downstream_backend_defaults:
+      - backend/base_handler.py
       - backend/handler.py
       - backend/service.py
       - backend/repo.py
@@ -143,7 +144,7 @@ task_contracts:
       - Treat owned_paths or explicit file_manifest as the strict allowed output boundary. module.yaml is mandatory; optional companions are emitted only when their typed module_contract field is populated and the approved feature scope requires them.
       - A declared optional path is permission to emit, not a requirement to invent content. Use only the typed module_contract fields for manifests.
       - Omit YAML files that would serialize to empty arrays or null objects.
-      - YAML declares the contract; downstream agents implement Python and JS stubs.
+      - Factory fills standard python_stubs from approved paths for generated modules owning collections. Declare custom hooks, helpers and JS stubs explicitly.
       - actions[].api_surface is part of the module contract. Use public or public_readonly only for anonymous-safe HTTP actions. Omit it or use null for authenticated UI/API actions. Internal/admin_internal actions reject every HTTP request, including authenticated requests; use them only for event reactions or trusted runtime dispatch, never page bindings.
       - Public/public_readonly actions are only anonymous entrypoints; they still dispatch with an enforce-mode authority carrying a concrete (possibly empty) permission set and still run actions[].permissions and actions[].entitlement_gate checks.
       - Generated action permissions must resolve against admitted config/auth.yaml frontend.default_scopes, or the canonical webapp_builder auth scaffold when the approved plan or data ownership requires authentication and the auth file is not yet materialized. Module permission declarations and plan roles are not grant mappings; candidate auth edits cannot approve themselves. Unresolved restrictions fail task admission, repair persistence, and final materialization with module/action/permission diagnostics and declared scope choices. Preserve custom restrictions and repair against approved policy; never strip them or substitute unrelated scopes to make validation pass. Canonical CRUD normalization remains a separate code-owned policy. Requested scopes still require actual issuer grants at runtime.

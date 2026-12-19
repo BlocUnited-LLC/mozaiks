@@ -856,6 +856,20 @@ Every module backend follows the same four-layer pattern.
 One method per declared action. No logic, no `ctx.db`, no `ctx.emit`.
 Delegates everything to service.
 
+For a generated module with approved collections, AppGenerator derives standard
+`python_stubs` from the backend paths assigned to `business_services` and
+`data_models`. The contract author can supply custom purposes and references,
+and must declare any extra hooks and helpers. A stub never assigns work.
+
+On an initial build where one task owns both handler files, the worker writes
+custom dispatch in `base_handler.py`. When the file contract says Factory
+supplies the empty subclass, the worker may omit `handler.py`. Factory checks
+the base against the accepted `module.yaml` entrypoint, creates the subclass
+and adds only the methods owned by the existing action compilers. For example,
+`backend.handler:TicketsModule` inherits `TicketsBaseModule`. A workspace
+can supply the subclass with its own overrides instead. Revisions, imported
+apps, pack templates and single-file handlers keep their existing ownership.
+
 ```python
 from __future__ import annotations
 from typing import Any

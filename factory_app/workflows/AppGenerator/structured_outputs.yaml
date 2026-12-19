@@ -2960,7 +2960,7 @@ models:
         - account_data_handler
         - helper
         description: >
-          Stub family. Keep this finite and contract-driven. Layered module backends should declare handler, service, repo, policy, and schemas when a durable module is generated. Declare account_data_handler when module.yaml sets user_data_scope: true — the file must export AccountDataHandler with async delete_user_data(*, app_id, user_id) and async export_user_data(*, app_id, user_id) methods.
+          Stub family. Both handler files use kind handler. Declare account_data_handler when module.yaml sets user_data_scope: true — the file must export AccountDataHandler with async delete_user_data(*, app_id, user_id) and async export_user_data(*, app_id, user_id) methods.
       purpose:
         type: str
         description: Why this stub exists and what contract surface it implements. For kind=repo, generated content must use ctx.persistence.collection(module_id, collection_name), must not use ctx.db, and must not import get_mongo_client.
@@ -3378,7 +3378,7 @@ models:
       python_stubs:
         type: optional_list
         items: ModulePythonStub
-        description: Python implementation stubs required by the contract. Durable module surfaces should normally declare backend/handler.py, backend/service.py, backend/repo.py, backend/policy.py, and backend/schemas.py, plus any bounded hook files referenced by YAML.
+        description: For generated modules owning collections, Factory fills standard stubs from assigned backend paths. Return [] or declare hooks, helpers and custom metadata. Otherwise declare required stubs.
       js_stubs:
         type: optional_list
         items: ModuleJsStub

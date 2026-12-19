@@ -64,6 +64,14 @@ def canonical_handler_class(module_id: str, entrypoint: object) -> str:
     return match[1]
 
 
+def base_handler_class(handler_class: str) -> str:
+    for suffix in ("Module", "Handler"):
+        stem = handler_class[: -len(suffix)]
+        if handler_class.endswith(suffix) and stem:
+            return f"{stem}Base{suffix}"
+    return f"{handler_class}Base"
+
+
 def source_lines(source: str) -> list[str]:
     """Split ``source`` at the line breaks ``ast`` counts, keeping them.
 

@@ -1065,6 +1065,42 @@ def _warn_read_fixture_diagnostic_failure() -> None:
         pass  # A logging failure must not replace the rejected write's feedback.
 
 
+_BACKEND_STUBS = {
+    "backend/base_handler.py": ("handler", "Custom action dispatch"),
+    "backend/handler.py": ("handler", "Workspace entrypoint"),
+    "backend/service.py": ("service", "Business logic"),
+    "backend/repo.py": ("repo", "Scoped persistence"),
+    "backend/policy.py": ("policy", "Collection scope"),
+    "backend/schemas.py": ("schemas", "Data shapes"),
+}
+
+
+def _complete_backend_stubs(module_id: str, bundle: dict[str, Any], plan: dict[str, Any]) -> None:
+    """Describe only files already assigned by the plan. No stub grants file ownership."""
+    paths = {
+        path for task in plan.get("build_tasks") or []
+        if isinstance(task, dict) and task.get("capability_pack_id") == module_id
+        and task.get("task_type") in ("business_services", "data_models")
+        for path in task.get("owned_paths") or []
+    }
+    if not paths:
+        return
+    stubs = bundle.get("python_stubs") or []
+    declared: set[str] = set()
+    for stub in stubs:
+        path = stub["path"]
+        if path in declared:
+            raise ValueError(f"{module_id}: duplicate python_stubs path {path!r}")
+        declared.add(path)
+        if path in _BACKEND_STUBS and stub["kind"] != _BACKEND_STUBS[path][0]:
+            raise ValueError(f"{module_id}: {path} requires python_stubs kind {_BACKEND_STUBS[path][0]!r}")
+    for path, (kind, purpose) in _BACKEND_STUBS.items():
+        if path not in declared and f"modules/{module_id}/{path}" in paths:
+            stubs.append({"path": path, "kind": kind, "purpose": purpose, "contract_refs": []})
+    if stubs:
+        bundle["python_stubs"] = stubs
+
+
 def close_module_actions(
     payload: Any, *, app_build_plan: Any, data_contract: Any = None, design_surface_map: Any = None,
     subscription_contract: Any = None, declared_auth_scopes: frozenset[str] | None = None,
@@ -1157,6 +1193,8 @@ def close_module_actions(
     } or _companions_from_files(module_id, companion_files)
     role_permissions = role_grants.get(module_id, {})
     collections = _owned_collections(module_id, plan, contract)
+    if collections:
+        _complete_backend_stubs(module_id, bundle, plan)
     grants = reviewed_read_grant_actions(module_id, collections, design_surface_map, manifest)
     declarations = manifest.setdefault("actions", [])
     for name, grant in grants.items():
