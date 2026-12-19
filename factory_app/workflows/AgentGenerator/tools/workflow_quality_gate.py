@@ -25,6 +25,7 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
+from .commerce_decision import decision_workflows, materialize_decision
 from .journey_input_materialization import ProducerContractError, materialize_journey_inputs
 from .launch_inputs import validate_page_answer
 from .outcome_materialization import materialize_workflow_outcomes
@@ -390,6 +391,7 @@ def validate_workflow_bundle_structure(
     *,
     bundle_entries: list[dict[str, Any]],
     expected_workflows: list[dict[str, Any]] | None = None,
+    decisions: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     from mozaiksai.core.workflow.contract_validation import (
         ENTRY_OUTCOME_FACTORY_ONLY,
@@ -430,6 +432,11 @@ def validate_workflow_bundle_structure(
             continue
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
             report["errors"].append(f"context_variables.yaml journey input materialization failed: {exc}")
+        if workflow_name in decisions:
+            try:
+                entry = materialize_decision(entry)
+            except (ValueError, TypeError, AttributeError, KeyError, yaml.YAMLError) as exc:
+                report["errors"].append(f"Commerce decision writer: {exc}")
         try:
             entry = materialize_workflow_result_write(entry, spec)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
@@ -855,13 +862,18 @@ def validate_agentgenerator_semantic_drift(
     }
 
 
-def materialize_bundle_entries(entries: list[dict[str, Any]], expected: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def materialize_bundle_entries(
+    entries: list[dict[str, Any]], expected: list[dict[str, Any]], *, context_variables: Any | None = None,
+) -> list[dict[str, Any]]:
+    decisions = decision_workflows(expected, _context_get(context_variables, "design_surface_map") or {})
     specs = _expected_by_name(bundle_entries=entries, expected_workflows=expected)
     by_name = {entry["workflow_name"]: entry for entry in entries}
     result = []
     for entry in entries:
         spec = specs[entry["workflow_name"]]
         compiled = materialize_journey_inputs(entry, spec, by_name)
+        if entry["workflow_name"] in decisions:
+            compiled = materialize_decision(compiled)
         compiled = materialize_workflow_result_write(compiled, spec)
         result.append(materialize_workflow_statusbar(materialize_workflow_outcomes(compiled)))
     return result
@@ -956,12 +968,15 @@ def run_workflow_bundle_quality_gate(
     context_variables: Any | None = None,
 ) -> dict[str, Any]:
     expected = expected_workflows or expected_workflows_from_context(context_variables)
+    surface_map = _context_get(context_variables, "design_surface_map") or {}
+    decisions = decision_workflows(expected, surface_map)
     structure = validate_workflow_bundle_structure(
         bundle_entries=bundle_entries,
         expected_workflows=expected,
+        decisions=frozenset(decisions),
     )
     if structure.get("valid"):
-        bundle_entries = materialize_bundle_entries(bundle_entries, expected)
+        bundle_entries = materialize_bundle_entries(bundle_entries, expected, context_variables=context_variables)
         _validate_journey_input_contracts(
             bundle_entries=bundle_entries, expected_workflows=expected, structure=structure,
         )
@@ -981,6 +996,8 @@ def run_workflow_bundle_quality_gate(
                  for item in expected if item.get("page_input")}
         approved_inputs = _journey_bindings(selection.get("workflows", []))
         current_inputs = _journey_bindings(expected)
+        if decisions != decision_workflows(selection.get("workflows", []), surface_map):
+            errors.append("Commerce decision writers require the reviewed producer surface.")
         other_bindings = reviewed or requested or pages or receipt.get("page_requests")
         if other_bindings or approved_inputs or current_inputs:
             approved = receipt.get("status") == "approved" and receipt.get("selection_hash") == selection_fingerprint(selection)

@@ -21,6 +21,8 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
 
+from .commerce_decision import DECISION_BRIEF, decision_workflows
+
 
 def selection_fingerprint(selection: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
@@ -152,6 +154,7 @@ def pattern_selection(
     for key in ("is_multi_workflow", "pack_name", "pack_partition_reason"):
         context_variables.set(key, selection[key])
     specs = []
+    decisions = decision_workflows(selection["workflows"], detach(context_variables.get("design_surface_map")) or {})
     requests = page_requests(selection["workflows"], context_variables)
     for item in selection["workflows"]:
         if request := requests.get(item["name"]):
@@ -186,6 +189,8 @@ def pattern_selection(
                        "JSON summary with the exact artifact_family/artifact_key, then persist its real BuildRecord id "
                        "under context_key. Never invent an artifact id or select latest. The consuming full-value "
                        "projection must match the producer's declared type; generation validates both contracts.")
+            if item["name"] in decisions:
+                brief += "\n" + DECISION_BRIEF
             item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
         if item["inputs"]:
             brief = ("[DECLARED JOURNEY INPUTS]\n" + json.dumps(item["inputs"], sort_keys=True)

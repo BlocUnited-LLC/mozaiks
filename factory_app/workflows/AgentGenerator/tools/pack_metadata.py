@@ -159,7 +159,9 @@ def record_pack_metadata(context_variables: Any = None) -> dict[str, str]:
         context_variables.set("workflow_registry", None)
         context_variables.set("workflow_registry_feedback", "")
         return {"outcome": "needs_revision" if repair["status"] == "needs_revision" else "blocked"}
-    entries = materialize_bundle_entries(entries, expected_workflows_from_context(context_variables))
+    entries = materialize_bundle_entries(
+        entries, expected_workflows_from_context(context_variables), context_variables=context_variables,
+    )
     try:
         registry = compile_pack_metadata(
             context_variables.get("structured_output"), bundle_entries=entries,

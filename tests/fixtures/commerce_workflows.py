@@ -17,6 +17,12 @@ from typing import Any
 
 import yaml
 
+from factory_app.workflows.AgentGenerator.tools.commerce_decision import (
+    PAID_TOOLS,
+    REQUEST_FIELDS,
+    TOOL_PREFIX,
+)
+
 PACK_NAME = "Commerce Operations"
 VARIANTS = {
     "standard": {"minimum_description_length": 12, "fulfillment_limit_amount": 10000},
@@ -28,31 +34,7 @@ PAID_ORDER_INPUT = {
     "source": {"kind": "context", "context_key": "fulfillment_request"},
 }
 
-_TOOL_PREFIX = '''from __future__ import annotations
-
-from mozaiksai.core.workflow.module_tools import dispatch_workflow_module_action
-from mozaiksai.core.workflow.context.frozen import detach
-
-
-async def _commerce(action, params):
-    result = await dispatch_workflow_module_action("commerce", action, params)
-    if not result.success:
-        raise PermissionError(result.error or "commerce_action_denied")
-    if not isinstance(result.data, dict):
-        raise ValueError("commerce_action_returned_invalid_data")
-    return result.data
-
-
-def _output(context_variables):
-    result = detach(context_variables.get("structured_output"))
-    if not isinstance(result, dict):
-        raise ValueError("validated_structured_output_required")
-    return result
-
-
-'''
-
-_LISTING_TOOLS = _TOOL_PREFIX + '''async def load_record(context_variables=None):
+_LISTING_TOOLS = TOOL_PREFIX + '''async def load_record(context_variables=None):
     event = detach(context_variables.get("source_event")) or {}
     product_id = (event.get("payload") or {}).get("product_id") or context_variables.get("product_id")
     if event:
@@ -96,51 +78,7 @@ async def save_result(context_variables=None):
     return {"status": "saved"}
 '''
 
-_PAID_TOOLS = _TOOL_PREFIX + '''async def load_record(context_variables=None):
-    event = detach(context_variables.get("source_event")) or {}
-    order_id = (event.get("payload") or {}).get("order_id") or context_variables.get("order_id")
-    if event:
-        if event.get("version") != 1 or event.get("type") != "domain.commerce.order.paid":
-            raise ValueError("paid_event_version_mismatch")
-        context_variables.set("order_id", order_id)
-        context_variables.set("trigger_event_id", event["id"])
-    if not isinstance(order_id, str) or not order_id:
-        raise ValueError("order_id_required")
-    record = (await _commerce("get_order", {"order_id": order_id})).get("order")
-    if (not isinstance(record, dict) or record.get("order_id") != order_id
-            or (record.get("payment") or {}).get("status") != "paid"
-            or record.get("status") not in {"paid", "processing", "fulfilled"}):
-        raise ValueError("visible_paid_order_required")
-    context_variables.set("order_snapshot", record)
-    return {"status": "ready"}
-
-
-async def save_result(context_variables=None):
-    output = _output(context_variables)
-    request = output["request"]
-    order_id = context_variables.get("order_id")
-    record = (await _commerce("get_order", {"order_id": order_id})).get("order")
-    if not isinstance(record, dict) or record != detach(context_variables.get("order_snapshot")):
-        raise ValueError("order_changed_after_review")
-    expected = {"order_id": order_id, "order_updated_at": record["updated_at"],
-                "total_amount": record["total_amount"], "currency": record["currency"],
-                "source_event_id": context_variables.get("trigger_event_id")}
-    if any(request[key] != value for key, value in expected.items()):
-        raise ValueError("fulfillment_request_provenance_mismatch")
-    decision = request["decision"]
-    if record["status"] in {"processing", "fulfilled"}:
-        if decision != "already_processed":
-            raise ValueError("processed_order_requires_noop")
-    elif decision == "already_processed":
-        raise ValueError("unprocessed_order_cannot_claim_noop")
-    elif decision == "approve" and record["total_amount"] > context_variables.get("fulfillment_limit_amount"):
-        raise ValueError("fulfillment_amount_policy_failed")
-    context_variables.set("fulfillment_request", request)
-    context_variables.set("payment_review", output)
-    return {"status": "saved"}
-'''
-
-_FULFILLMENT_TOOLS = _TOOL_PREFIX + '''import json
+_FULFILLMENT_TOOLS = TOOL_PREFIX + '''import json
 
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 
@@ -264,19 +202,10 @@ def _bundle(name: str, variant: str) -> dict:
             "fulfillment_limit_amount, otherwise review_required. Never execute a payment or refund. "
             "The request is informational; fulfillment must reread the canonical order and enforce permissions."
         )
-        models["FulfillmentRequest"] = {"type": "model", "fields": {
-            "schema_version": _field("literal", "Version of the cross-workflow business payload.", ["commerce.fulfillment_request.v1"]),
-            "order_id": _field("str", "Exact canonical order identifier."),
-            "order_updated_at": _field("str", "Exact version timestamp observed in the canonical order."),
-            "source_event_id": _field("str", "Exact authenticated event envelope identifier, or page request identifier."),
-            "total_amount": _field("int", "Canonical total in minor currency units."),
-            "currency": _field("str", "Canonical currency."),
-            "decision": _field("literal", "Review under the approved fulfillment amount policy.", ["approve", "review_required", "already_processed"]),
-            "reason": _field("str", "Brief decision reason."),
-        }}
+        models["FulfillmentRequest"] = {"type": "model", "fields": copy.deepcopy(REQUEST_FIELDS)}
         result_fields = {"agent_message": _field("str", "Brief owner-facing payment review summary."),
                          "request": _field("FulfillmentRequest", "Typed informational request for the exact next workflow.")}
-        tools_source, event, capability, identifier = _PAID_TOOLS, "domain.commerce.order.paid", "commerce_workflows.order.review", "order_id"
+        tools_source, event, capability, identifier = PAID_TOOLS, "domain.commerce.order.paid", "commerce_workflows.order.review", "order_id"
         visible = ["order_snapshot", "trigger_event_id", "fulfillment_limit_amount"]
     else:
         # Exercise the Factory's reviewed input materializer in the browser smoke.
