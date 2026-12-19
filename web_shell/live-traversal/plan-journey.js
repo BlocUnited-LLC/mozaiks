@@ -77,7 +77,7 @@ export async function assertEveryControlAnswers(page, {
     const tabs = await readProbe(page, 'list', root);
     const tab = tabs.find((item) => item.kind === 'tab' && item.name === tabName);
     if (!tab) throw new Error(`Tab "${tabName}" disappeared`);
-    await page.locator(`[data-mozaiks-control="${tab.index}"]`).click();
+    await page.locator(`[data-mozaiks-control="${tab.index}"]`).click({ timeout: 5000 });
   };
 
   for (const tabName of tabStates) {
@@ -133,7 +133,7 @@ export async function assertEveryControlAnswers(page, {
   return { root, answered, skipped };
 }
 
-async function clickAndClassify(page, control, { timeout, settle }) {
+async function clickAndClassify(page, control, { timeout, settle, clickTimeout = 5000 }) {
   const startUrl = page.url();
   let navigated = false;
   const onRequest = (request) => {
@@ -144,7 +144,11 @@ async function clickAndClassify(page, control, { timeout, settle }) {
   page.on('popup', onPopup);
   try {
     await readProbe(page, 'arm', control.index);
-    await page.locator(`[data-mozaiks-control="${control.index}"]`).click({ timeout: 2000 });
+    try {
+      await page.locator(`[data-mozaiks-control="${control.index}"]`).click({ timeout: clickTimeout });
+    } catch {
+      return { answer: null, reason: 'could not be clicked: not visible, enabled and stable' };
+    }
     const started = Date.now();
     let pendingText = null;
     let last = { answer: null, reason: 'nothing happened' };

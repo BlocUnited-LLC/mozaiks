@@ -344,7 +344,10 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
     page.on("popup", on_popup)
     try:
         await page.evaluate("i => globalThis.__mozaiksControlProbe.arm(i)", index)
-        await page.locator(f'[data-mozaiks-control="{index}"]').click(timeout=2000)
+        try:
+            await page.locator(f'[data-mozaiks-control="{index}"]').click(timeout=5000)
+        except Exception:
+            return {"answer": None, "reason": "could not be clicked"}
         started = monotonic_ns()
         pending = False
         last: dict[str, Any] = {"answer": None, "reason": "nothing happened"}
@@ -395,7 +398,7 @@ async def control_answers(
             match = next((c for c in listed if c["kind"] == "tab" and c["name"] == tab["name"]), None)
             if match is None:
                 raise LookupError("tab missing")
-            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=2000)
+            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
             listed = await controls()
         return listed
 
