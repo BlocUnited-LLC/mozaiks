@@ -90,8 +90,8 @@ class _CachedDataContract(ReadOnlyDict):
     aliases: Mapping[str, str]
 
 
-def _parse_data_contract(path: Path) -> Any:
-    contract = freeze_json(json.loads(path.read_text(encoding="utf-8")))
+def _parse_data_contract(raw: bytes) -> Any:
+    contract = freeze_json(json.loads(raw.decode("utf-8")))
     if not isinstance(contract, dict):
         return contract
     cached = _CachedDataContract(contract)

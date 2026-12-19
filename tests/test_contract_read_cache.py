@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 from mozaiksai.core.core_config import close_mongo_client, get_mongo_client
 from mozaiksai.core.runtime.persistence import app_data
@@ -46,6 +47,7 @@ from mozaiksai.core.secrets import (
     resolve_secret,
     validate_secret_contract,
 )
+from mozaiksai.core.utils import parsed_file_cache
 
 SECRETS = {
     "version": 1,
@@ -107,14 +109,40 @@ def _workspace(root: Path, contract: dict[str, Any], secrets: dict[str, Any] | N
     return app
 
 
+class _Clock:
+    """The cache's clocks, moved only when a test says so.
+
+    By default loads happen an hour after the files were written, as a deployed
+    app's are: POSIX change times cannot be backdated, and a file changed
+    within the racy window is deliberately never trusted. Tests of that window
+    set ``wall_ns`` themselves.
+    """
+
+    def __init__(self) -> None:
+        self.monotonic_s = 1_000.0
+        self.wall_ns: int | None = None
+
+    def monotonic(self) -> float:
+        return self.monotonic_s
+
+    def time_ns(self) -> int:
+        return self.wall_ns if self.wall_ns is not None else time.time_ns() + 3_600_000_000_000
+
+    def advance_past_revalidation(self) -> None:
+        self.monotonic_s += parsed_file_cache.REVALIDATE_INTERVAL_S + 0.001
+
+
 @pytest.fixture(autouse=True)
-def _isolated_caches(monkeypatch):
+def clock(monkeypatch) -> _Clock:
     for name in ("PLATFORM_PATH", "MOZAIKS_APP_WORKSPACE_PATH", "MOZAIKS_SECRETS_CONFIG_PATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MONGO_URI", "mongodb://127.0.0.1:1/cache-test")
+    fake = _Clock()
+    monkeypatch.setattr(parsed_file_cache, "monotonic", fake.monotonic)
+    monkeypatch.setattr(parsed_file_cache, "time_ns", fake.time_ns)
     app_data._DATA_CONTRACT_CACHE.clear()
     app_secrets._SECRET_CONTRACT_CACHE.clear()
-    yield
+    yield fake
     app_data._DATA_CONTRACT_CACHE.clear()
     app_secrets._SECRET_CONTRACT_CACHE.clear()
     close_mongo_client()
@@ -124,14 +152,28 @@ def _isolated_caches(monkeypatch):
 def reads(monkeypatch) -> Counter[str]:
     """Count real file reads by file name."""
     counts: Counter[str] = Counter()
-    real_read_text = Path.read_text
+    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
 
     def counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
         counts[self.name] += 1
         return real_read_text(self, *args, **kwargs)
 
+    def counting_read_bytes(self: Path) -> bytes:
+        counts[self.name] += 1
+        return real_read_bytes(self)
+
     monkeypatch.setattr(Path, "read_text", counting_read_text)
+    monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
     return counts
+
+
+def _rewrite_keeping_timestamps(path: Path, text: str) -> None:
+    """Replace a file's bytes in place and put back its exact timestamps."""
+    before = path.stat()
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_mtime_ns, after.st_size, after.st_ino) == (before.st_mtime_ns, before.st_size, before.st_ino)
 
 
 def test_repeat_data_contract_lookups_read_the_file_once(tmp_path, monkeypatch, reads):
@@ -200,19 +242,117 @@ def test_an_edited_secret_contract_is_picked_up(tmp_path, monkeypatch, reads):
     assert reads["secrets.yaml"] == 2
 
 
-def test_a_file_written_moments_ago_is_reread_until_it_settles(tmp_path, reads):
-    # Two writes inside one filesystem timestamp tick can share a modification
-    # time and size, so a fresh file is never trusted to the cache.
+def test_a_file_written_moments_ago_is_reread_until_it_settles(tmp_path, clock, reads):
+    # Two writes inside one filesystem timestamp tick share every timestamp
+    # and the size, so a file inside the window is never trusted to the cache.
     path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "aaaa"})), seconds_ago=None)
-    assert load_app_data_contract(contract_path=path) == _contract({"items": "aaaa"})
-    path.write_text(json.dumps(_contract({"items": "bbbb"})), encoding="utf-8")
+    clock.wall_ns = time.time_ns()
+    first = load_app_data_contract(contract_path=path)
+    assert first == _contract({"items": "aaaa"})
+    # A second load re-reads but reuses the parse: the bytes are unchanged.
+    assert load_app_data_contract(contract_path=path) is first
+    # The same-tick rewrite: same size, same modification time.
+    _rewrite_keeping_timestamps(path, json.dumps(_contract({"items": "bbbb"})))
     assert load_app_data_contract(contract_path=path) == _contract({"items": "bbbb"})
-    assert reads["contract.json"] == 2
+    assert reads["contract.json"] == 3
 
-    _age(path)
+    clock.wall_ns = None  # time passes and the file settles
     for _ in range(5):
         load_app_data_contract(contract_path=path)
+    assert reads["contract.json"] == 4
+
+
+def test_cache_eligibility_is_decided_before_the_read(tmp_path, clock, reads):
+    """A read just inside the window must not be cached because the parse ended outside it."""
+    path = _write(tmp_path / "policy.json", '{"key": "old-key"}', seconds_ago=1)
+    clock.wall_ns = time.time_ns()  # the first read starts inside the window
+    rewritten = []
+
+    def slow_parse(raw: bytes) -> Any:
+        # Same-tick rewrite while this parse runs; the parse ends past the window.
+        if not rewritten:
+            rewritten.append(True)
+            _rewrite_keeping_timestamps(path, '{"key": "new-key"}')
+            clock.wall_ns = None
+        return parsed_file_cache.freeze_json(json.loads(raw))
+
+    cache = parsed_file_cache.ParsedFileCache(slow_parse)
+    assert cache.load(path) == {"key": "old-key"}
+    assert cache.load(path) == {"key": "new-key"}
+    assert cache.load(path) == {"key": "new-key"}
+    assert reads["policy.json"] == 2
+
+
+def test_a_timestamp_preserving_rewrite_is_seen_within_the_revalidation_bound(tmp_path, monkeypatch, clock, reads):
+    """Old key to new key, same size, timestamps put back: the alias and the vault reference follow."""
+    app = _workspace(tmp_path, _contract({"items": "old-key"}), secrets={
+        "version": 1,
+        "provider": {"type": "azure_key_vault", "azure_key_vault": {"vault_url": "https://example.vault.azure.net"}},
+        "secrets": [{"env": "SERVICE_KEY", "azure_key_vault": {"secret_name": "old-key"}}],
+    })
+    monkeypatch.setenv("PLATFORM_PATH", str(app))
+    monkeypatch.delenv("SERVICE_KEY", raising=False)
+    monkeypatch.delenv("SERVICE_KEY_SECRET_NAME", raising=False)
+    requested: list[str] = []
+
+    def vault(_url: str) -> Any:
+        return SimpleNamespace(get_secret=lambda name: requested.append(name) or SimpleNamespace(value="value"))
+
+    assert collection_name_for_alias("items") == "old-key"
+    resolve_secret("SERVICE_KEY", client_factory=vault)
+    _rewrite_keeping_timestamps(app / "data" / "contract.json", json.dumps(_contract({"items": "new-key"})))
+    secrets_path = app / "security" / "secrets.yaml"
+    _rewrite_keeping_timestamps(secrets_path, secrets_path.read_text(encoding="utf-8").replace("old-key", "new-key"))
+
+    # Windows has no change time to see this; POSIX sees it on the next call.
+    clock.advance_past_revalidation()
+    assert collection_name_for_alias("items") == "new-key"
+    resolve_secret("SERVICE_KEY", client_factory=vault)
+    assert requested == ["old-key", "new-key"]
+    reads_after_revalidation = dict(reads)
+    for _ in range(50):
+        assert collection_name_for_alias("items") == "new-key"
+        resolve_secret("SERVICE_KEY", client_factory=vault)
+    assert dict(reads) == reads_after_revalidation
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX change time; Windows st_ctime is the creation time")
+def test_posix_change_time_reveals_a_timestamp_preserving_rewrite_at_once(tmp_path, reads):
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
+    for _ in range(3):
+        assert collection_name_for_alias("items", contract=load_app_data_contract(contract_path=path)) == "old-key"
+    assert reads["contract.json"] == 1  # trusted: no revalidation is due
+    time.sleep(0.05)  # a settled file's next change lands in a later change-time tick
+    _rewrite_keeping_timestamps(path, json.dumps(_contract({"items": "new-key"})))
+    assert collection_name_for_alias("items", contract=load_app_data_contract(contract_path=path)) == "new-key"
+    assert reads["contract.json"] == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX change time; Windows st_ctime is the creation time")
+def test_posix_recent_change_time_keeps_a_file_with_an_old_mtime_untrusted(tmp_path, clock, reads):
+    # Setting an old mtime is itself a change: the change time is now, so a
+    # rewrite in the same change-time tick would be invisible if trusted.
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})), seconds_ago=3600)
+    clock.wall_ns = time.time_ns()
+    first = load_app_data_contract(contract_path=path)
+    assert load_app_data_contract(contract_path=path) is first  # same bytes: the parse is reused
+    assert reads["contract.json"] == 2  # but the file is re-read, because it is not trusted yet
+    _rewrite_keeping_timestamps(path, json.dumps(_contract({"items": "new-key"})))
+    assert load_app_data_contract(contract_path=path) == _contract({"items": "new-key"})
     assert reads["contract.json"] == 3
+
+
+def test_revalidation_rereads_unchanged_bytes_without_reparsing(tmp_path, clock, reads):
+    path = _write(tmp_path / "contract.json", json.dumps(_synthetic_contract(target_bytes=50_000)))
+    first = load_app_data_contract(contract_path=path)
+    for round_number in range(1, 4):
+        for _ in range(20):
+            assert load_app_data_contract(contract_path=path) is first
+        assert reads["contract.json"] == round_number
+        clock.advance_past_revalidation()
+    # Each interval costs one read and a hash; the parsed object is reused.
+    assert load_app_data_contract(contract_path=path) is first
+    assert reads["contract.json"] == 4
 
 
 def test_missing_and_invalid_files_fail_as_before_and_are_not_cached(tmp_path, reads):
@@ -315,6 +455,19 @@ def test_callers_cannot_corrupt_the_cached_secret_policy(tmp_path, monkeypatch):
     assert load_secret_contract(contract_path=path) == SECRETS
     monkeypatch.delenv("SERVICE_KEY", raising=False)
     assert inspect_secret_config("SERVICE_KEY", contract_path=path).source == "missing"
+
+
+def test_read_only_values_serialize_like_plain_ones(tmp_path):
+    data_path = _write(tmp_path / "contract.json", json.dumps(_synthetic_contract(target_bytes=5_000)))
+    secrets_path = _write(tmp_path / "secrets.yaml", json.dumps(SECRETS))
+    for cached in (load_app_data_contract(contract_path=data_path), load_secret_contract(contract_path=secrets_path)):
+        plain = copy.deepcopy(cached)
+        assert type(plain) is dict
+        assert yaml.safe_dump(cached) == yaml.safe_dump(plain)
+        assert yaml.dump(cached) == yaml.dump(plain)
+        assert "!!python" not in yaml.dump(cached)
+        assert yaml.safe_load(yaml.safe_dump(cached)) == plain
+        assert json.dumps(cached, sort_keys=True) == json.dumps(plain, sort_keys=True)
 
 
 def test_concurrent_threads_share_one_parse(tmp_path, monkeypatch, reads):

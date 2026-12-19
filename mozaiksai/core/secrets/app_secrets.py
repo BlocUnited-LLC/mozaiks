@@ -112,12 +112,12 @@ def _secret_contract_path(
 _UNREADABLE_CONTRACT = "Secret contract must be readable valid YAML"
 
 
-def _parse_secret_contract(path: Path) -> dict[str, Any]:
+def _parse_secret_contract(raw: bytes) -> dict[str, Any]:
     import yaml
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError):
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError):
         raise SecretContractError(_UNREADABLE_CONTRACT) from None
     policy = validate_secret_contract(data).model_dump(mode="json", exclude_none=True, exclude_unset=True)
     return cast(dict[str, Any], freeze_json(policy))
