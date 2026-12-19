@@ -1244,14 +1244,10 @@ agents:
   - id: context
     heading: '[CONTEXT]'
     content: |-
-      **Primary data source**: `workflow_bundle_results`
-      This context variable contains the completed bundle-generation results. It is a dict keyed by workflow task_id. Each entry contains a WorkflowBundleBuilderOutput payload for one workflow:
-
-      - `workflow_name`: PascalCase workflow identifier.
-      - `agent_message`: Generation confirmation.
-      - `pattern_id` / `pattern_name`: The AG2 pattern used.
-      - `files[]`: All generated bundle files.
-      - `_task_id`, `_worker_agent`, `_meta`: Task batch execution metadata.
+      [WORKFLOW BUNDLES] lists each generated workflow_name, file_count and startup_mode
+      from its orchestrator. Use `workflows_spec` for direct page requests. The registry tool
+      validates the actual files. Missing or ambiguous evidence never authorizes a
+      new workflow, launch mode or dependency.
 
       **Supporting context variables**:
       - `workflows_spec`: Approved pack topology — workflow names, roles, descriptions, and explicit depends_on lists.
@@ -1272,8 +1268,7 @@ agents:
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
-      0. **Read `workflow_bundle_results`**:
-         - Iterate over every entry (skip `_meta`).
+      0. **Read [WORKFLOW BUNDLES]**:
          - Cross-reference with `workflows_spec` to confirm all expected workflows have a completed bundle.
          - Use `pack_partition_reason` to decide whether a linear journey should link the workflows in sequence.
 
@@ -1283,7 +1278,7 @@ agents:
          - `workflows`: one entry per workflow in `workflows_spec` with:
            - `id` = workflow name
            - `description` = from `WorkflowInPack.description`
-           - `startup_mode` = read from the workflow bundle's `orchestrator.yaml` `workflow_startup_mode` field:
+           - `startup_mode` = copy the matching [WORKFLOW BUNDLES] startup_mode:
              - `"BackendOnly"` for AI-native pack workflows (review, analysis, extraction) triggered by domain events — no user session, no UI entrypoint
              - `"UserDriven"` for workflows the user starts directly (entered via an entrypoint or user-choice transition)
              - `"AgentDriven"` for workflows advanced through a sequence or upstream workflow route
@@ -1306,9 +1301,8 @@ agents:
              order, workflow role, or domain assumptions.
            - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
-           exactly match a workflow_name present in `workflow_bundle_results`.
-         - Never infer `startup_mode`. Parse it from each generated bundle's
-           `orchestrator.yaml` file content.
+           exactly match a workflow_name present in [WORKFLOW BUNDLES].
+         - Never infer `startup_mode`. Leave missing values null for validation.
          - Do not make a user-reachable workflow wait in a blank chat after a
            transition unless the user explicitly requested that experience. A
            transition is a continuity checkpoint, and the target workflow should
@@ -1420,7 +1414,8 @@ agents:
     heading: '[CONTEXT]'
     content: |-
       **Upstream Dependencies**:
-      - `workflow_bundle_results`: Completed workflow bundle payloads from the task batch, keyed by workflow task_id.
+      - [WORKFLOW BUNDLES] lists generated workflow names and file counts.
+        Compare them with the approved `workflows_spec`. Counts do not prove validation.
       - `workflow_bundle_validation_status`: Set by `generate_and_download`
         after the workflow quality gate runs. `failed` means packaging was
         blocked and the workflow bundle must be corrected before download.
@@ -1435,7 +1430,7 @@ agents:
     heading: '[INSTRUCTIONS]'
     content: |-
       **Notes**:
-      - The generate_and_download tool reads workflow_bundle_results and pack_name, validates the generated bundles, and assembles the download automatically.
+      - The generate_and_download tool validates the full bundles and assembles the download automatically.
       - Never emit file lists or detailed summaries; agent_message is for UI context only.
 
       0. **Attachment Intent (If Any Uploads)**:
@@ -1444,7 +1439,7 @@ agents:
          - If you are unsure which file the user meant, do not guess; leave as `context`.
 
       1. **Confirm Completion**:
-         - Inspect the supplied `workflow_bundle_results` for completed bundles. Bundle validation and packaging are checked by the export tool; do not claim to have inspected data absent from your prompt.
+         - Use [WORKFLOW BUNDLES] for completion context. Do not claim to have inspected files or promise success before the export tool confirms it.
          - If `workflow_bundle_validation_status` is `failed`, do not invite
            download. Summarize that the workflow bundle quality gate blocked
            packaging and reference `workflow_bundle_validation_errors`.

@@ -460,6 +460,14 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 {path: baseline_files[path] for path in sorted(owned_revision_paths)}, indent=2,
             ))
         elif module_id and module:
+            plan = _context_get(context, "app_build_plan") or {}
+            if (
+                module_id in (plan.get("initial_workspace_handlers") or [])
+                and f"modules/{module_id}/backend/handler.py" not in sources
+            ):
+                lines.append(
+                    "Factory supplies the empty handler.py subclass. Emit handler.py only for custom workspace extensions."
+                )
             read_ownership = module_read_implementation_ownership(
                 module_id, module, app_build_plan=_context_get(context, "app_build_plan"),
                 data_contract=_context_get(context, "data_contract"),

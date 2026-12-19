@@ -33,8 +33,10 @@ def registry_before_runtime_admission() -> AppLayoutRegistry:
         }),
     )
 
-# Both later additions have independent row and plan identity proofs.
-POST_RUNTIME_ADMISSION_PATHS = frozenset({".dockerignore", "services/admin_config.py"})
+# Later additions have independent row and plan identity proofs.
+POST_RUNTIME_ADMISSION_PATHS = frozenset({
+    ".dockerignore", "services/admin_config.py", "backend/base_handler.py",
+})
 
 # Registry families added after the historical corpus captures. Excluded with
 # the package markers so pinned migration proofs keep reconstructing exactly

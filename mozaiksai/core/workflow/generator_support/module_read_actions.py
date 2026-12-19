@@ -27,6 +27,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    base_handler_class,
     canonical_handler_class,
     parse_rendered_python,
     source_lines,
@@ -524,6 +525,25 @@ def _read_functions(module_id: str, collection: dict[str, Any], operation: str) 
     return handler, service, repo
 
 
+def _initial_handler(module_id: str, manifest: dict[str, Any], files: Mapping[str, str]) -> str:
+    """Bind the empty workspace subclass to the admitted manifest and actual authored base."""
+    name = canonical_handler_class(module_id, manifest["module"].get("handler"))
+    base = base_handler_class(name)
+    path = f"modules/{module_id}/backend/base_handler.py"
+    source = files.get(path, "")
+    try:
+        tree = ast.parse(source, filename=path)
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(syntax_error_diagnostic(path, source, exc)) from exc
+    if _class_named(tree, base, path) is None:
+        raise ValueError(f"{path}: define class {base} for the generated {name} workspace handler")
+    return (
+        f"from .base_handler import {base}\n\n\n"
+        f"class {name}({base}):\n"
+        '    """Workspace extensions."""\n'
+    )
+
+
 def materialize_module_read_implementations(
     files: Mapping[str, str], *, app_build_plan: Any, data_contract: Any = None,
     owned_paths: list[str] | set[str] | None = None,
@@ -549,6 +569,16 @@ def materialize_module_read_implementations(
         collections = _owned_collections(module_id, plan, contract)
         if not collections:
             continue
+        handler = f"modules/{module_id}/backend/handler.py"
+        if (
+            allowed is not None and handler in allowed
+            and f"modules/{module_id}/backend/base_handler.py" in allowed
+            and module_id in (plan.get("initial_workspace_handlers") or [])
+        ):
+            if handler not in files:
+                changed[handler] = _initial_handler(module_id, manifest, files)
+            elif not files[handler].strip():
+                raise ValueError(f"{handler}: omit an empty file or supply a workspace subclass")
         actions = manifest.get("actions") or []
         action_map = {action["id"]: action for action in actions}
         canonical_ids = {
@@ -579,7 +609,7 @@ def materialize_module_read_implementations(
             class_name = None
             if filename == "handler.py":
                 class_name = canonical_handler_class(module_id, manifest.get("module", {}).get("handler"))
-            source = files.get(target, "")
+            source = changed.get(target, files.get(target, ""))
             rendered = _replace_functions(source, functions[index], path=target, class_name=class_name)
             if rendered != source:
                 changed[target] = rendered

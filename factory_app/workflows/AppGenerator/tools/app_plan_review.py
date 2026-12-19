@@ -82,12 +82,14 @@ from mozaiksai.core.workflow.generator_support.module_account_data import owns_p
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     PackFacadeDirectory,
     all_module_actions,
+    initial_workspace_handlers,
     pack_facade_directories,
     pack_owned_output_paths,
     pack_owned_outputs,
     pinned_result_action_schemas,
     pinned_result_workflows,
 )
+from mozaiksai.core.workflow.generator_support.module_authored_code import base_handler_class
 from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.page_action_bindings import (
     reachable_page_action_keys,
@@ -1673,14 +1675,6 @@ def _module_handler_class(module_id: str, context: Any, *messages: str) -> tuple
     return "".join(part[:1].upper() + part[1:] for part in module_id.split("_") if part) + "Module", "convention"
 
 
-def _base_handler_class(handler_class: str) -> str:
-    for suffix in ("Module", "Handler"):
-        stem = handler_class[: -len(suffix)]
-        if handler_class.endswith(suffix) and stem:
-            return f"{stem}Base{suffix}"
-    return f"{handler_class}Base"
-
-
 def _restate_page_task_outputs(plan: dict[str, Any]) -> list[str]:
     """Bind page-worker instructions to final ownership without interpreting product prose.
 
@@ -1721,14 +1715,6 @@ def _restate_page_task_outputs(plan: dict[str, Any]) -> list[str]:
 def _restate_handler_split(plan: dict[str, Any], context: Any) -> list[str]:
     """Restate the two-file handler contract in every business_services task that owns base_handler.py.
 
-    The planner prompt requires each business_services initial_message to name
-    the module.handler class and the base/workspace split. A live CRM build's
-    message instead read "Implement backend/handler.py, backend/service.py,
-    backend/repo.py, backend/policy.py": no base_handler.py, and an instruction
-    to author a code-rendered policy. ServiceAgent followed the message, wrote a
-    flat handler class and a policy copy, and lost its one correction round
-    before ever emitting base_handler.py, which ended the run.
-
     Everything stated here is projected from declared inputs: the owned paths,
     the module's data_contract collections, and the handler entrypoint a task
     message names or the existing module.yaml declares. Only when neither does
@@ -1739,6 +1725,7 @@ def _restate_handler_split(plan: dict[str, Any], context: Any) -> list[str]:
     repairs: list[str] = []
     tasks = plan.get("build_tasks") or []
     data_contract = detach(context.get("data_contract")) or {}
+    initial_handlers = initial_workspace_handlers(plan, context)
     persistent = {
         owner for owner, kind, _collection in iter_data_contract_collections(data_contract)
         if kind == "module"
@@ -1766,7 +1753,7 @@ def _restate_handler_split(plan: dict[str, Any], context: Any) -> list[str]:
             )
             contract_message = str((contract or {}).get("initial_message") or "").rstrip()
             handler_class, source = _module_handler_class(module_id, context, contract_message, message)
-            base_class = _base_handler_class(handler_class)
+            base_class = base_handler_class(handler_class)
             collections = module_id in persistent
             schemas_path = f"{backend}/schemas.py"
             rendered = [
@@ -1796,13 +1783,21 @@ def _restate_handler_split(plan: dict[str, Any], context: Any) -> list[str]:
                 "with their declared request contracts; implement authored dispatch in the base class."
                 if collections else ""
             )
-            note = (
-                f"{_HANDLER_SPLIT_NOTE} {identity} "
-                f"`{backend}/base_handler.py` defines `class {base_class}` holding the module's custom action "
-                "methods, each delegating to service.py. "
+            workspace = (
                 f"`{backend}/handler.py` imports it (`from .base_handler import {base_class}`) and defines "
                 f"`class {handler_class}({base_class})`, the exact module.handler class, with a workspace "
                 "docstring; an import or re-export alone is invalid."
+            )
+            if module_id in initial_handlers and f"{backend}/handler.py" in authored and task.get("capability_pack_id") == module_id:
+                authored.remove(f"{backend}/handler.py")
+                workspace = (
+                    f"Define class {handler_class}({base_class}) in handler.py unless FILE CONTRACTS CONTEXT "
+                    "supplies the empty subclass. Always emit custom workspace extensions."
+                )
+            note = (
+                f"{_HANDLER_SPLIT_NOTE} {identity} "
+                f"`{backend}/base_handler.py` defines `class {base_class}` holding the module's custom action "
+                f"methods, each delegating to service.py. {workspace}"
                 f"{canonical} "
                 f"Author and emit: {', '.join(authored)}. "
                 + (f"Code renders or another task owns these, so do not author them: {', '.join(not_authored)}. "
@@ -2622,6 +2617,7 @@ def strip_reviewed_plan_fields(payload: Any) -> None:
     if not isinstance(payload, dict):
         return
     payload.pop("revision_optional_updated_at_reads", None)
+    payload.pop("initial_workspace_handlers", None)
     if isinstance(payload.get("build_tasks"), list):
         payload["build_tasks"] = [_planner_task(task) for task in payload["build_tasks"]]
     pages = payload.get("pages")
