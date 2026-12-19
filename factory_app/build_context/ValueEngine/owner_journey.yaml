@@ -26,6 +26,7 @@ market:
       Pick one user and one difficult task. Compare the strongest alternative, including
       the current app, a reusable module or workflow, another tool, a manual workaround
       or doing nothing. Explain what each relevant feature solves and where it falls short.
+      State the evidence behind each finding. Label unsupported inferences as assumptions.
       Name products and capabilities only from supplied evidence. Otherwise mark a generic
       alternative as a hypothesis. Do not send information to public services or claim
       to have used a product based on a description.

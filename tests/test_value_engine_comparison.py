@@ -44,7 +44,7 @@ def test_new_gap_analysis_requires_a_comparison_and_one_separate_test_plan():
     ("ValueEngine", "ResearchAgent", "VALUE ENGINE MARKET COMPARISON", (
         "For a new app", "For an existing app", "For a feature", "strongest case against",
         "current app", "recommend reuse", "Do not send information to public services",
-        "Simulate two perspectives", "real user",
+        "Label unsupported inferences as assumptions", "Simulate two perspectives", "real user",
     )),
     ("ValueEngine", "GapAnalysisAgent", "VALUE ENGINE VALIDATION", (
         "head-to-head", "same audience", "success and reconsideration", "observation separately",
