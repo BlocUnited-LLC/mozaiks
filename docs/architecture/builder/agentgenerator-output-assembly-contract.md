@@ -390,6 +390,15 @@ dependency after assembly.
 
 ## workflow_bundle_results Structure
 
+The metadata and download prompts use a temporary `[WORKFLOW BUNDLES]` summary.
+Prompt middleware reads the current results on every turn, including after a
+repair. It gives each workflow's name, file count and
+startup mode from its unique orchestrator. An unavailable mode stays null.
+The approved `workflows_spec` still supplies direct page requests, dependencies and input bindings.
+The agent can choose entrypoints, transitions, sequences and presentation.
+The summary never authorizes a route or replaces a file. Registry validation,
+repair and export read the original full results and retain all custom source.
+
 After the task batch completes, `context_variables["workflow_bundle_results"]` is a dict:
 
 ```python

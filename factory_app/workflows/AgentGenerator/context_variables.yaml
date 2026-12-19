@@ -792,7 +792,8 @@ definitions:
       executor. Keyed by workflow task_id (snake_case workflow name). Each value contains
       workflow_name, pattern_id, pattern_name, files[], agent_message, and task batch
       metadata (_task_id, _worker_agent, _owned_paths). Also contains a `_meta` entry
-      with batch execution summary. Consumed by PackMetadataAgent and DownloadAgent.
+      with batch execution summary. Validation and export tools read the full entries.
+      The metadata and download prompts receive only a summary of these files.
     source:
       type: state
       default: null
@@ -1095,7 +1096,6 @@ agents:
     - pack_name
     - pack_partition_reason
     - workflows_spec
-    - workflow_bundle_results
     - workflow_bundle_status
     - workflow_bundle_repair_status
     - workflow_bundle_repair_merge_result
@@ -1105,7 +1105,6 @@ agents:
     - pack_name
     - pack_partition_reason
     - workflows_spec
-    - workflow_bundle_results
     - workflow_bundle_validation_status
     - workflow_bundle_validation_errors
     - workflow_bundle_quality_gate
