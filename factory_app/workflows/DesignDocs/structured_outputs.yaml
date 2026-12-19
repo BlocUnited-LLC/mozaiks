@@ -10,7 +10,7 @@ models:
       pack_ids:
         type: list
         items: str
-        description: Exact reusable pack IDs from the supplied available catalog, including declared dependencies. An explicit empty list selects none. The deterministic selector verifies and pins the candidate; this output grants no permissions or approval.
+        description: Exact catalog IDs supplying requested capabilities and their declared dependencies. Match data packs to the actual records and operations. An explicit empty list selects none. The deterministic selector verifies and pins the candidate; this output grants no permissions or approval.
   DesignPageInput:
     type: model
     fields:

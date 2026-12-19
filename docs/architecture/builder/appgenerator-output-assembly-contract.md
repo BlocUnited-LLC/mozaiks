@@ -7,9 +7,8 @@ owning module, collection and scalar fields from the pinned workflow bundle.
 The module declares the workflow capability. Its custom page imports
 `RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
 saved row, literal field names and workflow name. The literal `recordKeyField`
-names the collection's canonical record key. The component uses its value only
-to reset the conversation when the selection changes, including between two
-records with identical content. The key stays out of the workflow inputs.
+names the collection's canonical record key. It distinguishes two records
+with identical content and stays out of the workflow inputs.
 
 Every projected field must be available for the action. An optional or
 nullable business field can make the action conditional. If a value is
@@ -17,11 +16,25 @@ absent or null, the button names the missing fields in a visible, accessible
 hint and starts no request. Zero and false are valid. Use required, non-null
 business fields for actions that must work on every saved record.
 
-The component opens a fresh
-conversation on click, sends just those fields, and shows the responding
-agent. Changing the selection closes the old conversation. The host supplies
-identity. Treat record values as untrusted caller input, never as authority.
-Persisted results still require a separate approved write contract.
+The primary button starts a fresh conversation and sends only the projected
+fields. After a completed visual answer, **View last answer** can reopen
+the reply after a refresh in the same tab. Changing the selection closes the
+old conversation. This feature requires Web Crypto and session storage. The
+tab keeps an opaque chat ID and an answer digest under a hash of the app,
+user, workflow, record key, saved timestamp when present and projected inputs.
+It stores no record text or answer body.
+For this lookup, UTC timestamps with equivalent millisecond and zero-padded
+microsecond values refer to the same version. A different microsecond value
+still invalidates the reference. The write token always remains unchanged.
+
+The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
+requires a matching owner, app, workflow and completed run. It checks the
+hex SHA-256 of the trimmed visible UTF-8 answer supplied in
+`X-Mozaiks-Answer-SHA256` against the persisted visual projection. The digest
+supplements the host identity check. A failed lookup never opens a socket or
+starts a run. A local anonymous app still shares one development identity.
+Writing workflow results to business records requires a separate approved
+write contract.
 
 App validation resolves the route through the component registry and checks
 the launch in that source file. A missing binding names the page or manifest
@@ -62,6 +75,18 @@ outputs remain in the envelope, and hooks, diagnostics and resume keep
 the complete records. Scheduling and file ownership are unchanged.
 
 ## Runtime Smoke Fixture Ownership
+
+For a new design, select packs for requested capabilities and their required
+dependencies. Match data packs to the records and operations the user needs.
+Before requesting approval, DesignDocs checks the proposed roles against each
+mandatory pack fixture and its setup actions. Each protected action needs one
+role with every required permission. A mismatch returns `reselect` to
+DesignPackSelectionAgent and consumes a structural attempt. Owner-requested
+changes keep their separate review path. Never create grants to make a test pass.
+
+AppGenerator repeats the permission check against the approved design when
+rendering a stock recipe. Refinements can keep an app-authored fixture and
+continue to validate the actual emitted files.
 
 `ModuleContractBundle.fixtures_yaml` is the optional typed source for
 `modules/{module}/contracts/fixtures.yaml`. The module contract task reserves
@@ -2279,6 +2304,34 @@ turn to the declared successor. The original attempt count and unknown outcome
 are retained. A second submission is rejected. No provider client is started.
 Subsequent Studio continuation may call downstream agents. The completed
 batch still requires normal assembly, validation and app acceptance.
+
+### Recover an exhausted partial batch without provider calls
+
+When the planner has already emitted its reply, a failed Studio chat can
+have a saved `partial` batch and a build marked `needs_revision`. Stop the
+worker, preserve a database snapshot and review the local replacement
+sources before running this command against the selected local build.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --failed-batch --submission <outputs.json>
+```
+
+Supply a JSON object keyed by the exact failed task IDs. Each value must
+match its assigned worker's structured output. This path admits only
+exhausted `execution_failed` service and custom page tasks with accepted
+prerequisites, no rejected output and no pending or in-flight batch tasks.
+The provider may still have an unsettled request. Keep its reservation.
+The tool checks both the saved session and the AG2 log. It validates the
+complete set through normal file admission. For unseeded page provenance
+it uses the saved planner packet time so repeated reviews agree.
+
+Inspect the report and repeat the same command with `--approve <digest>`
+to append one context update. This preserves the planner reply, cursor,
+accepted outputs, failure history and attempt counts. Replacement outputs
+are marked `operator_supplied`. The failed session remains an audit record.
+Continue from the recovered AG2 context through assembly and validation
+before accepting the app. Recovery never updates the provider ledger,
+authorizes another request or proves that a timed-out request was unbilled.
 
 
 

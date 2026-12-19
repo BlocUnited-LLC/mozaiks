@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from ag2.knowledge import MemoryKnowledgeStore
-from ag2.network import EV_PACKET, Hub
+from ag2.network import EV_CONTEXT_SET, EV_PACKET, Hub
 
 from mozaiksai.core.adapters.ag2_network_runner import (
     AG2NetworkRunner,
@@ -69,6 +69,42 @@ def interrupted():
     )
 
 
+def _failed_submissions(args):
+    ctx = args["context"]
+    plan = ctx["app_build_plan"]
+    plan["pages"][0].update(ui_surface="custom_react_page", primary_actions=[], sections_hint=[])
+    page = next(t for t in _load_fixture_plan()["build_tasks"] if t["task_id"] == "task_report_pages")
+    path = "ui/pages/custom/reports.jsx"
+    page.update(
+        owned_paths=[path, "ui/index.js", "ui/route_manifest.json", "app.json"],
+        depends_on=["task_reports_models"], context_variables={},
+    )
+    plan["build_tasks"].append(page)
+    return {
+        args["task_id"]: args["submission"],
+        page["task_id"]: {
+            "agent_message": "Reports", "journeys": None, "pages": [],
+            "manifest": {
+                "app_name": "Reports", "description": "Review reports", "tagline": "Reports",
+                "value_proposition": "Explore the reports", "version": "1.0.0", "auth_strategy": "public",
+                "roles": [], "default_route": "/reports", "pages": [], "custom_routes": ["reports"],
+            },
+            "theme_config_patch": None, "shell_config": None, "asset_manifest": None,
+            "custom_route_bundle": {
+                "route_manifest": [{
+                    "id": "reports", "path": "/reports", "component": "Reports", "label": "Reports",
+                    "requiresAuth": True, "order": None, "meta": None, "purpose": "Interactive reports",
+                }],
+                "page_files": [{
+                    "route_id": "reports", "path": path, "component_name": "Reports", "registry_key": "Reports",
+                    "purpose": "Interactive reports", "contract_refs": [],
+                    "content": "export default function Reports() { return <main>Reports</main>; }",
+                }],
+            },
+        },
+    }
+
+
 def test_recovery_projects_workers_without_mutating_the_reviewed_plan(interrupted):
     plan = interrupted["context"]["app_build_plan"]
     plan["build_tasks"][0]["context_variables"] = {"display": {"accent": "ocean"}}
@@ -83,17 +119,26 @@ def test_recovery_projects_workers_without_mutating_the_reviewed_plan(interrupte
         recovery._plan_reply(plan)
 
 
-def _checkpoint(args):
+def _checkpoint(args, *, partial=False):
     ctx, batch = args["context"], args["batch"]
-    first, last = tasks = ctx["app_task_batch_items"]
-    first_id, last_id = first["task_id"], last["task_id"]
+    tasks = ctx["app_task_batch_items"]
+    first, *missing = tasks
+    first_id, last_id = first["task_id"], missing[0]["task_id"]
     old = {
         "task_id": first_id, "_task_id": first_id, "_worker_agent": first["initial_agent"],
         "_owned_paths": first["owned_paths"],
         "code_files": [{"filename": first["owned_paths"][0], "content": "class Report: pass\n"}],
     }
+    attempts = batch.execution.retry_limit + 1 if partial else 1
+    failed = {
+        task["task_id"]: tb.TaskBatchFailure(
+            task_id=task["task_id"], worker_agent=task["initial_agent"], attempts=attempts,
+            failure_kind="execution_failed", error="execution timed out",
+        ).model_dump(mode="json") for task in missing
+    } if partial else {}
     return tb._build_batch_outputs(
-        batch=batch, completed={first_id: old}, failed={}, task_count=2, status="running",
+        batch=batch, completed={first_id: old}, failed=failed, task_count=len(tasks),
+        status="partial" if partial else "running",
         metadata={
             "evidence_version": 1, "parent_channel_id": args["channel_id"],
             "input_fingerprint": tb._batch_input_fingerprint(
@@ -103,9 +148,11 @@ def _checkpoint(args):
             "task_inventory_digest": tb.task_inventory_digest(tasks),
             "input_digests": {k: tb.task_evidence_digest(ctx.get(k)) for k in batch.recovery.input_keys},
             "accepted_output_digests": {first_id: tb.task_evidence_digest(old)},
-            "pending_tasks": [last_id], "task_attempts": {first_id: 1, last_id: 1},
-            "in_flight": {last_id: {"attempt": 1, "request_id": None}},
-            "failure_history": {}, "recovery_request_ids": [], "recovery_attempted_tasks": [],
+            "pending_tasks": [] if partial else [last_id],
+            "task_attempts": {first_id: 1, **{t["task_id"]: attempts for t in missing}},
+            "in_flight": {} if partial else {last_id: {"attempt": 1, "request_id": None}},
+            "failure_history": {key: [deepcopy(record)] for key, record in failed.items()},
+            "recovery_request_ids": [], "recovery_attempted_tasks": [],
         },
     )
 
@@ -140,6 +187,22 @@ async def test_operator_requires_current_session_and_build_owner(interrupted, mo
     await sessions.update_one({"_id": "chat"}, {"$set": {"status": recovery.WorkflowStatus.COMPLETED}})
     with pytest.raises(ValueError, match="chat no longer owns"):
         await recovery._check_owner(ctx, "app", "chat", "build")
+    ctx["app_task_batch_results"] = _checkpoint(interrupted, partial=True)
+    await sessions.update_one({"_id": "chat"}, {"$set": {
+        "status": recovery.WorkflowStatus.FAILED, "app_task_batch_status": "partial",
+        "app_task_batch_results": ctx["app_task_batch_results"],
+    }})
+    with pytest.raises(ValueError, match="current build changed"):
+        await recovery._check_owner(ctx, "app", "chat", "build", failed_batch=True)
+    await registry.update_one({"_id": "registry"}, {"$set": {
+        "lifecycle_state": "needs_revision", "current_build_run.status": "needs_revision",
+    }})
+    await recovery._check_owner(ctx, "app", "chat", "build", failed_batch=True)
+    with pytest.raises(ValueError, match="chat no longer owns"):
+        await recovery._check_owner(ctx, "app", "chat", "build")
+    await sessions.update_one({"_id": "chat"}, {"$set": {"app_task_batch_results": {}}})
+    with pytest.raises(ValueError, match="failed session no longer matches"):
+        await recovery._check_owner(ctx, "app", "chat", "build", failed_batch=True)
 
 
 @pytest.mark.asyncio
@@ -168,24 +231,116 @@ async def test_replacement_rejects_drift_without_dispatch(interrupted, monkeypat
         with monkeypatch.context() as change:
             change.setitem(target, field, value)
             with pytest.raises(ValueError):
-                await tb.complete_interrupted_task(**interrupted)
+                await _complete(interrupted, {interrupted["task_id"]: interrupted["submission"]})
         assert context == original
     worker.assert_not_awaited()
 
 
+async def _complete(args, submissions):
+    kwargs = {k: v for k, v in args.items() if k not in {"task_id", "submission"}}
+    return await tb.complete_offline_tasks(submissions=submissions, **kwargs)
+
+
 @pytest.mark.asyncio
-async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupted, monkeypatch):
+async def test_failed_batch_requires_all_exhausted_failures_and_blocks_replay(interrupted, monkeypatch):
+    worker = AsyncMock(side_effect=AssertionError("unexpected provider invocation"))
+    monkeypatch.setattr(tb.AG2TaskBatchRunner, "run", worker)
+    submissions = _failed_submissions(interrupted)
+    ctx, task = interrupted["context"], interrupted["task_id"]
+    ctx["app_task_batch_status"] = "partial"
+    previous = ctx["app_task_batch_results"] = _checkpoint(interrupted, partial=True)
+    meta = previous["_meta"]
+    original = deepcopy(ctx)
+    fingerprint = meta["input_fingerprint"]
+    with pytest.raises(ValueError, match="no eligible bounded correction"):
+        tb._restore_batch_for_recovery(
+            batch=interrupted["batch"], task_items=ctx["app_task_batch_items"], previous=previous,
+            fingerprint=fingerprint, parent_channel_id=interrupted["channel_id"],
+            request=tb.TaskBatchRecoveryRequest(
+                batch_id=meta["batch_id"], request_id="retry", input_fingerprint=fingerprint,
+                root_task_ids=[task],
+            ),
+        )
+    for rejected in [
+        {task: submissions[task]}, {**submissions, "task_reports_models": submissions[task]},
+        {**submissions, "task_report_pages": submissions[task]},
+    ]:
+        with pytest.raises(ValueError):
+            await _complete(interrupted, rejected)
+        assert ctx == original
+    for target, field, value in [
+        (meta, "in_flight", {task: {"attempt": 4, "request_id": None}}),
+        (meta, "pending_tasks", [task]), (meta, "operator_resolution", {}),
+        (meta, "failure_history", {}), (meta, "failed_tasks", [task]),
+        (meta["task_attempts"], task, 1), (meta["task_attempts"], "task_reports_models", True),
+        (meta["accepted_output_digests"], "task_reports_models", "changed"),
+        (meta, "recovery_attempted_tasks", [task]), (meta, "task_inventory_digest", "changed"),
+    ]:
+        with monkeypatch.context() as change:
+            change.setitem(target, field, value)
+            with pytest.raises(ValueError):
+                await _complete(interrupted, submissions)
+        assert ctx == original
+    # Even matching history and counters cannot turn a different failure into an exhausted one.
+    for field, value in [
+        ("task_id", "task_report_pages"), ("worker_agent", "AppSchemaAgent"),
+        ("attempts", 1), ("recoverable", True), ("failure_kind", "output_rejected"),
+        ("rejected_output", {}), ("blocked_by", ["task_reports_models"]), ("error", ""),
+    ]:
+        with monkeypatch.context() as change:
+            record = {**previous["_failed"][task], field: value}
+            change.setitem(previous["_failed"], task, record)
+            change.setitem(meta["failure_history"], task, [record])
+            change.setitem(meta["task_attempts"], task, record["attempts"])
+            with pytest.raises(ValueError, match="not an exhausted execution failure"):
+                await _complete(interrupted, submissions)
+        assert ctx == original
+    worker.assert_not_awaited()
+
+
+def test_recovery_rejects_duplicate_submissions_and_fields():
+    for data in ('{"service": {}, "service": {}}', '{"page":{"path":"one", "path":"two"}}'):
+        with pytest.raises(ValueError, match="duplicate field"):
+            json.loads(data, object_pairs_hook=recovery._unique_fields)
+
+
+def test_failed_batch_rejects_foreign_custom_page_and_inventory_drift(interrupted):
+    submissions = _failed_submissions(interrupted)
+    ctx = interrupted["context"]
+    with pytest.raises(ValueError, match="expected an approved service or failed custom page task"):
+        recovery._check_submissions(ctx, submissions, failed_batch=False)
+    page = submissions["task_report_pages"]["custom_route_bundle"]["page_files"][0]
+    page["path"] = "ui/pages/custom/other.jsx"
+    with pytest.raises(ValueError, match="unique and owned"):
+        recovery._check_submissions(ctx, submissions, failed_batch=True)
+    ctx["app_task_batch_items"] = deepcopy(ctx["app_build_plan"]["build_tasks"])
+    ctx["app_task_batch_items"][-1]["owned_paths"].append(page["path"])
+    with pytest.raises(ValueError, match="approved plan differs"):
+        recovery._check_submissions(ctx, submissions, failed_batch=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True], ids=["interrupted", "failed_batch"])
+async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupted, monkeypatch, partial):
     store = MemoryKnowledgeStore()
     ctx, policy = interrupted["context"], interrupted["policy"]
+    args = {key: interrupted[key] for key in ("app_id", "chat_id", "task_id", "submission")}
+    if partial:
+        args.update(task_id=None, submission=_failed_submissions(interrupted))
     bridge = ContextVariablesBridge(ctx, authority_policy=policy)
     planner = _DeterministicAgent("AppPlanAgent", "plan")
     planner._mozaiks_context_bridge = bridge
     after = _DeterministicAgent("AdminRegistryAgent", "done")
 
     async def interrupt(name, packet):
+        if name == "AdminRegistryAgent":
+            raise RuntimeError("partial batch stopped before registry commit")
         interrupted["channel_id"] = packet.channel_id
         with _workflow_tool_invocation(bridge, writer_id=TASK_BATCH_WRITER):
-            bridge.set("app_task_batch_results", _checkpoint(interrupted))
+            bridge.set("app_task_batch_results", _checkpoint(interrupted, partial=partial))
+            if partial:
+                bridge.set("app_task_batch_status", "partial")
+                return
         await checkpoint_agent_context()
         raise RuntimeError("worker was interrupted")
 
@@ -194,14 +349,16 @@ async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupte
         agents={"AppPlanAgent": planner, "AdminRegistryAgent": after}, initial_agent_name="AppPlanAgent",
         initial_message="build", transition_rules=[
             {"source_agent": "AppPlanAgent", "target_agent": "AdminRegistryAgent", "transition_type": "condition",
-             "condition_type": "context_equals", "condition_key": "app_task_batch_status", "condition_value": "completed"},
+             "condition_type": "context_equals", "condition_key": "app_task_batch_status",
+             "condition_value": "partial" if partial else "completed"},
             {"source_agent": "AdminRegistryAgent", "target_agent": "terminate", "transition_type": "after_turn"},
         ], context_variables=ctx, context_authority_policy=policy, agent_output_handler=interrupt, idle_timeout_seconds=5,
     )
     first = await AG2NetworkRunner().run(request)
     assert first.status is RunStatus.FAILED
     previous = first.context_variables["app_task_batch_results"]
-    assert len(planner.ask_calls) == 1 and not after.ask_calls
+    initial_registry_calls = len(after.ask_calls)
+    assert len(planner.ask_calls) == 1 and bool(initial_registry_calls) == partial
     lease = AsyncMock()
     lease.__aenter__.return_value = SimpleNamespace(mode=recovery.ChatLockMode.REQUIRED)
     monkeypatch.setattr(recovery, "chat_execution_lease", lambda **kw: lease)
@@ -209,9 +366,15 @@ async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupte
     monkeypatch.setattr(recovery, "_check_owner", AsyncMock())
     worker = AsyncMock(side_effect=AssertionError("unexpected agent"))
     monkeypatch.setattr(tb.AG2TaskBatchRunner, "run", worker)
-    args = {key: interrupted[key] for key in ("app_id", "chat_id", "task_id", "submission")}
     review = await recovery.recover(build_id="build", **args)
     assert not review["committed"]
+    if partial:
+        assert review["resolved"] == sorted(args["submission"])
+        assert review["preserved"] == ["task_reports_models"]
+        changed = deepcopy(args)
+        changed["submission"][interrupted["task_id"]]["python_files"][0]["content"] += "# changed\n"
+        with pytest.raises(ValueError, match="reviewed checkpoint"):
+            await recovery.recover(build_id="build", approve=review["approval"], **changed)
     with pytest.raises(ValueError, match="reviewed checkpoint"):
         await recovery.recover(build_id="build", approve="wrong", **args)
     committed = await recovery.recover(build_id="build", approve=review["approval"], **args)
@@ -229,10 +392,31 @@ async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupte
         assert results["task_reports_models"] == previous["task_reports_models"]
         assert results["_meta"]["task_attempts"] == previous["_meta"]["task_attempts"]
         assert results["_meta"]["operator_resolution"]["previous_outcome"] == "unknown"
-        assert results[args["task_id"]]["_ag2_task_lifecycle"]["status"] == "operator_supplied"
+        assert results["_meta"]["failure_history"] == previous["_meta"]["failure_history"]
+        if partial:
+            assert results["_meta"]["operator_resolution"]["submission_digests"] == {
+                task_id: tb.task_evidence_digest(output) for task_id, output in args["submission"].items()
+            }
+        for key in review.get("resolved", [args["task_id"]]):
+            assert results[key]["_ag2_task_lifecycle"]["status"] == "operator_supplied"
+            assert results["_meta"]["accepted_output_digests"][key] == tb.task_evidence_digest(results[key])
         assert results["_meta"]["status"] == "completed" and not results["_meta"]["in_flight"]
         wal = await hub.read_wal(channel)
-        assert len(wal) == len(first.wal) + 1 and wal[-1].event_type == EV_PACKET
+        assert len(wal) == len(first.wal) + 1
+        assert wal[-1].event_type == (EV_CONTEXT_SET if partial else EV_PACKET)
+        if partial:
+            assert state.last_envelope_id == review["checkpoint"] == wal[-1].causation_id
+            from mozaiksai.core.workflow.generator_support.code_files import (
+                extract_code_file_map_from_payload,
+            )
+
+            page = results["task_report_pages"]
+            timestamp = recovery.resolve_build_timestamp(wal[-2].created_at)
+            admitted = {file["filename"]: file["content"] for file in page["code_files"]}
+            assert timestamp in admitted["provenance.yaml"]
+            assert extract_code_file_map_from_payload(page)["provenance.yaml"] == admitted["provenance.yaml"]
+            with pytest.raises(ValueError, match="timestamp changed"):
+                extract_code_file_map_from_payload(page, build_timestamp="2000-01-01T00:00:00+00:00")
         worker.assert_not_awaited()
     finally:
         await hub.close()
@@ -243,6 +427,6 @@ async def test_reviewed_replacement_advances_once_and_survives_reopen(interrupte
     request.agent_output_handler = None
     continued = await AG2NetworkRunner().run(request)
     assert continued.status is RunStatus.COMPLETED, continued.error
-    assert len(planner.ask_calls) == 1 and len(after.ask_calls) == 1
+    assert len(planner.ask_calls) == 1 and len(after.ask_calls) == initial_registry_calls + 1
     assert continued.context_variables["app_task_batch_results"] == results
     worker.assert_not_awaited()

@@ -6,7 +6,9 @@ import base64
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -19,6 +21,34 @@ from mozaiksai.core.sandbox import journey_preview as route
 from scripts import journey_provider_meter as meter
 from tests import test_journey_luna_responses as luna
 from tests.test_journey_luna_responses import only_loopback  # noqa: F401 (pytest fixture)
+
+
+@pytest.mark.asyncio
+async def test_preview_relay_waits_for_full_metered_response(monkeypatch):
+    from mozaiksai.core.adapters.llm_fallback import DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
+
+    stdout = asyncio.StreamReader()
+    stdout.feed_data(b"R" + route.LENGTH.pack(2) + b"{}")
+    stdout.feed_eof()
+    writes = []
+    waits = []
+
+    @asynccontextmanager
+    async def fake_worker(*args):
+        yield SimpleNamespace(stdout=stdout, stdin=SimpleNamespace(write=writes.append, drain=AsyncMock()))
+
+    def provider(request):
+        waits.append(request.extensions["timeout"])
+        return httpx.Response(200, content=b"reply")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(route, "_exec", fake_worker)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(provider), **kw))
+    ready = asyncio.get_running_loop().create_future()
+    await route.PreviewChannel("offline", 1234).serve_model("http://test", "local", "grant", ready)
+    assert ready.result() is None and writes == [route.REPLY.pack(200, 0, 5) + b"reply"]
+    assert waits[0]["read"] == DEFAULT_MODEL_CALL_TIMEOUT_SECONDS > meter.PROVIDER_TIMEOUT_SECONDS
+    assert waits[0]["connect"] == 10
 
 
 @pytest.mark.asyncio

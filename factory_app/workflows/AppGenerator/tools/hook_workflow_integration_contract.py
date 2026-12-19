@@ -97,7 +97,8 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         "Include that key in the saved row, never in fields or workflow inputs."
                         f"\n<RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(binding['fields'])}}} "
                         f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
-                        "\nThis opens the interactive answer. Do not implement a second launch or display the start receipt."
+                        "\nThis opens the interactive answer and handles reopening the last answer in the same tab "
+                        "after refresh. Do not implement a second launch, cache answers, or display the start receipt."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

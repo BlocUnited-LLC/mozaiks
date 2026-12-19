@@ -5196,7 +5196,11 @@ const ChatPage = () => {
                 toolCall: { tool_name: toolName, payload: artifactPayload, tool_call_id: toolCallId, workflow_name, onResponse, display: displayMode, component_type: componentType, response_available: update.response_available }
               };
               artifactRevisionRef.current += 1;
-              setCurrentArtifactMessages([artifactMsg]);
+              // Metadata and the connection effect can both run before React
+              // commits this live tool. Neither may restore its inert cache over it.
+              artifactRestoredOnceRef.current = true;
+              currentArtifactMessagesRef.current = [artifactMsg];
+              setCurrentArtifactMessages(currentArtifactMessagesRef.current);
               artifactCacheValidRef.current = true;
               logChatPersistence('artifact_message_set', {
                 chatId: currentChatId || null,

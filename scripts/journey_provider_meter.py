@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -44,6 +45,9 @@ ROUTES = {"chat": "/v1/chat/completions", "responses": journey_responses.PATH}
 LUNA_PRICING = Path(__file__).with_name("journey_luna_pricing.json")
 MAX_REQUEST_BYTES = 2_000_000
 MAX_RESPONSE_BYTES = 2_000_000
+# A nonstreaming generation may take over 200 s before its first byte.
+# Keep a finite bound below the 600 s model and task deadlines.
+PROVIDER_TIMEOUT_SECONDS = 240.0
 
 
 # These fields affect text generation or its presentation. New chargeable
@@ -134,7 +138,9 @@ def usage_tuple(model: Any, usage: Any) -> tuple[str, int, int, int] | None:
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     # The Mongo ledger can represent at most a signed 64-bit integer.
-    if any(type(x) is not int or not 0 <= x < 2**63 for x in (prompt, completion, total, cached)):
+    if type(prompt) is not int or type(completion) is not int or type(total) is not int or type(cached) is not int:
+        return None
+    if any(not 0 <= x < 2**63 for x in (prompt, completion, total, cached)):
         return None
     if total != prompt + completion or cached > prompt:
         return None
@@ -323,9 +329,31 @@ def authorize_responses(journal: Path, limits: Limits, price_hash: str) -> str:
     return grant_id
 
 
+def _failure_kind(exc: BaseException) -> str:
+    # Never put an upstream body, URL, or exception message in the journal.
+    if isinstance(exc, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(exc, TimeoutError):
+        return "deadline"
+    if isinstance(exc, httpx.TimeoutException):
+        return "transport_timeout"
+    if isinstance(exc, httpx.TransportError):
+        return "transport_error"
+    return "unverified_response"
+
+
 class ProviderGateway:
     def __init__(self, *, limits: Limits, token: str, upstream_key: str, client: httpx.AsyncClient, journal: Path,
-                 pricing_sha256: str | None = None):
+                 pricing_sha256: str | None = None, lease_expiry_utc: int | None = None):
+        # A supervising launcher supplies its verified stop time, net of cleanup.
+        # Recheck both clocks after queueing so clock rollback cannot renew a lease.
+        self.lease_expiry_utc = lease_expiry_utc
+        self.lease_deadline: float | None = None
+        if lease_expiry_utc is not None:
+            now = time.time()
+            if type(lease_expiry_utc) is not int or not now + PROVIDER_TIMEOUT_SECONDS < lease_expiry_utc < 2**63:
+                raise ValueError("provider lease must cover a full request before consuming the grant")
+            self.lease_deadline = time.monotonic() + (lease_expiry_utc - now)
         if not token or not upstream_key or hmac.compare_digest(token, upstream_key):
             raise ValueError("distinct nonempty local token and upstream credential are required")
         if limits.ceiling is None:
@@ -422,10 +450,19 @@ class ProviderGateway:
             if (self.stopped or self.attempts >= self.limits.attempts
                     or self.committed_nusd + self.reserve_nusd > self.budget_nusd):
                 return JSONResponse({"error": "provider gate stopped"}, status_code=429)
+            started = time.monotonic()
+            if self.lease_expiry_utc is not None and self.lease_deadline is not None:
+                remaining = min(self.lease_expiry_utc - time.time(), self.lease_deadline - started)
+                if remaining <= PROVIDER_TIMEOUT_SECONDS:
+                    self.stopped = True
+                    return JSONResponse({"error": "insufficient provider lease"}, status_code=429)
+            # Correlate a send even when no provider response headers arrive.
+            client_request_id = secrets.token_hex(16)
             self.committed_nusd += self.reserve_nusd
             self.attempts += 1
             number = self.attempts
             self.record({"phase": "attempt", "attempt": number, "model": self.limits.model,
+                         "client_request_id": client_request_id,
                          "endpoint": ROUTES[self.limits.mode], "pricing_sha256": self.pricing_sha256, "max_attempts": self.limits.attempts,
                          "max_output_tokens": self.limits.output_tokens, "budget_usd": float(self.limits.budget_usd),
                          "budget_nusd": self.budget_nusd, "reserved_max_nusd": self.reserve_nusd,
@@ -433,9 +470,17 @@ class ProviderGateway:
             response_status = None
             partial: dict[str, int] = {}
             try:
-                async with asyncio.timeout(90.0), self.client.stream("POST", UPSTREAM_ORIGIN + ROUTES[self.limits.mode], content=body, headers={
-                    "authorization": f"Bearer {self.key}", "content-type": "application/json",
-                }) as response:
+                seconds = PROVIDER_TIMEOUT_SECONDS - (time.monotonic() - started)
+                if self.lease_expiry_utc is not None:
+                    seconds = min(seconds, self.lease_expiry_utc - time.time())
+                if seconds <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(seconds), self.client.stream(
+                    "POST", UPSTREAM_ORIGIN + ROUTES[self.limits.mode], content=body,
+                    timeout=httpx.Timeout(seconds, connect=min(10.0, seconds)),
+                    headers={"authorization": f"Bearer {self.key}", "content-type": "application/json",
+                             "X-Client-Request-Id": client_request_id},
+                ) as response:
                     response_status = response.status_code
                     chunks = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -460,15 +505,13 @@ class ProviderGateway:
                     if prompt > self.ceiling.max_input_tokens or completion > output_limit:
                         raise ValueError("provider receipt exceeds its reserved token bounds")
                     self.usd = self.limits.estimated_total(self.usd, prompt, completion, cached)
-            except asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError) as exc:
                 self.stopped = True
                 self.record({"phase": "result", "attempt": number, "model": self.limits.model, "outcome": "unknown",
+                             "failure_kind": _failure_kind(exc), "elapsed_ms": int((time.monotonic() - started) * 1000),
                              "status": response_status, "partial_usage": partial, "committed_nusd": self.committed_nusd})
-                raise
-            except Exception:
-                self.stopped = True
-                self.record({"phase": "result", "attempt": number, "model": self.limits.model, "outcome": "unknown",
-                             "status": response_status, "partial_usage": partial, "committed_nusd": self.committed_nusd})
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 return JSONResponse({"error": "provider call failed or usage unavailable"}, status_code=502)
             safe_usage = normalized or {"prompt_tokens": prompt, "completion_tokens": completion,
                                         "total_tokens": prompt + completion, "prompt_tokens_details": {"cached_tokens": cached}}
@@ -479,6 +522,12 @@ class ProviderGateway:
                          "outcome": "completed", "status": 200, "usage": safe_usage, "estimated_usd": self.usd,
                          "charge_ceiling_nusd": charge_nusd, "committed_nusd": settled_nusd})
             self.committed_nusd = settled_nusd
+            # A queued worker may have timed out while the provider was busy.
+            # Keep the verified receipt, but do not admit its automatic retry.
+            self.stopped = True
+            if await request.is_disconnected():
+                return JSONResponse({"error": "worker disconnected during provider call"}, status_code=499)
+            self.stopped = False
             return Response(content=bytes(chunks), status_code=200,
                             media_type="text/event-stream" if stream else "application/json")
 
@@ -632,8 +681,7 @@ def main() -> None:
         return
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
-    timeout = httpx.Timeout(90.0, connect=10.0)
-    client = httpx.AsyncClient(timeout=timeout, transport=httpx.AsyncHTTPTransport(retries=0), trust_env=False)
+    client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(retries=0), trust_env=False)
     gateway = ProviderGateway(limits=limits, token=os.environ.get("JOURNEY_GATEWAY_TOKEN", ""),
                               upstream_key=os.environ.get("JOURNEY_UPSTREAM_OPENAI_API_KEY", ""),
                               client=client, journal=args.journal, pricing_sha256=pricing_sha256)

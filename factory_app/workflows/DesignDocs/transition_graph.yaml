@@ -54,6 +54,14 @@ transition_rules:
   transition_type: condition
   condition_type: context_equals
   condition_key: design_docs_save_outcome
+  condition_value: reselect
+  transition_target: AgentTarget
+
+- source_agent: DesignDocsAgent
+  target_agent: DesignPackSelectionAgent
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: design_docs_save_outcome
   condition_value: review_changes
   transition_target: AgentTarget
 

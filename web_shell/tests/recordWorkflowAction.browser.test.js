@@ -17,7 +17,7 @@ const ui = path.resolve(shell, '../chat-ui/src');
 async function renderBundle() {
   const host = {
     '../../context/ChatUIContext': `
-      export const useChatUI = () => ({user:{id:'viewer'},config:{chat:{defaultAppId:'example'}},
+      export const useChatUI = () => ({user:{id:window.viewer || 'viewer'},config:{chat:{defaultAppId:'example'}},
         uiToolRenderer: event => event.payload?.title});
       export const useOptionalChatUI = useChatUI;`,
     '../../pages/hooks': `export {useChatWebSocket} from ${JSON.stringify(path.join(ui, 'pages/hooks/useChatWebSocket.js'))}`,
@@ -77,7 +77,7 @@ async function startRecordFixture(t) {
   await page.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== 'http://fixture.test') return route.abort();
+    if (url.origin !== 'http://localhost') return route.abort();
     if (url.pathname === '/') return route.fulfill({contentType:'text/html',
       body:'<!doctype html><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'});
     if (url.pathname === '/fixture.css') return route.fulfill({contentType:'text/css',body:css});
@@ -100,7 +100,7 @@ async function startRecordFixture(t) {
     ws.send(JSON.stringify({type:'chat.text',chat_id:'room-' + room,
       data:{agent:'Reporter',content:'Summary for ' + starts[room-1]?.context_variables.title}}));
   });
-  await page.goto('http://fixture.test/');
+  await page.goto('http://localhost/');
   const button = page.getByRole('button',{name:'Summarize record'});
   await expect(button).toBeVisible();
   const dialog = page.getByRole('dialog');
@@ -152,6 +152,61 @@ test('a record action opens one fresh conversation per click with only selected 
   assert.equal(sockets.length,3);
   assert.equal(starts.length,3);
   assert.ok(!sent.includes('user.input.submit'));
+  assert.deepEqual(errors,[]);
+});
+
+test('a completed answer is read after refresh without a new chat or a second start', async t => {
+  const {page,button,dialog,select,starts,sockets,emit,errors} = await startRecordFixture(t);
+  const row = {entry_id:'private-id',title:'Private draft',count:1,closed:false,updated_at:'2026-12-18T05:20:26.503+00:00'};
+  const previous = page.getByRole('button',{name:'View last answer'});
+  const reply = 'Review the **changed** claim.';
+  const reads = [];
+  let serverAnswer = reply;
+  await page.route('**/api/chats/answer/**', route => {
+    const req = route.request();
+    reads.push([req.method(),new URL(req.url()).pathname,req.headers()['x-mozaiks-answer-sha256']]);
+    return route.fulfill({json:{chat_id:'room-1',workflow_name:'Summarize',answer:serverAnswer}});
+  });
+  await select(row);
+  await button.click();
+  await expect(dialog).toContainText('Summary for Private draft');
+  emit('chat.text',{agent:'Reviewer',content:reply});
+  await expect(dialog).toContainText('Review the changed claim.');
+  emit('chat.run_complete',{status:'completed',run_completed:true});
+  await expect(dialog.getByText('Conversation ended.')).toBeVisible();
+  await dialog.getByRole('button',{name:'Close'}).click();
+  await expect(previous).toBeVisible();
+  const storage = await page.evaluate(() => JSON.stringify(sessionStorage));
+  assert.doesNotMatch(storage,/private-id|Private draft|changed|viewer/);
+  await page.reload();
+  await expect(button).toBeVisible();
+  // A list read returns the same MongoDB instant at microsecond precision.
+  await select({...row,updated_at:'2026-12-18T05:20:26.503000+00:00'});
+  await expect(previous).toBeVisible();
+  await previous.click();
+  await expect(dialog.getByRole('region',{name:'Last answer'})).toContainText('Review the changed claim.');
+  assert.equal(reads.length,1);
+  assert.deepEqual(reads[0].slice(0,2),['GET','/api/chats/answer/example/Summarize/room-1']);
+  assert.match(reads[0][2],/^[a-f0-9]{64}$/);
+  for (const change of [{entry_id:'other'}, {title:'Different'}, {updated_at:'v2'},
+    {updated_at:'2026-12-18T05:20:26.503001+00:00'}]) {
+    await select({...row,...change});
+    await expect(dialog).toHaveCount(0);
+    await expect(previous).toHaveCount(0);
+    await select(row);
+    await expect(previous).toBeVisible();
+  }
+  serverAnswer = 'Wrong record';
+  await previous.click();
+  await expect(dialog.getByRole('alert')).toContainText('unavailable');
+  await expect(dialog).not.toContainText(serverAnswer);
+  await page.evaluate(() => { window.viewer = 'other'; });
+  await select({...row});
+  await expect(dialog).toHaveCount(0);
+  await expect(previous).toHaveCount(0);
+  assert.equal(starts.length,1);
+  assert.equal(sockets.length,1);
+  assert.equal(reads.length,2);
   assert.deepEqual(errors,[]);
 });
 
