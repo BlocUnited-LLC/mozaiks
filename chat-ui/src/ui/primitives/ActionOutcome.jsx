@@ -110,6 +110,8 @@ export function ActionOutcome({
 }) {
   const slotRef = useRef(null);
   const focusRef = useRef(null);
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
   const headingId = useId();
 
   useEffect(() => {
@@ -130,11 +132,13 @@ export function ActionOutcome({
     if (outcome.kind !== 'navigate' || typeof outcome.href !== 'string' || !outcome.href) return undefined;
     // Let the status paint before the document unloads.
     const timer = setTimeout(() => {
-      if (!outcome.external && onNavigate && isInAppPath(outcome.href)) onNavigate(outcome.href);
+      const navigate = navigateRef.current;
+      if (!outcome.external && navigate && isInAppPath(outcome.href)) navigate(outcome.href);
       else window.location.assign(outcome.href);
     }, 0);
     return () => clearTimeout(timer);
-  }, [outcome, onNavigate]);
+    // Each new outcome object answers once; a new onNavigate identity must not repeat it.
+  }, [outcome]);
 
   if (!isOutcome(outcome)) return null;
 

@@ -112,7 +112,7 @@ function PlanCard({ plan, currentPlanId, highlightedPlanId, actionLabel, onActio
   const disabled = isCurrent || plan.disabled === true;
   const reasonId = `plan-reason-${domId(plan.plan_id)}`;
   const reason = disabled
-    ? plan.disabled_reason || (isCurrent ? 'This is your current plan.' : 'Not available right now.')
+    ? plan.disabled_reason || (isCurrent ? 'This is your current plan.' : plan.cta_label || 'Not available right now.')
     : plan.notice || '';
 
   return (
@@ -182,7 +182,7 @@ function AddOnCard({ addOn, actionLabel, onAction, busy, children }) {
   const price = addOn?.price?.display || addOn?.price_display || addOn?.display_price || '';
   const disabled = addOn.disabled === true;
   const reasonId = `add-on-reason-${domId(itemId(addOn))}`;
-  const reason = disabled ? addOn.disabled_reason || 'Not available right now.' : addOn.notice || '';
+  const reason = disabled ? addOn.disabled_reason || addOn.cta_label || 'Not available right now.' : addOn.notice || '';
 
   return (
     <article data-add-on-id={itemId(addOn)} className="flex min-h-[16rem] flex-col rounded-xl border border-border/45 bg-card/32 p-5 shadow-sm shadow-black/5">
