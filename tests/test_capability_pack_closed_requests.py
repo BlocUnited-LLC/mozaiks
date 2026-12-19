@@ -431,6 +431,75 @@ async def test_paid_checkout_retry_finishes_interrupted_delivery(paid_checkout, 
         assert call.args[1]["status"] == "paid"
 
 
+@pytest.mark.parametrize(("buyer", "other_failure"), [("signed-in-buyer", False), (None, False), (None, True)])
+async def test_paid_callback_routes_receipt_only_to_original_signed_in_buyer(
+    paid_checkout, buyer, other_failure,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mozaiksai.core.events.unified_event_dispatcher import UnifiedEventDispatcher
+    from mozaiksai.core.runtime.app.module_loader import (
+        LoadedModule,
+        ModuleCompanionManifests,
+        ModuleDefinition,
+    )
+    from mozaiksai.core.runtime.composition.module_event_contract import build_module_event_envelope
+    from mozaiksai.core.runtime.composition.module_event_router import ModuleEventRouter
+
+    service, ctx, order = paid_checkout
+    ctx.user_id, ctx.session_id = buyer, "guest-session"
+    cart = {"cart_id": "cart", "items": [{"quantity": 1, "line_total": 100}], "currency": "usd"}
+    service.carts = SimpleNamespace(get_active=AsyncMock(return_value=cart), mark_converted=AsyncMock())
+    service.orders.insert = AsyncMock()
+    service.checkout_requests.insert = AsyncMock()
+    checkout = await service.start_checkout(ctx)
+    assert checkout["success"] and "buyer_is_user" not in checkout["order"]["payment"]
+    order.clear()
+    order.update(service.orders.insert.await_args.kwargs["doc"])
+    assert order["actor_id"] == (buyer or "guest-session")
+
+    module = BUILD_CONTEXT / "commerce" / "templates" / "modules" / "commerce"
+    manifests = ModuleCompanionManifests.model_validate({
+        name: yaml.safe_load((module / "contracts" / f"{name}.yaml").read_text(encoding="utf8"))
+        for name in ("events", "notifications", "reactions")
+    })
+    loaded = LoadedModule(ModuleDefinition.model_validate(_module_yaml("commerce", "commerce")), None, module, manifests)
+    dispatcher = UnifiedEventDispatcher()
+    notices = []
+    router = ModuleEventRouter([loaded], notification_store=notices.append)
+    router.register(dispatcher)
+    if other_failure:
+        dispatcher.register_handler("domain.commerce.order.paid", AsyncMock(return_value=False))
+    dispatched = []
+
+    async def emit(event_type, payload, *, event_id):
+        envelope = build_module_event_envelope(
+            module_id="commerce", action_id="record_checkout_result", app_id=ctx.app_id,
+            tenant_id=ctx.tenant_id, workspace_id=ctx.workspace_id, actor={"user_id": ctx.user_id},
+            correlation_id=None, authority={"kind": "framework_internal"}, event_id=event_id,
+            event_type=event_type, payload=payload,
+        )
+        dispatched.append(event_id)
+        return await dispatcher.emit(event_type, envelope)
+
+    ctx.user_id, ctx.emit = "payment-operator", emit
+    params = {"order_id": order["order_id"], "status": "paid"}
+    if other_failure:
+        with pytest.raises(RuntimeError, match="dispatch needs a retry"):
+            await service.record_checkout_result(ctx, **params)
+        assert order["payment"]["pending_paid_event_id"] and not notices
+        return
+    assert (await service.record_checkout_result(ctx, **params))["success"]
+    assert (await service.record_checkout_result(ctx, **params))["idempotent"]
+    assert len(dispatched) == 1
+    if buyer:
+        notice, = notices
+        assert notice["audience"]["user_ids"] == [buyer]
+        assert notice["source_event_id"] == dispatched[0]
+    else:
+        assert not notices
+
+
 async def test_commerce_raw_event_type_still_recorded() -> None:
     modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
     order = {"order_id": "ord_1", "status": "pending_payment", "payment": {}}

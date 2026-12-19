@@ -51,6 +51,29 @@ def _require_actor(ctx) -> str | None:
     return actor or None
 
 
+def _paid_event_delivered(receipt: Any, *, buyer_id: str) -> bool:
+    from mozaiksai.core.events.unified_event_dispatcher import EventDispatchOutcome
+    from mozaiksai.core.runtime.composition.module_event_router import ModuleEventDeliveryOutcome
+
+    if not isinstance(receipt, EventDispatchOutcome) or not receipt.listeners:
+        return False
+    # A session checkout has no in-app recipient. Only its own conditional
+    # receipt may be skipped. Every other listener and reaction must succeed.
+    for listener in receipt.listeners:
+        if listener.status == "ok":
+            continue
+        result = listener.result
+        if buyer_id or not isinstance(result, ModuleEventDeliveryOutcome) or not result.reactions:
+            return False
+        for reaction in result.reactions:
+            if not reaction.delivered and (
+                reaction.module_id != "commerce" or reaction.reaction_id != "commerce_paid_order_receipt"
+                or reaction.status != "skipped"
+            ):
+                return False
+    return True
+
+
 class CommerceService:
     def __init__(
         self,
@@ -393,6 +416,7 @@ class CommerceService:
             "currency": currency,
             "payment": {
                 "provider": provider,
+                "buyer_is_user": actor == getattr(ctx, "user_id", None),
                 "status": "pending",
                 "provider_reference": None,
                 "checkout_id": checkout_id,
@@ -532,11 +556,11 @@ class CommerceService:
             "provider_reference": payment.get("provider_reference") or "",
         }
         if result_status == "paid":
-            from mozaiksai.core.events.unified_event_dispatcher import EventDispatchOutcome
-
+            # Never address a receipt to a session ID or the payment callback's actor.
+            payload["buyer_id"] = order["actor_id"] if payment.get("buyer_is_user") is True else ""
             event_id = payment["pending_paid_event_id"]
             receipt = await ctx.emit("domain.commerce.order.paid", payload, event_id=event_id)
-            if not isinstance(receipt, EventDispatchOutcome) or not receipt.success:
+            if not _paid_event_delivered(receipt, buyer_id=payload["buyer_id"]):
                 raise RuntimeError("Payment recorded but paid event dispatch needs a retry")
             await self.orders.mark_paid_event_delivered(ctx, order_id=order_id, event_id=event_id)
         else:

@@ -162,8 +162,9 @@ def serialize_product(product: dict[str, Any]) -> dict[str, Any]:
 
 def serialize_order(order: dict[str, Any]) -> dict[str, Any]:
     clean = dict(order)
-    if "pending_paid_event_id" in (order.get("payment") or {}):
+    if order.get("payment"):
         clean["payment"] = dict(order["payment"])
-        clean["payment"].pop("pending_paid_event_id")
+        clean["payment"].pop("pending_paid_event_id", None)
+        clean["payment"].pop("buyer_is_user", None)
     clean["total_display"] = minor_units_to_display(clean.get("total_amount"), clean.get("currency", DEFAULT_CURRENCY))
     return clean
