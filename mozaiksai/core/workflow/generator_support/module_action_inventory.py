@@ -432,15 +432,20 @@ def _is_genesis_build(context_variables: Any) -> bool:
     )
 
 
-def initial_workspace_handlers(plan: dict[str, Any], context: Any) -> set[str]:
-    """Only new persistent modules with a reviewed two-file task can omit the empty subclass."""
-    if (
+def is_initial_app_build(plan: dict[str, Any], context: Any) -> bool:
+    """Require an initial build without retained, revision or brownfield evidence."""
+    return not (
         context is None or context.get("build_mode") != "initial" or not _is_genesis_build(context)
         or context.get("workflow_sequence") not in (None, "build")
         or context.get("revision_source_artifact_version_id") or context.get("revision_scope")
         or context.get("brownfield_registration") or context.get("subscription_revision_baseline")
         or context.get("change_request_id") or plan.get("carry_forward_decisions")
-    ):
+    )
+
+
+def initial_workspace_handlers(plan: dict[str, Any], context: Any) -> set[str]:
+    """Only new persistent modules with a reviewed two-file task can omit the empty subclass."""
+    if not is_initial_app_build(plan, context):
         return set()
     persistent = {
         owner for owner, kind, _ in iter_data_contract_collections(detach(context.get("data_contract")) or {})
