@@ -21,6 +21,8 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import WorkflowInputBinding
 
+from .commerce_decision import DECISION_BRIEF, decision_workflows
+
 
 def selection_fingerprint(selection: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
@@ -123,6 +125,7 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
         if bool(workflows) != has_workflows:
             expected = "at least one declared AI workflow" if has_workflows else "workflows: [] (no AI workflows)"
             raise ValueError(f"The canonical design surface map requires {expected}")
+        decision_workflows(workflows, {"surfaces": surfaces})
         _reject_taken_result_actions(workflows, surfaces)
         page_requests(workflows, context_variables)
     validate_pricing_workflow_features(context_variables)
@@ -152,6 +155,7 @@ def pattern_selection(
     for key in ("is_multi_workflow", "pack_name", "pack_partition_reason"):
         context_variables.set(key, selection[key])
     specs = []
+    decisions = decision_workflows(selection["workflows"], detach(context_variables.get("design_surface_map")) or {})
     requests = page_requests(selection["workflows"], context_variables)
     for item in selection["workflows"]:
         if request := requests.get(item["name"]):
@@ -178,22 +182,24 @@ def pattern_selection(
             brief = ("[DECLARED DOWNSTREAM OUTPUT OBLIGATIONS]\n" + json.dumps(producer_outputs, sort_keys=True)
                      + "\nEvery listed context_key is an exact declared producer output consumed by another workflow. "
                        "Declare it with persisted: true and an explicit supported value type. For kind context, "
-                       "produce the approved informational value as state/computed, model_visible: true; do not "
-                       "substitute config, runtime, secret, authorization, routing or quality state. For kind artifact, "
+                       "produce the approved informational value as state/computed, model_visible: true. "
+                       "Bind an after-turn tool in tools.yaml to validate and save the result with "
+                       "context_variables.set under that key before completion. A model reply alone is transient. "
+                       "Never use authorization, routing, config or secret state. For kind artifact, "
                        "declare a persisted string record-id output and use existing artifact APIs to save the approved "
                        "JSON summary with the exact artifact_family/artifact_key, then persist its real BuildRecord id "
                        "under context_key. Never invent an artifact id or select latest. The consuming full-value "
                        "projection must match the producer's declared type; generation validates both contracts.")
+            if item["name"] in decisions:
+                brief += "\n" + DECISION_BRIEF
             item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
         if item["inputs"]:
             brief = ("[DECLARED JOURNEY INPUTS]\n" + json.dumps(item["inputs"], sort_keys=True)
-                     + "\nDeclare workflow_inputs as persisted object state, model_visible: false, "
-                       "authority_class: closed_writer_routing_state, writer_ids: [transition_router]. "
-                       "For each binding declare a required data_reference source.snapshot with "
-                       "context_key: workflow_inputs and path: inputs.<name>.value. Expose only the typed "
-                       "informational projections to consuming agents. Producer context sources must be "
-                       "explicitly persisted informational state/computed outputs. No runtime/config/secrets/"
-                       "authorization/routing/quality values. Artifact sources use exact saved summary record ids.")
+                     + "\nFactory supplies the hidden workflow_inputs snapshot and a typed view of "
+                       "inputs.<name>.value under each binding name. Omit both definitions. List the binding name "
+                       "only in the consuming agents' variables in context_variables.yaml. For a narrower view "
+                       "declare a required data_reference snapshot projection instead. Never expose the snapshot "
+                       "itself or treat a decision as permission.")
             item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
         plans = item.get("result_write_plans")
         if plans:

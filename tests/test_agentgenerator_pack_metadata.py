@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from factory_app.workflows.AgentGenerator.tools import pack_metadata
+from factory_app.workflows.AgentGenerator.tools.pattern_selection import selection_fingerprint
 from mozaiksai.core.workflow.context.authority import ContextAuthorityError
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.pack.config import load_global_pack_graph
@@ -139,6 +140,8 @@ def test_pattern_plan_injects_explicit_producer_and_consumer_obligations(kind):
     assert "[DECLARED DOWNSTREAM OUTPUT OBLIGATIONS]" in specs[0]["initial_message"]
     assert '"context_key": "approved_result"' in specs[0]["initial_message"]
     assert '"consumer_workflow": "DraftWorkflow"' in specs[0]["initial_message"]
+    assert "context_variables.set" in specs[0]["initial_message"]
+    assert "Factory supplies the hidden workflow_inputs" in specs[1]["initial_message"]
     assert "persisted: true" in specs[0]["initial_message"]
     assert "[DECLARED JOURNEY INPUTS]" in specs[1]["initial_message"]
     assert "inputs.<name>.value" in specs[1]["initial_message"]
@@ -229,7 +232,7 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
         payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
         definitions = [
             {"research_result": {"type": "object", "persisted": True, "model_visible": True,
-                                 "source": {"type": "computed", "default": {}}}},
+                                 "writer_ids": ["caller_input"], "source": {"type": "state", "default": {}}}},
             {"workflow_inputs": {"type": "object", "persisted": True, "model_visible": False,
                                  "authority_class": "closed_writer_routing_state",
                                  "writer_ids": ["transition_router"], "source": {"type": "state", "default": {}}},
@@ -251,8 +254,10 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
         broken_file["content"] = yaml.safe_dump(document)
     else:
         broken_file["content"] = "workflow_name: [broken"
+    selection = {"workflows": inputs["workflows_spec"]}
     context, policy = _bridge(
-        active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"],
+        active=False, pack_name="ResearchPack", workflows_spec=inputs["workflows_spec"], PatternSelection=selection,
+        workflow_plan_review={"status": "approved", "selection_hash": selection_fingerprint(selection)},
         workflow_bundle_results=_make_bundle_results(entries), workflow_bundle_repair_count=0,
         workflow_bundle_repair_original_workflows_spec=[], workflow_bundle_repair_failure_fingerprint=None,
     )

@@ -32,6 +32,7 @@ from mozaiksai.core.workflow.generator_support.workflow_artifacts import record_
 from mozaiksai.core.workflow.generator_support.workflow_exports import record_workflow_export
 from mozaiksai.core.workflow.ui_tools import UIToolError, use_ui_tool
 
+from .commerce_decision import verify_decision_review
 from .export_agent_workflow import export_agent_workflow_to_github
 from .pack_metadata import (
     REGISTRY_PATH,
@@ -489,8 +490,10 @@ async def generate_and_download(
             "workflow_bundle_repair": repair_result,
             "validation_errors": quality_gate.get("errors") or [],
         }
-    bundle_entries = materialize_bundle_entries(bundle_entries, expected_workflows_from_context(context_variables))
+    expected = expected_workflows_from_context(context_variables)
     try:
+        await verify_decision_review(context_variables, binding, expected)
+        bundle_entries = materialize_bundle_entries(bundle_entries, expected, context_variables=context_variables)
         if not isinstance(pack_name, str):
             raise ValueError("Pack metadata requires the approved pack_name")
         workflow_registry = validate_workflow_registry(

@@ -534,7 +534,7 @@ def create_harness(args):
             capability_packs=[{"id": "commerce", "capability_source": "operator_pack", **detach(context.get("pack_selection"))[0]}],
             workflow_integration_metadata=workflow_integration_metadata_from_artifact(workflow_record))
         actual_integration = validate_workflow_integration_contract(
-            {str(path.relative_to(workspace / "app")): path.read_text(encoding="utf-8")
+            {path.relative_to(workspace / "app").as_posix(): path.read_text(encoding="utf-8")
              for path in (workspace / "app").rglob("*") if path.is_file() and path.suffix in {".json", ".yaml", ".py"}},
             app_context)
         if not actual_integration["passed"]:

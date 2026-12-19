@@ -1217,7 +1217,10 @@ models:
         type: list
         items: WorkflowInputBinding
         default: []
-        description: At most 16 declared exact earlier producer inputs; these bindings are copied unchanged to the runtime registry.
+        description: >
+          At most 16 exact earlier producer inputs. Factory copies each binding to
+          the registry and derives a named consumer view from its producer type.
+          Use a distinct informational context name for each input.
       result_write_plans:
         type: list
         items: WorkflowResultWritePlan
