@@ -111,7 +111,9 @@ _RUNTIME_ADMISSION_PLAN_DIGEST = "8c7f452e1ed528e802ea701d7103e963c680f9ba0158bc
 # row-isolation proof below recovers the preceding hash and all 64 prior units.
 _DOCKERIGNORE_PLAN_DIGEST = "4767bd8ff0e0e9a90a49a7a856cf8c3651ab02334e11d94554b2089e407d450d"
 # The service admin config adds one input gap. All 65 units retain their hashes.
-_GOLDEN_PLAN_DIGEST = "bfbed03cfeef560a359c6714541c0b1be8398125741b2750c28fda5537e93110"
+_ADMIN_CONFIG_PLAN_DIGEST = "bfbed03cfeef560a359c6714541c0b1be8398125741b2750c28fda5537e93110"
+# The module-relative base handler adds one inactive unit in this corpus.
+_GOLDEN_PLAN_DIGEST = "89be0716a427d89030fb0e7fb5c864cbf50d4b4ed164ac5918ffe287d002e5e7"
 
 
 def _registry():
@@ -267,7 +269,7 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
     from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
 
     path = ".dockerignore"
-    current_registry = registry_without_families("services/admin_config.py")
+    current_registry = registry_without_families("services/admin_config.py", "backend/base_handler.py")
     previous_registry = registry_without_families(path, registry=current_registry)
     assert len(previous_registry.families) == 137
     assert len(current_registry.families) == 138
@@ -328,15 +330,69 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
 
 def test_service_admin_config_adds_only_its_own_input_gap() -> None:
     path = "services/admin_config.py"
-    current = _registry()
+    current = registry_without_families("backend/base_handler.py")
     previous = registry_without_families(path, registry=current)
     assert len(previous.families) == 138
     assert len(current.families) == 139
     _assert_isolated_input_gap(
         previous, current,
-        previous_digest=_DOCKERIGNORE_PLAN_DIGEST, current_digest=_GOLDEN_PLAN_DIGEST,
+        previous_digest=_DOCKERIGNORE_PLAN_DIGEST, current_digest=_ADMIN_CONFIG_PLAN_DIGEST,
         path=path, family_kind="app_service_support", subject=None, unit_count=65,
     )
+
+
+def test_module_relative_base_handler_adds_only_an_inactive_unit() -> None:
+    from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
+
+    path = "backend/base_handler.py"
+    registry = _registry()
+    prior = registry_without_families(path, registry=registry)
+    assert len(prior.families) == 139
+    assert len(registry.families) == 140
+    assert tuple(row for row in registry.families if row.path_template != path) == prior.families
+    (row,) = (row for row in snapshot_layout_registry(registry).rows if row.path_template == path)
+    graph, payloads = _corpus_graph()
+    previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=prior)
+    current = derive_compilation_plan(graph=graph, payloads=payloads, registry=registry)
+    assert previous.plan_digest == _ADMIN_CONFIG_PLAN_DIGEST
+    assert current.plan_digest == _GOLDEN_PLAN_DIGEST
+    assert current.gaps == previous.gaps
+    retained = [unit for unit in current.units if unit.family_identity_digest != row.row_digest]
+    assert len(retained) == 65
+    assert [unit.model_dump_json() for unit in retained] == [
+        unit.model_dump_json() for unit in previous.units
+    ]
+    (added,) = (unit for unit in current.units if unit.family_identity_digest == row.row_digest)
+    assert added.unit_id == f"module_backend_base_handler/scope_inactive/{row.row_digest[:12]}"
+    assert added.disposition is PlanDisposition.INAPPLICABLE
+    assert not added.outputs and not added.sources
+    assert added.assignment_kind is None
+    restored = current.canonical_payload(include_digest=False)
+    restored["registry_digest"] = previous.registry_digest
+    restored["units"] = [unit.identity_payload for unit in retained]
+    assert restored == previous.canonical_payload(include_digest=False)
+    assert canonical_digest(restored) == _ADMIN_CONFIG_PLAN_DIGEST
+
+
+def test_base_handler_in_either_scope_still_requires_renderer_input() -> None:
+    from mozaiksai.core.runtime.app.layout_registry import PathScope
+    from mozaiksai.core.semantics.compilation_plan import CompilationScopeSelection
+
+    graph, payloads = _corpus_graph()
+    for scope, path in (
+        (PathScope.APP_BUNDLE_ROOT, "modules/{module_id}/backend/base_handler.py"),
+        (PathScope.MODULE_RELATIVE, "backend/base_handler.py"),
+    ):
+        plan = derive_compilation_plan(
+            graph=graph, payloads=payloads, registry=_registry(),
+            scope_selection=CompilationScopeSelection(module_scope=scope),
+        )
+        family = "module_backend_base_handler"
+        assert [
+            (gap.path_template, gap.subject, gap.code.value)
+            for gap in plan.gaps if gap.family_kind == family
+        ] == [(path, "reports", "renderer_input_incomplete")]
+        assert not any(unit.outputs for unit in plan.units if unit.family_kind == family)
 
 
 def _assert_isolated_input_gap(

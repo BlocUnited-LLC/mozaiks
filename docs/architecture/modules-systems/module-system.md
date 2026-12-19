@@ -870,6 +870,11 @@ and adds only the methods owned by the existing action compilers. For example,
 can supply the subclass with its own overrides instead. Revisions, imported
 apps, pack templates and single-file handlers keep their existing ownership.
 
+The layout registry recognizes the optional base at both
+`modules/{module_id}/backend/base_handler.py` and the module-relative
+`backend/base_handler.py`. When certifying a pack, select the handler and
+its base in the same scope for the same module.
+
 ```python
 from __future__ import annotations
 from typing import Any
