@@ -263,6 +263,10 @@ export default defineConfig(({ mode }) => {
 
   // Public (static) assets come from the active app bundle: <app>/brand
   const platformBrandDir = resolveBrandDir(platformAppDir, factoryBrandDir);
+  const fontDir = path.join(platformBrandDir, 'fonts');
+  const brandFonts = fs.existsSync(fontDir) ? fs.readdirSync(fontDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.ttf'))
+    .map(entry => '/fonts/' + entry.name) : [];
   const tailwindSourceRoots = [
     chatUiSrcRoot,
     path.resolve(factoryAppRoot, 'app/ui'),
@@ -431,6 +435,7 @@ export default defineConfig(({ mode }) => {
     // Provide process.env for chat-ui modules that read Node-style env fields.
     'process.env': JSON.stringify({}),
     'import.meta.env.MOZAIKS_HOST': JSON.stringify(hostMode),
+    'import.meta.env.MOZAIKS_BRAND_FONTS': JSON.stringify(brandFonts),
   },
 
   server: {

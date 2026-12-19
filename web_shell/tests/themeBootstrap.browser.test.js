@@ -32,7 +32,10 @@ test('theme bootstrap paints the app only after its own brand is ready', async t
       </React.StrictMode>);
     ` },
     bundle: true, write: false, format: 'esm', jsx: 'automatic',
-    define: { 'import.meta.env': '{}', 'process.env.NODE_ENV': '"test"' },
+    define: {
+      'import.meta.env': JSON.stringify({ MOZAIKS_BRAND_FONTS: ['/fonts/ShareTech-Regular.ttf'] }),
+      'process.env.NODE_ENV': '"test"',
+    },
     alias: {
       react: path.join(shell, 'node_modules/react'),
       'react-dom': path.join(shell, 'node_modules/react-dom'),
@@ -166,6 +169,10 @@ test('theme bootstrap paints the app only after its own brand is ready', async t
     await expect(page.getByRole('status').locator('../..')).toHaveCSS('background-image', 'none');
     await page.evaluate(() => window.finishUser());
     await expect(page.getByRole('heading')).toHaveText('Bakery');
+    assert.deepEqual(requests.filter(url => url.startsWith('/fonts/')), []);
+    const faces = await page.locator('style[id^="mozaiks-local-font-"]').allTextContents();
+    assert.equal(faces.length, 1);
+    assert.match(faces[0], /ShareTech-Regular\.ttf/);
     const renders = await page.evaluate(() => window.renderedThemes);
     assert.ok(renders.length > 0);
     assert.ok(renders.every(value => value.name === 'Bakery' && !value.loading && value.primary === '#c2410c' && value.appPrimary));
