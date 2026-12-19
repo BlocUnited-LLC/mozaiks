@@ -35,7 +35,8 @@ test('owner edits and subscription chat share the draft, preview and explicit pu
           version: 0, revision: 0, features: [feature], default_plan_id: 'free', history: [], chat_id: 'ended',
           replacements: {}, sync: { status: 'ready' }, can_transition: true,
           live: [{ plan_id: 'free', label: 'Free', capabilities: [feature] },
-            { plan_id: 'team', label: 'Team', price: { amount_cents: 500, currency: 'usd', interval: 'month' }, capabilities: [feature] }],
+            { plan_id: 'team', label: 'Team', description: 'Shared reports for a small team.',
+              price: { amount_cents: 500, currency: 'usd', interval: 'month' }, capabilities: [feature] }],
         }
         window.posts = []
         window.chatAttempts = []
@@ -68,6 +69,8 @@ test('owner edits and subscription chat share the draft, preview and explicit pu
       await page.addScriptTag({ content: bundle.outputFiles[0].text })
       const action = name => page.getByRole('button', { name, exact: true })
       const prompt = page.getByLabel('What would you like to change?')
+      // Each plan says what it is for, not only what it costs.
+      await expect(page.getByText('Shared reports for a small team.')).toBeVisible()
       await expect(prompt).toHaveCount(0)
       await action('Resume subscription chat').click()
       await expect(page.getByRole('alert')).toContainText('Describe your changes')

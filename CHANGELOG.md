@@ -15,6 +15,13 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- Customer plans shows each plan's own description beside its price, and the
+  subscription chat can now take context from the workspace: a
+  `build_context/{name}/context.yaml` that applies to
+  `SubscriptionContractDesigner` and declares a `catalog` asset (for example a
+  hosting product's payment terms) reaches the plan designer in builds and in
+  the Customer plans chat alike.
+  [Customer plans](docs/architecture/mozaiksai/subscription-pricing-catalog.md#customer-plans).
 - The plans-and-pricing step no longer asks its agent anything for a new build
   that does not ask to sell: neither **Build with monetization** nor the
   `MONETIZATION_ENABLED` server setting is on (both are off by default). The
