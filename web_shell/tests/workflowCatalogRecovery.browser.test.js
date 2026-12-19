@@ -9,7 +9,7 @@ import { reactAlias } from './artifactPreviewFixture.js';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = file => JSON.stringify(path.resolve(shell, '../chat-ui/src', file));
 
-async function chatBundle() {
+async function chatBundle(configureApi) {
   const bundle = await build({
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React from 'react';
@@ -29,6 +29,7 @@ async function chatBundle() {
       window.refreshCatalog = () => catalog.fetchWorkflowConfigs();
       window.catalogDiscoverySettled = () => !catalog.fetchInProgress;
       const api = new WebSocketApiAdapter({baseUrl:location.origin, wsUrl:'ws://catalog.test', auth});
+      ${configureApi ? `(${configureApi})(api);` : ''}
       registerComponent('SubscriptionContractDesigner:SubscriptionContractReview', SubscriptionContractReview);
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
@@ -295,8 +296,39 @@ async function verifyOpenBuild(t, entry, expectedPath) {
   assert.deepEqual(errors,[]);
 }
 
-test('returning from a pending question only enables the current server subscription review', async t => {
-  const script = await chatBundle();
+test('returning from a pending question only enables the current server subscription review', t =>
+  reviewAfterSwitch(t));
+
+test('a live review arriving with the handshake stays actionable before the connected effect', t =>
+  reviewAfterSwitch(t, 'metadata-first'));
+
+test('late chat metadata cannot replace a live review with its inactive copy', t =>
+  reviewAfterSwitch(t, 'tool-first'));
+
+async function reviewAfterSwitch(t, burstOrder) {
+  const lateMeta = burstOrder === 'tool-first';
+  const script = await chatBundle(burstOrder && (api => {
+    // Deliver open, metadata and the first tool in wire order before React
+    // commits the connected effect. Subsequent switches use normal delivery.
+    const connect = api.createWebSocketConnection.bind(api);
+    api.createWebSocketConnection = (app, user, callbacks, workflow, chat, options) => {
+      if (chat !== 'plans') return connect(app, user, callbacks, workflow, chat, options);
+      api.createWebSocketConnection = connect;
+      const pending = [];
+      return connect(app, user, {
+        ...callbacks,
+        onOpen: () => pending.push(callbacks.onOpen),
+        onMessage: frame => {
+          if (pending.length === 1) {
+            pending.push(() => callbacks.onMessage(frame));
+            return;
+          }
+          for (const deliver of pending.splice(0)) deliver();
+          callbacks.onMessage(frame);
+        },
+      }, workflow, chat, options);
+    };
+  }));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -335,7 +367,9 @@ test('returning from a pending question only enables the current server subscrip
       if (frame.type === 'chat.switch_workflow' && chat === 'interview') ask();
       if (frame.type === 'user.input.submit') turns.push([chat,frame.text]);
     });
-    emit('chat_meta', {chat_id:chat, workflow_name:workflows[chat], chat_exists:true});
+    if (!(lateMeta && chat === 'plans' && sockets.length === 2)) {
+      emit('chat_meta', {chat_id:chat, workflow_name:workflows[chat], chat_exists:true});
+    }
     if (chat === 'interview' && sockets.length > 1) ask();
   });
   const switchTo = async chat => {
@@ -360,7 +394,9 @@ test('returning from a pending question only enables the current server subscrip
   await expect(prompt).toBeVisible();
   await switchTo('plans');
   emit('chat.tool_call',review('prior','Prior plan'));
+  if (lateMeta) restore(null);
   await expect(prompt).toHaveCount(0);
+  await expect(checkbox).toBeEnabled();
   await checkbox.check();
   await expect(confirm).toBeEnabled();
   await switchTo('interview');
@@ -408,4 +444,4 @@ test('returning from a pending question only enables the current server subscrip
   assert.deepEqual(responses.map(a => [a.event_id,a.response_data.action]), [['current','confirm']]);
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
-});
+}

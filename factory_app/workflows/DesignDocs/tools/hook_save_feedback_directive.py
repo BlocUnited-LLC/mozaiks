@@ -30,7 +30,7 @@ _CLOSING = (
     "in the typed collection, module action and page contracts when correcting an unrelated field."
 )
 # The outcomes that route back to this agent for another bundle.
-_REPAIR_OUTCOMES = frozenset({"revise", "review_changes"})
+_REPAIR_OUTCOMES = frozenset({"revise", "reselect", "review_changes"})
 
 
 def _context_get(context_variables: Any, key: str) -> Any:

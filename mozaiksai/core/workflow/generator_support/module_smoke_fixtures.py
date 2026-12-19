@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self
@@ -526,6 +526,47 @@ def parse_pack_smoke_recipe(output: Mapping[str, Any]) -> ModuleSmokeFixtures:
     return document
 
 
+class MissingPackSmokeRole(ValueError):
+    """A pack's mandatory check cannot run under the app's proposed grants."""
+
+
+def _pack_smoke_recipes(context: Any) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    for pack in _selected_packs(context):
+        for contract in pack.contracts:
+            for output in contract.get("required_outputs") or []:
+                if isinstance(output, Mapping) and output.get("owner") == "generator" and "smoke_fixtures" in output:
+                    yield pack.pack_id, output
+
+
+def _pack_actor_roles(
+    module: str, action: str, required: set[str], grants: Mapping[str, set[str]],
+) -> list[str]:
+    if not required:
+        return []
+    eligible = [role for role, permissions in grants.items() if required <= permissions]
+    if not eligible:
+        raise MissingPackSmokeRole(f"no reviewed app role grants the permissions for {module}.{action}")
+    return [min(eligible, key=lambda role: (len(grants[role]), role))]
+
+
+def validate_pack_smoke_roles(
+    context: Any, *, module_packs: Mapping[str, str], actions: Mapping[str, Mapping[str, tuple[str, ...]]],
+    grants: Mapping[str, set[str]],
+) -> None:
+    """Check proposed actors before owner review without granting or rendering anything."""
+    for pack_id, output in _pack_smoke_recipes(context):
+        document = parse_pack_smoke_recipe(output)
+        module = output["path"].split("/")[1]
+        if module_packs.get(module) != pack_id:
+            raise ValueError(f"{output['path']} requires a recipe from the verified module owner")
+        for fixture in document.fixtures:
+            actors = [(module, fixture.action), *((step.module, step.action) for step in fixture.setup)]
+            for owner, action in actors:
+                if owner != module or action not in actions[module]:
+                    raise ValueError(f"Unknown pack smoke action {owner}.{action} for {module}")
+                _pack_actor_roles(owner, action, set(actions[module][action]), grants)
+
+
 def _bind_pack_smoke_fixtures(
     output: Mapping[str, Any], *, module: str, manifest: Mapping[str, Any], grants: Mapping[str, set[str]], data_contract: Any,
 ) -> dict[str, Any]:
@@ -536,11 +577,7 @@ def _bind_pack_smoke_fixtures(
 
     def bind(actor: SmokeFixtureSetup | ModuleSmokeFixture, owner: str) -> None:
         required = set(_action(modules, owner, actor.action).get("permissions") or [])
-        if required:
-            eligible = [role for role, permissions in grants.items() if required <= permissions]
-            if not eligible:
-                raise ValueError(f"no reviewed app role grants the permissions for {owner}.{actor.action}")
-            actor.roles = [min(eligible, key=lambda role: (len(grants[role]), role))]
+        actor.roles = _pack_actor_roles(owner, actor.action, required, grants)
 
     for fixture in document.fixtures:
         bind(fixture, module)
@@ -560,11 +597,7 @@ def pack_smoke_fixture_task_output(task: Mapping[str, Any], context: Mapping[str
         return None
 
     recipes = [
-        (pack.pack_id, output)
-        for pack in _selected_packs(context) for contract in pack.contracts
-        for output in contract.get("required_outputs") or []
-        if isinstance(output, Mapping) and output.get("path") == path
-        and output.get("owner") == "generator" and "smoke_fixtures" in output
+        (pack_id, output) for pack_id, output in _pack_smoke_recipes(context) if output.get("path") == path
     ]
     if not recipes:
         return None

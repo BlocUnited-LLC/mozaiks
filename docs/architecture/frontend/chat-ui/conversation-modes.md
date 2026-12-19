@@ -115,6 +115,12 @@ approval action without requiring a full report read. Product, design, and techn
 details expand on demand. Technical IDs stay in that disclosure. Submission errors
 remain visible and never imply approval; expired interactions must be reopened.
 
+When a live review arrives during a workflow switch, the chat records it immediately.
+Connection setup and metadata that omit the current review must preserve its live
+response handler, even before the next render. A saved copy alone stays read-only
+on re-entry until the server confirms the active review. A server denial still
+disables the matching review.
+
 Saved revision results use the Studio artifact-bundle response's `workbench_ui`
 descriptor (`component`, `workflow_name`) to open the registered review surface.
 The generic chat page does not choose a Factory workflow. A missing descriptor

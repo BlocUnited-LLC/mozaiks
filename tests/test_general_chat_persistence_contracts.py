@@ -319,7 +319,8 @@ def test_dynamic_ui_artifact_subscriber_derives_logged_fields_before_rendering()
     assert "componentType," in render_block
     assert "payloadKeys," in render_block
     assert "component_type: componentType" in render_block
-    assert "setCurrentArtifactMessages([artifactMsg]);" in render_block
+    assert "currentArtifactMessagesRef.current = [artifactMsg];" in render_block
+    assert "setCurrentArtifactMessages(currentArtifactMessagesRef.current);" in render_block
 
 
 def test_workflow_replay_merge_prefers_server_identity_over_client_ids() -> None:

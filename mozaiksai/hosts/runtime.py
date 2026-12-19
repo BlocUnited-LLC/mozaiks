@@ -170,7 +170,7 @@ if _cors_origins:
         allow_origins=_cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-App-ID", "X-User-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-App-ID", "X-User-ID", "X-Mozaiks-Answer-SHA256"],
         expose_headers=["X-API-Version", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-Request-ID"],
     )
 
