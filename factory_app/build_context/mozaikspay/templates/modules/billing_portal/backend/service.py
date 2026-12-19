@@ -188,6 +188,18 @@ class BillingPortalService:
         )
         return await adapter.subscription_view(app_id=ctx.app_id, **scope)
 
+    async def _current_plan(self, ctx: Any, catalog: dict[str, Any]) -> dict[str, Any]:
+        """The signed-in customer's own plan for the public catalog, or no marker."""
+        scope = _subscriber_scope(ctx) if ctx is not None else None
+        if scope is None or not getattr(ctx, "app_id", None):
+            return {}
+        try:
+            plan_id = current_plan_id(await self._subscription_view(ctx, catalog, scope), catalog)
+        except Exception:
+            # The catalog still renders when the plan cannot be read; no plan is marked.
+            return {}
+        return {"current_plan_id": plan_id} if plan_id else {}
+
     async def get_my_subscription(self, ctx: Any) -> dict[str, Any]:
         """The signed-in customer's own plan. No input selects another subject."""
         scope = _subscriber_scope(ctx)
@@ -301,16 +313,7 @@ class BillingPortalService:
         raw, revision = await _catalog(ctx)
         plans = raw.get("plans", [])
         top_up_products = raw.get("top_up_products", [])
-        current: dict[str, Any] = {}
-        scope = _subscriber_scope(ctx) if ctx is not None else None
-        if scope is not None and getattr(ctx, "app_id", None):
-            try:
-                # Only marks the signed-in customer's own plan on the public catalog.
-                plan_id = current_plan_id(await self._subscription_view(ctx, raw, scope), raw)
-                if plan_id:
-                    current["current_plan_id"] = plan_id
-            except Exception:
-                pass
+        current = await self._current_plan(ctx, raw)
         return {
             **current,
             "success": True,

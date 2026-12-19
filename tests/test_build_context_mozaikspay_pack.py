@@ -248,6 +248,7 @@ def test_billing_portal_module_declares_expected_actions() -> None:
 
     assert _action_ids(module_yaml) == {
         "get_subscription_status",
+        "get_my_subscription",
         "review_subscription_change",
         "decide_subscription_change",
         "get_usage_status",
