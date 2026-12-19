@@ -133,10 +133,20 @@ class OrderRepo:
         await _collection(ctx, "orders").update_one({"order_id": order_id}, {"$set": dict(updates)})
         return await self.get(ctx, order_id=order_id)
 
+    async def mark_paid_event_delivered(self, ctx, *, order_id: str, event_id: str) -> None:
+        result = await _collection(ctx, "orders").update_one(
+            {"order_id": order_id, "payment.pending_paid_event_id": event_id},
+            {"$set": {"payment.pending_paid_event_id": None}},
+        )
+        if getattr(result, "acknowledged", True) is False or getattr(result, "matched_count", 1) == 0:
+            raise RuntimeError("Paid event acknowledgement was not stored")
+
 
 class CheckoutRequestRepo:
     async def insert(self, ctx, *, doc: Mapping[str, Any]) -> None:
         await _collection(ctx, "checkout_requests").insert_one(dict(doc))
 
     async def update_status(self, ctx, *, order_id: str, updates: dict[str, Any]) -> None:
-        await _collection(ctx, "checkout_requests").update_one({"order_id": order_id}, {"$set": dict(updates)})
+        result = await _collection(ctx, "checkout_requests").update_one({"order_id": order_id}, {"$set": dict(updates)})
+        if getattr(result, "acknowledged", True) is False or getattr(result, "matched_count", 1) == 0:
+            raise RuntimeError("Checkout status was not stored")

@@ -454,6 +454,10 @@ class CommerceService:
         if provider and provider != CHECKOUT_PROVIDER:
             return {"success": False, "error": "unsupported checkout provider", "order": None}
 
+        provider_reference = (provider_reference or "").strip()
+        if result_status == "paid" and len(provider_reference) > 160:
+            return {"success": False, "error": "payment reference too long", "order": None}
+
         existing_by_reference = await self.orders.find_by_provider_reference(
             ctx, provider_reference=provider_reference
         )
@@ -472,8 +476,10 @@ class CommerceService:
         if result_status == "paid":
             # Fulfillment can advance the order while its payment stays paid.
             if order.get("status") == "paid" or payment.get("status") == "paid":
-                if provider_reference and provider_reference.strip() != payment.get("provider_reference"):
+                if provider_reference and provider_reference != payment.get("provider_reference"):
                     return {"success": False, "error": "payment reference conflict", "order": None}
+                if payment.get("pending_paid_event_id"):
+                    return await self._finish_checkout_result(ctx, order, result_status)
                 return {"success": True, "idempotent": True, "order": serialize_order(order)}
             reserve_error = await self._reserve_order_inventory(ctx, order)
             if reserve_error:
@@ -494,6 +500,9 @@ class CommerceService:
                 "updated_at": now,
             }
         )
+        if result_status == "paid":
+            # Save the event identity in the same write as the payment, before fan-out.
+            payment["pending_paid_event_id"] = str(uuid4())
         updates = {
             "status": mapped_order_status,
             "payment": payment,
@@ -506,22 +515,33 @@ class CommerceService:
             }
 
         updated = await self.orders.update(ctx, order_id=order_id, updates=updates)
+        return await self._finish_checkout_result(ctx, updated or {**order, **updates}, result_status)
+
+    async def _finish_checkout_result(self, ctx, order: dict[str, Any], result_status: str) -> dict[str, Any]:
+        payment = order["payment"]
+        order_id = order["order_id"]
         await self.checkout_requests.update_status(
             ctx,
             order_id=order_id,
-            updates={"status": result_status, "updated_at": now},
+            updates={"status": result_status, "updated_at": payment["updated_at"]},
         )
-        event_type = "domain.commerce.order.paid" if result_status == "paid" else "domain.commerce.checkout.failed"
-        await ctx.emit(
-            event_type,
-            {
-                "order_id": order_id,
-                "status": mapped_order_status,
-                "payment_provider": payment.get("provider"),
-                "provider_reference": payment.get("provider_reference"),
-            },
-        )
-        return {"success": True, "order": serialize_order(updated or {**order, **updates})}
+        payload = {
+            "order_id": order_id,
+            "status": "paid" if result_status == "paid" else order["status"],
+            "payment_provider": payment["provider"],
+            "provider_reference": payment.get("provider_reference") or "",
+        }
+        if result_status == "paid":
+            from mozaiksai.core.events.unified_event_dispatcher import EventDispatchOutcome
+
+            event_id = payment["pending_paid_event_id"]
+            receipt = await ctx.emit("domain.commerce.order.paid", payload, event_id=event_id)
+            if not isinstance(receipt, EventDispatchOutcome) or not receipt.success:
+                raise RuntimeError("Payment recorded but paid event dispatch needs a retry")
+            await self.orders.mark_paid_event_delivered(ctx, order_id=order_id, event_id=event_id)
+        else:
+            await ctx.emit("domain.commerce.checkout.failed", payload)
+        return {"success": True, "order": serialize_order(order)}
 
     async def list_orders(
         self,

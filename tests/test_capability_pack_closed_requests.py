@@ -289,24 +289,15 @@ async def test_messaging_metadata_entries_store_the_same_map() -> None:
     assert inserted[0]["scope_type"] == "app"
 
 
-@pytest.mark.parametrize(
-    ("state", "reference", "replay_reference", "provider", "error"),
-    [
-        ("paid", "ref_1", "ref_1", "mozaikspay", None),
-        ("processing", "ref_1", "ref_1", "mozaikspay", None),
-        ("fulfilled", "ref_1", "ref_1", "mozaikspay", None),
-        ("fulfilled", "ref_1", "", "mozaikspay", None),
-        ("fulfilled", "", "", "mozaikspay", None),
-        ("fulfilled", "ref_1", "ref_2", "mozaikspay", "payment reference conflict"),
-        ("fulfilled", "", "ref_2", "mozaikspay", "payment reference conflict"),
-        ("fulfilled", "ref_1", "ref_1", "other", "unsupported checkout provider"),
-    ],
-)
-async def test_paid_checkout_replay_preserves_order_and_emits_once(
-    state: str, reference: str, replay_reference: str, provider: str, error: str | None,
-) -> None:
+@pytest.fixture
+def paid_checkout():
     from copy import deepcopy
     from unittest.mock import AsyncMock
+
+    from mozaiksai.core.events.unified_event_dispatcher import (
+        EventDispatchOutcome,
+        EventListenerOutcome,
+    )
 
     modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
     order = {
@@ -322,25 +313,54 @@ async def test_paid_checkout_replay_preserves_order_and_emits_once(
     async def find_by_reference(ctx, *, provider_reference):
         return order if provider_reference and order["payment"].get("provider_reference") == provider_reference else None
 
+    async def delivered(ctx, *, order_id, event_id):
+        assert order_id == order["order_id"] and order["payment"]["pending_paid_event_id"] == event_id
+        order["payment"]["pending_paid_event_id"] = None
+
     orders = SimpleNamespace(
         find_by_provider_reference=find_by_reference,
-        get=AsyncMock(return_value=order), update=AsyncMock(side_effect=update),
+        get=AsyncMock(side_effect=lambda *a, **kw: deepcopy(order)),
+        update=AsyncMock(side_effect=update),
+        mark_paid_event_delivered=AsyncMock(side_effect=delivered),
     )
-    products = SimpleNamespace(reserve_inventory=AsyncMock(return_value=True))
-    requests = SimpleNamespace(update_status=AsyncMock())
     service = modules["service"].CommerceService(
-        products=products, carts=object(), orders=orders, checkout_requests=requests,
+        products=SimpleNamespace(reserve_inventory=AsyncMock(return_value=True)),
+        carts=object(), orders=orders, checkout_requests=SimpleNamespace(update_status=AsyncMock()),
     )
-    ctx = _ctx(emit=AsyncMock())
+    receipt = EventDispatchOutcome("domain.commerce.order.paid", (EventListenerOutcome(0, "fixture", "ok"),))
+    return service, _ctx(emit=AsyncMock(return_value=receipt)), order
+
+
+@pytest.mark.parametrize(
+    ("state", "reference", "replay_reference", "provider", "error"),
+    [
+        ("paid", "ref_1", "ref_1", "mozaikspay", None),
+        ("processing", "ref_1", "ref_1", "mozaikspay", None),
+        ("fulfilled", "ref_1", "ref_1", "mozaikspay", None),
+        ("fulfilled", "x" * 160, "x" * 160, "mozaikspay", None),
+        ("fulfilled", "ref_1", "", "mozaikspay", None),
+        ("fulfilled", "", "", "mozaikspay", None),
+        ("fulfilled", "ref_1", "ref_2", "mozaikspay", "payment reference conflict"),
+        ("fulfilled", "", "ref_2", "mozaikspay", "payment reference conflict"),
+        ("fulfilled", "ref_1", "ref_1", "other", "unsupported checkout provider"),
+    ],
+)
+async def test_paid_checkout_replay_preserves_order_and_emits_once(
+    paid_checkout, state: str, reference: str, replay_reference: str, provider: str, error: str | None,
+) -> None:
+    from copy import deepcopy
+
+    service, ctx, order = paid_checkout
     first = await service.record_checkout_result(
         ctx, order_id="ord_1", status="paid", provider="mozaikspay", provider_reference=reference,
     )
     assert first["success"] and first["order"]["status"] == "paid"
+    assert "pending_paid_event_id" not in first["order"]["payment"]
     if state != "paid":
         await service.update_order_status(ctx, order_id="ord_1", status=state)
     assert order["status"] == state
     before = deepcopy(order)
-    writes = orders.update.await_count
+    writes = service.orders.update.await_count
     replay = await service.record_checkout_result(
         ctx, order_id="ord_1", status="paid", provider=provider, provider_reference=replay_reference,
     )
@@ -349,10 +369,66 @@ async def test_paid_checkout_replay_preserves_order_and_emits_once(
     else:
         assert replay["order"]["status"] == state
         assert replay["success"] and replay["idempotent"]
-    assert order == before and orders.update.await_count == writes
-    products.reserve_inventory.assert_awaited_once()
-    requests.update_status.assert_awaited_once()
+    assert order == before and service.orders.update.await_count == writes
+    service.products.reserve_inventory.assert_awaited_once()
+    service.checkout_requests.update_status.assert_awaited_once()
+    service.orders.mark_paid_event_delivered.assert_awaited_once()
     assert sum(call.args[0] == "domain.commerce.order.paid" for call in ctx.emit.await_args_list) == 1
+
+
+async def test_paid_checkout_refuses_an_overlong_reference_before_reservation(paid_checkout) -> None:
+    service, ctx, _ = paid_checkout
+    result = await service.record_checkout_result(ctx, order_id="ord_1", status="paid", provider_reference="x" * 161)
+    assert result == {"success": False, "error": "payment reference too long", "order": None}
+    service.products.reserve_inventory.assert_not_awaited()
+    service.orders.update.assert_not_awaited()
+    service.checkout_requests.update_status.assert_not_awaited()
+    ctx.emit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["checkout", "emit", "rejection", "receipt", "ack"])
+async def test_paid_checkout_retry_finishes_interrupted_delivery(paid_checkout, failure: str) -> None:
+    from mozaiksai.core.events.unified_event_dispatcher import EventDispatchOutcome
+    from mozaiksai.core.runtime.composition.module_event_provenance import ModuleEventRejection
+
+    service, ctx, order = paid_checkout
+    receipt = ctx.emit.return_value
+    if failure == "checkout":
+        service.checkout_requests.update_status.side_effect = [RuntimeError("checkout"), None]
+    elif failure == "ack":
+        mark = service.orders.mark_paid_event_delivered
+        original = mark.side_effect
+        mark.side_effect = RuntimeError("ack")
+    else:
+        failed = {
+            "emit": RuntimeError("emit"),
+            "rejection": ModuleEventRejection("test", receipt.event_type, "undeclared", "test"),
+            "receipt": EventDispatchOutcome(receipt.event_type, ()),
+        }[failure]
+        ctx.emit.side_effect = [failed, receipt]
+    params = {"order_id": "ord_1", "status": "paid", "provider_reference": "ref_1"}
+    with pytest.raises(RuntimeError):
+        await service.record_checkout_result(ctx, **params)
+    assert order["payment"]["status"] == "paid"
+    pending = order["payment"]["pending_paid_event_id"]
+    assert pending
+    if failure == "ack":
+        mark.side_effect = original
+    order["status"] = "fulfilled"
+    retried = type(service)(products=service.products, carts=service.carts,
+                            orders=service.orders, checkout_requests=service.checkout_requests)
+    result = await retried.record_checkout_result(ctx, **params)
+    assert result["success"] and result["order"]["status"] == "fulfilled"
+    assert "pending_paid_event_id" not in result["order"]["payment"]
+    assert not order["payment"].get("pending_paid_event_id")
+    assert (await retried.record_checkout_result(ctx, **params))["idempotent"]
+    service.products.reserve_inventory.assert_awaited_once()
+    service.orders.update.assert_awaited_once()
+    assert service.checkout_requests.update_status.await_count == 2
+    assert ctx.emit.await_count == (1 if failure == "checkout" else 2)
+    for call in ctx.emit.await_args_list:
+        assert call.kwargs["event_id"] == pending
+        assert call.args[1]["status"] == "paid"
 
 
 async def test_commerce_raw_event_type_still_recorded() -> None:

@@ -47,11 +47,15 @@ All record access and mutations continue through current backend policy. Event
 payloads carry identifiers and do not authorize additional reads or writes.
 Retain actor/tenant scope, module action permissions, and `module_action`
 persistence. Use the existing trigger guard for repeated event IDs and verify
-canonical order state before repeated fulfillment. Once the order records payment, a repeated
-paid callback returns the current order without changing fulfillment, reserving
-inventory again, or emitting another paid event. A conflicting payment reference
-is rejected. Test duplicate suppression at the receiving workflow too, since
-concurrent callbacks can both observe an unpaid order.
+canonical order state before repeated fulfillment. After successful dispatch, repeating a
+paid callback for the same order preserves fulfillment, stock and the original
+payment reference. A new, unrecognized reference on a paid order is rejected.
+Paid references must fit the 160-character storage limit.
+
+If checkout recording or dispatch is interrupted after payment is recorded,
+the same callback resumes with the stored event ID. The dispatch receipt only
+confirms synchronous delivery. Test duplicate suppression at the receiving
+workflow too. Concurrent callbacks can both observe an unpaid order.
 
 `commerce.update_order_status` has no compare-and-swap contract. A canonical
 reread rejects staleness already observed, but another writer can change the
