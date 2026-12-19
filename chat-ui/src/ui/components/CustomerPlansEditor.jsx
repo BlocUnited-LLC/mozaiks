@@ -216,6 +216,7 @@ export function CustomerPlansEditor({ request, onChat, chatLabel }) {
           <div className="grid gap-4 md:grid-cols-2">
             {plans.map(plan => <div className="min-w-0 space-y-3 rounded-lg border border-border p-3" key={plan.plan_id}>
               <strong>{plan.label}</strong>
+              {plan.description && <p className="text-sm">{plan.description}</p>}
               <p className={caption}>{live(plan.plan_id) ? 'Live · ' + price(live(plan.plan_id)) : 'New plan'}</p>
               {plan.plan_id === state.default_plan_id ? <p className={caption}>Default plan · protected</p> : <>
                 {plan.price && <PriceFields key={loadId} plan={plan} onChange={value => update(plan.plan_id, { price: value })} />}
