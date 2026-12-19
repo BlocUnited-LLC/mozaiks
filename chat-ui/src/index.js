@@ -18,7 +18,7 @@ export { default as ChatWidget } from './components/chat/ChatWidget';
 
 // WorkflowChat: Embeddable workflow chat component
 export { default as WorkflowChat } from './components/chat/WorkflowChat';
-export { RecordWorkflowAction } from './components/chat/RecordWorkflowAction';
+export { RecordWorkflowAction, useRecordSelection } from './components/chat/RecordWorkflowAction';
 
 // ChatInterface: Presentational chat component
 export { default as ChatInterface } from './components/chat/ChatInterface';

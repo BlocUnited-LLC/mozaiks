@@ -10,6 +10,15 @@ saved row, literal field names and workflow name. The literal `recordKeyField`
 names the collection's canonical record key. It distinguishes two records
 with identical content and stays out of the workflow inputs.
 
+When the page owns selection, import `useRecordSelection` from
+`@mozaiks/chat-ui` in place of local selection state. Supply the complete
+saved rows returned by the current authorized list read, the same literal
+key and the qualified collection. For example, a notes page can use
+`const [row, selectRow] = useRecordSelection(rows, "sample_id", "notes.samples")`.
+The hook matches a digest scoped to the app, user, path, collection and
+key field against those rows. It restores only a unique match. Keep a
+route-controlled selection if it already restores the authorized row.
+
 Every projected field must be available for the action. An optional or
 nullable business field can make the action conditional. If a value is
 absent or null, the button names the missing fields in a visible, accessible
@@ -17,12 +26,13 @@ hint and starts no request. Zero and false are valid. Use required, non-null
 business fields for actions that must work on every saved record.
 
 The primary button starts a fresh conversation and sends only the projected
-fields. After a completed visual answer, **View last answer** can reopen
-the reply after a refresh in the same tab. Changing the selection closes the
-old conversation. This feature requires Web Crypto and session storage. The
-tab keeps an opaque chat ID and an answer digest under a hash of the app,
-user, workflow, record key, saved timestamp when present and projected inputs.
-It stores no record text or answer body.
+fields. Refreshing the same tab can restore the open completed answer for
+the matching record. **View last answer** reopens a dismissed answer.
+Changing the selection closes the old conversation. Restoration requires
+Web Crypto and session storage. The tab keeps an opaque chat ID and an
+answer digest under a hash of the app, user, workflow, record key, saved
+timestamp when present and projected inputs. It stores no raw record key,
+record text or answer body.
 For this lookup, UTC timestamps with equivalent millisecond and zero-padded
 microsecond values refer to the same version. A different microsecond value
 still invalidates the reference. The write token always remains unchanged.

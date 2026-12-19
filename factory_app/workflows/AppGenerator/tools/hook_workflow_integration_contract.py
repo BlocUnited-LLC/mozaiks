@@ -75,9 +75,10 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                     "Launched by the page. No event reaction or result action."
                 )
             else:
+                collection = f"{module}.{binding['collection']}"
                 block += (
                     f"\nOn approved custom_react_page {binding['route']} include a direct workflow_touchpoint "
-                    f"for {name} using a saved {module}.{binding['collection']} record. "
+                    f"for {name} using a saved {collection} record. "
                     f"{module}/module.yaml declares capability {capability_id} targeting {name}. "
                     "No event, result write or extra module action."
                 )
@@ -91,14 +92,17 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         )
                         return
                     block += (
-                        "\nImport { RecordWorkflowAction } from '@mozaiks/chat-ui'. "
-                        "Render this button in the registered page component. Bind record to the current saved row "
-                        "and give it a product-specific label. Keep recordKeyField literal and local to the UI. "
-                        "Include that key in the saved row, never in fields or workflow inputs."
+                        "\nImport { RecordWorkflowAction, useRecordSelection } from '@mozaiks/chat-ui'. "
+                        "For page-owned selection replace useState(null) with this hook. Pass freshly authorized, "
+                        "complete saved rows. Preserve equivalent route-controlled selection."
+                        f"\nconst [selectedRecord, setSelectedRecord] = useRecordSelection(rows, {json.dumps(row_key)}, "
+                        f"{json.dumps(collection)});"
+                        "\nRender this button with a product-specific label. Keep the literal key on the row, "
+                        "never in fields or workflow inputs."
                         f"\n<RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(binding['fields'])}}} "
                         f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
-                        "\nThis opens the interactive answer and handles reopening the last answer in the same tab "
-                        "after refresh. Do not implement a second launch, cache answers, or display the start receipt."
+                        "\nThese restore selection and answer on refresh without another launch. Never cache "
+                        "record contents or answers, or display the start receipt."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

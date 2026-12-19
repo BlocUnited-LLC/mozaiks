@@ -48,13 +48,14 @@ def _files(jsx):
     }
 
 
-def test_page_author_receives_the_same_record_binding_that_validation_accepts():
-    author = SimpleNamespace(name="AppSchemaAgent", context_variables=_context(), system_message="Page author")
+@pytest.mark.parametrize("agent", ["AppSchemaAgent", "FrontendStubAgent", "AppUIQualityAgent"])
+def test_page_author_receives_the_same_record_binding_that_validation_accepts(agent):
+    author = SimpleNamespace(name=agent, context_variables=_context(), system_message="Page author")
     author.update_system_message = lambda text: setattr(author, "system_message", text)
     inject_workflow_integration_contract(author, [])
     assert 'workflow="Review" fields={["note", "count"]} record={selectedRecord}' in author.system_message
     assert 'recordKeyField="sample_id"' in author.system_message
-    assert "notes.samples" in author.system_message
+    assert 'useRecordSelection(rows, "sample_id", "notes.samples")' in author.system_message
     files = _files(f"{IMPORT}\nexport default function Notes({{ row }}) {{ return {TAG}; }}")
     result = validate_workflow_integration_contract(files, _context())
     assert result["passed"], result["failed_tests"]
@@ -91,6 +92,7 @@ def test_partial_context_removes_prior_record_key(partial):
     inject_workflow_integration_contract(author, [])
     assert "Restore the approved data contract" in author.system_message
     assert "sample_id" not in author.system_message
+    assert "useRecordSelection" not in author.system_message
 
 
 @pytest.mark.parametrize("drift", ["contract", "missing", "owner", "type"])
